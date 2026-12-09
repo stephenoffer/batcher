@@ -131,6 +131,7 @@ def _distributed_write(
 
     _ensure_ray(workers)
     shards = _write_shards(table, partition_by, workers)
+    _refuse_destructive_shards(sink, path, len(shards))
     layout = layout or FileLayout()
 
     # Gather with preemption recovery: a write-shard whose worker is lost is resubmitted
@@ -149,6 +150,38 @@ def _distributed_write(
         task_cpus=task_cpus,
     )
     return WriteManifest(tuple(f for shard_files in results for f in shard_files))
+
+
+def _refuse_destructive_shards(sink: Any, path: str, shards: int) -> None:
+    """Refuse, before any shard runs, a multi-shard write whose mode discards other shards' rows.
+
+    A table sink (SQL, NoSQL, vector) writes every shard into one target, so a mode such as
+    ``overwrite`` would let each shard erase the ones before it. Each sink refuses it past
+    shard 0 (`destructive_modes`), but only inside the shard, and shards run concurrently:
+    shard 0 truncated the table and inserted its rows while the others raised, so the job
+    failed *and* the table had lost its old rows and held a fraction of the new ones. Asked
+    here, on the driver, nothing has been written when it raises. The per-shard check stays
+    as the backstop for any path that reaches a sink without coming through here.
+
+    Args:
+        sink: The sink every shard writes with; one with no `destructive_modes` has none.
+        path: The destination, named in the error.
+        shards: How many shards the write dispatches.
+
+    Raises:
+        BackendError: If the sink's `mode` is destructive and there is more than one shard.
+    """
+    mode = getattr(sink, "mode", None)
+    if shards > 1 and mode in getattr(sink, "destructive_modes", frozenset()):
+        from batcher._internal.errors import BackendError
+
+        raise BackendError(
+            f"mode={mode!r} cannot be used for a distributed write of {shards} shards to "
+            f"{path!r}: every shard applies it to the same target, so the shards would "
+            "discard or race one another's rows. Nothing was written. Write single-node "
+            "(distributed=False), or use a mode this sink can take from many shards at once "
+            "(such as 'append' into a target emptied beforehand, or a keyed mode)."
+        )
 
 
 def _write_shards(table: pa.Table, partition_by: list[str] | None, workers: int) -> list[pa.Table]:
@@ -241,13 +274,48 @@ def _write_shard(
     layout: FileLayout | None = None,
     resume: bool = False,
 ) -> list[WrittenFile]:
+    return write_partitioned_shard(sink, shard, path, partition_by, idx, layout, resume)
+
+
+def write_partitioned_shard(
+    sink: Any,
+    table: pa.Table,
+    path: str,
+    partition_by: list[str] | None,
+    idx: int,
+    layout: FileLayout | None = None,
+    resume: bool = False,
+) -> list[WrittenFile]:
+    """Write one shard of a collected table through `sink`, in the protocol it speaks.
+
+    A file sink (one with `write_stream_shard`) takes the file-shard options: `resume` skips
+    a ``part-{idx}`` already present and `max_rows_per_file` rolls the shard into several. A
+    table sink has no part file to skip or roll and implements only the narrow
+    ``write_partitioned(table, path, *, partition_by, file_index)`` (see
+    `_write_table_shard`), so handing it those options raised ``TypeError`` inside the
+    worker on every distributed write of a collected or `map_batches` result to one.
+
+    Args:
+        sink: The sink this shard writes with.
+        table: The shard's rows.
+        path: The destination.
+        partition_by: Hive partition columns, if any.
+        idx: This shard's index.
+        layout: The caller's file-sizing request, resolved against this shard.
+        resume: Skip a part file a previous attempt already finished.
+
+    Returns:
+        The files (or the table write) this shard produced.
+    """
+    if not hasattr(sink, "write_stream_shard"):
+        return sink.write_partitioned(table, path, partition_by=partition_by, file_index=idx)
     return sink.write_partitioned(
-        shard,
+        table,
         path,
         partition_by=partition_by,
         file_index=idx,
         resume=resume,
-        max_rows_per_file=_shard_rows_per_file(shard, layout),
+        max_rows_per_file=_shard_rows_per_file(table, layout),
     )
 
 
@@ -377,6 +445,9 @@ def _distributed_write_plan(
     projection, predicate = source_pushdown(map_plan, 0)
 
     parts = partition_descriptors(sources[sid], workers, projection=projection, predicate=predicate)
+    from batcher.io.sink import SINKS
+
+    _refuse_destructive_shards(SINKS.get(fmt)(**(sink_kwargs or {})), path, len(parts))
     # Recover a preempted write-shard onto a survivor; the worker recomputes its
     # partition from the durable split descriptor and rewrites its `part-{idx}` file
     # (deterministic name ⇒ idempotent overwrite, no orphaned partial output).

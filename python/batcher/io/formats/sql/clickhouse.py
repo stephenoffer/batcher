@@ -189,6 +189,9 @@ class ClickHouseSink:
     client_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)
     mode: str = "append"
 
+    #: Modes that discard rows another shard wrote, so a multi-shard write refuses them.
+    destructive_modes: ClassVar[frozenset[str]] = frozenset({"overwrite"})
+
     def __post_init__(self) -> None:
         if self.mode not in ("append", "overwrite"):
             raise BackendError(
@@ -228,7 +231,7 @@ class ClickHouseSink:
         Raises:
             BackendError: If ``mode="overwrite"`` meets a multi-shard write.
         """
-        if file_index > 0 and self.mode == "overwrite":
+        if file_index > 0 and self.mode in self.destructive_modes:
             raise BackendError(
                 f"mode='overwrite' cannot be used for a distributed write to ClickHouse table "
                 f"{path!r}: each shard would truncate the rows the shards before it inserted. "

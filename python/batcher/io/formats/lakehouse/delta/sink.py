@@ -98,7 +98,6 @@ class DeltaSink:
         "_mode",
         "_partition_by",
         "_replace_where",
-        "_replaced_partitions",
         "_storage_options",
         "_table_parts",
         "_table_properties",
@@ -126,7 +125,6 @@ class DeltaSink:
         self._table_parts: dict[str, list[str]] = {}
         self._merge_predicate = merge_predicate
         self._replace_where = replace_where
-        self._replaced_partitions: list | None = None
         self._merge_schema = merge_schema
         self._storage_options = storage_options
         self._app_id = app_id
@@ -353,16 +351,12 @@ class DeltaSink:
         mode, filters = self._overwrite_scope(path)
         if self._replace_where is not None:
             self._require_in_scope(manifest)
-        replaced = None
-        if mode == "replace_partitions":
-            mode, filters, replaced = "overwrite", None, self._replaced_partitions
         return commit_add_actions(
             manifest,
             path,
             mode=mode,
             partition_by=self._partition_by,
             partition_filters=filters,
-            replace_partitions=replaced,
             merge_schema=self._merge_schema,
             storage_options=self._storage_options,
             app_txn=self._app_txn,
@@ -394,13 +388,25 @@ class DeltaSink:
         columns = self._partition_columns(path)
         filters = to_partition_filters(self._replace_where, columns)
         if filters is None:
-            from batcher.io.formats.lakehouse.delta._partition_replace import to_partition_dnf
+            from batcher.io.formats.lakehouse.delta._partition_replace import (
+                dnf_as_partition_filters,
+                to_partition_dnf,
+            )
 
             # Several partitions (an OR of partition equalities) are replaced in one
-            # commit of explicit removals, which delta-rs's AND-only filters cannot say.
-            self._replaced_partitions = to_partition_dnf(self._replace_where, columns)
-            if self._replaced_partitions is not None:
-                return "replace_partitions", None
+            # commit when delta-rs's AND-only filters can still say it: one column's
+            # values become an `in`. An OR across columns cannot, and is refused here,
+            # before a single file is written, rather than split into several commits.
+            dnf = to_partition_dnf(self._replace_where, columns)
+            if dnf is not None:
+                filters = dnf_as_partition_filters(dnf)
+                if filters is None:
+                    raise CommitError(
+                        "write(replace_where=...) on a Delta table can replace an OR of "
+                        "values of one partition column in a single commit, but not an OR "
+                        "across different partition columns: delta-rs cannot commit that "
+                        "atomically. Replace each group of partitions in its own write."
+                    )
         if filters is None:
             raise CommitError(
                 "write(replace_where=...) on a Delta table needs a predicate over the "

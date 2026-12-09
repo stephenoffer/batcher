@@ -306,6 +306,9 @@ class GoogleSheetsSink:
 
     format_name = "google_sheets"
     dml_modes: tuple[str, ...] = ("overwrite", "append")
+    #: An overwrite clears the named range, so a second shard would clear the first's rows;
+    #: the distributed writer refuses it before any shard runs.
+    destructive_modes: frozenset[str] = frozenset({"overwrite"})
 
     def __init__(
         self,

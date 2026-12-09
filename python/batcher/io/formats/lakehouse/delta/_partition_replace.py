@@ -1,15 +1,17 @@
 """Replacing several Delta partitions in one commit.
 
 delta-rs scopes an overwrite with ``partition_filters``, and those are one conjunction:
-``(p = 'a') AND (q = 'x')``. Replacing two days is a disjunction, which it cannot take, so a
-reload of several partitions used to be one commit per partition. Each was atomic and the
-set was not: a reader between two commits saw some partitions reloaded and others not.
+``(p = 'a') AND (q = 'x')``. Replacing two days is a disjunction, which a conjunction of
+equalities cannot say, so a reload of several partitions used to be one commit per
+partition. Each was atomic and the set was not: a reader between two commits saw some
+partitions reloaded and others not.
 
-A Delta commit is a list of actions, and nothing requires the removals to come from a
-filter. So a disjunction of partition equalities is resolved here against the current
-snapshot's add-actions into explicit `RemoveAction`s, and the caller commits them together
-with the new files' `AddAction`s. One log entry, one version: a reader sees the old
-partitions or the new ones, never a mixture.
+An OR of equalities on **one** column is a set membership, and delta-rs's filters do take
+``in``: ``(d = '2024-01-06') OR (d = '2024-01-07')`` is ``[("d", "in", [...])]``, retired and
+replaced in one commit, one version. An OR that spans columns has no such spelling, and
+the commit API delta-rs exposes to Python adds files and scopes an overwrite but cannot
+carry explicit removals, so that shape is refused before anything is written rather than
+split into several commits.
 
 Only equality on partition columns qualifies, because that is what can be decided from the
 log alone (a partition value is its path segment). Anything else returns ``None`` and the
@@ -20,12 +22,11 @@ Layer: io (neutral).
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from batcher.io.formats.lakehouse.delta._predicate import to_partition_filters
 
-__all__ = ["partition_removes", "partitions_outside", "to_partition_dnf"]
+__all__ = ["dnf_as_partition_filters", "partitions_outside", "to_partition_dnf"]
 
 Conjunct = list[tuple[str, str, str]]
 
@@ -63,41 +64,28 @@ def to_partition_dnf(
     return out
 
 
-def partition_removes(table: Any, dnf: list[Conjunct]) -> list[Any]:
-    """`RemoveAction`s for every live file whose partition matches any conjunct of `dnf`.
+def dnf_as_partition_filters(dnf: list[Conjunct]) -> list[tuple[str, str, Any]] | None:
+    """`dnf` as one delta-rs partition-filter conjunction, or None when it has no such form.
+
+    A single conjunct is already one. Several single-equality conjuncts on the same column
+    are one ``in``. Anything else (an OR across columns, or of multi-column conjuncts) has
+    no conjunctive spelling.
 
     Args:
-        table: A loaded `deltalake.DeltaTable` at the snapshot being replaced.
         dnf: The disjunction from `to_partition_dnf`.
 
     Returns:
-        One removal per matching data file.
+        Filters for `create_write_transaction(partition_filters=...)`, or None.
     """
-    import pyarrow as pa
-    from deltalake.transaction import RemoveAction
-
-    adds = pa.table(table.get_add_actions(flatten=True)).to_pylist()
-    columns = sorted({column for conjunct in dnf for column, _, _ in conjunct})
-    now = int(time.time() * 1000)
-    removes = []
-    for add in adds:
-        values = {c: add.get(f"partition.{c}") for c in columns}
-        if not any(_matches(values, conjunct) for conjunct in dnf):
-            continue
-        removes.append(
-            RemoveAction(
-                path=add["path"],
-                data_change=True,
-                deletion_timestamp=now,
-                size=add.get("size_bytes"),
-                partition_values={
-                    key[len("partition.") :]: (None if value is None else str(value))
-                    for key, value in add.items()
-                    if key.startswith("partition.")
-                },
-            )
-        )
-    return removes
+    if len(dnf) == 1:
+        return list(dnf[0])
+    if not all(len(conjunct) == 1 for conjunct in dnf):
+        return None
+    columns = {conjunct[0][0] for conjunct in dnf}
+    if len(columns) != 1:
+        return None
+    values = list(dict.fromkeys(conjunct[0][2] for conjunct in dnf))
+    return [(columns.pop(), "in", values)]
 
 
 def partitions_outside(ir: dict[str, Any], files: Any, schema: Any) -> list[dict[str, Any]]:

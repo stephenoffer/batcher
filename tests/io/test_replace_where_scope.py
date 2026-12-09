@@ -103,3 +103,45 @@ def test_a_date_partition_backfill_commits(tmp_path) -> None:
         (other, 200),
         (third, 300),
     ]
+
+
+def test_an_or_across_partition_columns_is_refused_before_writing(tmp_path) -> None:
+    """delta-rs cannot commit it atomically, so nothing is written and the table is untouched."""
+    deltalake = pytest.importorskip("deltalake")
+    from batcher._internal.errors import CommitError
+
+    path = str(tmp_path / "t")
+    bt.from_pydict({"p": ["a", "b"], "q": ["x", "y"], "v": [1, 2]}).write.delta(
+        path, partition_by=["p", "q"]
+    )
+    before = deltalake.DeltaTable(path)
+    version, files = before.version(), sorted(before.file_uris())
+    with pytest.raises(CommitError, match="across different partition columns"):
+        bt.from_pydict({"p": ["a"], "q": ["y"], "v": [9]}).write.delta(
+            path, mode="overwrite", replace_where=(bt.col("p") == "a") | (bt.col("q") == "y")
+        )
+    after = deltalake.DeltaTable(path)
+    assert after.version() == version
+    assert sorted(after.file_uris()) == files
+    assert bt.read.delta(path).sort("p").to_pydict() == {
+        "p": ["a", "b"],
+        "q": ["x", "y"],
+        "v": [1, 2],
+    }
+
+
+@pytest.mark.parametrize(
+    ("dnf", "expected"),
+    [
+        ([[("d", "=", "1")]], [("d", "=", "1")]),
+        ([[("d", "=", "1"), ("r", "=", "eu")]], [("d", "=", "1"), ("r", "=", "eu")]),
+        ([[("d", "=", "1")], [("d", "=", "2")], [("d", "=", "1")]], [("d", "in", ["1", "2"])]),
+        ([[("d", "=", "1")], [("r", "=", "eu")]], None),
+        ([[("d", "=", "1"), ("r", "=", "eu")], [("d", "=", "2")]], None),
+    ],
+    ids=["one-equality", "one-conjunct", "one-column-or", "or-across-columns", "mixed-or"],
+)
+def test_a_disjunction_becomes_one_filter_only_when_it_has_that_form(dnf, expected) -> None:
+    from batcher.io.formats.lakehouse.delta._partition_replace import dnf_as_partition_filters
+
+    assert dnf_as_partition_filters(dnf) == expected

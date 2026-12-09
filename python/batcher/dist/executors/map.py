@@ -2962,7 +2962,7 @@ def _write_udf_output(batches: list, write_spec: dict, idx: int) -> tuple[list, 
     at 16.7 GB, both before a row was written. The worker has just produced the rows; it can
     say what they are for the cost of returning a schema object.
     """
-    from batcher.dist.executors.write import _shard_rows_per_file
+    from batcher.dist.executors.write import write_partitioned_shard
     from batcher.io.sink import SINKS
 
     table = pa.Table.from_batches(batches)
@@ -2970,13 +2970,14 @@ def _write_udf_output(batches: list, write_spec: dict, idx: int) -> tuple[list, 
     layout = write_spec.get("layout")
     if layout is not None:
         layout = layout.for_shard(idx, int(write_spec.get("shards", 1)))
-    files = sink.write_partitioned(
+    files = write_partitioned_shard(
+        sink,
         table,
         write_spec["path"],
-        partition_by=write_spec.get("partition_by"),
-        file_index=idx,
-        resume=bool(write_spec.get("resume", False)),
-        max_rows_per_file=_shard_rows_per_file(table, layout),
+        write_spec.get("partition_by"),
+        idx,
+        layout,
+        bool(write_spec.get("resume", False)),
     )
     return files, table.schema
 
