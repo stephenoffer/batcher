@@ -255,3 +255,37 @@ def test_sha2_rejects_a_digest_width_it_cannot_produce(table):
     """
     with pytest.raises(NotImplementedError, match="digest length"):
         bt.sql("SELECT sha2(s, 128) r FROM t", t=table).collect()
+
+
+#: A null value at group 1's largest key and at group 2's smallest, plus a null key, so the
+#: null-keeping and null-skipping forms disagree on group 1 for max and group 2 for min.
+_NULL_VALUES = pa.table(
+    {
+        "g": [1, 1, 1, 1, 2, 2, 2],
+        "x": [None, 2, 3, 7, 4, 8, None],
+        "k": [30, 20, 10, None, 5, 50, 1],
+    }
+)
+
+
+@pytest.mark.differential
+@pytest.mark.parametrize("fn", ["arg_max_null", "arg_min_null", "arg_max", "arg_min"])
+def test_null_keeping_arg_max_matches_duckdb(duck, fn):
+    """`arg_max_null` lets a row whose value is null win; `arg_max` skips that row.
+
+    sqlglot 30.39 reads `arg_max_null` as `arg_max` with a flag, and the flag was dropped:
+    the null-keeping call answered like the null-skipping one.
+    """
+    duck.register("n", _NULL_VALUES)
+    query = f"SELECT g, {fn}(x, k) AS r FROM n GROUP BY g"
+    assert_same(bt.sql(query, n=_NULL_VALUES).collect(), duck.sql(query))
+
+
+@pytest.mark.differential
+def test_the_null_keeping_fixture_tells_the_two_forms_apart(duck):
+    """Control: on this fixture the two forms give different answers in DuckDB."""
+    duck.register("n", _NULL_VALUES)
+    for fn in ("max", "min"):
+        keep = duck.sql(f"SELECT g, arg_{fn}_null(x, k) FROM n GROUP BY g ORDER BY g").fetchall()
+        skip = duck.sql(f"SELECT g, arg_{fn}(x, k) FROM n GROUP BY g ORDER BY g").fetchall()
+        assert keep != skip, fn

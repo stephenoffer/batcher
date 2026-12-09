@@ -10,6 +10,8 @@ string). `str.regexp_matches` searches *anywhere*, so the pattern is anchored â€
 wrapped in a non-capturing group, because an alternation would otherwise bind past the
 anchors and ``'a|z'`` would mean "starts with a, or ends with z" rather than "is a or z".
 That case is in the table below.
+
+DuckDB's ``~`` and ``!~`` are the same whole-string match, so they are pinned here too.
 """
 
 from __future__ import annotations
@@ -57,6 +59,33 @@ def test_similar_to_matches_duckdb(tables, duck, query):
 def test_similar_to_is_a_whole_string_match(tables):
     got = bt.sql("SELECT s, s SIMILAR TO 'ab' AS r FROM t", **tables).collect().to_pydict()
     assert dict(zip(got["s"], got["r"], strict=True))["abc"] is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Unanchored patterns: the whole-string reading and a search disagree on every one.
+        "SELECT s, s ~ 'b' AS r FROM t",
+        "SELECT s, s !~ 'b' AS r FROM t",
+        "SELECT s, s ~ 'a|z' AS r FROM t",
+        "SELECT s FROM t WHERE s ~ 'b.'",
+        "SELECT s FROM t WHERE s !~ 'bc'",
+    ],
+)
+def test_tilde_is_a_whole_string_match_like_duckdb(tables, duck, query):
+    """DuckDB 1.x reads ``~`` as ``regexp_full_match``, the same whole-string match.
+
+    sqlglot from 30.30 reads the duckdb dialect as DuckDB 2.0 unless told otherwise, where
+    ``~`` searches; the front end pins the 1.x grammar the oracle has.
+    """
+    assert_same(bt.sql(query, **tables).collect(), duck.sql(query))
+
+
+def test_tilde_does_not_match_a_substring(tables, duck):
+    assert duck.sql("SELECT 'abc' ~ 'b'").fetchone()[0] is False, "the oracle's premise"
+    got = bt.sql("SELECT s, s ~ 'b' AS r, s !~ 'b' AS n FROM t", **tables).collect().to_pydict()
+    assert dict(zip(got["s"], got["r"], strict=True))["abc"] is False
+    assert dict(zip(got["s"], got["n"], strict=True))["abc"] is True
 
 
 def test_alternation_is_grouped_before_anchoring(tables):

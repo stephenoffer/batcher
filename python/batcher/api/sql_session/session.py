@@ -878,14 +878,22 @@ class Session:
             return statements.drop(self, ast), False
         if isinstance(ast, (exp.Insert, exp.Delete, exp.Update, exp.Merge)):
             return statements.dml(self, ast, tables), False
+        from batcher._sql.parser.expressions.temporal import reads_clock
+        from batcher.plan.functions.temporal import _clock_reads
+
         ast, resolved, dynamic = catalog_sql.bind(self, ast, tables)
+        clock_before = _clock_reads()
         ds = self._translate_bound(ast, {**tables, **resolved})
+        # Any wall-clock read while building, by whatever spelling reached it, holds an
+        # instant in the plan; `reads_clock` also catches what the AST shows up front.
+        dynamic = dynamic or _clock_reads() != clock_before
         # A view is re-translated on every reference, so a plan over one is never reused.
         dynamic = dynamic or bool(views.referenced_views(self, ast, tables))
-        # A plan over a catalog table, or one that inlined session state such as
-        # `current_catalog()`, is rebuilt every call: the table's storage and the session's
-        # position both change without the query text changing.
-        return ds, not dynamic
+        # A plan over a catalog table, one that inlined session state such as
+        # `current_catalog()`, or one holding the instant `now()` read, is rebuilt every
+        # call: the table's storage, the session's position and the clock all move without
+        # the query text changing.
+        return ds, not (dynamic or reads_clock(ast))
 
     # How many prepared plans to keep. Entries pin their bound datasets alive, so this is
     # a memory bound, not just a lookup bound: a caller that queries a stream of distinct

@@ -15,17 +15,21 @@ Two things are fixed on the way out:
   reads well on a terminal and badly everywhere a message actually ends up: a log
   aggregator, a CI transcript, a notebook cell, a test asserting on the text.
 
-One grammar difference is applied on the way in. sqlglot parses ``AI_CLASSIFY`` on
+Some grammar differences are applied on the way in. sqlglot parses ``AI_CLASSIFY`` on
 Snowflake's fixed three-argument grammar, ``(input, categories [, config])``, which rejects
 the relational form Batcher gives every AI table function: the relation, the engine, and
 named settings. Reading ``AI_CLASSIFY`` as an ordinary call lets the SQL front end give it
 the same shape as ``AI_EXTRACT`` and ``AI_GENERATE``.
 
-Three list functions get the same treatment, because sqlglot's typed node loses part of the
-call. ``ARRAY_SLICE(l, begin, end)`` becomes the node Spark's ``slice(l, start, length)`` also
-builds, so DuckDB's inclusive end was read as a length. ``LIST_REVERSE_SORT(l, nulls)`` and
-``ARRAY_REVERSE_SORT`` drop their null-order argument. As ordinary calls they reach the SQL
-front end with every argument intact. Spark's ``slice`` keeps its own node and meaning.
+``ARRAY_SLICE`` and ``LIST_SLICE`` (typed from sqlglot 30.39) get the same treatment.
+sqlglot builds them into the node Spark's ``slice(l, start, length)`` also builds, and the
+front end reads that node's end as Spark's length where DuckDB's is an inclusive index. As
+ordinary calls they reach the SQL front end with every argument intact, and Spark's ``slice``
+keeps its own node and meaning. ``FIND_IN_SET``, also typed from 30.39, stays the ordinary
+call the front end already translates.
+
+The ``duckdb`` dialect is read as DuckDB 1.5 rather than the newest grammar sqlglot knows,
+because DuckDB 2.0 changed what ``~`` means (see `_READ_AS`).
 
 Two things are recorded while parsing, because they cannot be recovered afterwards:
 
@@ -54,9 +58,14 @@ PLACEHOLDER_OFFSET = "bc_offset"
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
 #: Functions sqlglot gives a fixed grammar that Batcher reads as an ordinary call instead.
-_ORDINARY_CALLS = frozenset(
-    {"AI_CLASSIFY", "ARRAY_SLICE", "LIST_REVERSE_SORT", "ARRAY_REVERSE_SORT"}
-)
+_ORDINARY_CALLS = frozenset({"AI_CLASSIFY", "ARRAY_SLICE", "LIST_SLICE", "FIND_IN_SET"})
+
+#: The DuckDB release the ``duckdb`` dialect is read as. sqlglot reads the newest grammar it
+#: knows unless told otherwise, and from sqlglot 30.30 that is DuckDB 2.0's, where ``~`` and
+#: ``!~`` match anywhere in the string. DuckDB 1.x, the semantics Batcher follows and tests
+#: against, matches the whole string, so ``'abc' ~ 'b'`` is false. The same pin keeps an
+#: unprefixed JSON path ``'*'`` the wildcard DuckDB 1.x reads it as, where 2.0.1 reads a key.
+_READ_AS = {"duckdb": "duckdb, version=1.5"}
 
 
 def parse_sql(query: str, *, dialect: str) -> Any:
@@ -83,7 +92,8 @@ def parse_sql(query: str, *, dialect: str) -> Any:
     from sqlglot.dialects.dialect import Dialect
     from sqlglot.errors import ParseError, TokenError
 
-    reader = Dialect.get_or_raise(check_dialect(dialect))
+    check_dialect(dialect)
+    reader = Dialect.get_or_raise(_READ_AS.get(dialect, dialect))
     try:
         parser = _parser_class(reader.parser_class)(dialect=reader)
         parsed = [p for p in parser.parse(reader.tokenize(query), query) if p is not None]

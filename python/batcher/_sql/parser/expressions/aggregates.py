@@ -75,11 +75,9 @@ _TYPED_UNARY_COMPOSITE = {
 }
 
 # Two-input aggregates. `this` is the first SQL argument, `expression` the second, in
-# the order DuckDB documents: `arg_max(value, ordering_key)`, `regr_slope(y, x)`,
-# `covar_pop(y, x)`.
+# the order DuckDB documents: `regr_slope(y, x)`, `covar_pop(y, x)`. `arg_max`/`arg_min`
+# are built in `build_typed_agg`, because they also read the node's null flag.
 _TYPED_BINARY = {
-    "argmax": lambda a, b: a.max_by(b),
-    "argmin": lambda a, b: a.min_by(b),
     "corr": lambda a, b: AggExpr("corr", a, input2=b),
     "covarpop": lambda a, b: AggExpr("covar_pop", a, input2=b),
     "covarsamp": lambda a, b: AggExpr("covar_samp", a, input2=b),
@@ -123,9 +121,13 @@ _ANON_PARAM: dict[str, object] = {
     "approx_top_k": lambda x, p: x.mode_top_k(int(p)),
 }
 
+# DuckDB's null-keeping `arg_max_null(value, key)` → the `by` method it is. sqlglot leaves
+# these anonymous before 30.39 and types them as `ArgMax`/`ArgMin` with `include_nulls` after.
+_ANON_BY: dict[str, str] = {"arg_max_null": "max_by", "arg_min_null": "min_by"}
+
 #: Every DuckDB aggregate name that arrives as `exp.Anonymous`. The collection sites
 #: test membership here to decide whether an anonymous call is an aggregate.
-ANON_AGG_NAMES = frozenset(_ANON) | frozenset(_ANON_PARAM)
+ANON_AGG_NAMES = frozenset(_ANON) | frozenset(_ANON_PARAM) | frozenset(_ANON_BY)
 
 
 def is_agg_node(node) -> bool:
@@ -337,6 +339,12 @@ def build_typed_agg(tr, node) -> AggExpr | Expr | None:
     if composite is not None:
         _reject_distinct(node)
         return composite(tr._scalar(node.this))
+    if kind in ("argmax", "argmin"):
+        _reject_distinct(node)
+        # `arg_max(value, key)`. sqlglot reads `arg_max_null` as the same node with
+        # `include_nulls` set: a row whose value is null may win and return its null.
+        by = getattr(tr._scalar(node.this), "max_by" if kind == "argmax" else "min_by")
+        return by(tr._scalar(node.expression), ignore_nulls=not node.args.get("include_nulls"))
     binary = _TYPED_BINARY.get(kind)
     if binary is not None:
         _reject_distinct(node)
@@ -382,9 +390,9 @@ def build_typed_agg(tr, node) -> AggExpr | Expr | None:
 
 
 #: Aggregates with a DuckDB "top N" overload — `max(x, n)`, `arg_max(x, y, n)` — whose
-#: result is a **list** of the n best values, not the single best. sqlglot parks the count
-#: in a different slot per node, so both are checked.
-_TOP_N_KINDS = {"max": "expressions", "min": "expressions", "argmax": "count", "argmin": "count"}
+#: result is a **list** of the n best values, not the single best. sqlglot files the count
+#: under `count` on every one of them.
+_TOP_N_KINDS = frozenset({"max", "min", "argmax", "argmin"})
 
 
 def _reject_top_n(node, kind: str) -> None:
@@ -402,8 +410,7 @@ def _reject_top_n(node, kind: str) -> None:
     Raises:
         NotImplementedError: When the top-n overload is used.
     """
-    slot = _TOP_N_KINDS.get(kind)
-    if slot is None or not node.args.get(slot):
+    if kind not in _TOP_N_KINDS or not node.args.get("count"):
         return
     raise NotImplementedError(
         f"the top-N form of {kind}() returns a list of the N best values, which Batcher "
@@ -430,6 +437,12 @@ def build_anon_agg(tr, node) -> AggExpr | Expr:
         if len(args) != 2:
             raise NotImplementedError(f"{name}() takes a value and a constant")
         return parametric(tr._scalar(distinct_input(tr, node, args) or args[0]), _fraction(args[1]))
+    if name in _ANON_BY:
+        if len(args) != 2:
+            raise NotImplementedError(f"{name}() takes a value and an ordering key")
+        _reject_distinct(node, args)
+        by = getattr(tr._scalar(args[0]), _ANON_BY[name])
+        return by(tr._scalar(args[1]), ignore_nulls=False)
     if name not in _ANON:
         return _library_agg(tr, node, name, args)
     if len(args) != 1:

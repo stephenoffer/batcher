@@ -28,7 +28,7 @@ from batcher.plan.functions.temporal import (
 )
 from batcher.plan.ir_tags import MICROS_PER_DAY
 
-__all__ = ["temporal_function"]
+__all__ = ["reads_clock", "temporal_function"]
 
 # sqlglot records `epoch_ms`'s scale as the decimal exponent of the unit (3 for
 # milliseconds); `to_timestamp` carries no scale at all.
@@ -150,7 +150,7 @@ def temporal_function(tr, node) -> Expr | None:
         unit = _SPARK_EPOCH_UNIT.get(name)
         if unit is not None:
             return from_epoch(tr._scalar(args[0]), unit)
-    if not args and name in ("now", "getdate"):
+    if not args and name in _NOW_CALLS:
         return _query_now(tr)
     if len(args) == 1 and name == "unix_nanos":
         return tr._scalar(args[0]).dt.epoch_us() * lit(1_000)
@@ -169,6 +169,42 @@ def temporal_function(tr, node) -> Expr | None:
     return None
 
 
+#: The nodes that read the wall clock, typed or by name (`today()` is `anonymous._NULLARY`'s).
+#: Wider than what translates, on purpose: an extra entry only costs a re-translation, and a
+#: missing one serves a cached plan's stale instant.
+_CLOCK_NODES = (
+    exp.CurrentDate,
+    exp.CurrentDatetime,
+    exp.CurrentTime,
+    exp.CurrentTimestamp,
+    exp.CurrentTimestampLTZ,
+    exp.Localtime,
+    exp.Localtimestamp,
+    exp.Systimestamp,
+)
+_NOW_CALLS = frozenset({"now", "getdate"})
+_CLOCK_CALLS = _NOW_CALLS | {"today"}
+
+
+def reads_clock(ast) -> bool:
+    """Whether `ast` reads the wall clock anywhere, so its plan must not be reused.
+
+    A plan folds the clock to a literal when it is built (see `_query_now`), so serving the
+    same plan to a later call answers with the earlier call's instant.
+
+    Args:
+        ast: A parsed sqlglot statement.
+
+    Returns:
+        True when any node beneath `ast` reads the current date or time.
+    """
+    return any(
+        isinstance(node, _CLOCK_NODES)
+        or (isinstance(node, exp.Anonymous) and node.name.lower() in _CLOCK_CALLS)
+        for node in ast.walk()
+    )
+
+
 def _query_now(tr):
     """The one instant a query's `now()` reads, memoized on the translator.
 
@@ -176,6 +212,9 @@ def _query_now(tr):
     AS b` must give `a == b`, and a predicate comparing a column to `now()` must not see
     the clock move between morsels. Folding each call separately gave two different
     timestamps, which is the sort of thing that only shows up as a flaky result later.
+
+    The instant belongs to one execution of the statement, which is why `reads_clock` keeps
+    a session from serving the plan holding it to the next call.
     """
     cached = getattr(tr, "_query_now_lit", None)
     if cached is None:

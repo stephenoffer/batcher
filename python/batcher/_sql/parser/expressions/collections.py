@@ -203,9 +203,20 @@ def _array_insert(tr, node) -> Expr | None:
     return head.list.concat(value).list.concat(tail)
 
 
-# Typed `Array*` reduction nodes → `.list` method name. `SortArray` is *not* here: it
-# carries a direction (`list_reverse_sort` parses as `SortArray(asc=False)`) that a bare
-# method name cannot express, and folding it in here sorted descending calls ascending.
+#: DuckDB's list sorts. The reverse ones descend by name and take only a null order.
+_REVERSE_SORTS = frozenset({"list_reverse_sort", "array_reverse_sort"})
+_SORTS = _REVERSE_SORTS | {"list_sort", "array_sort"}
+
+#: Why a comparator lambda is refused: the list kernels sort by value.
+_COMPARATOR_REFUSAL = (
+    "array_sort with a comparator lambda is not supported: the list kernels sort by value. "
+    "Sort by a derived key instead, e.g. build the keys with list_transform, order positions "
+    "with list_grade_up, and list_select them"
+)
+
+# Typed `Array*` reduction nodes → `.list` method name. `ArraySort` is *not* here: it
+# carries a direction and a null order that a bare method name cannot express, and folding
+# it in here sorted descending calls ascending.
 _LIST_REDUCE = {
     "ArrayMin": "min",
     "ArrayMax": "max",
@@ -353,14 +364,13 @@ def list_function(tr, node):
         return result
     if isinstance(node, exp.Flatten):  # flatten(list-of-lists) — one level
         return tr._scalar(node.this).list.flatten()
-    if isinstance(node, exp.ArraySort):  # array_sort(l) without a comparator
+    if isinstance(node, exp.ArraySort):
+        # DuckDB's list sorts and Spark's `sort_array`: the direction is in `asc`, the null
+        # placement in `nulls_first`. Reading neither sorted every descending call ascending.
         if node.expression is not None:
-            raise NotImplementedError(
-                "array_sort with a comparator lambda is not supported: the list kernels sort "
-                "by value. Sort by a derived key instead, e.g. build the keys with "
-                "list_transform, order positions with list_grade_up, and list_select them"
-            )
-        return tr._scalar(node.this).list.sort()
+            raise NotImplementedError(_COMPARATOR_REFUSAL)
+        descending = _descends(node.args.get("asc"))
+        return _sorted(tr._scalar(node.this), descending, node.args.get("nulls_first"))
     if isinstance(node, exp.ArrayToString):  # array_join(l, sep) / list_aggr concat
         sep = _const_str_arg(node.expression, "array_join()", "separator")
         return tr._scalar(node.this).list.join(sep)
@@ -424,22 +434,6 @@ def list_function(tr, node):
     reduce = _LIST_REDUCE.get(type(node).__name__)
     if reduce is not None:
         return getattr(tr._scalar(node.this).list, reduce)()
-    if isinstance(node, exp.SortArray):
-        # `list_sort(l)` ascending; `list_reverse_sort(l)` descending — the latter
-        # parses as the same node with `asc=False`, which used to be dropped, so
-        # `list_reverse_sort` returned the ascending order.
-        value = tr._scalar(node.this)
-        asc = node.args.get("asc")
-        # DuckDB spells the direction as a string (`list_sort(l, 'DESC')`), which the
-        # boolean read took as true, returning the ascending order for a descending sort.
-        if isinstance(asc, exp.Literal) and asc.is_string:
-            direction = asc.name.strip().upper()
-            if direction not in ("ASC", "DESC"):
-                raise PlanError(f"list sort order must be 'ASC' or 'DESC', got {asc.sql()}")
-            descending = direction == "DESC"
-        else:
-            descending = asc is not None and not _boolean_arg(asc)
-        return _sorted(value, descending, node.args.get("nulls_first"))
     # sqlglot promotes a few vector functions to typed nodes (two args in `this`/`expression`)
     # rather than `Anonymous`; dispatch them to the same binary `.list` methods.
     typed_binary = _LIST_TYPED_BINARY.get(type(node).__name__)
@@ -455,11 +449,8 @@ def list_function(tr, node):
             # mapped straight to `len`, which returned the element count including nulls —
             # the same number for a list of four values and a list of four nulls.
             return tr._scalar(node.expressions[0]).list.drop_nulls().list.len()
-        if name in ("list_reverse_sort", "array_reverse_sort") and node.expressions:
-            # Parsed as a plain call (`_internal.sql_errors._ORDINARY_CALLS`): sqlglot's
-            # `SortArray` for it drops the null-order argument.
-            nulls = node.expressions[1] if len(node.expressions) > 1 else None
-            return _sorted(tr._scalar(node.expressions[0]), True, nulls)
+        if name in _SORTS and node.expressions:
+            return _sort_call(tr, name, node.expressions)
         method = _list_anon_method(name)
         if method is not None and node.expressions:
             return getattr(tr._scalar(node.expressions[0]).list, method)()
@@ -548,15 +539,45 @@ def _list_anon_method(name: str) -> str | None:
     return None
 
 
-def _boolean_arg(node) -> bool:
-    """The boolean a sqlglot `Boolean`/literal argument denotes."""
-    if isinstance(node, exp.Boolean):
-        return bool(node.this)
-    return str(node.this).lower() not in ("false", "0")
+def _sort_call(tr, name: str, args: list) -> Expr:
+    """DuckDB's ``list_sort(l [, order [, nulls]])`` family, from a plain call.
+
+    sqlglot builds an `ArraySort` for these only under the duckdb dialect, and only when every
+    order argument is one it recognizes. Any other spelling arrives as a plain call: the same
+    functions read in another dialect, or an order DuckDB refuses as well, which is refused.
+    """
+    value, *orders = args
+    if any(isinstance(arg, exp.Lambda) for arg in orders):
+        raise NotImplementedError(_COMPARATOR_REFUSAL)
+    reverse = name in _REVERSE_SORTS
+    if len(orders) > (1 if reverse else 2):
+        raise PlanError(f"{name}() takes at most {2 if reverse else 3} arguments")
+    descending = reverse or _descends(orders.pop(0) if orders else None)
+    return _sorted(tr._scalar(value), descending, orders[0] if orders else None)
+
+
+def _descends(order) -> bool:
+    """Whether a sort-direction argument descends.
+
+    The argument is absent, `ArraySort`'s ``asc`` boolean (sqlglot reads DuckDB's ``'DESC'``
+    and Spark's ``false`` into the same one), or the ``'ASC'``/``'DESC'`` string of a plain
+    call. A per-row direction, such as Spark's ``sort_array(l, flag)``, has no plan-time answer.
+    """
+    if order is None:
+        return False
+    if isinstance(order, exp.Boolean):
+        return not order.this
+    word = order.name.strip().upper() if isinstance(order, exp.Literal) and order.is_string else ""
+    if word not in ("ASC", "DESC"):
+        raise PlanError(f"list sort order must be a constant 'ASC' or 'DESC', got {order.sql()}")
+    return word == "DESC"
 
 
 def _sorted(value: Expr, descending: bool, nulls) -> Expr:
-    """`value` sorted, with an optional ``'NULLS FIRST'`` / ``'NULLS LAST'`` argument node.
+    """`value` sorted, with an optional null-order argument node.
+
+    The null order is `ArraySort`'s ``nulls_first`` boolean or, from a plain call, the
+    ``'NULLS FIRST'`` / ``'NULLS LAST'`` string. Absent, nulls go last in either direction.
 
     Descending is its own kernel rather than `sort().reverse()`. Ascending places nulls last,
     so reversing would land them at the *front*, where DuckDB keeps them at the back:
@@ -564,6 +585,8 @@ def _sorted(value: Expr, descending: bool, nulls) -> Expr:
     """
     if nulls is None:
         return value.list.sort(descending=descending)
+    if isinstance(nulls, exp.Boolean):
+        return value.list.sort(descending=descending, nulls_last=not nulls.this)
     placement = nulls.name.strip().upper() if isinstance(nulls, exp.Literal) else ""
     if placement not in ("NULLS FIRST", "NULLS LAST"):
         raise PlanError(

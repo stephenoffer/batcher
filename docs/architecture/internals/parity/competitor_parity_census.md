@@ -113,7 +113,9 @@ distinguished only by an `asc=False` argument. The translator mapped the node ty
 method name `sort` and dropped the direction, so `list_reverse_sort([1,2,3])` returned
 `[1,2,3]` where DuckDB returns `[3,2,1]`. The direction is now honoured; `SortArray` was
 removed from the name-keyed `_LIST_REDUCE` table, because a table of names structurally
-cannot carry it.
+cannot carry it. sqlglot 30.24 retired `SortArray`: on the supported range (`sqlglot>=30.30`)
+both spellings parse as `ArraySort` with `asc` and `nulls_first` arguments, and the
+translator carries both into the sort.
 
 ### 103. `sha2(s, 512)` silently returned sha256
 

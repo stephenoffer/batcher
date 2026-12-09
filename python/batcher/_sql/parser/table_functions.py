@@ -147,6 +147,9 @@ def relation_argument(tr, node, what: str) -> Dataset:
     Raises:
         PlanError: When the argument names no known table, or is not a relation at all.
     """
+    if type(node).__name__ == "TableArgument":
+        # BigQuery's `TABLE t`, which sqlglot wraps in this node from 30.39 and not before.
+        node = node.this
     if isinstance(node, exp.Subquery):
         return tr.statement(node.this)
     if isinstance(node, (exp.Select, exp.Union)):
