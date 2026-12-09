@@ -101,6 +101,7 @@ ENV_KNOBS: Final[dict[str, str]] = {
     "BATCHER_ALIGNED_BROADCAST_BYTES": "largest broadcast an aligned cut holds on every node",
     "BATCHER_ALIGNED_NESTED_BYTES": "largest broadcast nested inside another aligned broadcast",
     "BATCHER_ALIGNED_DRIVER_READ_BYTES": "largest broadcast input the driver reads itself",
+    "BATCHER_ALIGNED_WIDE_HELD_BYTES": "held broadcast bytes past which a node runs one wide unit",
     "BATCHER_ALIGNED_RESULT_BYTES": "unit results gathered on the driver before declining",
     "BATCHER_ALIGNED_LOCAL_BYTES": "broadcast size past which each node evaluates it itself",
     "BATCHER_ALIGNED_LOCAL_FILTERED_BYTES": "the same bound, for a filtered broadcast",

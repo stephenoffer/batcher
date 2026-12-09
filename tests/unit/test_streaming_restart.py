@@ -134,3 +134,55 @@ def test_checkpoint_durability_warning_under_spot(monkeypatch):
     with config_context(Config()), warnings.catch_warnings():
         warnings.simplefilter("error")
         _warn_if_checkpoint_not_durable("/local/scratch/ckpt")
+
+
+@pytest.fixture
+def ray_errors(monkeypatch) -> tuple[type, type]:
+    """A fake `ray` whose task error is the class Ray raises, and its actor-death type."""
+    import sys
+
+    from _fake_ray import install_fake_ray
+
+    ray_error, task_error = install_fake_ray(monkeypatch)
+    actor_error = type("RayActorError", (ray_error,), {})
+    monkeypatch.setattr(sys.modules["ray.exceptions"], "RayActorError", actor_error, raising=False)
+    return actor_error, task_error
+
+
+def _faults(tmp_path, first: BaseException) -> dict[str, int]:
+    """Run the loop once failing with `first`, then cleanly; count the loops and restarts."""
+    eng = _engine(CheckpointStore(str(tmp_path / "ckpt")))
+    calls = {"loop": 0, "recover": 0}
+
+    def fake_loop():
+        calls["loop"] += 1
+        if calls["loop"] == 1:
+            raise first
+
+    eng._loop = fake_loop
+    eng._recover = lambda: calls.__setitem__("recover", calls["recover"] + 1)
+    try:
+        eng._run_resilient()
+    except type(first):
+        pass
+    return calls
+
+
+def test_a_task_that_raised_is_not_replayed(tmp_path, ray_errors):
+    """A `RayTaskError` is what a micro-batch's own bug raises; replaying it re-runs the epoch
+    and every side effect it has, only to fail the same way."""
+    _actor_error, task_error = ray_errors
+    assert _faults(tmp_path, task_error("ZeroDivisionError in a UDF")) == {"loop": 1, "recover": 0}
+
+
+def test_a_task_that_lost_data_is_replayed(tmp_path, ray_errors):
+    """Ray fuses the task's own exception type into the class it raises, so a task that lost
+    a spill file is still the `ResourceError` a restart exists for."""
+    _actor_error, task_error = ray_errors
+    fused = type("RayTaskError(ResourceError)", (task_error, ResourceError), {})
+    assert _faults(tmp_path, fused("spill file vanished")) == {"loop": 2, "recover": 1}
+
+
+def test_a_lost_actor_is_replayed(tmp_path, ray_errors):
+    actor_error, _task_error = ray_errors
+    assert _faults(tmp_path, actor_error("preempted")) == {"loop": 2, "recover": 1}

@@ -346,6 +346,42 @@ def test_a_shared_subplan_on_the_distributed_route_attaches_to_ray_before_routin
     assert bool(attached) is distributed
 
 
+def test_a_row_filter_is_learned_only_for_the_target_its_scan_holds(monkeypatch):
+    """A target that materializes nothing leaves its source id to the next target.
+
+    Recording a target as unlearned *before* it materialized filed it under that id, so the
+    next target's learned filter became the failed one's too, and the next run would have
+    materialized it as `Filter(target, <another target's predicate>)`.
+    """
+    from batcher.api import subplan_reuse
+    from batcher.core import ExecutionContext, default_hub
+    from batcher.plan.logical import Aggregate, Filter
+    from batcher.plan.visitor import walk
+
+    q = _shared_agg_join()
+    nodes = list(walk(q._plan))
+    hot = tuple(i for i, n in enumerate(nodes) if isinstance(n, Filter))
+    aggs = tuple(i for i, n in enumerate(nodes) if isinstance(n, Aggregate))
+    assert hot and len(aggs) == 2
+    monkeypatch.setattr(subplan_reuse, "_known_verdict", lambda key, sources: (hot, aggs))
+    real = subplan_reuse._materialize
+    ran: list[int] = []
+
+    def materialize(target, srcs, ctx, distributed):
+        ran.append(1)
+        return None if len(ran) == 1 else real(target, srcs, ctx, distributed)
+
+    monkeypatch.setattr(subplan_reuse, "_materialize", materialize)
+    learned: list[list[tuple[int, int]]] = []
+    monkeypatch.setattr(
+        subplan_reuse, "_learn_row_filters", lambda *args: learned.append(list(args[-1]))
+    )
+    ctx = ExecutionContext(columns=list(q._plan.available_columns()), hub=default_hub())
+    _plan, srcs = subplan_reuse.reuse_common_subplans(q._plan, list(q._sources), ctx)
+    assert ran == [1, 1] and len(srcs) == len(q._sources) + 1  # only the second was placed
+    assert learned == [[(1, len(q._sources))]]
+
+
 def _repeated_multiway_join():
     """A query repeating a multi-way join whose `WHERE` sits above it, as SQL writes it.
 

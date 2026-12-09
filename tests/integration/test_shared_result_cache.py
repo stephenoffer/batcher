@@ -141,6 +141,17 @@ def test_in_memory_data_never_reaches_the_shared_store(shared):
     assert shared.stats()["hits"] == 0
 
 
+def test_a_governed_result_never_reaches_the_shared_store(shared, table_path):
+    """Its scope names the catalog by object identity, which no other process shares."""
+    catalog = bt.SecurityCatalog().grant("analyst", on=table_path)
+    with bt.security(catalog, bt.Principal("ana", roles=["analyst"])):
+        ds = _query(table_path)
+        assert _rows(ds) == [(1, 30), (2, 70), (3, 50)]
+        ds.collect()
+    assert shared.stats()["writes"] == 0
+    assert shared.stats()["hits"] == 0
+
+
 def test_an_uncached_dataset_never_reaches_the_shared_store(shared, table_path):
     bt.read.parquet(table_path).group_by("k").agg(s=bt.col("v").sum()).collect()
     assert shared.stats()["writes"] == 0

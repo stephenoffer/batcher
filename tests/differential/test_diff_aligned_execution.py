@@ -48,6 +48,7 @@ _TABLES = (
     "segment",
     "flag",
     "custflag",
+    "emp",
 )
 
 
@@ -135,6 +136,12 @@ def tables(tmp_path_factory):
     for part in range(4):
         idx = pa.array(range(part, whole.num_rows, 4))
         pq.write_table(whole.take(idx), root / "shuffled" / f"p{part}.parquet")
+    # Employees in `e_id` order, each managed by one in the upper half of the table or by an id
+    # past its end: most pairs sit in different files, and a left join keeps the unmatched.
+    for part in range(4):
+        ids = list(range(part * 500, (part + 1) * 500))
+        emp = pa.table({"e_id": ids, "e_mgr": [i // 2 + 1500 for i in ids], "e_pay": ids})
+        pq.write_table(emp, root / "emp" / f"p{part}.parquet")
     return root
 
 
@@ -151,12 +158,14 @@ def _run_aligned(ds: bt.Dataset) -> pa.Table:
     return out
 
 
-def _duck(root, query: str):
+def _duck(root, query: str, **extra: pa.Table):
     import duckdb
 
     con = duckdb.connect()
     for name in _TABLES:
         con.execute(f"CREATE VIEW {name} AS SELECT * FROM read_parquet('{root / name}/*.parquet')")
+    for name, table in extra.items():
+        con.register(name, table)
     return con.sql(query)
 
 
@@ -1138,6 +1147,127 @@ def test_no_matching_rows(tables):
         "WHERE l_qty > 1000 GROUP BY o_prio"
     )
     assert_same_for_query(_run_aligned(ds), _duck(tables, query), query)
+
+
+def _units_cut(monkeypatch) -> list[int]:
+    """Record how many units each aligned cut was split into."""
+    counts: list[int] = []
+    real = aligned_run.plan_units
+
+    def spy(*args, **kwargs):
+        found = real(*args, **kwargs)
+        counts.append(len(found or ()))
+        return found
+
+    monkeypatch.setattr(aligned_run, "plan_units", spy)
+    return counts
+
+
+@pytest.mark.parametrize("how", ["inner", "left"])
+def test_a_self_join_on_two_columns_is_not_aligned_on_one_of_them(tables, how):
+    """`e.e_mgr = m.e_id` puts two columns of one table in one key class.
+
+    The two scans of `emp` are twins, so the class also holds `(e, e_id)` and `(m, e_mgr)`,
+    and every scan of the table is cut on one column, `e_id`. `e_mgr` keys no range, so an
+    employee and a manager in different units never met: the inner join lost them and the
+    left join returned them unmatched. Such a join is never aligned on that class; whatever
+    runs it instead is held to DuckDB.
+    """
+    e, m = _read(tables, "emp"), _read(tables, "emp")
+    ds = e.join(m, left_on="e_mgr", right_on="e_id", how=how, suffix="_m").select(
+        "e_id", "e_mgr", mgr_pay=col("e_pay_m")
+    )
+    plan = kyber.optimize_logical(ds._plan, sources=ds._sources)
+    found = choose_plan(plan, ds._sources, strict=False)
+    assert found is None or found.key.keyless
+    query = (
+        f"SELECT e.e_id, e.e_mgr, m.e_pay AS mgr_pay FROM emp e {how.upper()} JOIN emp m "
+        "ON e.e_mgr = m.e_id"
+    )
+    got = (
+        ds.collect(distributed=False)
+        if found is None
+        else aligned_run.run_plan(found, ds._sources, 2)
+    )
+    assert_same_for_query(got, _duck(tables, query), query)
+
+
+def test_a_self_join_on_one_column_aligns_its_twin_scans(tables, monkeypatch):
+    """The control: twins joined on the column both are cut on do share their key ranges.
+
+    So the decline above is about the second column, not a table this fixture never aligns.
+    """
+    units_cut = _units_cut(monkeypatch)
+    e = _read(tables, "emp")
+    m = _read(tables, "emp").filter(col("e_pay") % 3 == 0)
+    ds = e.join(m, on="e_id", suffix="_m").group_by("e_mgr").agg(n=bt.count())
+    query = (
+        "SELECT e.e_mgr, count(*) AS n FROM emp e JOIN emp m ON e.e_id = m.e_id "
+        "WHERE m.e_pay % 3 = 0 GROUP BY e.e_mgr"
+    )
+    assert_same_for_query(_run_aligned(ds), _duck(tables, query), query)
+    assert units_cut and min(units_cut) > 1, "the self-join ran as one unit, so nothing was split"
+
+
+def _lookup(first_key: int, weight: float) -> pa.Table:
+    keys = list(range(first_key, 2_900, 10))
+    return pa.table({"k": keys, "w": [weight] * len(keys)})
+
+
+def _weighted(tables, lookup: bt.Dataset, tag: str) -> bt.Dataset:
+    return (
+        _read(tables, "lineitem")
+        .join(lookup, left_on="l_ok", right_on="k")
+        .group_by("l_flag")
+        .agg(s=(col("l_price") * col("w")).sum(), n=bt.count())
+        .with_columns(src=lit(tag))
+    )
+
+
+def _ran_cuts(monkeypatch) -> list:
+    ran: list = []
+    real = aligned_run.run_cut
+    monkeypatch.setattr(
+        aligned_run, "run_cut", lambda cut, *a, **k: ran.append(cut) or real(cut, *a, **k)
+    )
+    return ran
+
+
+def test_two_lookups_of_one_shape_are_two_tables(tables, monkeypatch):
+    """Two different in-memory lookups with one schema and row count are not one table.
+
+    `InMemorySource.identity()` is that shape (`mem:{schema}:{rows}`), and `cut_signature`
+    named each scan's table by it, so the second branch's cut read as the first's
+    computation and was handed the first's result.
+    """
+    ran = _ran_cuts(monkeypatch)
+    a, b = _lookup(0, 1.0), _lookup(5, 2.0)
+    assert a.schema == b.schema and a.num_rows == b.num_rows  # the collision this is about
+    ds = _weighted(tables, bt.from_arrow(a), "a").union(_weighted(tables, bt.from_arrow(b), "b"))
+    query = (
+        "SELECT l_flag, sum(l_price * w) AS s, count(*) AS n, 'a' AS src FROM lineitem "
+        "JOIN la ON l_ok = k GROUP BY l_flag UNION ALL "
+        "SELECT l_flag, sum(l_price * w) AS s, count(*) AS n, 'b' AS src FROM lineitem "
+        "JOIN lb ON l_ok = k GROUP BY l_flag"
+    )
+    assert_same_for_query(_run_aligned(ds), _duck(tables, query, la=a, lb=b), query)
+    assert len(ran) == 2
+
+
+def test_one_lookup_read_by_two_branches_is_computed_once(tables, monkeypatch):
+    """The control: the same computation over the same tables still runs once."""
+    ran = _ran_cuts(monkeypatch)
+    a = _lookup(0, 1.0)
+    lookup = bt.from_arrow(a)
+    ds = _weighted(tables, lookup, "a").union(_weighted(tables, lookup, "b"))
+    query = (
+        "SELECT l_flag, sum(l_price * w) AS s, count(*) AS n, 'a' AS src FROM lineitem "
+        "JOIN la ON l_ok = k GROUP BY l_flag UNION ALL "
+        "SELECT l_flag, sum(l_price * w) AS s, count(*) AS n, 'b' AS src FROM lineitem "
+        "JOIN la ON l_ok = k GROUP BY l_flag"
+    )
+    assert_same_for_query(_run_aligned(ds), _duck(tables, query, la=a), query)
+    assert len(ran) == 1, "two identical branches computed twice: the reuse never engaged"
 
 
 def test_a_key_that_may_be_null_is_not_aligned_on(tables):

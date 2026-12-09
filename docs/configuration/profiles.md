@@ -64,7 +64,7 @@ print(container.memory.max_memory_bytes)
 
 ## Re-optimize sooner
 
-To re-optimize more readily when estimates miss, lower `reoptimize_error`. The adaptive loop re-plans when `abs(actual - estimate) / estimate` exceeds it.
+To re-optimize more readily when estimates miss, lower `reoptimize_error`. The adaptive loop re-plans when the measured row count and the estimate differ by more than a factor of `1 + reoptimize_error`, in either direction.
 
 ```python
 base = Config()

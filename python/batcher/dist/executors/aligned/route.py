@@ -282,8 +282,16 @@ def scan_plan(node: LogicalPlan, sources: list[Source]) -> AlignedPlan | None:
 
 
 def _identity(source: Source) -> object:
-    """The table `source` reads; `identity()` is optional, and without it only the object."""
-    return getattr(source, "identity", lambda: id(source))()
+    """The table `source` reads, by `source_stats_key`; without one, only the object.
+
+    Not `identity()`, which for in-memory data is its schema and row count: two different
+    lookups of one shape would read as one table, and `rewrite.shared_semi_scan` would then
+    semi-join a fact table to one of them for a join that reads the other.
+    """
+    from batcher.plan.source_stats import source_stats_key
+
+    key = source_stats_key(source)
+    return id(source) if key is None else key
 
 
 #: Copies of a broadcast input the fleet holds: one per node, on a typical cluster.

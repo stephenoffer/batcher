@@ -876,7 +876,9 @@ class OptimizerConfig:
     # Opt-in (default off): the index is built over every int/text column on write
     # (~1.2 MB per million rows per column) and stored in the source's metadata.
     build_bloom_index: bool = False
-    reoptimize_error: float = 2.0  # re-optimize when |actual-est|/est exceeds this
+    # Re-optimize when actual and estimated rows differ by more than a factor of
+    # `1 + reoptimize_error` in either direction (3x at the default).
+    reoptimize_error: float = 2.0
     # Target rows handled by one distributed task; a breaker's estimated parallelism
     # is ceil(rows / this), so worker fan-out tracks data size instead of cpu_count.
     target_rows_per_task: int = 4_000_000

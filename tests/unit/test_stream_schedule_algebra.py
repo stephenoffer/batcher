@@ -323,6 +323,38 @@ def test_a_preempted_consumer_redispatches_its_morsel(loop):
     assert _values(results) == [(v, 0) for v in range(5)]
 
 
+def test_a_call_that_raised_is_not_replayed_as_a_lost_actor(loop, monkeypatch):
+    """A `RayTaskError` is also how an actor's call reports that it *raised*.
+
+    Read as a lost actor, a UDF's deterministic error replaced the actor (a model reload) and
+    replayed the morsel -- and every side effect it has -- until the attempts ran out. Only a
+    task error carrying lost data or a transient fault is replayed now, as in the map barrier;
+    `test_a_preempted_consumer_redispatches_its_morsel` is the control that a loss still is.
+    """
+    from ray.exceptions import RayTaskError
+
+    from batcher.dist.streaming.pipeline import schedule
+
+    monkeypatch.setattr(schedule, "_worker_loss_errors", lambda: (_Preempted, RayTaskError))
+    bug = RayTaskError("run_split", "Traceback", ZeroDivisionError("division by zero"))
+
+    class _Buggy(_Consumer):
+        def run_split(self, addr, ticket) -> list:
+            raise bug
+
+    flight = _Flight()
+    spawned: list[int] = []
+    with pytest.raises(RayTaskError):
+        loop(
+            [[_Handle(_Producer(flight, "p0"))], [_Handle(_Buggy(flight))]],
+            _partitions([3]),
+            1,
+            2,
+            spawn=[None, lambda: spawned.append(1) or _Handle(_Buggy(flight))],
+        )
+    assert spawned == [], "a task's own error was taken for a dead actor and replaced"
+
+
 def test_a_preempted_producer_replays_its_whole_partition(loop):
     flight = _Flight()
     dead = _Handle(_DeadProducer())

@@ -503,21 +503,24 @@ def run_plan(
     plan = push_top_n(plan)
     bound: list[Source] = list(sources)
     results: dict[int, pa.Table] = {}
-    computed: dict[object, pa.Table] = {}
+    computed: dict[object, tuple[pa.Table, Source]] = {}
     for cut, sid in zip(plan.cuts, plan.placeholders, strict=True):
         # The same computation over twin scans of one table is one cut: TPC-H q15 reads its
         # `revenue` view twice, and aggregated it twice, a second full pass for one answer.
+        # The reused result is bound as the same source object, so a later cut over either
+        # copy is recognized as the same computation too.
         signature = cut_signature(cut, bound)
-        table = computed.get(signature) if signature is not None else None
-        if table is None:
+        found = computed.get(signature) if signature is not None else None
+        if found is None:
             table = run_cut(cut, bound, workers, hub, metrics_out, oversized)
             if table is None:
                 return None
+            empty = [pa.RecordBatch.from_pylist([], schema=table.schema)]
+            found = (table, InMemorySource(table.to_batches() or empty))
             if signature is not None:
-                computed[signature] = table
-        results[sid] = table
-        empty = [pa.RecordBatch.from_pylist([], schema=table.schema)]
-        bound.append(InMemorySource(table.to_batches() or empty))
+                computed[signature] = found
+        results[sid] = found[0]
+        bound.append(found[1])
     residual = plan.residual
     if isinstance(residual, Scan) and residual.source_id in results:
         return results[residual.source_id]

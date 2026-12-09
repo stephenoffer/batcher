@@ -202,7 +202,7 @@ nests three sub-sections: `cardinality`, `cost_coeffs`, and `cost_weights`.
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `reoptimize_error` | `2.0` | Re-optimize when `abs(actual - estimate) / estimate` exceeds this. |
+| `reoptimize_error` | `2.0` | Re-optimize when actual and estimated rows differ by more than a factor of `1 + reoptimize_error` (3x at the default), in either direction. |
 | `target_rows_per_task` | `4000000` | Target rows per distributed task; worker fan-out tracks data size, not CPU count. |
 | `fixpoint_iterations` | `8` | Maximum rewrite-phase iterations before bailing. |
 | `row_bytes` | `64` | Per-row footprint used by the memory-budgeting estimate. |

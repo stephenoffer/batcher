@@ -219,6 +219,34 @@ def test_coalesce_false_keeps_both_keys(duck, how, shape, path):
     assert_same(PATHS[path](ds), duck.sql(sql))
 
 
+_KEY_FILTERS = {
+    "k IS NULL": bt.col("k").is_null(),
+    "k_right IS NULL": bt.col("k_right").is_null(),
+    "k IS NOT NULL": bt.col("k").is_not_null(),
+}
+
+
+@pytest.mark.parametrize("path", sorted(PATHS))
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+@pytest.mark.parametrize("how", ["inner", "left", "right", "full"])
+@pytest.mark.parametrize("pred", sorted(_KEY_FILTERS))
+def test_a_filter_on_an_uncoalesced_key_matches(duck, how, shape, path, pred):
+    # Over a right join the left key `k` is null-extended, so `k IS NULL` keeps every
+    # unmatched right row; pushing it below the join as `r.k IS NULL` kept only the rows
+    # whose right key was itself null.
+    left, right = _register(duck, shape)
+    ds = (
+        bt.from_arrow(left)
+        .join(bt.from_arrow(right), on="k", how=how, coalesce=False)
+        .filter(_KEY_FILTERS[pred])
+    )
+    sql = (
+        f"SELECT * FROM (SELECT l.k, l.lv, r.k AS k_right, r.rv FROM l {how.upper()} JOIN r "
+        f"ON l.k = r.k) WHERE {pred}"
+    )
+    assert_same(PATHS[path](ds), duck.sql(sql))
+
+
 def test_coalesce_false_with_distinct_key_names(duck):
     left = pa.table({"k": [1, 2, None], "lv": [1, 2, 3]})
     right = pa.table({"rk": [2, 3, None], "rv": [4, 5, 6]})

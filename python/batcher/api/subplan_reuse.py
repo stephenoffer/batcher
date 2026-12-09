@@ -293,11 +293,8 @@ def _reuse(
     for index, positions in enumerate(verdict):
         appearances = [nodes[i] for i in positions]
         target, written = _narrowed(plan, appearances, len(srcs))
-        if index in filters:
-            if filters[index] is not None:
-                target = Filter(target, filters[index])
-        else:
-            unlearned.append((index, len(srcs)))
+        if filters.get(index) is not None:
+            target = Filter(target, filters[index])
         table = _materialize(target, srcs, ctx, distributed)
         if table is None:
             continue
@@ -323,6 +320,10 @@ def _reuse(
                 derivation=derivation_key(appearances[0], srcs),
             )
         )
+        if index not in filters:
+            # Only now that `sid` is this target's: a target that materialized nothing, or
+            # broke the budget, leaves its id to the next one, whose filter it must not learn.
+            unlearned.append((index, sid))
         held_schema = SchemaRef.from_arrow(table.schema)
         # A narrowed result stands in under the subtree's full schema until every target is
         # placed, because the plan as written still names the dropped columns; `_read_narrow`

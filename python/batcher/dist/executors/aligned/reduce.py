@@ -115,6 +115,22 @@ def _source(table: pa.Table) -> InMemorySource:
     return InMemorySource(batches, zone_maps=False, ephemeral=True)
 
 
+def _read_once(body: LogicalPlan) -> set[int]:
+    """The source ids `body` scans in exactly one place.
+
+    A hoisted subtree the plan references twice (TPC-H q21's `supplier JOIN nation` under
+    both EXISTS arms) is one held result read by two scans. Cutting it down for the join at
+    one of them would drop rows the join at the other matches, so only a broadcast read once
+    may be reduced or sliced.
+    """
+    from collections import Counter
+
+    from batcher.plan.visitor import walk
+
+    counts = Counter(n.source_id for n in walk(body) if isinstance(n, Scan))
+    return {sid for sid, n in counts.items() if n == 1}
+
+
 def reduce_broadcasts(
     body: LogicalPlan,
     held: dict[int, pa.Table],
@@ -122,23 +138,25 @@ def reduce_broadcasts(
 ) -> None:
     """Replace each held broadcast by the rows of it that its inner join can match.
 
-    Each hoisted subtree is one `Scan` of a held result, appearing once in `body`, so a
-    join with such a scan as one side is the only place those rows are read. A broadcast
-    each node evaluates for itself (`local`, by placeholder id) has no rows here yet, so
-    its plan is semi-joined to the reducing broadcast instead, which every node holds:
-    TPC-H q9 at SF100 then builds each unit's join over the 4.7M `partsupp` rows of green
-    parts rather than all 80M.
+    Only a broadcast `body` scans once (`_read_once`) is reduced, so a join with that scan
+    as one side is the only place those rows are read. A broadcast each node evaluates for
+    itself (`local`, by placeholder id) has no rows here yet, so its plan is semi-joined to
+    the reducing broadcast instead, which every node holds: TPC-H q9 at SF100 then builds
+    each unit's join over the 4.7M `partsupp` rows of green parts rather than all 80M.
     """
     from batcher.plan.visitor import walk
 
     local = {} if local is None else local
+    once = _read_once(body)
     for node in walk(body):
         if not isinstance(node, Join) or node.join_type != "inner":
             continue
         for side in ("left", "right"):
             b2 = node.left if side == "left" else node.right
             spine = node.right if side == "left" else node.left
-            if not isinstance(b2, Scan) or (b2.source_id not in held and b2.source_id not in local):
+            if not isinstance(b2, Scan) or b2.source_id not in once:
+                continue
+            if b2.source_id not in held and b2.source_id not in local:
                 continue
             b2_keys, spine_keys = (
                 (node.left_keys, node.right_keys)
@@ -201,13 +219,14 @@ def sliceable_broadcasts(body: LogicalPlan, cut, held: dict[int, pa.Table]) -> d
     if cut.key.keyless:
         return {}
     sliced: dict[int, str] = {}
+    once = _read_once(body)  # `unit_plan` slices every scan of a sliced id
     for node in walk(body):
         if not isinstance(node, Join) or len(node.left_keys) != 1:
             continue
         for side in _DROPS_UNMATCHED.get(node.join_type, ()):
             b = node.left if side == "left" else node.right
             other = node.right if side == "left" else node.left
-            if not isinstance(b, Scan) or b.source_id not in held:
+            if not isinstance(b, Scan) or b.source_id not in held or b.source_id not in once:
                 continue
             b_key = (node.left_keys if side == "left" else node.right_keys)[0]
             other_key = (node.right_keys if side == "left" else node.left_keys)[0]
