@@ -1,17 +1,11 @@
 """Every byte figure the engine acts on must be readable and must not under-count.
 
-Two failure modes share one cause — a bare `pyarrow` `nbytes` read — and both are silent
-until the data is unusual:
-
-* **It raises.** `nbytes` walks the buffer layout and raises `ArrowTypeError` on the *view*
-  layouts (`string_view`, `binary_view`, `list_view`). Those arrive from a Parquet reader
-  with view types on, from DuckDB's Arrow export, from Polars, and from any Velox-backed
-  producer. So a query that only *measured* its input died in the measurement, before a byte
-  of work was done, naming a physical layout the user never chose.
-* **It under-counts.** Every zero-copy derivation in Arrow — `slice`, `head`, a partition cut
-  by offset — addresses a window of its parent's buffers and pins the whole parent. A bound
-  charged on `nbytes` therefore admits far more than it means to, which is the OOM the bound
-  exists to prevent, arrived at through the bound itself.
+A bare `pyarrow` `nbytes` read is silent until the data is unusual: it *under-counts*.
+Every zero-copy derivation in Arrow — `slice`, `head`, a partition cut by offset — addresses
+a window of its parent's buffers and pins the whole parent. A bound charged on `nbytes`
+therefore admits far more than it means to, which is the OOM the bound exists to prevent,
+arrived at through the bound itself. (Before pyarrow 24, the floor, it also *raised* on the
+view layouts; the layouts below are still exercised so a regression there cannot hide.)
 
 `plan.types` answers both: `logical_bytes` where a figure is *reported*, `retained_bytes` /
 `total_retained_bytes` where it *decides* something. These tests pin the properties rather
@@ -34,21 +28,13 @@ from batcher.plan.types import (
 
 pytestmark = pytest.mark.unit
 
-#: The Arrow layouts whose `nbytes` raises. Parameterized as (name, array factory) so a
-#: failure names the layout rather than an index.
+#: The Arrow view layouts, whose `nbytes` raised before pyarrow 24. Parameterized as
+#: (name, array factory) so a failure names the layout rather than an index.
 _VIEW_LAYOUTS = [
     ("string_view", lambda: pa.array(["aa", None, "", "aa"], pa.string_view())),
     ("binary_view", lambda: pa.array([b"aa", None, b"", b"aa"], pa.binary_view())),
     ("list_view", lambda: pa.array([[1, 2], None, [], [1, 2]], pa.list_view(pa.int64()))),
 ]
-
-
-@pytest.mark.parametrize(("name", "make"), _VIEW_LAYOUTS, ids=[n for n, _ in _VIEW_LAYOUTS])
-def test_a_bare_nbytes_read_still_raises_on_this_layout(name, make):
-    """The premise. If pyarrow ever makes `nbytes` total, these helpers become redundant —
-    and this test is what says so, rather than the helpers quietly outliving their reason."""
-    with pytest.raises(pa.ArrowTypeError):
-        _ = pa.record_batch({"x": make()}).nbytes
 
 
 @pytest.mark.parametrize(("name", "make"), _VIEW_LAYOUTS, ids=[n for n, _ in _VIEW_LAYOUTS])

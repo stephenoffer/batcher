@@ -3,8 +3,8 @@
 Every column crossing the engine boundary must be an Arrow type. When one cannot be,
 pyarrow raises a message that quotes the offending *value* and its class and names neither
 the column it came from nor the fix — and for the Python workloads this engine targets, that
-is the first error a user meets. A UUID primary key, an enum member, a PIL image, a torch
-tensor: all common, all with a one-line answer, all reported today as
+is the first error a user meets. An enum member, a PIL image, a torch tensor, a path: all
+common, all with a one-line answer, all reported today as
 ``did not recognize Python value type when inferring an Arrow data type``.
 
 The alternative some engines take — silently falling back to a pickled object column — is
@@ -36,12 +36,6 @@ _REMEDIES: tuple[tuple[str, str, str], ...] = (
     ("PIL", "Image", "convert it with `np.asarray(img)`, or keep the encoded bytes instead"),
     ("pandas", "DataFrame", "pass its columns individually rather than the frame object"),
     ("pandas", "Series", "call `.to_numpy()` on it"),
-    (
-        "uuid",
-        "UUID",
-        "pass `str(u)` for a text column, or `u.bytes` for a 16-byte binary one — Arrow has "
-        "no inferred UUID type",
-    ),
     ("pathlib", "PosixPath", "pass `str(path)`"),
     ("pathlib", "WindowsPath", "pass `str(path)`"),
 )
