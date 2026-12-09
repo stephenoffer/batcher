@@ -592,7 +592,7 @@ def _reported_columns(
 ) -> list:
     """The optional side-channel columns, in the order `GenerateSpec.appended_columns`
     names them — the one place that ordering is decided for both."""
-    from batcher.ml.llm.columns import _finish_reason_column, _logprob_column, _usage_columns
+    from batcher.ml.llm.columns import _finish_reason_column, _logprob_column
 
     n = len(outputs)
     arrays: list = []
