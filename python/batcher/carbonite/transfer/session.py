@@ -238,7 +238,12 @@ class ShuffleSession:
         return self._pressure.classify() < PressureLevel.SPILL
 
     def fetch(
-        self, addr: str, ticket: ShuffleTicket, *, required: bool = False
+        self,
+        addr: str,
+        ticket: ShuffleTicket,
+        *,
+        required: bool = False,
+        token: str | None = None,
     ) -> list[pa.RecordBatch]:
         """Fetch one partition from `addr`, choosing the cheapest transfer mode.
 
@@ -251,6 +256,9 @@ class ShuffleSession:
         bucket being copied to a replica or a stage output read through its handle. Absence
         then raises `RetryableShuffleError` on every transfer mode instead of reading as an
         empty partition, which would copy or return nothing in place of lost rows.
+
+        `token` is the secret to present over the network instead of this session's own, for
+        a bucket held by a server this session's fleet does not share a secret with.
         """
         # Pass node identity (the address host) only when shm is on, so the default
         # path's mode selection — and behavior — is exactly as before.
@@ -284,7 +292,7 @@ class ShuffleSession:
         # process-wide pooled client reuses one channel per peer across every session's
         # fetches. The window is adaptive when a flow controller is set.
         out = process_client().fetch(
-            addr, ticket, credits=self._window(), token=self._token, required=required
+            addr, ticket, credits=self._window(), token=token or self._token, required=required
         )
         with self._stats_lock:
             self._observe_backpressure()

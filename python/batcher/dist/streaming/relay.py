@@ -35,14 +35,23 @@ try:
         consumer already have, and the reason a stage gets a resident pool rather than a task.
         """
 
-        def __init__(self, plan0: LogicalPlan, credits: int, target_rows: int = 0) -> None:
+        def __init__(
+            self,
+            plan0: LogicalPlan,
+            credits: int,
+            target_rows: int = 0,
+            token: str | None = None,
+        ) -> None:
             from batcher.carbonite.transfer import ShuffleSession
             from batcher.dist.executors.map import _prebuild_factories, _sustained_utilization
 
             self._plan = _prebuild_factories(plan0)
             self._target_rows = max(0, int(target_rows))
             host = ray.util.get_node_ip_address()
-            self.session = ShuffleSession(credits, advertise_host=host)
+            # Demanded by this relay's server and presented to the upstream one: one driver
+            # secret for every Flight endpoint of the pipeline (`dist.fleet.auth`).
+            self._token = token
+            self.session = ShuffleSession(credits, advertise_host=host, token=token)
             self._peak = 0
             # The same utilization window the terminal consumer keeps, because a relay can be
             # a GPU stage too — a chain with two models has one in a relay and one at the end,
@@ -92,7 +101,7 @@ try:
 
             # The pooled client, for the same reason `_MapActor.run_split` uses it: this is a
             # per-morsel fetch, and the one-shot form opens a fresh gRPC channel each time.
-            rows = process_client().fetch(up_addr, str(up_ticket))
+            rows = process_client().fetch(up_addr, str(up_ticket), token=self._token)
             if not rows:
                 return 0
             self._util.begin_call()

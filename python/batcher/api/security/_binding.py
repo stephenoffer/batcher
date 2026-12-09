@@ -135,6 +135,40 @@ def _nearest_governed(tables: frozenset[str], path: str) -> str:
     return ""
 
 
+_WILDCARDS = "*?["
+
+
+def _refuse_a_wider_read(tables: frozenset[str], path: str) -> None:
+    """Refuse a single read whose files may include a governed table it is not governed by.
+
+    `_nearest_governed` walks the read's *text* upward, which covers a file, partition or
+    glob inside a governed directory. A read *wider* than a governed table reaches that
+    table's files without naming it: its parent directory (which lists recursively), or a
+    glob whose wildcard sits above the table's directory (``/wh/*/p.parquet``, ``/wh/**``).
+    One scan carries one policy, so -- like `_refuse_a_split_policy` -- the answer that
+    cannot be wrong is to refuse and have the caller read each governed table on its own.
+
+    Raises:
+        AccessDeniedError: If a governed table other than the one covering `path` lies
+            beneath the read's literal root.
+    """
+    parts = canonical_path(path).split("/")
+    first_wild = next(
+        (i for i, part in enumerate(parts) if any(c in part for c in _WILDCARDS)), len(parts)
+    )
+    root = "/".join(parts[:first_wild]).rstrip("/")
+    covering = _nearest_governed(tables, path)
+    beneath = sorted(t for t in tables if t != covering and t.startswith(root + "/"))
+    if beneath:
+        raise AccessDeniedError(
+            f"Refusing to read {path!r} as one relation: it reaches "
+            f"{', '.join(repr(t) for t in beneath)}, which carries a policy this read would not "
+            "apply, because one scan is governed by one table's policy.",
+            table=covering or path,
+            hint="Read each governed table by its own path, so each is governed by its own policy.",
+        )
+
+
 def _refuse_a_split_policy(ctx: SecurityContext, source: Source, table: str) -> None:
     """Refuse a read whose individual files are governed by something else.
 
@@ -230,6 +264,20 @@ def govern_scan(
         return plan
     if governed_as is not None:
         _refuse_a_misspelled_declaration(ctx, table)
+    # A policy names a table and a read may name a file, partition directory or glob inside
+    # it: a rule on ``/data/orders`` governs ``/data/orders/part-0.parquet``. Asked whatever
+    # `governed_as` says, because a source may declare its own path, and skipping these for
+    # a declaration let ``governed_as=`` equal to the path read the files ungoverned.
+    tables = ctx.catalog._governed_tables()
+    if tables:
+        # The wider-read check is about the *paths the source reads*, so it is asked of
+        # those: the source's own path, or an explicit file list entry by entry (two files
+        # beside a governed table are not a read *of* that table). A query source has no
+        # path, and a declared SQL name such as ``[dbo].[users]`` is not a glob.
+        own = table_name(source)
+        for entry in getattr(source, "_pinned", None) or ((own,) if own else ()):
+            _refuse_a_wider_read(tables, entry)
+        table = _nearest_governed(tables, table) or table
     _refuse_a_split_policy(ctx, source, table)
     try:
         governed, events = enforce(plan, [table], ctx.principal, ctx.catalog)

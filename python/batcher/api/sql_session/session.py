@@ -469,9 +469,9 @@ class Session:
         that names the model runs.
 
         `model` is a fitted model object (XGBoost, LightGBM, CatBoost, scikit-learn, ONNX) or
-        a path to a saved one. A query can also name a saved model by quoted path without
-        registering it at all; the catalog exists for the case a path cannot express, which is
-        a model fitted in this process and never written to storage.
+        a path to a saved one. SQL names only a registered model: a quoted path in the query
+        is refused, so a SQL client cannot make the server unpickle a file of its choosing.
+        Registering a path here is the operator's decision to trust that file.
 
         Args:
             name: The SQL name the model is scored by.

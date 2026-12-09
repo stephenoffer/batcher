@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from batcher.io.predicate._literals import _nonfinite_float
+
 #: String predicates expressible as a backend pattern match.
 _STR_PUSHABLE = frozenset({"starts_with", "ends_with", "contains"})
 
@@ -51,7 +53,7 @@ def _in_list(ir: dict[str, Any]) -> tuple[str, list[dict[str, Any]]] | None:
         ((kind, value),) = member.items()
         if kind == "null" or value is None:
             return None
-        if isinstance(value, float) and not math.isfinite(value):
+        if _nonfinite_float(member) or (isinstance(value, float) and not math.isfinite(value)):
             return None
     return ir["input"]["name"], list(members)
 

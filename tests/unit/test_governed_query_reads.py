@@ -125,3 +125,14 @@ class TestADeclaredQuery:
                 "SELECT * FROM users", connection=con, governed_as="MAIN.USERS"
             ).to_pydict()
         assert out == {"id": [1, 2]}
+
+
+def test_a_bracketed_declared_name_is_not_read_as_a_glob(con, tmp_path):
+    """`[` is a glob character in a path, but a declared SQL name is not a path: the
+    wider-read check is asked of the paths a source reads, and a query source reads none."""
+    catalog = _catalog().grant("analyst", on=str(tmp_path / "governed"), select=["id"])
+    catalog = catalog.grant("analyst", on="[MAIN].[USERS]", select=["id"])
+    with bt.security(catalog, ANALYST):
+        ds = bt.read.sql("SELECT * FROM users", connection=con, governed_as="[MAIN].[USERS]")
+        out = ds.to_pydict()
+    assert out == {"id": [1, 2]}

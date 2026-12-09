@@ -2666,12 +2666,15 @@ class _MapActor:
         plan0: LogicalPlan,
         write_spec: dict | None = None,
         cpu_workers: int | None = None,
+        shuffle_token: str | None = None,
     ) -> None:
         # Build the (class) UDFs locally, once — the model load happens here. The pool's
         # size is the parallelism, so each actor runs its UDF serially (workers=1) rather
         # than spawning a full-width intra-actor pool that would oversubscribe the node.
         self._plan = _with_inference_workers(_prebuild_factories(plan0), cpu_workers)
         self._write_spec = write_spec
+        # Presented by `run_split` to the upstream stage's auth-gated Flight server.
+        self._shuffle_token = shuffle_token
         self._gpu_vram_max: float | None = None
         # Far enough in the past that the first call always samples.
         self._gpu_vram_at = float("-inf")
@@ -2793,7 +2796,7 @@ class _MapActor:
         # full connection handshake ahead of each morsel it was supposed to be overlapping
         # with the previous one's forward pass. `server.fetch`'s own docstring names the
         # pooled client as the form for repeated fetches; this was the repeated fetch.
-        rows = process_client().fetch(addr, str(ticket))
+        rows = process_client().fetch(addr, str(ticket), token=self._shuffle_token)
         if not rows:
             return None
         self._util.begin_call()

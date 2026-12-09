@@ -9,6 +9,7 @@ all — the check that keeps a pushed filter from raising inside a scanner task.
 from __future__ import annotations
 
 import datetime as _dt
+import math
 from typing import Any
 
 import pyarrow as pa
@@ -72,6 +73,30 @@ def _timestamp_scalar(micros: int, col_type: Any, pa: Any) -> Any:
     if col_type.tz is None:
         moment = moment.replace(tzinfo=None)
     return pa.scalar(moment, col_type)
+
+
+def _nonfinite_float(value: Any) -> bool:
+    """Whether a literal's ``(kind, value)`` holds ``inf``, ``-inf`` or ``NaN``.
+
+    JSON has no spelling for them, so the IR carries a non-finite float as the *string*
+    ``"inf"`` / ``"-inf"`` / ``"NaN"`` under the ``float`` kind. A guard testing
+    ``isinstance(value, float)`` therefore never saw one, and a translator rendered it as a
+    string: ``x < inf`` reached MySQL as ``x < 'inf'``, which MySQL reads as ``x < 0``.
+
+    Args:
+        value: A literal's ``value`` mapping (``{"float": ...}``), or a whole literal IR.
+
+    Returns:
+        True for a non-finite float literal, False for anything else.
+    """
+    if isinstance(value, dict) and value.get("e") == "lit":
+        value = value.get("value")
+    if not isinstance(value, dict) or len(value) != 1:
+        return False
+    ((kind, raw),) = value.items()
+    if kind != "float":
+        return False
+    return isinstance(raw, str) or (isinstance(raw, float) and not math.isfinite(raw))
 
 
 def _col_and_literal(left: dict[str, Any], right: dict[str, Any]) -> tuple[str, Any, bool] | None:

@@ -74,6 +74,20 @@ except bt.BatcherError as err:
 # aes_encrypt: could not resolve key reference env:NOT_SET_ANYWHERE
 ```
 
+### References in SQL text
+
+SQL text can't name a key reference. Resolving one is the server reading its own secret for whoever sent the query, and SQL can come from any client a server answers, such as a {doc}`Flight SQL </integrations/sql-clients/flight-sql>` or DB-API client. `SELECT aes_decrypt(ssn, 'env:AES_KEY')` would hand back the plaintext an `Encrypt` mask hid, and `hmac_sha256` would let a caller test guesses against a `Pseudonymize` mask. So `aes_encrypt`, `aes_decrypt`, and `hmac_sha256` raise {py:exc}`SQLUnsupportedError <batcher.SQLUnsupportedError>` for a reference in SQL, a bound `?` parameter included:
+
+```python
+try:
+    bt.sql("SELECT aes_decrypt(c, 'env:AES_KEY') AS s FROM t", t=encrypted)
+except bt.SQLUnsupportedError:
+    print("refused")
+# refused
+```
+
+An inline key still works in SQL, because it's the caller's own. A governance mask such as `Encrypt("env:AES_KEY")` still applies to a table read through SQL, because the catalog builds it as an expression rather than as SQL text. Use the Python API for a pipeline that must decrypt with the server's key.
+
 ## Connection credentials
 
 The same references work for every connector password, token, API key, and connection URI:

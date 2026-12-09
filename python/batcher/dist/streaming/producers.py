@@ -126,6 +126,7 @@ try:
             credits: int,
             target_rows: int = 0,
             cpu_workers: int | None = None,
+            token: str | None = None,
         ) -> None:
             from batcher.carbonite.transfer import ShuffleSession
             from batcher.dist.executors.map import _prebuild_factories, _with_inference_workers
@@ -150,7 +151,9 @@ try:
             # Advertise the node's routable IP so a consumer on another host can dial
             # this server (loopback would be unreachable cross-node).
             host = ray.util.get_node_ip_address()
-            self.session = ShuffleSession(credits, advertise_host=host)
+            # The driver's shuffle secret (`dist.fleet.auth.shuffle_token`): this server is
+            # reachable on the node's routable address, so it demands what a fleet worker does.
+            self.session = ShuffleSession(credits, advertise_host=host, token=token)
             self._it = None  # iterator over the current partition's input batches
             self._pending: deque = deque()  # mapped output morsels awaiting publish
             self._inp_rest = None  # unconsumed tail of an oversized input batch

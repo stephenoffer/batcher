@@ -88,14 +88,16 @@ class StrFunc(IRNode):
         For `aes_encrypt`/`aes_decrypt`/`hmac_sha256` the ``pattern`` slot holds the key.
         A `repr` is the value that ends up in tracebacks, debugger frames, notebook cells,
         and log lines, so it is the most likely place for a key to escape; an *inline*
-        literal is shown as ``'***'``. A key *reference* (``env:NAME`` / ``file:PATH``) is
+        literal is shown as ``'***'``. A key *reference* (``env:`` / ``file:`` / ``cmd:``) is
         not secret — it names where the key lives, not the key — so it is shown verbatim,
         which is what an operator needs to see. `to_ir()` is unaffected — the engine
         still receives the pattern as written. `dataclass` leaves an explicitly-declared
         ``__repr__`` in place, so this wins over the generated one.
         """
+        from batcher.plan.functions.security import _is_key_ref  # cycle: functions -> expr_ir
+
         p = self.pattern
-        is_secret = self.fn in KEYED_STR_FNS and p and not p.startswith(("env:", "file:"))
+        is_secret = self.fn in KEYED_STR_FNS and p and not _is_key_ref(p)
         args = []
         if p is not None:
             args.append("'***'" if is_secret else repr(p))

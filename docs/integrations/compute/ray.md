@@ -95,7 +95,7 @@ print(cfg.distributed.namespace)
 
 `transport` picks the shuffle. `"auto"` chooses Flight on a multi-node cluster and a disk shuffle on a single node. The disk shuffle hands paths between tasks rather than bytes, so every path must resolve on whichever node runs the task. That holds on one node, and on a cluster where `shared_filesystem=True` says every worker mounts the same scratch at the same path. Anywhere else, forcing `transport="disk"` produces tasks that can't find their input.
 
-`shuffle_token`, also read from `BATCHER_SHUFFLE_TOKEN`, authenticates Flight fetches, and `distributed.tls` turns on TLS or mTLS between workers. The shuffle is a data plane on the wire, so set both on a shared or untrusted network.
+`shuffle_token`, also read from `BATCHER_SHUFFLE_TOKEN`, authenticates Flight fetches. Left unset, the driver generates a random one per process. `distributed.tls` turns on TLS or mTLS between workers. The shuffle is a data plane on the wire, so turn on TLS on a shared or untrusted network.
 :::
 
 Retries, straggler speculation, skew salting, and adaptive credits are in {doc}`configuration options </configuration/options>`. The defaults fill a cluster with no tuning: each node is cut into several workers with an even share of its cores, and the reducer count scales with the workers.

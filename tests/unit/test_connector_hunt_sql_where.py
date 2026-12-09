@@ -68,8 +68,14 @@ def test_flipped_date_literal_on_left_is_quoted():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
-def test_non_finite_float_is_not_pushed(bad: float):
+@pytest.mark.parametrize(
+    "bad",
+    # The strings are what `Lit.to_ir` actually emits (JSON has no inf/NaN); the floats are
+    # what a hand-built IR might hold. Only the floats were tested, so `x < inf` reached
+    # the server as `x < 'inf'`, which MySQL reads as `x < 0`.
+    [float("nan"), float("inf"), float("-inf"), "NaN", "inf", "-inf"],
+)
+def test_non_finite_float_is_not_pushed(bad):
     # No portable SQL spelling for NaN/±Inf: `col = nan` / `col < inf` is rejected
     # by Snowflake/BigQuery/ClickHouse. Leave it unpushed (engine Filter re-checks).
     assert to_sql_where(_binary("eq", _col("f"), _lit("float", bad))) is None
@@ -101,9 +107,42 @@ def test_non_finite_float_makes_a_disjunction_unpushable():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("value", ["\\' OR SLEEP(5) -- ", "a\\", "nul\x00byte"])
+def test_a_string_a_backslash_dialect_would_misread_is_not_pushed(value: str):
+    # MySQL, BigQuery, Snowflake, Databricks and ClickHouse read `\'` as an escaped quote,
+    # so doubling quotes alone let `'\'' OR SLEEP(5) -- '` close early and run as SQL.
+    assert to_sql_where(_binary("eq", _col("s"), _lit("str", value))) is None
+    in_list = {"e": "in_list", "input": _col("s"), "set": [{"str": "ok"}, {"str": value}]}
+    assert to_sql_where(in_list) is None
+    # Only the unsafe conjunct declines; the engine's own Filter re-checks every row.
+    both = _binary(
+        "and",
+        _binary("eq", _col("s"), _lit("str", value)),
+        _binary("eq", _col("i"), _lit("int", 1)),
+    )
+    assert to_sql_where(both) == "i = 1"
+
+
+@pytest.mark.unit
 def test_finite_literals_still_push():
     assert to_sql_where(_binary("eq", _col("i"), _lit("int", 5))) == "i = 5"
     assert to_sql_where(_binary("lt", _col("x"), _lit("float", 3.5))) == "x < 3.5"
     assert to_sql_where(_binary("eq", _col("b"), _lit("bool", True))) == "b = TRUE"
-    # embedded quote stays escaped by doubling (injection-safe)
-    assert to_sql_where(_binary("eq", _col("s"), _lit("str", "O'Brien"))) == "s = 'O''Brien'"
+    # A quote has no portable spelling: doubling it is ANSI, but Spark/Databricks join
+    # adjacent literals (`'O''Brien'` is `OBrien` there) and BigQuery rejects it.
+    assert to_sql_where(_binary("eq", _col("s"), _lit("str", "O'Brien"))) is None
+
+
+@pytest.mark.unit
+def test_a_non_finite_member_keeps_an_in_list_unpushed():
+    in_list = {"e": "in_list", "input": _col("f"), "set": [{"float": 1.5}, {"float": "inf"}]}
+    assert to_sql_where(in_list) is None
+
+
+@pytest.mark.unit
+def test_a_real_expression_with_inf_is_not_pushed():
+    """End to end from the public builder, which is where the string form comes from."""
+    import batcher as bt
+
+    assert to_sql_where((bt.col("x") < float("inf")).to_ir()) is None
+    assert to_sql_where(bt.col("x").is_in([1.0, float("nan")]).to_ir()) is None

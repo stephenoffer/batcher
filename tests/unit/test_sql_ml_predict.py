@@ -10,10 +10,13 @@ and a wrong feature order or a dropped setting shows up as a number rather than 
 
 from __future__ import annotations
 
+import pickle
+from pathlib import Path
+
 import pytest
 
 import batcher as bt
-from batcher._internal.errors import PlanError
+from batcher._internal.errors import PlanError, SQLUnsupportedError
 from batcher.ml import LinearRegression
 
 pytestmark = pytest.mark.unit
@@ -154,6 +157,55 @@ def test_an_unsupported_setting_lists_the_supported_ones(session):
 def test_a_missing_argument_is_refused_before_anything_runs(session):
     with pytest.raises(PlanError, match="exactly two positional arguments"):
         session.sql("SELECT * FROM ML_PREDICT(points)")
+
+
+# --- a model is a registered name, never a path the query text chooses ---------------
+
+
+class _TouchOnLoad:
+    """Unpickling this creates `marker`: proof that the file was loaded, and so executed."""
+
+    def __init__(self, marker: Path) -> None:
+        self.marker = marker
+
+    def __reduce__(self):
+        return (Path.touch, (self.marker,))
+
+
+@pytest.mark.parametrize(
+    ("dialect", "template"),
+    [
+        ("duckdb", "SELECT * FROM ML_PREDICT(points, '{path}')"),
+        ("bigquery", "SELECT * FROM ML.PREDICT(MODEL '{path}', TABLE points)"),
+    ],
+)
+def test_a_quoted_path_is_refused_and_never_loaded(doubler, tmp_path, dialect, template):
+    """Loading a saved model runs code from it, and query text may come from any client."""
+    marker = tmp_path / "loaded"
+    path = tmp_path / "model.pkl"
+    path.write_bytes(pickle.dumps(_TouchOnLoad(marker)))
+    with pytest.raises(PlanError):
+        _session(doubler, dialect).sql(template.format(path=path)).to_pydict()
+    assert not marker.exists()
+
+
+def test_the_refusal_says_how_to_register_the_model(session, tmp_path):
+    with pytest.raises(SQLUnsupportedError, match=r"Session\.register_model"):
+        session.sql(f"SELECT * FROM ML_PREDICT(points, '{tmp_path / 'model.pkl'}')")
+
+
+def test_a_path_the_operator_registered_still_scores(session, tmp_path):
+    """Registering a path is the operator choosing the file, which is what SQL cannot do."""
+    np = pytest.importorskip("numpy")
+    linear = pytest.importorskip("sklearn.linear_model")
+    fitted = linear.LinearRegression().fit(np.array([[1.0], [2.0], [3.0]]), [2.0, 4.0, 6.0])
+    path = tmp_path / "saved.pkl"
+    path.write_bytes(pickle.dumps(fitted))
+    session.register_model("saved", str(path))
+    out = session.sql(
+        "SELECT x, prediction FROM ML_PREDICT(points, saved, features => ['x']) ORDER BY x"
+    )
+    assert _predictions(out) == [10.0, 20.0]
 
 
 # --- the catalog -----------------------------------------------------------------------

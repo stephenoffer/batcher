@@ -261,16 +261,23 @@ def _build_pools(stages, bounds, credits: int):
     """
     # Imported AFTER `_ensure_ray` (the caller's first act) so these are the Ray-remote-wrapped
     # classes: `ray_runtime._wrap_tasks` rebinds them with the ambient scheduling grant.
+    from batcher.config import active_config
     from batcher.dist.executors.map import _gpu_options, _MapActor
+    from batcher.dist.fleet.auth import shuffle_token
     from batcher.dist.streaming.relay import RelayActor
 
+    # Every stage's Flight server demands it and every fetch presents it; drawn on the driver
+    # so all actors of the pipeline, and any respawned one, share the one secret.
+    token = shuffle_token(active_config().distributed)
     last = len(stages) - 1
     spawns = []
     for k, stage in enumerate(stages):
         target_rows = consumer_batch_rows(stages[k + 1].sub_plan) if k < last else 0
         if k == 0:
             spawns.append(
-                _producer_factory(stage, credits, target_rows, _producer_cpu_width(bounds[0][1]))
+                _producer_factory(
+                    stage, credits, target_rows, _producer_cpu_width(bounds[0][1]), token
+                )
             )
             continue
         cls = _MapActor if k == last else RelayActor
@@ -282,6 +289,7 @@ def _build_pools(stages, bounds, credits: int):
                 target_rows,
                 terminal=k == last,
                 resources=_gpu_options(stage.num_gpus, stage.accelerator_type),
+                token=token,
             )
         )
     pools = [
@@ -359,11 +367,13 @@ def _shipping_options() -> dict:
     return {"runtime_env": env} if env else {}
 
 
-def _producer_factory(stage, credits: int, target_rows: int, cpu_workers: int):
+def _producer_factory(
+    stage, credits: int, target_rows: int, cpu_workers: int, token: str | None = None
+):
     def spawn():
         opts = _shipping_options()
         cls = ProducerActor.options(**opts) if opts else ProducerActor
-        return cls.remote(stage.sub_plan, credits, target_rows, cpu_workers)
+        return cls.remote(stage.sub_plan, credits, target_rows, cpu_workers, token)
 
     return spawn
 
@@ -399,7 +409,14 @@ def _producer_cpu_width(producers: int) -> int:
 
 
 def _actor_factory(
-    cls, stage, credits: int, target_rows: int, *, terminal: bool, resources: dict | None = None
+    cls,
+    stage,
+    credits: int,
+    target_rows: int,
+    *,
+    terminal: bool,
+    resources: dict | None = None,
+    token: str | None = None,
 ):
     """A factory minting one actor of `cls` for `stage`, under `resources` plus the shipping env.
 
@@ -419,6 +436,7 @@ def _actor_factory(
         target_rows: Morsel width, taken from the stage above.
         terminal: Whether this is the last stage (returns rows instead of republishing).
         resources: The accelerator `.options(...)` fragment, or `None` for a host stage.
+        token: The driver's shuffle secret every Flight endpoint of the pipeline uses.
 
     Returns:
         A zero-argument callable that spawns one actor.
@@ -430,9 +448,11 @@ def _actor_factory(
         # A terminal consumer returns its rows to the driver, so it runs no Flight server and
         # takes no credit window; a relay republishes and takes both.
         return (
-            bound.remote(stage.sub_plan)
+            # `_MapActor(plan0, write_spec, cpu_workers, shuffle_token)`, positional as at
+            # its other spawn sites.
+            bound.remote(stage.sub_plan, None, None, token)
             if terminal
-            else bound.remote(stage.sub_plan, credits, target_rows)
+            else bound.remote(stage.sub_plan, credits, target_rows, token)
         )
 
     return spawn
