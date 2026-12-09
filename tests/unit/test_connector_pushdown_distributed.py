@@ -246,7 +246,9 @@ def test_the_predicate_and_projection_are_in_the_sql_the_worker_runs(name: str, 
     bare = sql.translate(str.maketrans("", "", '"`[]'))
     assert "WHERE amt > 100" in bare, f"the predicate never reached the SQL: {sql}"
     assert "SELECT id, amt" in bare, f"the projection never reached the SQL: {sql}"
-    assert "*" not in sql.split("AS _bc")[0].replace("SELECT * FROM (", "", 1) or True
+    # The projection is the *outermost* select list; the inner `SELECT *`s are the caller's
+    # query and the filter wrapper, which is where the server prunes nothing yet.
+    assert bare.startswith("SELECT id, amt FROM"), f"the outer select is not the projection: {sql}"
 
 
 def test_an_unpushable_predicate_is_simply_not_pushed() -> None:

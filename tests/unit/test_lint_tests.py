@@ -100,6 +100,15 @@ def test_it_flags_a_length_that_cannot_be_negative():
     assert "vacuous-assertion" in _check("def test_x():\n    assert len(rows) > -1\n")
 
 
+def test_it_flags_an_or_with_a_truthy_literal():
+    assert "vacuous-assertion" in _check("def test_x():\n    assert f(x) or True\n")
+    assert "vacuous-assertion" in _check("def test_x():\n    assert a or 1 or b\n")
+
+
+def test_it_accepts_an_or_of_real_conditions():
+    assert "vacuous-assertion" not in _check("def test_x():\n    assert a is None or a > 0\n")
+
+
 def test_it_flags_a_call_free_self_comparison():
     assert "vacuous-assertion" in _check("def test_x():\n    assert key == key\n")
 

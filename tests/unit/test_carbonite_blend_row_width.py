@@ -141,8 +141,8 @@ def test_a_nan_width_is_unset_not_zero() -> None:
     from batcher.carbonite.memory.estimator import _row_size
 
     op = _plan(None).ops[0]
-    assert math.isnan(getattr(op.properties, "row_size", float("nan"))) or True
-    assert _row_size(op) is None or _row_size(op) > 0
+    assert math.isnan(op.properties.row_size)
+    assert _row_size(op) is None
 
 
 def test_an_unlearned_family_still_passes_the_estimate_through() -> None:

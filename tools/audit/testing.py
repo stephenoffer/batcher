@@ -187,6 +187,14 @@ def vacuous_reason(test: ast.expr) -> str | None:
     """A reason if this assertion is true by construction."""
     if isinstance(test, ast.Constant) and test.value:
         return f"`assert {test.value!r}` is always true"
+    # `assert check(x) or True` reads as a check and short-circuits to true whatever `check`
+    # says. Two of these sat in the suite while this rule claimed zero findings.
+    if (
+        isinstance(test, ast.BoolOp)
+        and isinstance(test.op, ast.Or)
+        and any(isinstance(v, ast.Constant) and v.value for v in test.values)
+    ):
+        return "an `or` with a truthy literal operand is always true"
     if isinstance(test, ast.Compare) and len(test.ops) == 1:
         op, left, right = test.ops[0], test.left, test.comparators[0]
         if isinstance(left, ast.Call) and isinstance(left.func, ast.Name) and left.func.id == "len":

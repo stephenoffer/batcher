@@ -21,6 +21,8 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
+pytest.importorskip("ray")  # `batcher.dist.streaming` imports Ray at module level
+
 from batcher.dist.streaming.producers import coalesce
 
 pytestmark = pytest.mark.unit

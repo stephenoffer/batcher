@@ -156,22 +156,30 @@ def test_a_row_adapter_carries_its_callbacks_line_not_just_its_name():
     assert strategy._fn_probe_key(first) != strategy._fn_probe_key(second)
 
 
+#: How many times `_Counting` was serialized. Module level, with the class, so plain `pickle`
+#: can serialize it by reference: a class local to the test needed `cloudpickle`, which only
+#: arrives with Ray, so without Ray the callable read as unpicklable and the test failed on
+#: an optional serializer it does not test.
+_REDUCE_CALLS: list[int] = []
+
+
+class _Counting:
+    def __call__(self, batch):
+        return batch
+
+    def __reduce__(self):
+        _REDUCE_CALLS.append(1)
+        return (_Counting, ())
+
+
 def test_the_serializability_answer_is_computed_once_per_callable():
     """The question is asked per stage invocation and answering it serializes the callable,
     so a UDF carrying a lookup table was dumping it every time to return a boolean."""
-    calls: list[int] = []
-
-    class Counting:
-        def __call__(self, batch):
-            return batch
-
-        def __reduce__(self):
-            calls.append(1)
-            return (Counting, ())
-
-    fn = Counting()
+    _REDUCE_CALLS.clear()
+    fn = _Counting()
     assert processes.is_picklable(fn)
-    first = len(calls)
+    first = len(_REDUCE_CALLS)
+    assert first >= 1, "the first answer must come from actually serializing it"
     for _ in range(5):
         assert processes.is_picklable(fn)
-    assert len(calls) == first
+    assert len(_REDUCE_CALLS) == first

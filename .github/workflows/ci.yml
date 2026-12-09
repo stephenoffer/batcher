@@ -41,9 +41,9 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
 
@@ -57,15 +57,15 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy, rustfmt
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install just
-        uses: extractions/setup-just@v2
+        uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
 
       - name: Install engine + dev dependencies
         run: |
@@ -77,61 +77,79 @@ jobs:
       # resolve a different pyarrow, numpy, sqlglot or duckdb than the one that passed here.
       # Keep the exact set this run tested, so a later break can be diffed against it.
       - name: Record the resolved dependency set
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: resolved-requirements-gate
           path: ${{ runner.temp }}/resolved-requirements.txt
 
+      # Every check after this one runs even when an earlier one failed (`!cancelled()`).
+      # Sequential steps used to stop at the first red one, so a clippy lint hid ruff, the
+      # layer contracts and every Python test for months with nothing reporting it.
       - name: Rust check + clippy
         run: |
           just check
           cargo clippy --workspace --exclude bc-py -- -D warnings
 
       - name: Rust tests
+        if: ${{ !cancelled() }}
         run: just test-rust
 
       - name: Python lint (ruff)
+        if: ${{ !cancelled() }}
         run: just lint-py
 
       - name: Layer independence
+        if: ${{ !cancelled() }}
         run: just lint-layers
 
       - name: Structure limits
+        if: ${{ !cancelled() }}
         run: just lint-structure
 
       - name: Duplication gate
+        if: ${{ !cancelled() }}
         run: just lint-duplication
 
       - name: Guardrail docs are true
+        if: ${{ !cancelled() }}
         run: just lint-guardrails
 
       - name: Unreachable-suite budget
+        if: ${{ !cancelled() }}
         run: just lint-skips
 
       - name: Layering exemption ratchet
+        if: ${{ !cancelled() }}
         run: just lint-layer-debt
 
       - name: Gate-suppression ratchet
+        if: ${{ !cancelled() }}
         run: just lint-suppressions
 
       # CLAUDE.md lists both as the gate for any test change; neither ran anywhere until here.
       - name: Tests that cannot fail
+        if: ${{ !cancelled() }}
         run: just lint-tests
 
       - name: Tests arranged not to fail
+        if: ${{ !cancelled() }}
         run: just lint-methodology
 
       - name: Public-API docstrings
+        if: ${{ !cancelled() }}
         run: just lint-docstrings
 
       - name: Build engine into the environment
+        if: ${{ !cancelled() }}
         run: just build
 
       # After the build, because it introspects the live engine surface.
       - name: One spelling per capability
+        if: ${{ !cancelled() }}
         run: just lint-aliases
 
       - name: Python tests + coverage gate
+        if: ${{ !cancelled() }}
         run: just cov-gate
 
       # `cov-gate` runs the deterministic subset only (COV_PATHS), which excludes
@@ -149,6 +167,7 @@ jobs:
       # and this mainly guards the ~1,000 that do run; keep it anyway, because the failure it
       # prevents is the one that wastes the most time to diagnose.
       - name: Integration tests (no coverage instrumentation)
+        if: ${{ !cancelled() }}
         run: pytest tests/integration -q --timeout=300
         timeout-minutes: 30
 
@@ -160,10 +179,10 @@ jobs:
     name: Minimum supported Rust
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # bc-py's PyO3 build script needs an interpreter even for `cargo check`.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
 
@@ -172,12 +191,12 @@ jobs:
         run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install that toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Check the workspace on the declared minimum
         run: cargo check --workspace --locked
@@ -200,9 +219,9 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
 
@@ -214,13 +233,13 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install just
-        uses: extractions/setup-just@v2
+        uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
 
       - name: Install engine + dev dependencies + Ray
         run: |

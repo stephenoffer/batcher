@@ -31,6 +31,10 @@ from batcher.dist.executors.ray_runtime.fabric.market import (
 from batcher.dist.executors.ray_runtime.fabric.topology import ON_DEMAND, SPOT, market_type
 from batcher.plan.resource import CAPACITY_ANY, CAPACITY_ON_DEMAND, CAPACITY_SPOT
 
+# The selector is `{}` wherever Ray cannot take a label selector, so without Ray every case
+# here would compare `{}` against itself and pass without testing anything.
+pytest.importorskip("ray")
+
 pytestmark = pytest.mark.unit
 
 _RAY_KEY = "ray.io/market-type"

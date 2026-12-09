@@ -35,7 +35,14 @@
 _bt_repo_root() {
     # `BASH_SOURCE`/`$0` both work when sourced from bash or zsh; fall back to the cwd so a
     # `curl | bash` style invocation still lands somewhere sane.
-    local self="${BASH_SOURCE[0]:-${(%):-%x}}"
+    # The zsh spelling sits behind `eval`: bash parses `${(%):-%x}` as a bad substitution the
+    # moment it reaches it, which a `curl | bash` run (empty `BASH_SOURCE`) used to do.
+    local self=""
+    if [ -n "${BASH_SOURCE[0]:-}" ]; then
+        self="${BASH_SOURCE[0]}"
+    elif [ -n "${ZSH_VERSION:-}" ]; then
+        eval 'self="${(%):-%x}"'
+    fi
     if [ -n "$self" ] && [ -e "$self" ]; then
         (cd "$(dirname "$self")/.." && pwd -P)
     else
