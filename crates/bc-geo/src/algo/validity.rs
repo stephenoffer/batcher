@@ -187,10 +187,7 @@ fn self_intersects(l: &LineString) -> bool {
             return true;
         }
     }
-    if closed && n >= 2 && doubles_back(n - 1, n, 1) {
-        return true;
-    }
-    false
+    closed && n >= 2 && doubles_back(n - 1, n, 1)
 }
 
 /// `None` when the geometry is valid, or the reason it is not.

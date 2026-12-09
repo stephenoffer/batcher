@@ -565,14 +565,13 @@ pub(crate) fn window_serial(
     // A `ROWS` frame bounds by physical position and never consults peers (`frame_ctx` hands
     // it no peer groups), so a window whose every framed call is a `ROWS` frame -- a moving
     // average, a `ROWS UNBOUNDED PRECEDING` running total -- does not need the encoding.
-    let needs_peers = funcs.iter().any(|c| {
-        !matches!(
+    let needs_peers = !funcs.iter().all(|c| {
+        matches!(
             c.func,
             WindowFn::RowNumber | WindowFn::Ntile | WindowFn::Qcut
-        ) && !c.func.is_series()
-            && !(c.func.is_value() && c.frame.is_none())
-            && !c
-                .frame
+        ) || c.func.is_series()
+            || (c.func.is_value() && c.frame.is_none())
+            || c.frame
                 .is_some_and(|f| f.unit == crate::window::frame::FrameUnit::Rows)
     });
     let order_rows = if order_keys.is_empty() || !needs_peers {

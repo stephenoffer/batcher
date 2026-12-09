@@ -49,8 +49,8 @@ pub(crate) struct FlightHandler {
     /// Optional shared-secret token. When set, a `do_exchange` whose first message
     /// does not carry a matching token (in `flight_descriptor.path[1]`) is rejected
     /// with `Unauthenticated` — so a process that can merely reach the port cannot
-    /// exfiltrate shuffle partitions. `None` disables the check (single-host /
-    /// trusted-network default).
+    /// exfiltrate shuffle partitions. `None` disables the check. A fleet the Python driver
+    /// spawns always has one: a generated per-process secret when none is configured.
     pub(crate) token: Option<String>,
 }
 

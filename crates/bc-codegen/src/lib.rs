@@ -74,12 +74,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow::array::{
-    ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, PrimitiveArray, RecordBatch,
-    TimestampMicrosecondArray,
-};
+use arrow::array::{ArrayRef, AsArray, BooleanArray, PrimitiveArray, RecordBatch};
 use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer};
-use arrow::datatypes::{ArrowPrimitiveType, DataType, Float64Type, Int64Type, TimeUnit};
+use arrow::datatypes::{
+    ArrowPrimitiveType, DataType, Date32Type, Float64Type, Int64Type, TimeUnit,
+    TimestampMicrosecondType,
+};
 
 use cranelift_codegen::ir::{types, Type};
 use cranelift_jit::JITModule;
@@ -168,6 +168,10 @@ pub(crate) fn compile_and_eval(
 /// interpreter).
 pub struct CompiledExpr {
     columns: Vec<String>,
+    /// The type each of `columns` was compiled against, aligned with it. The generated code
+    /// loads a column at that type's stride and width, so `eval` refuses a batch whose column
+    /// has any other type rather than handing the code a buffer it would misread.
+    column_types: Vec<ScalarTy>,
     result_ty: ScalarTy,
     compiled: Compiled,
     /// Whether the expression is the *null-propagating subset* (`Col`/`Lit`,
@@ -392,8 +396,10 @@ pub fn compile_expr_with(
     } else {
         None
     };
+    let column_types = cols.order.iter().map(|name| cols.ty[name]).collect();
     Ok(CompiledExpr {
         columns: cols.order,
+        column_types,
         result_ty,
         compiled,
         null_safe: is_null_propagating(expr),
@@ -403,10 +409,11 @@ pub fn compile_expr_with(
 }
 
 impl CompiledExpr {
-    /// Evaluate over `batch`. Returns [`CodegenError::Unsupported`] if the batch
-    /// violates a JIT precondition (a referenced column is missing, the wrong
-    /// type, or contains nulls) so the caller can fall back to the interpreter
-    /// for that particular batch.
+    /// Evaluate over `batch`. Returns an error if the batch violates a JIT precondition, so
+    /// the caller can fall back to the interpreter for that particular batch:
+    /// [`CodegenError::UnknownColumn`] if a referenced column is missing, and
+    /// [`CodegenError::Unsupported`] if one has a type other than the one it was compiled
+    /// against, or carries nulls the compiled form cannot mask.
     pub fn eval(&self, batch: &RecordBatch) -> Result<ArrayRef, CodegenError> {
         if self.kleene {
             return self.eval_kleene_with(batch, &self.compiled);
@@ -429,7 +436,7 @@ impl CompiledExpr {
         // ANDs in each referenced nullable column. `None` means no nulls anywhere
         // (the common fast path — no masking needed).
         let mut validity: Option<Vec<bool>> = None;
-        for name in &self.columns {
+        for (name, ty) in self.columns.iter().zip(&self.column_types) {
             let arr = batch
                 .column_by_name(name)
                 .ok_or_else(|| CodegenError::UnknownColumn(name.clone()))?;
@@ -446,45 +453,7 @@ impl CompiledExpr {
                     *slot &= arr.is_valid(i);
                 }
             }
-            let ptr = match arr.data_type() {
-                DataType::Int64 => arr
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .unwrap()
-                    .values()
-                    .as_ptr()
-                    .cast::<u8>(),
-                DataType::Float64 => arr
-                    .as_any()
-                    .downcast_ref::<Float64Array>()
-                    .unwrap()
-                    .values()
-                    .as_ptr()
-                    .cast::<u8>(),
-                // Date32 is an i32 day-count buffer; the generated code loads it at a
-                // 4-byte stride and sign-extends to i64 (see `emit_typed`'s Col arm).
-                DataType::Date32 => arr
-                    .as_any()
-                    .downcast_ref::<Date32Array>()
-                    .unwrap()
-                    .values()
-                    .as_ptr()
-                    .cast::<u8>(),
-                // tz-naive Timestamp(µs) is an i64 instant buffer, loaded like an i64.
-                DataType::Timestamp(TimeUnit::Microsecond, None) => arr
-                    .as_any()
-                    .downcast_ref::<TimestampMicrosecondArray>()
-                    .unwrap()
-                    .values()
-                    .as_ptr()
-                    .cast::<u8>(),
-                other => {
-                    return Err(CodegenError::Unsupported(format!(
-                        "column `{name}` has type {other:?}"
-                    )))
-                }
-            };
-            col_ptrs.push(ptr);
+            col_ptrs.push(column_ptr(name, arr, *ty)?);
         }
 
         let p = self.compiled.ptr;
@@ -536,49 +505,11 @@ impl CompiledExpr {
         let n = batch.num_rows();
         let mut col_ptrs: Vec<*const u8> = Vec::with_capacity(self.columns.len());
         let mut valid_arrays: Vec<Vec<u8>> = Vec::with_capacity(self.columns.len());
-        for name in &self.columns {
+        for (name, ty) in self.columns.iter().zip(&self.column_types) {
             let arr = batch
                 .column_by_name(name)
                 .ok_or_else(|| CodegenError::UnknownColumn(name.clone()))?;
-            let ptr = match arr.data_type() {
-                DataType::Int64 => arr
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .unwrap()
-                    .values()
-                    .as_ptr()
-                    .cast::<u8>(),
-                DataType::Float64 => arr
-                    .as_any()
-                    .downcast_ref::<Float64Array>()
-                    .unwrap()
-                    .values()
-                    .as_ptr()
-                    .cast::<u8>(),
-                // Date32 is an i32 day-count buffer; the generated code loads it at a
-                // 4-byte stride and sign-extends to i64 (see `emit_typed`'s Col arm).
-                DataType::Date32 => arr
-                    .as_any()
-                    .downcast_ref::<Date32Array>()
-                    .unwrap()
-                    .values()
-                    .as_ptr()
-                    .cast::<u8>(),
-                // tz-naive Timestamp(µs) is an i64 instant buffer, loaded like an i64.
-                DataType::Timestamp(TimeUnit::Microsecond, None) => arr
-                    .as_any()
-                    .downcast_ref::<TimestampMicrosecondArray>()
-                    .unwrap()
-                    .values()
-                    .as_ptr()
-                    .cast::<u8>(),
-                other => {
-                    return Err(CodegenError::Unsupported(format!(
-                        "column `{name}` has type {other:?}"
-                    )))
-                }
-            };
-            col_ptrs.push(ptr);
+            col_ptrs.push(column_ptr(name, arr, *ty)?);
             // Per-column validity bytes (all-valid when the column has no nulls).
             let mut v = vec![1u8; n];
             if arr.null_count() != 0 {
@@ -606,6 +537,38 @@ impl CompiledExpr {
                 .map(|(b, ok)| (ok != 0).then_some(*b != 0)),
         )))
     }
+}
+
+/// The base pointer of `arr`'s value buffer, when `arr` has the type `name` was compiled as.
+///
+/// The generated code reads a column at the width its compiled type implies: an `i64` or `f64`
+/// is an 8-byte load, a `Date32` a 4-byte load sign-extended to `i64`. A batch whose column
+/// has another type would be misread: a `Date32` buffer under an 8-byte load reads past its
+/// end, and an `Int64` buffer read as `Float64` reinterprets the bits. Such a batch returns
+/// [`CodegenError::Unsupported`], the per-batch signal to evaluate it on the interpreter.
+fn column_ptr(name: &str, arr: &ArrayRef, compiled: ScalarTy) -> Result<*const u8, CodegenError> {
+    let ptr = match (compiled, arr.data_type()) {
+        (ScalarTy::I64, DataType::Int64) => {
+            arr.as_primitive::<Int64Type>().values().as_ptr().cast()
+        }
+        (ScalarTy::F64, DataType::Float64) => {
+            arr.as_primitive::<Float64Type>().values().as_ptr().cast()
+        }
+        (ScalarTy::Date32, DataType::Date32) => {
+            arr.as_primitive::<Date32Type>().values().as_ptr().cast()
+        }
+        (ScalarTy::TsUs, DataType::Timestamp(TimeUnit::Microsecond, None)) => arr
+            .as_primitive::<TimestampMicrosecondType>()
+            .values()
+            .as_ptr()
+            .cast(),
+        (_, other) => {
+            return Err(CodegenError::Unsupported(format!(
+                "column `{name}` has type {other:?}, but was compiled as {compiled:?}"
+            )))
+        }
+    };
+    Ok(ptr)
 }
 
 /// Build a primitive array from the JIT's raw output values, nulling out positions
@@ -748,7 +711,7 @@ mod tests {
     use bc_expr::{BinaryOp, Expr, Literal};
     use std::sync::Arc;
 
-    use arrow::array::{Array, StringArray};
+    use arrow::array::{Array, Float64Array, Int64Array, StringArray};
     use arrow::datatypes::{Field, Schema};
 
     /// Tiny deterministic xorshift PRNG (avoids an external `rand` dep).
@@ -1545,6 +1508,43 @@ mod tests {
         ));
     }
 
+    /// Every cast alias `analyze` admits compiles on the scalar emitter as well as the vector
+    /// one, bare and as a `CASE` branch (which `case_ty` types), and agrees with the
+    /// interpreter. The scalar emitter used to match its own list of names, so a cast to
+    /// `bigint` that `analyze` admitted panicked there; the vector path was unaffected, which is
+    /// why a parity test through the default dispatch never saw it.
+    #[test]
+    fn every_cast_alias_compiles_on_the_scalar_path() {
+        use bc_arrow::SimdOverride;
+        use bc_expr::CaseBranch;
+        let batch = make_batch(97, 0xB161_0001);
+        let cast = |e: Expr, dtype: &str| Expr::Cast {
+            input: Box::new(e),
+            dtype: dtype.into(),
+            try_cast: false,
+        };
+        let scalar = SimdOverride {
+            force_scalar: true,
+            ..Default::default()
+        };
+        for dtype in ["int64", "long", "bigint", "float64", "double"] {
+            let case = Expr::Case {
+                branches: vec![CaseBranch {
+                    when: bin(BinaryOp::Gt, col("a"), lit_i(0)),
+                    then: cast(col("a"), dtype),
+                }],
+                otherwise: Box::new(cast(col("b"), dtype)),
+            };
+            for e in [cast(col("a"), dtype), case] {
+                for over in [scalar, SimdOverride::default()] {
+                    let compiled = compile_expr_with(&e, &batch, over).expect("compiles");
+                    let jit = compiled.eval(&batch).expect("evaluates on the JIT");
+                    assert_eq!(&jit, &e.eval(&batch).unwrap(), "{e:?} under {over:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn differential_case() {
         use bc_expr::CaseBranch;
@@ -1834,6 +1834,68 @@ mod tests {
             assert!(needs_kleene(e), "expected Kleene compile for {e:?}");
             assert_parity(e, &batch);
         }
+    }
+
+    /// A batch whose column type differs from the one an expression was compiled against is
+    /// refused with `Unsupported`, the per-batch fallback signal, on the value-only path, the
+    /// vector path and the Kleene path. Without the check the generated code read the buffer at
+    /// the compiled width: 8-byte loads over a 4-byte `Date32` buffer ran past its end, and an
+    /// `Int64` buffer under `Float64` code was reinterpreted bit for bit.
+    #[test]
+    fn a_batch_of_another_column_type_falls_back() {
+        use arrow::array::Date32Array;
+        use bc_arrow::SimdOverride;
+        let batch = |cols: Vec<(&str, ArrayRef)>| RecordBatch::try_from_iter(cols).unwrap();
+        let ints = || Arc::new(Int64Array::from(vec![1_i64, -2, 3, 4])) as ArrayRef;
+        let floats = || Arc::new(Float64Array::from(vec![1.5, -2.5, 3.5, 4.5])) as ArrayRef;
+        let dates = || Arc::new(Date32Array::from(vec![1, -2, 3, 4])) as ArrayRef;
+        let scalar = SimdOverride {
+            force_scalar: true,
+            ..Default::default()
+        };
+        let refuses = |e: &Expr, compiled_on: &RecordBatch, over, evaluated_on: &RecordBatch| {
+            let c = compile_expr_with(e, compiled_on, over).expect("compiles");
+            // Positive control: the batch it was compiled on evaluates on the JIT.
+            assert!(c.eval(compiled_on).is_ok(), "{e:?} on its own batch");
+            assert!(
+                matches!(c.eval(evaluated_on), Err(CodegenError::Unsupported(_))),
+                "{e:?} compiled on {:?} must refuse {:?}",
+                compiled_on.schema(),
+                evaluated_on.schema()
+            );
+        };
+
+        let add = bin(BinaryOp::Add, col("a"), lit_i(1));
+        let int_a = batch(vec![("a", ints())]);
+        for over in [scalar, SimdOverride::default()] {
+            refuses(&add, &int_a, over, &batch(vec![("a", dates())]));
+            refuses(&add, &int_a, over, &batch(vec![("a", floats())]));
+            let neg = bin(BinaryOp::Mul, col("a"), lit_f(-1.0));
+            refuses(&neg, &batch(vec![("a", floats())]), over, &int_a);
+            let date_cmp = bin(BinaryOp::Lt, col("a"), col("b"));
+            let two_dates = batch(vec![("a", dates()), ("b", dates())]);
+            refuses(
+                &date_cmp,
+                &two_dates,
+                over,
+                &batch(vec![("a", dates()), ("b", ints())]),
+            );
+        }
+
+        // The Kleene ABI: a compound predicate that cannot vectorize on the scalar path.
+        let kleene = bin(
+            BinaryOp::And,
+            bin(BinaryOp::Gt, col("a"), lit_i(0)),
+            bin(BinaryOp::Lt, col("b"), lit_i(5)),
+        );
+        assert!(needs_kleene(&kleene));
+        let two_ints = batch(vec![("a", ints()), ("b", ints())]);
+        refuses(
+            &kleene,
+            &two_ints,
+            scalar,
+            &batch(vec![("a", ints()), ("b", dates())]),
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use cranelift_codegen::ir::{types, InstBuilder, MemFlags, Value};
 use cranelift_frontend::FunctionBuilder;
 
+use crate::analyze::cast_target;
 use crate::{libm_binary_symbol, libm_unary_symbol, ColumnSet, ScalarTy};
 
 /// Per-element IR emitter. Recurses over the expression building Cranelift
@@ -327,10 +328,8 @@ impl Codegen<'_, '_> {
                 // Validated in `analyze` to one of: I64->F64 (convert),
                 // I64->I64 / F64->F64 (no-op). Classify the target the same way.
                 let (v, vt) = self.emit_typed(input);
-                let target = match dtype.as_str() {
-                    "int64" | "long" => ScalarTy::I64,
-                    "float64" | "double" => ScalarTy::F64,
-                    _ => unreachable!("validated in analyze"),
+                let Some(target) = cast_target(dtype) else {
+                    unreachable!("validated in analyze")
                 };
                 match (vt, target) {
                     // int64 -> float64: exact, matches Arrow's int->float cast.
@@ -496,9 +495,9 @@ impl Codegen<'_, '_> {
                     ScalarTy::I64
                 }
             }
-            Expr::Cast { dtype, .. } => match dtype.as_str() {
-                "float64" | "double" => ScalarTy::F64,
-                _ => ScalarTy::I64,
+            Expr::Cast { dtype, .. } => match cast_target(dtype) {
+                Some(target) => target,
+                None => unreachable!("validated in analyze"),
             },
             Expr::Math { func, input } => match func {
                 // `abs` and `trunc` preserve the input type; the rest produce f64.

@@ -1473,6 +1473,58 @@ mod tests {
         }
     }
 
+    /// An ordered `list_agg` keyed by a `DECIMAL(38, 18)` whose magnitudes differ between
+    /// morsels. The partials compare row-encoded keys by `memcmp`, so every morsel's key must be
+    /// encoded from the same type. When the sort-key narrowing read the values, the morsel of
+    /// small keys was encoded as `Int64` and the morsel of large ones as `Decimal128`, and the
+    /// finalized list came back misordered with no error.
+    #[test]
+    fn ordered_list_agg_on_a_wide_decimal_key_mixing_magnitudes_is_ordered() {
+        use arrow::array::Decimal128Array;
+        let morsel = |v: Vec<i64>, d: Vec<i128>| {
+            let dec = Decimal128Array::from_iter_values(d.into_iter().map(|x| x * 10_i128.pow(16)))
+                .with_precision_and_scale(38, 18)
+                .unwrap();
+            RecordBatch::try_from_iter(vec![
+                (
+                    "k",
+                    Arc::new(Int64Array::from(vec![1_i64; v.len()])) as ArrayRef,
+                ),
+                ("v", Arc::new(Int64Array::from(v)) as ArrayRef),
+                ("d", Arc::new(dec) as ArrayRef),
+            ])
+            .unwrap()
+        };
+        // Keys in hundredths: 5.00, 0.50, 9.00 fit an `i64` once scaled; 12, 10.5, 11 do not.
+        let small = morsel(vec![1, 2, 3], vec![500, 50, 900]);
+        let large = morsel(vec![4, 5, 6], vec![1_200, 1_050, 1_100]);
+        let g = gk("k");
+        for (descending, expect) in [(false, "[2, 1, 3, 5, 6, 4]"), (true, "[4, 6, 5, 3, 1, 2]")] {
+            let aggs = vec![AggregateItem {
+                order_by: vec![bc_ir::SortKey {
+                    expr: col("d"),
+                    descending,
+                    nulls_first: false,
+                }],
+                ..agg(AggFunc::ListAgg, Some("v"), None, None, "a")
+            }];
+            let both = [small.clone(), large.clone()];
+            let want = result_map(&[single_node(&g, &aggs, &both)]);
+            assert_eq!(want["1"], vec![expect.to_string()], "oracle");
+            // One map task over both morsels (partialled per morsel, then combined), and one
+            // map task per morsel in either order.
+            let splits = [
+                vec![both.to_vec()],
+                vec![vec![small.clone()], vec![large.clone()]],
+                vec![vec![large.clone()], vec![small.clone()]],
+            ];
+            for maps in &splits {
+                let got = result_map(&distributed(&g, &aggs, maps, 1));
+                assert_eq!(got, want, "descending={descending}");
+            }
+        }
+    }
+
     #[test]
     fn spilling_reduce_matches_single_node() {
         let g = gk("k");

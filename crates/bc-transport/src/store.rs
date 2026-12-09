@@ -1327,6 +1327,10 @@ mod tests {
     /// pass — so a run that observes the expected shape once has observed it. Before this,
     /// the test passed alone and failed inside a full-workspace run, which is the worst
     /// failure mode a test can have: it teaches people to ignore it.
+    ///
+    /// Linux only, because the resident set is read from `/proc/self/statm`. Where that file
+    /// does not exist (macOS) both growths read as zero, and `0 * 2 < 0` can never pass.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn spilling_actually_returns_memory_to_the_process() {
         fn rss_bytes() -> usize {

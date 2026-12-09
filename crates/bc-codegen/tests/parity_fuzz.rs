@@ -262,7 +262,7 @@ fn gen_num(rng: &mut Rng, depth: usize, nulls: Nulls) -> Expr {
                         } else {
                             I64_COLS
                         };
-                        col(rng.pick(cols))
+                        col(rng.pick::<&str>(cols))
                     }
                 })
                 .collect::<Vec<_>>();
@@ -291,16 +291,16 @@ fn gen_num(rng: &mut Rng, depth: usize, nulls: Nulls) -> Expr {
 fn gen_leaf(rng: &mut Rng, nulls: Nulls) -> Expr {
     let fs = nasty_f64();
     match rng.below(if nulls == Nulls::Yes { 6 } else { 4 }) {
-        0 => col(rng.pick(I64_COLS)),
-        1 => col(rng.pick(F64_COLS)),
+        0 => col(rng.pick::<&str>(I64_COLS)),
+        1 => col(rng.pick::<&str>(F64_COLS)),
         2 => Expr::Lit {
             value: Literal::Int(*rng.pick(NASTY_I64)),
         },
         3 => Expr::Lit {
             value: Literal::Float(fs[rng.below(fs.len())]),
         },
-        4 => col(rng.pick(I64_NULL_COLS)),
-        _ => col(rng.pick(F64_NULL_COLS)),
+        4 => col(rng.pick::<&str>(I64_NULL_COLS)),
+        _ => col(rng.pick::<&str>(F64_NULL_COLS)),
     }
 }
 
@@ -317,7 +317,7 @@ fn gen_float(rng: &mut Rng, depth: usize, nulls: Nulls) -> Expr {
         } else {
             F64_COLS
         };
-        col(rng.pick(cols))
+        col(rng.pick::<&str>(cols))
     } else {
         Expr::Cast {
             input: Box::new(gen_num(rng, depth, nulls)),
