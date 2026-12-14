@@ -80,7 +80,10 @@ def common_subplans(
     5. **Materializing it saves a large enough share of the plan's cost**
        (`_MIN_SAVED_SHARE`). See
        `_worth_materializing`: bars 1-4 say the subtree *can* be shared and say nothing
-       about whether sharing it pays, and without this bar it frequently does not.
+       about whether sharing it pays, and without this bar it frequently does not. A subtree
+       whose every appearance only feeds a `DISTINCT`, and whose appearances priced as
+       written cost more than the optimized plan holding them, is declined here too: the
+       optimizer already reduced each one to its distinct keys.
 
     Candidates are returned **largest subtree first**, and one nested inside an accepted
     candidate is dropped: materializing the outer subtree already collapses every
@@ -172,6 +175,7 @@ def common_subplans(
     accepted: list[LogicalPlan] = []
     covered: set[str] = set()
     under_where = _under_a_where(plan)
+    keys_only_ids: set[int] | None = None
     sized = None
     as_run = normalize or (lambda node: node)
     run_plan = None
@@ -194,7 +198,10 @@ def common_subplans(
             continue
         if priced is None:
             priced = _PlanCost(sized, run_plan)
-        if not _worth_materializing(run_node, priced, appearances[key]):
+        if keys_only_ids is None:
+            keys_only_ids = _feeding_a_distinct(plan)
+        keys_only = all(id(n) in keys_only_ids for k, n in keyed if k == key)
+        if not _worth_materializing(run_node, priced, appearances[key], keys_only=keys_only):
             continue
         accepted.append(node)
         covered.update(k for k in map(structural_key, walk(node)) if k is not None)
@@ -263,7 +270,9 @@ class _PlanCost:
         return self._total
 
 
-def _worth_materializing(node: LogicalPlan, priced: _PlanCost, appearances: int) -> bool:
+def _worth_materializing(
+    node: LogicalPlan, priced: _PlanCost, appearances: int, *, keys_only: bool = False
+) -> bool:
     """Whether materializing `node` saves enough of `plan`'s cost to pay for itself.
 
     Priced in Kyber's own currency (`CostModel`) rather than in rows, because what a subtree
@@ -279,10 +288,11 @@ def _worth_materializing(node: LogicalPlan, priced: _PlanCost, appearances: int)
             against.
         appearances: How many times `node` occurs in `plan`. Materializing replaces all but
             one of them, so this is what turns a share of the cost into a saving.
+        keys_only: Every appearance only feeds a `DISTINCT` (`_feeding_a_distinct`).
 
     Returns:
         Whether the saved share clears `_MIN_SAVED_SHARE`, or the saved cost
-        `_MIN_SAVED_COST`.
+        `_MIN_SAVED_COST`, unless the optimizer has reduced every appearance to its keys.
     """
     try:
         total = priced.total()
@@ -298,11 +308,47 @@ def _worth_materializing(node: LogicalPlan, priced: _PlanCost, appearances: int)
         # 0.094 and was refused -- where the true savings are half the plan and 8/9 of it.
         one = priced.model.cost(node).total()
         share = one * appearances / total
+        # A share above 1 says the optimized plan computes less than the appearances as
+        # written. When every appearance only feeds a `DISTINCT`, the reason is that the
+        # optimizer reduced each one to its distinct keys, and materializing would compute the
+        # subtree in full where the plan does not. TPC-DS q95 references a self-join of
+        # `web_sales` twice, each under an `IN`; the optimizer answers each from a 600K-row
+        # aggregate, while the join priced on its own is 74.8M rows and 1.32 of the plan.
+        # Materialized it took 537 ms at sf10, against 65 ms declined.
+        #
+        # A share above 1 alone is not the signal. Across TPC-DS sf10 nine queries score above
+        # it, most from filters pushed into each appearance of a CTE whose rows a join
+        # consumes in full. Timed with reuse on and off, five of them were faster shared:
+        # q4 358 ms against 579, q11 265 against 352, q47 229 against 602, q57 133 against
+        # 324, q75 201 against 273. Declining every share above 1 also got the sf10 run
+        # killed on q64, whose outer CTE was declined while a candidate inside it was kept.
+        if keys_only and share > 1.0:
+            return False
         saved = share * (appearances - 1) / appearances
         return saved >= _MIN_SAVED_SHARE or one * (appearances - 1) >= _MIN_SAVED_COST
     except Exception as exc:  # a cost failure must not break planning
         note_suppressed("kyber", "cost a common-subplan candidate", exc)
         return False
+
+
+def _feeding_a_distinct(plan: LogicalPlan) -> set[int]:
+    """The ids of nodes whose rows reach a `Distinct` through projections, filters and joins.
+
+    Such a node is consumed only as a set, which is how an `IN (SELECT k ...)` subquery is
+    planned. A join on the way changes how often a row appears, never which distinct rows
+    come out: q95's second `IN` joins its CTE to `web_returns` before taking the keys.
+    """
+    found: set[int] = set()
+    stack: list[tuple[LogicalPlan, bool]] = [(plan, False)]
+    while stack:
+        node, feeding = stack.pop()
+        if feeding:
+            found.add(id(node))
+        below = isinstance(node, Distinct) or (
+            feeding and isinstance(node, (Project, Filter, Join))
+        )
+        stack.extend((child, below) for child in children(node))
+    return found
 
 
 #: Nodes a query block's `FROM` list is built from: a `WHERE` above them applies to them.

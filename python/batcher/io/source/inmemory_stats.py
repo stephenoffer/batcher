@@ -506,8 +506,18 @@ def column_null_count(build: ColumnBuilder, name: str) -> int | None:
     Arrow maintains `null_count` on the array itself, so this is a field read per chunk rather
     than a pass over the values — free for any type, including the string and nested columns
     that have no bounds worth recording.
+
+    Except a dictionary whose *values* hold a null. Arrow counts only null indices, so a valid
+    index pointing at a null value is a null nobody counted, while the engine, which decodes
+    the column (`_decoded`), sees it. `count(d)` was answered as 4 over five rows of which
+    three decode to null. Such a column is decoded and counted; any other keeps the field read.
     """
     try:
-        return int(build(name).null_count)
+        col = build(name)
+        if pa.types.is_dictionary(col.type):
+            chunks = col.chunks if isinstance(col, pa.ChunkedArray) else [col]
+            if any(chunk.dictionary.null_count for chunk in chunks):
+                col = _decoded(col)
+        return int(col.null_count)
     except _ARROW_ERRORS:
         return None

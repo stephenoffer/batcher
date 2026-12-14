@@ -89,9 +89,9 @@ def test_it_actually_streams_rather_than_materializing(rows):
     assert not reached, "with_row_index materialized instead of streaming"
 
 
-def test_tail_comes_along_because_it_lowers_to_row_id(rows):
-    """`tail` is a `RowId` plus a filter, so it streams for free — and is worth pinning
-    separately because nothing in the branch mentions it."""
+def test_tail_streams_in_order(rows):
+    """`tail` is a `Limit` with an offset, which streams, and the trailing rows it keeps are
+    the same ones, in the same order, whether streamed or collected."""
     ds = bt.from_arrow(rows).tail(10)
     batches = list(ds.iter_batches())
     streamed = pa.Table.from_batches(batches) if batches else ds.collect().slice(0, 0)

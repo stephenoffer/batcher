@@ -151,3 +151,52 @@ def test_median_partition_independent():
     one = run(bt.from_arrow(tbl.combine_chunks().to_batches()))
     many = run(bt.from_arrow(tbl.combine_chunks().to_batches(max_chunksize=16)))
     assert norm(one) == norm(many)
+
+
+def _large(n: int, groups: int) -> pa.Table:
+    """`n` floats with nulls, NaN, both zeros, infinities and duplicates, in `groups` groups.
+
+    Each group is past the 1,048,576 values from which the engine selects ranks in parallel
+    (`agg/median/select.rs`) rather than by one quickselect, so this is that path's oracle.
+    """
+    rng = np.random.default_rng(11)
+    f = np.round(rng.normal(0, 1_000, n), 1)
+    i = np.arange(n)
+    f[i % 101 == 0] = np.nan
+    f[i % 103 == 1] = -0.0
+    f[i % 107 == 2] = 0.0
+    f[i % 211 == 3] = np.inf
+    f[i % 223 == 4] = -np.inf
+    return pa.table(
+        {
+            "k": (i % groups).astype("int64"),
+            "f": pa.array(f, mask=(i % 97 == 5)),
+        }
+    )
+
+
+@pytest.mark.parametrize("groups", [1, 2])
+def test_median_and_quantiles_of_groups_selected_in_parallel(duck, groups):
+    t = _large(1_200_000 * groups, groups)
+    duck.register("big", t)
+    out = (
+        bt.from_arrow(t)
+        .group_by("k")
+        .agg(
+            m=col("f").median(),
+            q01=col("f").quantile(0.01),
+            q50=col("f").quantile(0.5),
+            q90=col("f").quantile(0.9),
+            q999=col("f").quantile(0.999),
+            d90=col("f").quantile_disc(0.9),
+        )
+        .collect()
+    )
+    assert_same(
+        out,
+        duck.sql(
+            "SELECT k, median(f) m, quantile_cont(f, 0.01) q01, quantile_cont(f, 0.5) q50, "
+            "quantile_cont(f, 0.9) q90, quantile_cont(f, 0.999) q999, "
+            "quantile_disc(f, 0.9) d90 FROM big GROUP BY k"
+        ),
+    )

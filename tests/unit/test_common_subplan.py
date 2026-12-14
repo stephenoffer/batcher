@@ -167,6 +167,50 @@ def test_a_cheap_repeat_inside_an_expensive_plan_is_declined():
     assert _call(_canonical(_shared_agg_join()), _Lopsided()) == []
 
 
+def _cheaper_when_optimized(plan):
+    """A `normalize` whose optimized plan costs less than one appearance as written."""
+    cheap = bt.from_pydict({"k": [1]})._plan
+    return lambda node: cheap if node is plan else node
+
+
+def test_a_repeat_reduced_to_its_distinct_keys_is_declined():
+    """Every appearance only feeds a `DISTINCT`, and the optimized plan costs less than them.
+
+    TPC-DS q95 references a self-join twice, each under an `IN`, which plans as a join
+    against the `DISTINCT` keys; the optimizer answers both from an aggregate. Priced on its
+    own the join cost more than the whole optimized plan, which read as a large saving, and
+    materializing it made the query 8x slower.
+    """
+    agg = _ds().group_by("k").agg(total=bt.col("v").sum())
+    a = agg.select(bt.col("k").alias("a")).distinct()
+    b = agg.filter(bt.col("total") > 4).select(bt.col("k").alias("b")).distinct()
+    plan = _canonical(a.join(b, left_on="a", right_on="b", how="inner"))
+    assert _call(plan, normalize=_cheaper_when_optimized(plan)) == []
+    assert _call(plan) != []  # the same repeat, priced below the plan, is still shared
+
+
+def test_an_appearance_joined_before_its_distinct_is_still_reduced_to_keys():
+    """q95's second `IN` joins its CTE to another table before taking the distinct keys."""
+    agg = _ds().group_by("k").agg(total=bt.col("v").sum())
+    other = bt.from_pydict({"j": [1, 2]})
+    a = agg.select(bt.col("k").alias("a")).distinct()
+    b = agg.join(other, left_on="k", right_on="j", how="inner")
+    b = b.select(bt.col("k").alias("b")).distinct()
+    plan = _canonical(a.join(b, left_on="a", right_on="b", how="inner"))
+    assert _call(plan, normalize=_cheaper_when_optimized(plan)) == []
+    assert _call(plan) != []
+
+
+def test_a_repeat_whose_rows_a_join_consumes_is_shared_even_priced_above_the_plan():
+    """Filters pushed into each appearance price the plan below its CTEs, not a cheaper plan.
+
+    Nine TPC-DS queries score above 1 at sf10, most this way, and five of them measured
+    faster shared than recomputed (q4, q11, q47, q57, q75).
+    """
+    plan = _canonical(_shared_agg_join())
+    assert _call(plan, normalize=_cheaper_when_optimized(plan)) != []
+
+
 def test_a_third_appearance_lowers_the_bar_it_has_to_clear():
     """Three appearances save two runs for one fixed cost, so the same subtree qualifies.
 

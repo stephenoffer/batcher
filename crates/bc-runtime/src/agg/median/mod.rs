@@ -26,6 +26,8 @@ use arrow::row::{RowConverter, SortField};
 use super::{bucket_values_into_list, QuantileInterpolation};
 use crate::error::RuntimeError;
 
+mod select;
+
 /// Partial state for MEDIAN: each group's non-null values as one `List` column.
 pub(crate) fn median_state(
     values: &ArrayRef,
@@ -206,7 +208,16 @@ fn copy_row_slices<T: ArrowPrimitiveType>(
 /// Median per group: the middle value (averaging the two middle for an even count).
 /// Always yields Float64; empty groups → null. (Median is the `q=0.5` quantile.)
 pub(crate) fn finalize_median(state: &ArrayRef) -> Result<ArrayRef, RuntimeError> {
-    finalize_select(state, "median", quickselect_median)
+    finalize_select(state, "median", quickselect_median, |v| {
+        // The middle rank, or the two around the middle of an even count.
+        let n = v.len();
+        let got = select::select_ranks(v, (n - 1) / 2, n / 2)?;
+        Some(if n % 2 == 1 {
+            got[0]
+        } else {
+            f64::midpoint(got[0], got[1])
+        })
+    })
 }
 
 /// Continuous quantile per group at `q` in [0,1]: resolve position `q·(n-1)` by
@@ -216,9 +227,22 @@ pub(crate) fn finalize_quantile(
     q: f64,
     interpolation: QuantileInterpolation,
 ) -> Result<ArrayRef, RuntimeError> {
-    finalize_select(state, "quantile", move |v| {
-        quickselect_quantile(v, q, interpolation)
-    })
+    finalize_select(
+        state,
+        "quantile",
+        move |v| quickselect_quantile(v, q, interpolation),
+        move |v| {
+            let n = v.len();
+            let (rank, frac) = quantile_rank(n, q, interpolation);
+            let last = if reads_next(n, rank, frac, interpolation) {
+                rank + 1
+            } else {
+                rank
+            };
+            let got = select::select_ranks(v, rank, last)?;
+            Some(interpolate(got[0], *got.last()?, frac, interpolation))
+        },
+    )
 }
 
 /// Shared finalize for median/quantile: each group's value list is independent, so the
@@ -227,10 +251,15 @@ pub(crate) fn finalize_quantile(
 /// and quantile need only the value(s) at a fixed rank, not the whole order. Identical
 /// result to sorting then indexing (quickselect places the k-th smallest at index k with
 /// all lesser elements before it). Always Float64; an empty group → null.
+///
+/// A null-free `Float64` group of [`select::PAR_SELECT_MIN`] values or more is offered to
+/// `par_pick` first, which reads it in place and in parallel (`select`); `None`, from a
+/// function with no parallel form or a sample that missed, falls back to `pick`.
 fn finalize_select(
     state: &ArrayRef,
     func: &str,
     pick: impl Fn(&mut [f64]) -> f64 + Sync,
+    par_pick: impl Fn(&[f64]) -> Option<f64> + Sync,
 ) -> Result<ArrayRef, RuntimeError> {
     use rayon::prelude::*;
 
@@ -238,7 +267,16 @@ fn finalize_select(
     let results: Vec<Option<f64>> = (0..list.len())
         .into_par_iter()
         .map(|row| -> Result<Option<f64>, RuntimeError> {
-            let mut v = group_values_f64(&list.value(row), func)?;
+            let group = list.value(row);
+            if group.len() >= select::PAR_SELECT_MIN
+                && group.data_type() == &DataType::Float64
+                && group.null_count() == 0
+            {
+                if let Some(x) = par_pick(group.as_primitive::<Float64Type>().values()) {
+                    return Ok(Some(x));
+                }
+            }
+            let mut v = group_values_f64(&group, func)?;
             Ok((!v.is_empty()).then(|| pick(&mut v)))
         })
         .collect::<Result<_, _>>()?;
@@ -324,30 +362,10 @@ pub(crate) fn quickselect_median(v: &mut [f64]) -> f64 {
 fn quickselect_quantile(v: &mut [f64], q: f64, interpolation: QuantileInterpolation) -> f64 {
     use crate::keys::float_total_cmp;
     let n = v.len();
-    let pos = q.clamp(0.0, 1.0) * (n - 1) as f64;
-    let lo_i = pos.floor() as usize;
-    let frac = pos - lo_i as f64;
-    let rank = match interpolation {
-        QuantileInterpolation::Higher => pos.ceil() as usize,
-        QuantileInterpolation::Nearest => pos.round() as usize,
-        QuantileInterpolation::Linear
-        | QuantileInterpolation::Lower
-        | QuantileInterpolation::Midpoint => lo_i,
-    }
-    .min(n - 1);
+    let (rank, frac) = quantile_rank(n, q, interpolation);
     let (_, lo_ref, greater) = v.select_nth_unstable_by(rank, |a, b| float_total_cmp(*a, *b));
     let lo_val = *lo_ref;
-    if matches!(
-        interpolation,
-        QuantileInterpolation::Lower
-            | QuantileInterpolation::Higher
-            | QuantileInterpolation::Nearest
-    ) {
-        return lo_val;
-    }
-    let hi_val = if frac == 0.0 || greater.is_empty() {
-        lo_val
-    } else {
+    let hi_val = if reads_next(n, rank, frac, interpolation) {
         // `reduce`, not a fold seeded with `+inf`: the engine's total order ranks NaN
         // *above* `+inf`, so when the next rank was NaN the seed won, and `quantile_cont`
         // over {1, 2, NaN, 4} at 0.75 returned `inf` where DuckDB returns NaN.
@@ -356,7 +374,49 @@ fn quickselect_quantile(v: &mut [f64], q: f64, interpolation: QuantileInterpolat
             .copied()
             .reduce(|a, b| if float_total_cmp(b, a).is_lt() { b } else { a })
             .unwrap_or(lo_val)
+    } else {
+        lo_val
     };
+    interpolate(lo_val, hi_val, frac, interpolation)
+}
+
+/// The rank a quantile at `q` reads in a group of `n` under `interpolation`, and how far past
+/// it the exact position lies (`frac`, used by the linear interpolation).
+fn quantile_rank(n: usize, q: f64, interpolation: QuantileInterpolation) -> (usize, f64) {
+    let pos = q.clamp(0.0, 1.0) * (n - 1) as f64;
+    let lo_i = pos.floor() as usize;
+    let rank = match interpolation {
+        QuantileInterpolation::Higher => pos.ceil() as usize,
+        QuantileInterpolation::Nearest => pos.round() as usize,
+        QuantileInterpolation::Linear
+        | QuantileInterpolation::Lower
+        | QuantileInterpolation::Midpoint => lo_i,
+    }
+    .min(n - 1);
+    (rank, pos - lo_i as f64)
+}
+
+/// Whether the quantile also reads the element after `rank`: only an interpolation between
+/// two elements does, and only when the position falls between them and one follows.
+fn reads_next(n: usize, rank: usize, frac: f64, interpolation: QuantileInterpolation) -> bool {
+    matches!(
+        interpolation,
+        QuantileInterpolation::Linear | QuantileInterpolation::Midpoint
+    ) && frac != 0.0
+        && rank + 1 < n
+}
+
+/// The quantile from the element at its rank (`lo_val`) and the one after it (`hi_val`, which
+/// is `lo_val` again when [`reads_next`] is false).
+fn interpolate(lo_val: f64, hi_val: f64, frac: f64, interpolation: QuantileInterpolation) -> f64 {
+    if matches!(
+        interpolation,
+        QuantileInterpolation::Lower
+            | QuantileInterpolation::Higher
+            | QuantileInterpolation::Nearest
+    ) {
+        return lo_val;
+    }
     if interpolation == QuantileInterpolation::Midpoint {
         // Halve before adding only when the sum would overflow, so the common case is the
         // exact `(lo + hi) / 2` Polars computes.
@@ -423,11 +483,12 @@ pub(crate) fn finalize_entropy(state: &ArrayRef) -> Result<ArrayRef, RuntimeErro
 /// Median absolute deviation per group (DuckDB `mad`): `median(|x - median(x)|)`. Two
 /// passes over the group's values, both by quickselect. Always Float64; empty → null.
 pub(crate) fn finalize_mad(state: &ArrayRef) -> Result<ArrayRef, RuntimeError> {
-    finalize_select(state, "mad", |v| {
+    let mad = |v: &mut [f64]| {
         let centre = quickselect_median(v);
         let mut deviations: Vec<f64> = v.iter().map(|x| (x - centre).abs()).collect();
         quickselect_median(&mut deviations)
-    })
+    };
+    finalize_select(state, "mad", mad, |_| None)
 }
 
 /// Discrete quantile per group (DuckDB `quantile_disc`): the element at rank
@@ -437,14 +498,21 @@ pub(crate) fn finalize_mad(state: &ArrayRef) -> Result<ArrayRef, RuntimeError> {
 /// interpolates *between* two elements and so can return a value that is not in the
 /// data at all, which is wrong for an ordinal column and is why SQL has both.
 pub(crate) fn finalize_quantile_disc(state: &ArrayRef, q: f64) -> Result<ArrayRef, RuntimeError> {
-    finalize_select(state, "quantile_disc", move |v| {
-        use crate::keys::float_total_cmp;
-        let n = v.len();
+    let rank = move |n: usize| {
         let rank = ((q.clamp(0.0, 1.0) * n as f64).ceil() as usize).saturating_sub(1);
-        let rank = rank.min(n - 1);
-        let (_, at, _) = v.select_nth_unstable_by(rank, |a, b| float_total_cmp(*a, *b));
-        *at
-    })
+        rank.min(n - 1)
+    };
+    finalize_select(
+        state,
+        "quantile_disc",
+        move |v| {
+            use crate::keys::float_total_cmp;
+            let (_, at, _) =
+                v.select_nth_unstable_by(rank(v.len()), |a, b| float_total_cmp(*a, *b));
+            *at
+        },
+        move |v| Some(select::select_ranks(v, rank(v.len()), rank(v.len()))?[0]),
+    )
 }
 
 /// Per-group value frequencies, as one count vector per group. Shared by the aggregates
@@ -690,6 +758,53 @@ pub(crate) fn finalize_contiguity(
 mod tests {
     use super::*;
     use arrow::array::Float64Array;
+
+    /// One group too large to select sequentially, of distinct non-zero values in no order
+    /// (so the value at each rank is unique and the two paths can be compared exactly), with
+    /// its sequential answer computed by the selection the parallel path replaces.
+    #[test]
+    fn a_group_selected_in_parallel_matches_the_sequential_quickselect() {
+        let n = select::PAR_SELECT_MIN + 4_321;
+        let values: Vec<f64> = (0..n)
+            .map(|i| ((i * 2_654_435_761) % n) as f64 + 0.5)
+            .collect();
+        let state = median_state(
+            &(Arc::new(Float64Array::from(values.clone())) as ArrayRef),
+            &vec![0u32; n],
+            1,
+        )
+        .unwrap();
+        let only = |out: ArrayRef| out.as_primitive::<Float64Type>().value(0);
+        assert_eq!(
+            only(finalize_median(&state).unwrap()),
+            quickselect_median(&mut values.clone())
+        );
+        let all = [
+            QuantileInterpolation::Linear,
+            QuantileInterpolation::Lower,
+            QuantileInterpolation::Higher,
+            QuantileInterpolation::Nearest,
+            QuantileInterpolation::Midpoint,
+        ];
+        for q in [0.0, 0.1, 0.5, 0.9, 0.99, 0.333, 1.0] {
+            for interpolation in all {
+                assert_eq!(
+                    only(finalize_quantile(&state, q, interpolation).unwrap()),
+                    quickselect_quantile(&mut values.clone(), q, interpolation),
+                    "q={q} {interpolation:?}"
+                );
+            }
+            let mut sorted = values.clone();
+            sorted.sort_by(f64::total_cmp);
+            let rank = ((q * n as f64).ceil() as usize)
+                .saturating_sub(1)
+                .min(n - 1);
+            assert_eq!(
+                only(finalize_quantile_disc(&state, q).unwrap()),
+                sorted[rank]
+            );
+        }
+    }
 
     /// The merge as it was before the row-slice copy: flatten to one `(group, value)` pair per
     /// element, then bucket every element. The oracle the new merge must reproduce exactly.

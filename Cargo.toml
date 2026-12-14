@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -136,3 +137,9 @@ strip = "debuginfo"
 # file:line while dropping the bulk of the debug info; `debug_assertions` stay on, so the
 # dev build keeps its overflow/bounds checks.
 debug = "line-tables-only"
+
+# parquet 60.0.0 with two patches that stop it zero-filling buffers it then overwrites (the
+# Snappy decompress and the value decode): 7.7% off TPC-H sf100 over Parquet. What they are,
+# why they are sound, and how to reapply them on an upgrade: third_party/README.md.
+[patch.crates-io]
+parquet = { path = "third_party/parquet" }

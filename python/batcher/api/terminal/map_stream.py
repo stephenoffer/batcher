@@ -87,6 +87,9 @@ def stream_windowed(
     batch_size: int | None,
     projection: list[str] | None = None,
     latency_seconds: float | None = None,
+    predicate: dict | None = None,
+    coalesce: bool = True,
+    ramp_after_rows: int | None = None,
 ) -> Iterator[pa.RecordBatch]:
     """Stream `source` through `run_window` in windows of ~`target_rows` rows or `_WINDOW_BYTES`.
 
@@ -123,6 +126,14 @@ def stream_windowed(
     fast one still fills whole windows and keeps its throughput. `None` (the default, and
     what a bounded source passes) restores the pure size-based window exactly.
 
+    `predicate` is pushed into the source read, as the relational pipeline's optimized plan
+    asks. `coalesce=False` yields each window's output batches as the pipeline produced them
+    rather than copying them into one; see the coalescing comment below for who wants it.
+    `ramp_after_rows` runs one batch per window until the stream has read that many rows, then
+    doubles the batch count each window up to the size bounds. A short stream, or a consumer
+    that stops after a few batches, reads exactly what it took, as a per-batch loop would;
+    a long stream reaches full-width windows within a few steps.
+
     The age is measured from the first batch buffered into the current window and checked
     only when a batch arrives, so it never interrupts a blocking read — a source silent for
     a minute flushes on its next batch rather than on a timer. Cutting a window early cannot
@@ -135,7 +146,9 @@ def stream_windowed(
         out = [b for b in run_window(buf) if b.num_rows]
         if not out:
             return
-        if batch_size is None:
+        if batch_size is None and not coalesce:
+            yield from out
+        elif batch_size is None:
             # Coalesce the window's per-morsel outputs into one batch so a downstream
             # sink writes a few large row-groups, not thousands of tiny ones (an
             # incremental Parquet write over morsel-sized batches is many times slower
@@ -152,20 +165,26 @@ def stream_windowed(
     rows = 0
     nbytes = 0
     opened = 0.0
-    for batch in iter_source(source, projection, None):
+    width = None if ramp_after_rows is None else 1  # batches that close a window while ramping
+    seen = 0
+    for batch in iter_source(source, projection, predicate):
         if batch.num_rows == 0:
             continue
         if not buf and latency_seconds is not None:
             opened = monotonic()
         buf.append(batch)
         rows += batch.num_rows
+        seen += batch.num_rows
         nbytes += retained_bytes(batch)
         aged = latency_seconds is not None and monotonic() - opened >= latency_seconds
-        if rows >= target_rows or nbytes >= _WINDOW_BYTES or aged:
+        ramped = width is not None and len(buf) >= width
+        if rows >= target_rows or nbytes >= _WINDOW_BYTES or aged or ramped:
             yield from flush(buf)
             buf = []
             rows = 0
             nbytes = 0
+            if width is not None and ramp_after_rows is not None and seen >= ramp_after_rows:
+                width *= 2
     if buf:
         yield from flush(buf)
 

@@ -30,7 +30,7 @@ from batcher.core.streaming.folds import (
     streaming_state_budget,
 )
 from batcher.io.source import Source
-from batcher.plan.logical import Aggregate, Distinct, Limit, Sort
+from batcher.plan.logical import Aggregate, Distinct, Limit, LogicalPlan, Project, Scan, Sort
 from batcher.plan.types import one_batch
 
 #: How many rows a streaming top-N round buffers per row of running state before it merges.
@@ -332,8 +332,14 @@ def stream_limit(
     remaining_take = limit.n
     if remaining_take <= 0:
         return
+    one_row_per_row = _one_row_per_source_row(limit.input)
     for batch in _read(source, projection):
         if batch.num_rows == 0:
+            continue
+        if one_row_per_row and remaining_skip >= batch.num_rows:
+            # Every row this batch would produce is skipped, so there is nothing to compute.
+            # `tail(10)` over 6M in-memory rows made ~366 engine calls here to discard them.
+            remaining_skip -= batch.num_rows
             continue
         for b in nat.execute_plan(input_ir, [[batch]], cfg):
             if b.num_rows == 0:
@@ -354,6 +360,17 @@ def stream_limit(
             # advancing the source iterator again (the early-read short-circuit).
             if remaining_take <= 0:
                 return
+
+
+def _one_row_per_source_row(plan: LogicalPlan) -> bool:
+    """Whether `plan` turns each source batch into exactly as many rows, in order.
+
+    Only projections over the scan qualify. A filter, `Unnest` or `MapBatches` can change a
+    batch's row count, so `stream_limit` cannot know what to skip without running it.
+    """
+    while isinstance(plan, Project):
+        plan = plan.input
+    return isinstance(plan, Scan)
 
 
 def stream_topn(

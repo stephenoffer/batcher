@@ -8,6 +8,8 @@ capable sources additionally get projection + predicate pushed into the stream
 
 from __future__ import annotations
 
+import itertools
+
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -164,6 +166,83 @@ def test_streaming_limit_short_circuits_over_unbounded_source():
     out = pa.Table.from_batches(list(ds.iter_batches())).column("x").to_pylist()
     assert out == [0, 1, 2]
     assert len(consumed) < 10  # short-circuited, did not read all 1000 batches
+
+
+_SIZES = [3, 5, 1, 4, 6, 2, 8, 4]  # 33 rows, so an offset can land inside, on or past a boundary
+
+
+def _uneven_source():
+    def factory():
+        start = 0
+        for size in _SIZES:
+            yield pa.RecordBatch.from_pydict({"x": list(range(start, start + size))})
+            start += size
+
+    return bt.from_batches(factory, pa.schema([("x", pa.int64())]))
+
+
+class _CountingEngine:
+    def __init__(self, real):
+        self.real, self.calls = real, 0
+
+    def execute_plan(self, *args):
+        self.calls += 1
+        return self.real.execute_plan(*args)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("offset", [0, 2, 8, 9, 29, 31, 33, 40])
+def test_streaming_limit_offset_skips_batches_without_running_them(monkeypatch, offset):
+    # A projection keeps one row per source row, so a batch the offset skips entirely is
+    # never sent to the engine. The rows kept are the same ones, in the same order.
+    from batcher.core.streaming import drivers
+
+    counting = _CountingEngine(drivers.engine())
+    monkeypatch.setattr(drivers, "engine", lambda: counting)
+    out = _uneven_source().with_columns(y=bt.col("x") * 2).limit(4, offset=offset).to_arrow()
+    xs = list(range(offset, min(offset + 4, 33)))
+    assert out.column_names == ["x", "y"]
+    assert out.column("x").to_pylist() == xs
+    assert out.column("y").to_pylist() == [2 * x for x in xs]
+    # The streaming driver answered it (a control: no call means another route did) ...
+    assert (counting.calls > 0) == (offset < 33)
+    # ... and ran no batch that ends at or before the offset.
+    assert counting.calls <= sum(1 for end in itertools.accumulate(_SIZES) if end > offset)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("offset", [0, 3, 7, 20])
+def test_streaming_limit_offset_over_a_filter_counts_rows_that_pass(offset):
+    # A filter changes a batch's row count, so the offset is counted after it runs.
+    out = _uneven_source().filter(bt.col("x") % 3 == 0).limit(3, offset=offset).to_arrow()
+    assert out.column("x").to_pylist() == [x for x in range(33) if x % 3 == 0][offset : offset + 3]
+
+
+@pytest.mark.integration
+def test_a_bounded_stream_runs_windows_of_batches_and_keeps_their_order(monkeypatch):
+    # Past the 65,536 rows below which nothing shards, so a window really is split across
+    # cores, and the rows must still come back in source order.
+    from batcher import core
+
+    calls: list[int] = []
+    real = core.execute_local
+
+    def counting(plan, sources, **kwargs):
+        calls.append(len(sources[0]))
+        return real(plan, sources, **kwargs)
+
+    monkeypatch.setattr(core, "execute_local", counting)
+    batches = [
+        pa.RecordBatch.from_pydict({"x": list(range(i, i + 10_000))})
+        for i in range(0, 300_000, 10_000)
+    ]
+    ds = bt.from_arrow(pa.Table.from_batches(batches))
+    ds = ds.filter(bt.col("x") % 7 != 3).with_columns(y=bt.col("x") * 2)
+    got = pa.Table.from_batches(list(ds.iter_batches()))
+    want = [x for x in range(300_000) if x % 7 != 3]
+    assert got.column("x").to_pylist() == want
+    assert got.column("y").to_pylist() == [2 * x for x in want]
+    assert calls and max(calls) > 1  # a window of batches per call, not one batch
 
 
 @pytest.mark.integration

@@ -1965,8 +1965,8 @@ def _dispatch(
     # row order and the counter lands on exactly the rows single-node numbers. Without
     # `preserve_order` the default `_balance` split assignment scrambles that order, so row
     # `i` of the source gets a different index than single-node. `with_random` (position-keyed
-    # hash) and `tail` (row index + filter) both lower to `RowId`, so all three distribute
-    # through this one path.
+    # hash) lowers to `RowId` too and shares this path. `tail` is an offset `Limit` and takes the
+    # order-preserving limit path above.
     rowid_split = _split_at(plan, RowId)
     if rowid_split is not None:
         above, rowid = rowid_split

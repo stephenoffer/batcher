@@ -525,7 +525,8 @@ src = ["python", "tests", "benchmarks", "examples"]
 # The codemod's golden corpus is its input and output, byte for byte: `batcher.py`/`back.py` are
 # what `batcher.migrate` writes (marker comments, long chains and all), so reformatting them
 # would change the property under test. `tests/migrate/test_corpus.py` holds them exact instead.
-extend-exclude = ["tests/migrate/corpus"]
+# `third_party` is vendored crates (`third_party/README.md`), linted upstream, not here.
+extend-exclude = ["tests/migrate/corpus", "third_party"]
 # Ruff's default excludes, minus `dist`. The default list skips any directory *named* `dist`
 # (it means packaging output), and that name is also the source package
 # `python/batcher/dist/`: `ruff check python` linted 1,399 of 1,513 files and none of the

@@ -2,6 +2,13 @@
 
 Thin: `FileSink` owns atomicity, Hive partitioning, sharding, and the manifest; this
 adds the format's own encode and its incremental (row-group-at-a-time) stream writer.
+
+The encode is the engine's (`bc_io::ParquetEncoder`), which encodes every column of several
+row groups at once. pyarrow's writer encodes one column chunk after another on one thread:
+seven columns of TPC-H sf1 `lineitem` took 1,043 ms through it on a 64-core node, where
+Polars took 105 ms and DuckDB 115. pyarrow still writes what the engine's encoder refuses: a
+codec other than zstd/snappy/none, whose default level differs between the two libraries, and
+a type with no native Parquet mapping (a union, `time32[s]`).
 """
 
 from __future__ import annotations
@@ -10,6 +17,8 @@ from typing import IO, Any
 
 import pyarrow as pa
 
+from batcher._internal.errors import ExecutionError
+from batcher._internal.native import engine_or_none
 from batcher.io.base import FileSink
 from batcher.io.formats.base import SINKS
 
@@ -25,6 +34,42 @@ __all__ = ["ParquetSink"]
 # statistics is not free to write or to parse. 128Ki rows is the conventional target (DuckDB
 # writes ~122.9K) and bounds the buffer at one row group of live rows.
 _ROW_GROUP_ROWS = 128 * 1024
+
+
+#: Codecs the engine's encoder writes at pyarrow's own default level (zstd level 1), so
+#: choosing it never changes how a file is compressed.
+_NATIVE_CODECS = frozenset({"zstd", "snappy", "none", "uncompressed"})
+
+
+def _native_encoder(schema: pa.Schema, compression: str | None) -> Any | None:
+    """The engine's parallel encoder for `schema`, or None to write with pyarrow."""
+    codec = (compression or "none").lower()
+    nat = engine_or_none()
+    if codec not in _NATIVE_CODECS or nat is None or not hasattr(nat, "ParquetEncoder"):
+        return None
+    try:
+        return nat.ParquetEncoder(schema, codec, _ROW_GROUP_ROWS)
+    except ExecutionError:  # a type with no native mapping: pyarrow writes it
+        return None
+
+
+class _NativeWriter:
+    """Streams batches through the engine's encoder into `fh`, which it does not close."""
+
+    __slots__ = ("_encoder", "_fh")
+
+    def __init__(self, fh: IO[Any], encoder: Any) -> None:
+        self._fh = fh
+        self._encoder = encoder
+
+    def add(self, batch: pa.RecordBatch) -> None:
+        """Encode one batch, writing whatever row groups it completes."""
+        if batch.num_rows:
+            self._fh.write(self._encoder.write(batch))
+
+    def close(self) -> None:
+        """Encode the trailing rows and write them with the footer."""
+        self._fh.write(self._encoder.finish())
 
 
 class _BufferedRowGroupWriter:
@@ -132,6 +177,14 @@ class ParquetSink(FileSink):
     def _write_file(self, table: pa.Table, fh: IO[Any]) -> None:
         import pyarrow.parquet as pq
 
+        encoder = _native_encoder(table.schema, self.compression)
+        if encoder is not None:
+            writer = _NativeWriter(fh, encoder)
+            for batch in table.to_batches():
+                writer.add(batch)
+            writer.close()
+            return
+
         # `row_group_size` matters in BOTH directions. Left to pyarrow's default a large
         # in-memory table becomes ONE row group, which defeats row-group pruning and
         # per-row-group read parallelism entirely; the streaming path had the opposite
@@ -154,7 +207,10 @@ class ParquetSink(FileSink):
         # Batcher's native reader now consumes this (`bc-io::page_index`): a pushed predicate
         # becomes a `RowSelection` over the surviving pages, measured at 61x less data decoded
         # and 17.5x faster on a 2M-row group. Spark/DuckDB/Databricks readers use it too.
-        # Cost is a few KB of footer per file.
+        # Cost is a few KB of footer per file. The engine's encoder writes the same index.
+        encoder = _native_encoder(schema, self.compression)
+        if encoder is not None:
+            return _NativeWriter(fh, encoder)
         writer = pq.ParquetWriter(fh, schema, compression=self.compression, write_page_index=True)
         # Wrapped so morsels accumulate into normal-sized row groups instead of one row
         # group per morsel — see `_BufferedRowGroupWriter`.

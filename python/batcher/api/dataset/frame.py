@@ -3924,8 +3924,9 @@ class Dataset:
         total = self.count()
         if n >= total:
             return self
-        idx = "__bc_tail_idx"
-        return self.with_row_index(idx).filter(Col(idx) >= total - n).drop(idx)
+        # An offset limit skips the leading rows by slicing whole morsels. The row-index
+        # form it replaces materialized and compared an index over every row first.
+        return self.limit(n, offset=total - n)
 
     def gather_every(self, n: int, offset: int = 0) -> Dataset:
         """Keep every `n`-th row, starting at `offset` — Polars ``gather_every``.

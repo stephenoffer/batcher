@@ -1,0 +1,142 @@
+"""Submit a benchmark plan to a dedicated Anyscale job, from a laptop or a workspace.
+
+Stages the working tree (tracked files plus untracked, non-ignored ones, so uncommitted
+changes are what runs), writes a job config for one of the named cluster shapes, and calls
+``anyscale job submit``. The plan is one line per step, run in order by ``jobmain.py``:
+
+    sh aws s3 sync --quiet s3://ray-benchmark-data/tpch/parquet/sf100 /mnt/local_storage/tpch/sf100
+    bench --benchmark tpch --scale 100 --scan --engines batcher,duckdb,polars
+    pytest tests/integration/test_distributed.py -q
+
+Usage:
+    python benchmarks/cluster/anyscale/submit.py --name tpch-sf100 --shape single64 \\
+        --step "bench --benchmark tpch --scale 100 --scan --engines batcher,duckdb"
+
+Read results back with ``anyscale job logs --id <id>`` (``fetch.py`` extracts the JSON).
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+CLOUD = "anyscale_v2_default_cloud"
+CPU_IMAGE = "anyscale/ray:2.58.0-py311"
+GPU_IMAGE = "anyscale/ray:2.58.0-py311-cu128"
+
+# Head-only shapes run the benchmark on the head node; cluster shapes give the head no CPUs
+# so every task lands on a worker, which is the shape a distributed result is claimed for.
+SHAPES: dict[str, dict] = {
+    "single64": {"head_node": {"instance_type": "m6id.16xlarge"}, "worker_nodes": []},
+    "single32": {"head_node": {"instance_type": "m6id.8xlarge"}, "worker_nodes": []},
+    "single16": {"head_node": {"instance_type": "m6id.4xlarge"}, "worker_nodes": []},
+    "dist4": {
+        "head_node": {"instance_type": "m6i.2xlarge", "resources": {"CPU": 0}},
+        "worker_nodes": [
+            {
+                "instance_type": "m6id.4xlarge",
+                "min_nodes": 4,
+                "max_nodes": 4,
+                "market_type": "ON_DEMAND",
+            }
+        ],
+    },
+    "dist8": {
+        "head_node": {"instance_type": "m6i.2xlarge", "resources": {"CPU": 0}},
+        "worker_nodes": [
+            {
+                "instance_type": "m5d.4xlarge",
+                "min_nodes": 8,
+                "max_nodes": 8,
+                "market_type": "ON_DEMAND",
+            }
+        ],
+    },
+    "gpu4": {
+        "head_node": {"instance_type": "m5.2xlarge", "resources": {"CPU": 0}},
+        "worker_nodes": [
+            {
+                "instance_type": "g5.2xlarge",
+                "min_nodes": 4,
+                "max_nodes": 4,
+                "market_type": "ON_DEMAND",
+            }
+        ],
+    },
+}
+
+# Directories the job never reads; leaving them out keeps the upload small.
+EXCLUDE_TOP = {"docs", "paper", "packaging", "examples"}
+
+
+def stage(dest: Path, with_examples: bool) -> None:
+    """Copy tracked and untracked-unignored files of the worktree into `dest`."""
+    out = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout.decode()
+    skip = EXCLUDE_TOP - ({"examples"} if with_examples else set())
+    for rel in filter(None, out.split("\0")):
+        top = rel.split("/", 1)[0]
+        src = ROOT / rel
+        if top in skip or top.startswith(".") or not src.is_file():
+            continue
+        dst = dest / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--name", required=True, help="job name suffix (prefixed with bt-)")
+    p.add_argument("--shape", choices=sorted(SHAPES), default="single64")
+    p.add_argument("--step", action="append", required=True, help="one plan line (repeatable)")
+    p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the job (repeatable)")
+    p.add_argument("--pip", default="", help="extra pip requirements, space separated")
+    p.add_argument("--timeout-h", type=float, default=6.0)
+    p.add_argument("--examples", action="store_true", help="also upload examples/")
+    p.add_argument("--dry-run", action="store_true", help="write the config and print it")
+    args = p.parse_args()
+
+    sha = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True
+    ).stdout.strip()
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True
+    ).stdout.strip()
+    run_name = f"{args.name}-{sha}{'-dirty' if dirty else ''}"
+    shape = SHAPES[args.shape]
+    env = {"BT_RUN": run_name, "BT_PLAN": "\n".join(args.step), "BT_EXTRA_PIP": args.pip}
+    env.update(kv.split("=", 1) for kv in args.env)
+
+    work = Path(tempfile.mkdtemp(prefix="bt-job-"))
+    stage(work, args.examples)
+    config = {
+        "name": f"bt-{run_name}",
+        "image_uri": GPU_IMAGE if args.shape.startswith("gpu") else CPU_IMAGE,
+        "compute_config": {"cloud": CLOUD, **shape},
+        "working_dir": str(work),
+        "entrypoint": "python benchmarks/cluster/anyscale/jobmain.py",
+        "env_vars": env,
+        "max_retries": 0,
+        "timeout_s": int(args.timeout_h * 3600),
+    }
+    cfg_path = work.parent / f"{work.name}.yaml"
+    cfg_path.write_text(yaml.safe_dump(config, sort_keys=False))
+    print(f"staged {work} ({sum(1 for _ in work.rglob('*'))} entries); config {cfg_path}")
+    if args.dry_run:
+        print(cfg_path.read_text())
+        return
+    subprocess.run(["anyscale", "job", "submit", "-f", str(cfg_path)], check=True)
+
+
+if __name__ == "__main__":
+    main()

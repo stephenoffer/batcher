@@ -1727,8 +1727,8 @@ def test_distributed_row_wise_reshapers_and_row_index(cluster_tmp_path, transpor
     `with_row_index` is a single global counter, so a per-partition run would restart it at
     zero on every worker. It runs its row-wise input distributed and numbers the rows on the
     driver, where `_distributed_map` has already assembled the partitions in source order.
-    `with_random` (position-keyed hash) and `tail` (row index + filter) both lower to `RowId`,
-    so all three ride the same path — hence the ordered comparison here.
+    `with_random` (position-keyed hash) lowers to `RowId` too. `tail` is an offset `Limit`, which
+    takes the order-preserving limit path — hence the ordered comparison here.
     """
     import pyarrow.parquet as pq
 

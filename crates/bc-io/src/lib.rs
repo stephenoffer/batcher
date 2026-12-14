@@ -34,6 +34,7 @@ mod row_filter;
 mod row_groups;
 mod split_read;
 mod store;
+mod write;
 
 /// Below this many candidate rows a read is short enough that the row-filter probe would cost
 /// a larger share of it than the filter could save, so neither runs.
@@ -63,6 +64,7 @@ pub use row_groups::{
     read_parquet_row_group, read_parquet_row_group_late, read_parquet_rows, ROW_NUMBER,
 };
 pub use split_read::block_cache::{stats as object_cache_stats, CacheStats};
+pub use write::ParquetEncoder;
 
 /// How many row-groups to fetch+decode concurrently. The single-stream reader processes
 /// row-groups one at a time, so a worker reading a many-row-group file waited on each

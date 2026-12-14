@@ -362,21 +362,32 @@ pub(crate) fn eval_str(
             let n = start.unwrap_or(1);
             Arc::new(map_str_borrow(s, |v| split_part(v, delim, n)))
         }
-        StrFunc::RegexpExtract => {
+        StrFunc::RegexpExtract | StrFunc::RegexpExtractOrNull => {
             let re = compile_regex(pattern, func)?;
             let group = start.unwrap_or(0).max(0) as usize;
-            Arc::new(map_str(s, |v| {
-                re.captures(v)
-                    .and_then(|c| c.get(group))
-                    .map_or(String::new(), |m| m.as_str().to_string())
-            }))
-        }
-        StrFunc::RegexpExtractOrNull => {
-            let re = compile_regex(pattern, func)?;
-            let group = start.unwrap_or(0).max(0) as usize;
+            // One set of capture slots for the whole array, and the match borrowed from the
+            // input. `captures` allocated a capture set per row and the scalar form then copied
+            // the match into a new `String`. Group 0 is the whole match, which `find` locates
+            // without running the capture engine at all.
+            let mut slots = re.capture_locations();
+            let mut extract = |v: &'_ str| -> Option<(usize, usize)> {
+                if group == 0 {
+                    return re.find(v).map(|m| (m.start(), m.end()));
+                }
+                re.captures_read(&mut slots, v)?;
+                slots.get(group)
+            };
+            let or_null = matches!(func, StrFunc::RegexpExtractOrNull);
             Arc::new(
                 s.iter()
-                    .map(|o| o.and_then(|v| re.captures(v)?.get(group).map(|m| m.as_str())))
+                    .map(|o| {
+                        let v = o?;
+                        match extract(v) {
+                            Some((a, b)) => Some(&v[a..b]),
+                            None if or_null => None,
+                            None => Some(""),
+                        }
+                    })
                     .collect::<StringArray>(),
             )
         }

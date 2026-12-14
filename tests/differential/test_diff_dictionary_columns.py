@@ -130,3 +130,45 @@ def test_the_encoded_and_plain_forms_agree():
         assert_tables_equal(
             query(bt.from_arrow(encoded)).collect(), query(bt.from_arrow(plain)).collect()
         )
+
+
+def _null_values() -> pa.Table:
+    """Valid indices that point at a null value: nulls Arrow's own `null_count` does not see."""
+    codes = pa.DictionaryArray.from_arrays(
+        pa.array([0, 1, 2, None, 1] * 200), pa.array(["x", None, "z"])
+    )
+    return pa.table(
+        {
+            "c": pa.chunked_array([codes.slice(0, 333), codes.slice(333)]),
+            "g": pa.array(np.arange(1_000) % 4),
+        }
+    )
+
+
+def _answered_by(run) -> tuple[pa.Table | int, list]:
+    """`run()`'s result and the shortcut route each query it issued was answered by."""
+    from batcher._internal import events
+
+    seen: list = []
+    unsubscribe = events.subscribe(seen.append)
+    try:
+        out = run()
+    finally:
+        unsubscribe()
+    return out, [e.fields.get("shortcut") for e in seen if e.kind == events.QUERY_END]
+
+
+@pytest.mark.parametrize("shape", [*sorted(_SHAPES), "null_values"])
+def test_counts_answered_from_metadata_match_duckdb(duck, shape):
+    """`count(c)` and `null_count()` are read from the source's null counts, not scanned."""
+    table = _null_values() if shape == "null_values" else _encoded(_SHAPES[shape])
+    duck.register("t", table)
+    ds = bt.from_arrow(table)
+    got, routes = _answered_by(lambda: ds.agg(n=bt.col("c").count(), m=bt.count()).collect())
+    assert routes == ["metadata_aggregate"]  # the control: this is the metadata answer
+    assert_same(got, duck.sql("SELECT COUNT(c) AS n, COUNT(*) AS m FROM t"))
+    got, routes = _answered_by(lambda: ds.null_count().collect())
+    assert routes == ["metadata_aggregate"]
+    assert_same(got, duck.sql("SELECT COUNT(*) - COUNT(c) AS c, COUNT(*) - COUNT(g) AS g FROM t"))
+    nulls = duck.sql("SELECT COUNT(*) FROM t WHERE c IS NULL").fetchone()[0]
+    assert ds.filter(bt.col("c").is_null()).count() == nulls

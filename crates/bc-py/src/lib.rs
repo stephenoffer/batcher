@@ -45,6 +45,7 @@ mod route;
 mod shuffle;
 mod sketches;
 mod tracing_init;
+mod writers;
 use normalize::{
     narrow_output, normalize_batch, original_narrow_types, parse_aggregates, parse_group_keys,
     rebase_batch, rebase_nested_offsets, resolve_cast_dtype, supported_cast_dtypes, unwrap_batches,
@@ -745,6 +746,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(resolve_cast_dtype, m)?)?;
     m.add_class::<flight::ShuffleClient>()?;
     m.add_class::<pool::MemoryPool>()?;
+    m.add_class::<writers::ParquetEncoder>()?;
     m.add_function(wrap_pyfunction!(pool::engine_pool_stats, m)?)?;
     // What the engine process itself detected about its CPU, and what its allocator is
     // holding — neither is observable from the Python side (see `hardware.rs`).

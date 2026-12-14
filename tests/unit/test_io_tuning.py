@@ -69,3 +69,41 @@ def test_cap_arrow_cpu_threads_lowers_to_usable_cores(monkeypatch):
         assert pa.cpu_count() == 2
     finally:
         pa.set_cpu_count(max(1, before))
+
+
+def test_batcher_io_never_grows_pyarrows_cpu_pool_behind_acero(tmp_path):
+    """Growing pyarrow's CPU pool after Acero has run breaks every later Acero query.
+
+    Acero fixes its per-thread state count the first time it runs, from the pool sizes then.
+    A larger pool afterwards puts a thread index past that count, and pyarrow raises
+    `thread index 10 is out of range [0, 10)`: what a full operator benchmark hit under Ray's
+    `OMP_NUM_THREADS=1` once Batcher's first read grew the pool to the usable cores. So
+    Batcher only ever lowers it. Run in a fresh interpreter, because the count is fixed once
+    per process.
+    """
+    import subprocess
+    import sys
+    import textwrap
+
+    script = textwrap.dedent(
+        f"""
+        import numpy as np, pyarrow as pa
+        from batcher.io import filesystem as fs
+        t = pa.table({{"k": np.arange(2_000_000) % 400_000, "v": np.arange(2_000_000) * 1.0}})
+        t.group_by("k").aggregate([("v", "list")])
+        before = pa.cpu_count()
+        # Every place Batcher touches pyarrow's pools (`grep set_cpu_count python/`).
+        fs.resolve_filesystem({str(tmp_path)!r})
+        fs.ensure_io_threads()
+        fs.cap_arrow_cpu_threads()
+        assert pa.cpu_count() <= before, (before, pa.cpu_count())
+        t.group_by("k").aggregate([("v", "list")])
+        print("ok")
+        """
+    )
+    env = {**__import__("os").environ, "OMP_NUM_THREADS": "1"}
+    done = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=300
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip().endswith("ok")

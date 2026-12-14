@@ -158,7 +158,7 @@ def _iter_streaming(
 ) -> Iterator[pa.RecordBatch]:
     """Drive a breaker-free pipeline one source batch at a time."""
     from batcher import core, kyber
-    from batcher.io.source import InMemorySource, iter_source
+    from batcher.io.source import InMemorySource, is_bounded, iter_source
 
     source = sources[0]
 
@@ -226,13 +226,37 @@ def _iter_streaming(
     # Close the metadata loop on the streaming path too: each micro-batch's
     # per-operator stats feed the learner, so streaming queries also improve
     # future plans (cost calibration, cardinality, selectivity).
-    def run(batch):
-        return core.execute_local(opt_plan, [[batch]], feedback=hub)
+    def run(batches):
+        return core.execute_local(opt_plan, [batches], feedback=hub)
 
+    if is_bounded(source):
+        # A bounded source is run a window of batches per engine call, not one batch per
+        # call: the engine spreads a window's morsels across cores and the per-call cost is
+        # paid once per window. One call per batch held a filter-and-select over 6M in-memory
+        # `lineitem` rows to one core, 366 calls, 76 ms against Polars' 12. Until the stream
+        # has read four morsels' worth of rows a wider window buys nothing, because the engine
+        # shards no input smaller than that (`bc_interp::stream::parallel::MIN_ROWS_TO_SHARD`,
+        # mirrored the same way in `core.stats`), so it runs one batch per call until then,
+        # and a consumer that stops early reads only what it took. An unbounded source keeps
+        # the per-batch loop below, so its rows are not held back.
+        from batcher.api.terminal.map_stream import stream_windowed
+        from batcher.config import active_config
+
+        yield from stream_windowed(
+            source,
+            run,
+            active_config().optimizer.target_rows_per_task,
+            batch_size,
+            projection=projection,
+            predicate=predicate,
+            coalesce=False,
+            ramp_after_rows=4 * active_config().execution.morsel_rows,
+        )
+        return
     for batch in iter_source(source, projection, predicate):
         if batch.num_rows == 0:
             continue
-        for b in run(batch):
+        for b in run([batch]):
             if b.num_rows == 0:
                 continue
             if batch_size is None:

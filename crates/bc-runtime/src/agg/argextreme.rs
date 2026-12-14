@@ -16,8 +16,10 @@
 
 use std::cmp::Ordering;
 
-use arrow::array::{Array, ArrayRef, UInt32Array};
+use arrow::array::{Array, ArrayRef, AsArray, UInt32Array};
+use arrow::buffer::NullBuffer;
 use arrow::compute::take;
+use arrow::datatypes::{DataType, Float64Type, Int64Type};
 use arrow::row::{RowConverter, SortField};
 
 use crate::error::RuntimeError;
@@ -36,6 +38,39 @@ pub(crate) fn arg_extreme_pick(
     is_max: bool,
     skip_null_values: bool,
 ) -> Result<Vec<ArrayRef>, RuntimeError> {
+    let best = match typed_winners(
+        keys,
+        values,
+        group_ids,
+        num_groups,
+        is_max,
+        skip_null_values,
+    ) {
+        Some(best) => best,
+        None => row_winners(
+            keys,
+            values,
+            group_ids,
+            num_groups,
+            is_max,
+            skip_null_values,
+        )?,
+    };
+    let idx = UInt32Array::from(best.iter().map(|o| o.map(|i| i as u32)).collect::<Vec<_>>());
+    let key_state = take(keys.as_ref(), &idx, None)?;
+    let value_state = take(values.as_ref(), &idx, None)?;
+    Ok(vec![key_state, value_state])
+}
+
+/// Each group's winning row, ranked through arrow's row encoding, which orders any type.
+fn row_winners(
+    keys: &ArrayRef,
+    values: &ArrayRef,
+    group_ids: &[u32],
+    num_groups: usize,
+    is_max: bool,
+    skip_null_values: bool,
+) -> Result<Vec<Option<usize>>, RuntimeError> {
     // Rank on the engine's float identity, not arrow's raw-bit row order: a *negative*
     // NaN key must rank greatest (not below -inf) so `arg_max(v, -NaN)` can win, and the
     // value tie-break must not split `-0.0` from `0.0`. Canonicalize the key/value copies
@@ -81,10 +116,110 @@ pub(crate) fn arg_extreme_pick(
             best[g] = Some(i);
         }
     }
-    let idx = UInt32Array::from(best.iter().map(|o| o.map(|i| i as u32)).collect::<Vec<_>>());
-    let key_state = take(keys.as_ref(), &idx, None)?;
-    let value_state = take(values.as_ref(), &idx, None)?;
-    Ok(vec![key_state, value_state])
+    Ok(best)
+}
+
+/// Each group's winning row for an `Int64` or `Float64` key and value, compared as numbers;
+/// `None` for any other pair, which [`row_winners`] ranks instead.
+///
+/// The row encoding costs a conversion of both columns per morsel, which on `max_by` over 6M
+/// `lineitem` rows was most of its 32 ms against DuckDB's 8.8. These are the two types the
+/// engine narrows every integer and float to, and the comparisons are the encoding's own:
+/// floats on `float_total_cmp` (NaN greatest, the two zeros equal, as the canonicalized
+/// encoding ranks them) and, on a tied key, the smaller value, a null value first.
+fn typed_winners(
+    keys: &ArrayRef,
+    values: &ArrayRef,
+    group_ids: &[u32],
+    num_groups: usize,
+    is_max: bool,
+    skip_null_values: bool,
+) -> Option<Vec<Option<usize>>> {
+    use crate::keys::float_total_cmp;
+    let scan = Scan {
+        knulls: keys.nulls(),
+        vnulls: values.nulls(),
+        group_ids,
+        num_groups,
+        is_max,
+        skip_null_values,
+    };
+    let int = |a: i64, b: i64| a.cmp(&b);
+    Some(match (keys.data_type(), values.data_type()) {
+        (DataType::Int64, DataType::Int64) => scan.run(
+            keys.as_primitive::<Int64Type>().values(),
+            values.as_primitive::<Int64Type>().values(),
+            int,
+            int,
+        ),
+        (DataType::Int64, DataType::Float64) => scan.run(
+            keys.as_primitive::<Int64Type>().values(),
+            values.as_primitive::<Float64Type>().values(),
+            int,
+            float_total_cmp,
+        ),
+        (DataType::Float64, DataType::Int64) => scan.run(
+            keys.as_primitive::<Float64Type>().values(),
+            values.as_primitive::<Int64Type>().values(),
+            float_total_cmp,
+            int,
+        ),
+        (DataType::Float64, DataType::Float64) => scan.run(
+            keys.as_primitive::<Float64Type>().values(),
+            values.as_primitive::<Float64Type>().values(),
+            float_total_cmp,
+            float_total_cmp,
+        ),
+        _ => return None,
+    })
+}
+
+/// The inputs [`typed_winners`] shares across its four type pairs.
+struct Scan<'a> {
+    knulls: Option<&'a NullBuffer>,
+    vnulls: Option<&'a NullBuffer>,
+    group_ids: &'a [u32],
+    num_groups: usize,
+    is_max: bool,
+    skip_null_values: bool,
+}
+
+impl Scan<'_> {
+    fn run<K: Copy, V: Copy>(
+        &self,
+        keys: &[K],
+        values: &[V],
+        kcmp: impl Fn(K, K) -> Ordering,
+        vcmp: impl Fn(V, V) -> Ordering,
+    ) -> Vec<Option<usize>> {
+        let null_value = |i: usize| self.vnulls.is_some_and(|n| n.is_null(i));
+        // The row encoding's value order: a null first, then the values ascending.
+        let value_less = |i: usize, b: usize| match (null_value(i), null_value(b)) {
+            (true, b_null) => !b_null,
+            (false, true) => false,
+            (false, false) => vcmp(values[i], values[b]).is_lt(),
+        };
+        let mut best: Vec<Option<usize>> = vec![None; self.num_groups];
+        for (i, &g) in self.group_ids.iter().enumerate() {
+            if self.knulls.is_some_and(|n| n.is_null(i)) || (self.skip_null_values && null_value(i))
+            {
+                continue;
+            }
+            let g = g as usize;
+            let take_it = match best[g] {
+                None => true,
+                Some(b) => match kcmp(keys[i], keys[b]) {
+                    Ordering::Greater => self.is_max,
+                    Ordering::Less => !self.is_max,
+                    Ordering::Equal => value_less(i, b),
+                },
+            };
+            if take_it {
+                best[g] = Some(i);
+            }
+        }
+        best
+    }
 }
 
 /// Partial state for arg_min/arg_max: `[winning_key, winning_value]` per group.
@@ -274,6 +409,68 @@ mod tests {
                 "two-phase arg_{} must equal single-node with nulls split across partitions",
                 if is_max { "max" } else { "min" }
             );
+        }
+    }
+
+    /// The typed comparison must pick the very row the row encoding picks, on every shape
+    /// that decides a winner: ties on the key, NaN and the two zeros, null keys and values.
+    #[test]
+    fn typed_winners_match_the_row_encoding() {
+        use arrow::array::Float64Array;
+        let n = 4_000usize;
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let pick = |x: u64| -> Option<f64> {
+            match x % 13 {
+                0 => None,
+                1 => Some(f64::NAN),
+                2 => Some(-f64::NAN),
+                3 => Some(-0.0),
+                4 => Some(0.0),
+                _ => Some((x % 7) as f64 - 3.0),
+            }
+        };
+        let f_keys: ArrayRef = Arc::new(Float64Array::from(
+            (0..n).map(|_| pick(next())).collect::<Vec<_>>(),
+        ));
+        let f_vals: ArrayRef = Arc::new(Float64Array::from(
+            (0..n).map(|_| pick(next())).collect::<Vec<_>>(),
+        ));
+        let i_keys: ArrayRef = Arc::new(Int64Array::from(
+            (0..n)
+                .map(|_| {
+                    let x = next();
+                    (x % 11 != 0).then_some((x % 5) as i64)
+                })
+                .collect::<Vec<_>>(),
+        ));
+        let i_vals: ArrayRef = Arc::new(Int64Array::from(
+            (0..n)
+                .map(|_| {
+                    let x = next();
+                    (x % 9 != 0).then_some((x % 4) as i64 - 2)
+                })
+                .collect::<Vec<_>>(),
+        ));
+        let groups: Vec<u32> = (0..n).map(|i| (i % 37) as u32).collect();
+        for (keys, values) in [
+            (&i_keys, &i_vals),
+            (&i_keys, &f_vals),
+            (&f_keys, &i_vals),
+            (&f_keys, &f_vals),
+        ] {
+            for is_max in [true, false] {
+                for skip in [true, false] {
+                    let typed = typed_winners(keys, values, &groups, 37, is_max, skip).unwrap();
+                    let rows = row_winners(keys, values, &groups, 37, is_max, skip).unwrap();
+                    assert_eq!(typed, rows, "is_max={is_max} skip={skip}");
+                }
+            }
         }
     }
 

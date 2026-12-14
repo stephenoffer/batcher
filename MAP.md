@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1647 Python modules across 236 packages and 347 Rust files across 14 crates.
+Covering 1647 Python modules across 236 packages and 350 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -220,7 +220,7 @@ The `Dataset` builder package.
 | `_options.py` | 61 | Check a forwarded bag of `map_batches` options before it is forwarded. |
 | `_window.py` | 237 | Lowering of window expressions into the relational `Window` operator. |
 | `callbacks.py` | 647 | Callback adapters and the ``@udf`` decorator for the callback transforms. |
-| `frame.py` | 7776 | `Dataset` — the lazy, immutable, fluent entry point. |
+| `frame.py` | 7777 | `Dataset` — the lazy, immutable, fluent entry point. |
 | `ml.py` | 2995 | The `Dataset.ml` namespace — batch inference / embedding / model UDFs. |
 | `scd.py` | 422 | The `Dataset.scd` namespace — dimension maintenance from snapshots and change feeds. |
 
@@ -439,7 +439,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 | `distributed_stream.py` | 132 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
 | `event_log.py` | 829 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
-| `map_stream.py` | 190 | Windowed streaming helpers for `map_batches` (UDF) pipelines. |
+| `map_stream.py` | 209 | Windowed streaming helpers for `map_batches` (UDF) pipelines. |
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
 | `preview.py` | 198 | Render a small result as a readable table for `Dataset.show`. |
 | `profile.py` | 572 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
@@ -488,7 +488,7 @@ Streaming terminal path for `Dataset.iter_batches` — package façade.
 | `bounded.py` | 180 | The shapes whose bounded-memory streaming driver is a running fold over the stream. |
 | `dispatch.py` | 539 | Streaming-strategy selection for `Dataset.iter_batches` (control plane, `api`). |
 | `multiplex.py` | 113 | Readiness-based merging of several streams, so an idle one cannot stall the rest. |
-| `pipeline.py` | 242 | How a streaming strategy is *driven*, once `dispatch` has chosen one. |
+| `pipeline.py` | 266 | How a streaming strategy is *driven*, once `dispatch` has chosen one. |
 | `rebatch.py` | 99 | The exact output-shape contract for `iter_batches`: how many rows, in what chunks. |
 | `session.py` | 246 | The streaming session window — sessions whose end you only learn by waiting. |
 | `static_join.py` | 212 | The stream-static join — enrich a stream from a table that does not move. |
@@ -1220,7 +1220,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `calibration.py` | 704 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
 | `cardinality.py` | 20 | Back-compat shim — cardinality estimation moved to `kyber.stats`. |
 | `column_tables.py` | 232 | The learned per-column statistics tables — their schema, their keys, and their bound. |
-| `common_subplan.py` | 440 | Plan-level common-subplan elimination: which repeated subplans to compute once. |
+| `common_subplan.py` | 486 | Plan-level common-subplan elimination: which repeated subplans to compute once. |
 | `correction.py` | 166 | What a window of measured q-errors means: a correction factor, and whether to trust it. |
 | `cpu_shares.py` | 200 | Adaptive per-task CPU share — turn measured CPU utilization into a `num_cpus`. |
 | `learning.py` | 727 | Cross-execution learning — the metadata feedback loop. |
@@ -1822,7 +1822,7 @@ Streaming (incremental) aggregation and the bounded-memory operator drivers.
 
 | module | lines | what it is |
 |---|---|---|
-| `drivers.py` | 634 | Bounded-memory drivers for a top-level operator over a streaming source. |
+| `drivers.py` | 651 | Bounded-memory drivers for a top-level operator over a streaming source. |
 | `keyed_state.py` | 451 | Arbitrary keyed state over a stream — the fold behind `transform_with_state`. |
 | `spill.py` | 227 | Cold windows of a streaming aggregate's state, held on disk instead of in memory. |
 
@@ -2260,7 +2260,7 @@ Parquet — lazy projection/predicate read + write, plus the dataset reader.
 | `dataset.py` | 719 | `ParquetDatasetSource` — a Hive-partitioned Parquet directory tree, read at scale. |
 | `partitions.py` | 314 | What a Hive ``col=value`` directory segment means, and what it proves. |
 | `routing.py` | 160 | How a predicated Parquet read spends its work: skip row groups on the footers, decode the rest. |
-| `sink.py` | 167 | `ParquetSink` — the Parquet writer. |
+| `sink.py` | 223 | `ParquetSink` — the Parquet writer. |
 | `source.py` | 750 | `ParquetSource` — lazy projection/predicate read of one or more Parquet files. |
 | `units.py` | 108 | Hand a Parquet scan to the engine to read row group by row group, when that reads the same rows. |
 
@@ -2333,7 +2333,7 @@ Source connectors — the façade over the source implementation modules.
 | `base.py` | 208 | The `Source` protocol — the contract every connector satisfies. |
 | `inmemory.py` | 704 | `InMemorySource` — a relation already materialized as Arrow record batches. |
 | `inmemory_aggregates.py` | 285 | Exact aggregate answers over an immutable in-memory Arrow relation. |
-| `inmemory_stats.py` | 513 | Lazy EXACT column statistics over an immutable in-memory Arrow relation. |
+| `inmemory_stats.py` | 523 | Lazy EXACT column statistics over an immutable in-memory Arrow relation. |
 | `iterator.py` | 213 | `IteratorSource` — a streaming relation backed by a re-iterable batch factory. |
 | `materialized.py` | 76 | `MaterializedSource` — a distributed stage's result, left partitioned on disk. |
 | `path_column.py` | 320 | `include_path=` — a file read that also says which file each row came from. |
@@ -2770,7 +2770,7 @@ Query profiles — the planned plan joined to the measured run, for `EXPLAIN`.
 | `spill.py` | 88 | What the Python out-of-core executors wrote to disk, measured where they write it. |
 | `stages.py` | 193 | Measuring the Python-UDF stages of a pipeline the engine cannot see into. |
 | `types.py` | 582 | Profile value types and rendering — `Decision`, `OpProfile`, `QueryProfile`. |
-| `usage.py` | 126 | The operating system's own account of what this process consumed. |
+| `usage.py` | 132 | The operating system's own account of what this process consumed. |
 
 ### `batcher/plan/profile/render/` — 1 · contract
 
@@ -3234,7 +3234,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `errors.rs` | 141 | Classified engine exceptions at the PyO3 boundary. |
 | `flight.rs` | 728 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 342 | What the engine's own process knows about its hardware and its allocator. |
-| `lib.rs` | 756 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
+| `lib.rs` | 758 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize.rs` | 787 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
 | `pool.rs` | 176 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
 | `process.rs` | 112 | Process-wide singletons the FFI layer shares across calls. |
@@ -3243,6 +3243,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `shuffle/mod.rs` | 554 | Shuffle FFI: partitioners and the concurrent reducer gather. |
 | `sketches.rs` | 622 | Sketch / statistics FFI: HyperLogLog distinct counts, KLL/TDigest quantiles, Misra-Gries heavy hitters, and reservoir sampling over Arrow batches. |
 | `tracing_init.rs` | 194 | Rust data-plane `tracing` → Python `logging` bridge. |
+| `writers/mod.rs` | 76 | Native file encoders, exposed to Python as incremental writers. |
 
 ### `bc-interp`
 
@@ -3317,7 +3318,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | file | lines | what it is |
 |---|---|---|
 | `agg/accum.rs` | 800 | Per-type accumulator helpers for `sum`/`min`/`max` and the masked-array and concat utilities they share. |
-| `agg/argextreme.rs` | 128 | ARG_MIN / ARG_MAX — the value at the row with the extreme (min/max) ordering key. |
+| `agg/argextreme.rs` | 263 | ARG_MIN / ARG_MAX — the value at the row with the extreme (min/max) ordering key. |
 | `agg/counted.rs` | 262 | Value-frequency state for the aggregates that only ever ask "how often?". |
 | `agg/dispatch.rs` | 239 | The per-function dispatch: the two steps where the aggregates stop being alike. |
 | `agg/distinct.rs` | 667 | COUNT(DISTINCT) — exact, mergeable via a per-group value list — plus the `bucket_values_into_list` helper shared with the median path and the single-pass… |
@@ -3331,7 +3332,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/group/short_key.rs` | 199 | Short byte-string keys (≤ 7 bytes) as one `u64` each, and the small table that groups them. |
 | `agg/inputs/mod.rs` | 194 | Bringing an aggregate call's inputs to a type the accumulator kernels read. |
 | `agg/int_sum/mod.rs` | 333 | The partial state of an integer `SUM`: an exact 128-bit total, range-checked only when it is finalized. |
-| `agg/median.rs` | 688 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
+| `agg/median/mod.rs` | 756 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
+| `agg/median/select.rs` | 99 | Order statistics of one large value list, found in parallel without copying it. |
 | `agg/mod.rs` | 503 | Hash aggregation — built mergeable so the SAME code runs single-node and distributed. |
 | `agg/ordered_list/mod.rs` | 184 | `array_agg(x ORDER BY k)`: a per-group list whose element order is a property of the rows. |
 | `agg/sketch.rs` | 196 | The sketch-backed aggregates: bounded memory in exchange for a bounded error. |
@@ -3509,7 +3511,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/str/json/typed.rs` | 445 | `json.decode(dtype)` and `json.encode()`: JSON text to a typed Arrow value and back. |
 | `eval/str/like.rs` | 277 | Fast SQL `LIKE` / substring matching. |
 | `eval/str/minhash.rs` | 137 | `StrFunc::MinHash` — a MinHash signature of a document → `List<Int64>`. |
-| `eval/str/mod.rs` | 1935 | String-function evaluation for `Expr::Str` (split out of `lib.rs`). |
+| `eval/str/mod.rs` | 1946 | String-function evaluation for `Expr::Str` (split out of `lib.rs`). |
 | `eval/str/numfmt.rs` | 178 | String functions whose input is a **number**, not a string. |
 | `eval/str/quality/builders.rs` | 27 | Shared column builders for the text-quality measures. |
 | `eval/str/quality/entropy.rs` | 49 | Character-distribution entropy — deliberately *not* one of Gopher's rules. |
@@ -3614,7 +3616,7 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `bloom.rs` | 166 | Bloom-filter pruning: skip a row group whose bloom proves an equality cannot match. |
 | `footer_stats.rs` | 566 | Aggregate Parquet footer statistics across many files, natively. |
 | `late.rs` | 404 | Late materialization: decode a row group's predicate columns first, evaluate the caller's own filter on them, and decode every other column only for the rows… |
-| `lib.rs` | 796 | Native Rust format readers (Parquet over object storage; Avro OCF to Arrow). |
+| `lib.rs` | 798 | Native Rust format readers (Parquet over object storage; Avro OCF to Arrow). |
 | `mapped.rs` | 213 | Serve a local Parquet file's column chunks straight out of a shared memory map. |
 | `page_index.rs` | 287 | Page-level pruning: turn a pushed predicate into a `RowSelection` over one row group. |
 | `predicate.rs` | 328 | Row-group pruning from a pushed predicate's zone maps (footer statistics). |
@@ -3625,6 +3627,7 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `split_read/mod.rs` | 403 | Split an oversized object-store read into several concurrent range GETs. |
 | `split_read/prefetch.rs` | 121 | Read-ahead for a caller that reads a remote Parquet file one row group at a time. |
 | `store.rs` | 502 | Resolve a URI to an `object_store` backend + in-store path, for every scheme the engine reads: `s3://` (and on-prem S3 like MinIO/Ceph via an endpoint… |
+| `write/mod.rs` | 326 | Native Parquet encoding: every column of several row groups encoded at once. |
 
 ### `bc-geo`
 

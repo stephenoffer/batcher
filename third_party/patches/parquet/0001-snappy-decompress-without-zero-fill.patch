@@ -1,0 +1,25 @@
+--- a/parquet/src/compression.rs
++++ b/parquet/src/compression.rs
+@@ -256,11 +256,18 @@
+                 Some(size) => size,
+                 None => decompress_len(input_buf)?,
+             };
++            // Batcher patch (third_party/README.md): decompress into reserved capacity rather
++            // than a zero-filled buffer. The fill was a full extra pass over every decompressed
++            // byte, about 3% of a TPC-H sf100 scan's CPU, and the decoder overwrites it all.
+             let offset = output_buf.len();
+-            output_buf.resize(offset + len, 0);
+-            self.decoder
+-                .decompress(input_buf, &mut output_buf[offset..])
+-                .map_err(|e| e.into())
++            output_buf.reserve(len);
++            let spare = &mut output_buf.spare_capacity_mut()[..len];
++            // SAFETY: `snap` only writes the slice, and only the `n` bytes it reports written
++            // are exposed through `set_len` below.
++            let spare = unsafe { &mut *(spare as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) };
++            let n = self.decoder.decompress(input_buf, spare)?;
++            unsafe { output_buf.set_len(offset + n) };
++            Ok(n)
+         }
+ 
+         fn compress(&mut self, input_buf: &[u8], output_buf: &mut Vec<u8>) -> Result<()> {
