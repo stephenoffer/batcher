@@ -25,10 +25,11 @@ sites, before the patches.
 
 ### What they rely on
 
-Each writes into the vector's spare capacity through one `unsafe` block and moves the vector's
-length only after the callee returns, to the count it reports. An error or a panic mid-decode
-leaves the vector as it was, so no unwritten value is reachable through it. Each also asserts the
-reported count fits the slice it handed out.
+Each writes into the vector's spare capacity and moves the vector's length only after the callee
+returns, to the count it reports. An error or a panic mid-decode leaves the vector at its starting
+length, so no unwritten value is reachable through it. Upstream leaves it at full length instead,
+holding the partly decoded values and zeros, which only a caller inspecting the vector after an
+error can see. Each patch also asserts the reported count fits the slice it handed out.
 
 - **Snappy.** `snap` writes the output slice and returns the decompressed length; `set_len` exposes
   exactly that many bytes, and `parquet` already checks it against the page header.
@@ -41,9 +42,9 @@ reported count fits the slice it handed out.
 Two limits remain, and they are why the patches are not ready to send upstream as written:
 
 - **Both hand the callee a `&mut [T]` over uninitialized memory.** The Rust Reference counts a
-  reference to an invalid value as undefined behaviour, while noting that rule is still debated,
-  and Miri's default mode does not flag it. No value is read before it is written, but there is no
-  fully sound form at these call sites: `snap` takes `&mut [u8]` and `Decoder::get` takes
+  reference to an invalid value as undefined behaviour, while noting that rule is still debated.
+  No unwritten value is read as a value: Snappy's fast path does copy unwritten bytes forward as
+  raw bytes, which it then overwrites. But there is no fully sound form at these call sites: `snap` takes `&mut [u8]` and `Decoder::get` takes
   `&mut [T]`. A sound version needs the decoder API change tracked in apache/arrow-rs#5177.
 - **A malformed Snappy page now fails rather than decoding with trailing zeros.** When a page's
   Snappy stream is shorter than the uncompressed size its header claims, upstream zero-pads the
@@ -51,8 +52,11 @@ Two limits remain, and they are why the patches are not ready to send upstream a
   rejects the page. Upstream's zstd path already behaves this way.
 
 `tests/integration/test_parquet_decode_matrix.py` reads every value encoding pyarrow writes (plain,
-dictionary, delta-binary-packed, byte-stream-split), under Snappy, zstd and no compression, with nulls,
-through Batcher's native reader and holds the result to pyarrow's own read.
+dictionary, delta-binary-packed, byte-stream-split on floats and integers, INT96), on v1 and v2 data
+pages, under Snappy, zstd and no compression, with nulls, through Batcher's native reader and holds
+the result to pyarrow's own read. `crates/bc-io/tests/parquet_decode_panic.rs` pins that a decoder
+panicking mid-fill leaves the vector empty; it fails on the patch as first written, which left the
+unwritten tail readable.
 
 ### Upgrading parquet
 
