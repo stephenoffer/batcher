@@ -318,6 +318,9 @@ features = ["pyo3/extension-module"]
 # The dbt adapter's import shim (`python/dbt/adapters/batcher`): dbt-core finds an adapter by
 # importing `dbt.adapters.<type>`, not by entry point, so the module must exist at that path.
 python-packages = ["dbt"]
+# The vendored crates `Cargo.toml` patches in (`third_party/README.md`). The sdist keeps the
+# `[patch.crates-io]` path, so without these files a build from the sdist cannot resolve it.
+include = [{ path = "third_party/**/*", format = "sdist" }]
 
 # --- Layer separation (enforced in CI) ---------------------------------------
 # The three subsystems are fully independent: Kyber (optimization), Carbonite

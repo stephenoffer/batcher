@@ -10,16 +10,24 @@ matching the ``base.FileSource`` footer/read pool.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
 
 from batcher.config.env import env_int
 from batcher.io._backend import _scheme
 
-__all__ = ["is_local_path", "listed_sizes", "read_each_file", "total_file_bytes"]
+__all__ = [
+    "is_local_path",
+    "listed_sizes",
+    "parse_each",
+    "parse_range_bytes",
+    "read_each_file",
+    "total_file_bytes",
+]
 
 T = TypeVar("T")
+Item = TypeVar("Item")
 
 # Metadata reads are latency-bound (network round trips), not CPU-bound, so the pool can
 # exceed the core count; shared with `base.FileSource` via the same env override.
@@ -57,6 +65,65 @@ def read_each_file(fs: Any, files: list[str], read_one: Callable[[Any, str], T])
     workers = min(len(files), _CONCURRENCY)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(lambda path: read_one(fs, path), files))  # order preserved
+
+
+#: The smallest byte range a file is cut into for `parse_range_bytes`: below a few MiB a
+#: range's fixed cost (a buffer, a header, a parser) outweighs the parallelism it buys.
+MIN_PARSE_RANGE_BYTES = 4 << 20
+
+
+def parse_range_bytes(fs: Any, path: str) -> tuple[int, int] | None:
+    """`path`'s size and the range size to parse it in on Batcher's own threads, or None.
+
+    pyarrow parses CSV and JSON in parallel on its own CPU pool, and sizes that pool from
+    `OMP_NUM_THREADS`, which Ray sets to 1 in every job driver. Batcher's own parse then ran
+    on one core beside an engine using all of them: a 6M-row NDJSON file took 3,361 ms there
+    against DuckDB's 121. Growing pyarrow's pool is not a fix, because a larger pool breaks
+    pyarrow's Acero engine once it has run in the process (`tests/unit/test_io_tuning.py`). A
+    format reader instead cuts the file into record-aligned ranges and parses them with
+    `parse_each`, each with pyarrow's own threads off.
+
+    Args:
+        fs: The filesystem `path` was listed through.
+        path: The file to read.
+
+    Returns:
+        The file's size in bytes and the range size, one range per usable core and never under
+        `MIN_PARSE_RANGE_BYTES`; or None, to parse the file whole, when pyarrow's pool already
+        has the cores, or the file is remote, compressed, unreadable, or under two ranges long.
+    """
+    import pyarrow as pa
+
+    from batcher._internal.hardware import available_cpu_count
+    from batcher.io.detect import compression_for_path
+
+    cores = available_cpu_count()
+    if pa.cpu_count() >= cores or not is_local_path(path) or compression_for_path(path):
+        return None
+    try:
+        size = fs.size(path)
+    except (OSError, ValueError):
+        return None
+    if size < 2 * MIN_PARSE_RANGE_BYTES:
+        return None
+    return size, max(MIN_PARSE_RANGE_BYTES, -(-size // cores))
+
+
+def parse_each(items: Iterable[Item], parse: Callable[[Item], T]) -> list[T]:
+    """``parse(item)`` for every item, on up to one thread per usable core, in item order.
+
+    Args:
+        items: The ranges to parse.
+        parse: Parses one range. pyarrow releases the GIL while it parses.
+
+    Returns:
+        The results, in the order of `items`.
+    """
+    from batcher._internal.hardware import available_cpu_count
+
+    items = list(items)
+    with ThreadPoolExecutor(max_workers=max(1, min(available_cpu_count(), len(items)))) as pool:
+        return list(pool.map(parse, items))
 
 
 def listed_sizes(fs: Any, files: list[str]) -> list[int] | None:

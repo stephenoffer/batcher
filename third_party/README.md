@@ -2,7 +2,9 @@
 
 Batcher builds these from source here instead of from crates.io. The workspace's
 `[patch.crates-io]` section in `Cargo.toml` points at them, and `exclude = ["third_party"]` keeps
-them out of the workspace's own lints and tests.
+them out of the workspace's own lints and tests. The sdist keeps that patch path, so
+`[tool.maturin] include` in `pyproject.toml` carries this directory into it; without it, a build
+from the sdist cannot resolve the dependency.
 
 ## parquet 60.0.0
 
@@ -12,8 +14,8 @@ decoder then overwrites in full, a pass over every decoded byte that DuckDB's re
 
 | Patch | Where | What it removes |
 |---|---|---|
-| `0001-snappy-decompress-without-zero-fill.patch` | `src/compression.rs`, `SnappyCodec::decompress` | `output_buf.resize(len, 0)` before Snappy writes the page |
-| `0002-value-decode-without-zero-fill.patch` | `src/column/reader/decoder.rs`, `ColumnValueDecoderImpl::read` | `out.resize(n, T::default())` before the decoder writes the values (upstream TODO #5177) |
+| `0001-snappy-decompress-without-zero-fill.patch` | `third_party/parquet/src/compression.rs`, `SnappyCodec::decompress` | `output_buf.resize(len, 0)` before Snappy writes the page |
+| `0002-value-decode-without-zero-fill.patch` | `third_party/parquet/src/column/reader/decoder.rs`, `ColumnValueDecoderImpl::read` | `out.resize(n, T::default())` before the decoder writes the values (upstream TODO #5177) |
 
 Measured on TPC-H sf100, read from local Parquet on a 64-core Anyscale node against the unpatched
 build, the two together took the geometric mean over all 22 queries from 1.171x DuckDB to 1.085x,

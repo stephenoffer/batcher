@@ -485,6 +485,21 @@ def test_json_on_bad_lines_never_deletes_a_row_over_a_type_disagreement() -> Non
         bt.read.json(p, on_bad_lines="skip").to_pydict()
 
 
+def test_json_on_bad_lines_drops_the_right_line_past_the_first_parse_block() -> None:
+    """Arrow numbers a failing row within its 1 MiB parse block, not within the file.
+
+    So past the first block the number named another line: a tolerant read of a 1.9 MB file
+    failed outright, or would have dropped a good line in place of the bad one.
+    """
+    p = tempfile.mktemp(suffix=".jsonl")
+    with open(p, "w") as f:
+        for i in range(6_000):
+            f.write("{not json\n" if i in (40, 5_000) else f'{{"a": {i}, "pad": "{"x" * 300}"}}\n')
+    assert os.path.getsize(p) > 1 << 20  # past the first block
+    got = bt.read.json(p, on_bad_lines="skip").to_pydict()["a"]
+    assert got == [i for i in range(6_000) if i not in (40, 5_000)]
+
+
 def test_json_on_bad_lines_survives_to_a_byte_range_split() -> None:
     """A range rebuilt from the split alone must parse the way the driver planned.
 

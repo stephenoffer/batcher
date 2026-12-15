@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import pyarrow.parquet as pq
 
 from engines import get
+from envinfo import require_release_build
 from sources import tables as src
 
 QUERIES = {
@@ -95,6 +96,7 @@ def main() -> None:
     p.add_argument("--only", default="", help="comma-separated query names")
     p.add_argument("--engines", default="batcher,duckdb", help="comma-separated engines")
     args = p.parse_args()
+    require_release_build()
 
     uris = {"lineitem": src.table_uris("tpch", args.scale, args.source)["lineitem"]}
     _describe(uris["lineitem"])

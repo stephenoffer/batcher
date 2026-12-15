@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import batcher as bt
 from batcher.config import active_config, set_config
+from envinfo import require_release_build
 from sources import tables as src
 
 _SUITES = {
@@ -97,6 +98,7 @@ def main() -> None:
     p.add_argument("--config", action="append", default=[], help="section.field=value")
     p.add_argument("--source", default=None, help="scan Parquet under this base (run.py --scan)")
     args = p.parse_args()
+    require_release_build()
     _apply_config(args.config)
 
     levels = [int(x) for x in args.parallelism.split(",")]

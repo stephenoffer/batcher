@@ -12,10 +12,11 @@ twice and leaves the parity unchanged, which is what makes the count exact for s
 It stops being exact under an escape character (``\\"`` does not toggle anything), so a file
 whose escape byte appears at all is not cut.
 
-The count needs every byte before the cut. That is a full scan, done here with vectorized
-numpy over fixed-size blocks, and it is only worth doing where reading the file is cheap for
-the planner: a local file. A remote file is read as one split rather than paying a second
-full download on the driver. Correctness wins over the parallelism the ranges would buy.
+The count needs every byte before the cut. That is a full scan over fixed-size blocks, a byte
+search for the quotes in each, with the parity worked out only at the newlines nearest a cut,
+and it is only worth doing where reading the file is cheap for the planner: a local file. A
+remote file is read as one split rather than paying a second full download on the driver.
+Correctness wins over the parallelism the ranges would buy.
 """
 
 from __future__ import annotations
@@ -64,10 +65,16 @@ def record_aligned_starts(
 def _scan(
     fs: Any, path: str, size: int, chunk: int, quote: str | None, escape: str | None
 ) -> list[int] | None:
+    # The parity of the quotes before a newline is needed only at the few newlines nearest
+    # each cut, not at every byte. A running count over every byte (a 64-bit cumulative sum)
+    # made this scan cost more than parsing the file on every core; finding the quotes with a
+    # byte search, and counting them below a newline by binary search, costs one pass of
+    # `memchr` on a file that holds none.
     quote_byte = _byte(quote)
     escape_byte = _byte(escape)
     if (quote and quote_byte is None) or (escape and escape_byte is None):
         return None  # a multi-byte quote or escape: the count below cannot see it
+    escape_char = None if escape_byte is None else bytes([escape_byte])
     targets = list(range(chunk, size, chunk))
     starts = [0]
     parity = 0
@@ -78,29 +85,52 @@ def _scan(
             buf = fh.read(_BLOCK_BYTES)
             if not buf:
                 break
-            arr = np.frombuffer(buf, dtype=np.uint8)
-            if escape_byte is not None and bool((arr == escape_byte).any()):
+            if escape_char is not None and escape_char in buf:
                 return None
-            quotes = (
-                np.cumsum(arr == quote_byte, dtype=np.int64) if quote_byte is not None else None
-            )
-            newlines = np.flatnonzero(arr == 10)
-            if quotes is None:
-                safe = newlines + offset + 1
-            else:
-                safe = newlines[((parity + quotes[newlines]) & 1) == 0] + offset + 1
-                parity = (parity + int(quotes[-1])) & 1
+            quotes = _quotes(buf, quote_byte)
             while ti < len(targets) and targets[ti] < offset + len(buf):
-                at = int(np.searchsorted(safe, targets[ti]))
-                if at == safe.size:
+                at = _first_record_start(buf, quotes, parity, max(targets[ti] - offset - 1, 0))
+                if at is None:
                     break  # no record starts after this target in this block; try the next
-                start = int(safe[at])
+                start = offset + at
                 if starts[-1] < start < size:
                     starts.append(start)
                 while ti < len(targets) and targets[ti] <= start:
                     ti += 1
+            if quotes is not None:
+                parity = (parity + quotes.size) & 1
             offset += len(buf)
     return starts if len(starts) > 1 else None
+
+
+def _quotes(buf: bytes, quote_byte: int | None) -> np.ndarray | None:
+    """The positions of `quote_byte` in `buf`, or None when quoting is off."""
+    if quote_byte is None:
+        return None
+    if bytes([quote_byte]) not in buf:
+        return np.empty(0, dtype=np.intp)
+    return np.flatnonzero(np.frombuffer(buf, dtype=np.uint8) == quote_byte)
+
+
+def _first_record_start(buf: bytes, quotes: np.ndarray | None, parity: int, frm: int) -> int | None:
+    """The offset just past the first newline at or after `frm` that ends a record, or None.
+
+    A newline ends a record when the quotes before it, `parity` from earlier blocks plus
+    those in `buf` up to it, are even. Inside a quoted field the parity can change only at a
+    quote, so the search resumes after the next one; each step passes at least one quote.
+    """
+    while True:
+        newline = buf.find(b"\n", frm)
+        if newline == -1:
+            return None
+        if quotes is None:
+            return newline + 1
+        below = int(np.searchsorted(quotes, newline, side="right"))
+        if (parity + below) & 1 == 0:
+            return newline + 1
+        if below == quotes.size:
+            return None  # inside a quoted field to the end of the block
+        frm = int(quotes[below]) + 1
 
 
 def _byte(char: str | None) -> int | None:

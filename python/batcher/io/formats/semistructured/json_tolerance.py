@@ -39,6 +39,9 @@ __all__ = ["ARRAY_DOCUMENT_MESSAGE", "MAX_DROPPED_LINES", "read_json_records"]
 #: there is nothing to drop.
 _ROW_RE = re.compile(r"in row (\d+)")
 
+#: Arrow's parse block size is a 32-bit count, so a buffer at least this long cannot be one block.
+_MAX_BLOCK_BYTES = 2**31 - 1
+
 #: A type disagreement reads as a parse error but is not one. Arrow spells it by naming the
 #: column and the two types, so these two fragments separate "this line is not JSON" from
 #: "this line is JSON that does not fit the schema so far".
@@ -88,7 +91,10 @@ def _without_line(data: bytes, index: int) -> bytes | None:
 
 
 def read_json_records(
-    source: bytes | Any, parse_options: Any, policy: BadRowPolicy | None
+    source: bytes | Any,
+    parse_options: Any,
+    policy: BadRowPolicy | None,
+    read_options: Any | None = None,
 ) -> pa.Table:
     """Parse newline-delimited JSON from `source`, dropping bad lines per `policy`.
 
@@ -101,6 +107,7 @@ def read_json_records(
             read into memory only when the strict parse has already failed.
         parse_options: The `pyarrow.json.ParseOptions` the caller would have used, or None.
         policy: The bad-row policy, or None to parse strictly (the default).
+        read_options: The `pyarrow.json.ReadOptions` to parse with, or None for pyarrow's.
 
     Returns:
         The parsed table.
@@ -113,6 +120,8 @@ def read_json_records(
     import pyarrow.json as pajson
 
     kwargs = {} if parse_options is None else {"parse_options": parse_options}
+    if read_options is not None:
+        kwargs["read_options"] = read_options
     reader = pa.BufferReader(source) if isinstance(source, bytes) else source
     try:
         return pajson.read_json(reader, **kwargs)
@@ -167,10 +176,26 @@ def _rewound_bytes(handle: Any) -> bytes | None:
 def _drop_and_retry(
     data: bytes, kwargs: dict[str, Any], policy: BadRowPolicy, first: pa.ArrowInvalid
 ) -> pa.Table:
-    """Re-parse `data` without the lines Arrow rejects, one at a time."""
+    """Re-parse `data` without the lines Arrow rejects, one at a time.
+
+    Arrow numbers the row in a parse error within its parse block (1 MiB by default), not
+    within the input, so on a larger buffer the number named some other line, and a tolerant
+    read failed or dropped a good line. The buffer is in memory, so it is parsed as one block,
+    which makes the number the line's: first again, to number the failure `first` reported.
+    """
     import pyarrow.json as pajson
 
-    exc = first
+    if len(data) >= _MAX_BLOCK_BYTES:
+        raise first  # one block cannot hold it, so no row number can be trusted
+    use_threads = getattr(kwargs.get("read_options"), "use_threads", True)
+    kwargs = {
+        **kwargs,
+        "read_options": pajson.ReadOptions(use_threads=use_threads, block_size=len(data) + 1),
+    }
+    try:
+        return pajson.read_json(pa.BufferReader(data), **kwargs)
+    except pa.ArrowInvalid as numbered:
+        exc = numbered
     while True:
         match = _ROW_RE.search(str(exc))
         if match is None or not _is_unparseable(exc) or policy.dropped >= MAX_DROPPED_LINES:

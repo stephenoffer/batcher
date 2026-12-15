@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from itertools import pairwise
 from typing import IO, Any, Literal
 
 import pyarrow as pa
@@ -155,6 +156,19 @@ class JSONReadOptions(BaseReadOptions, total=False):
     precise_float: bool
 
 
+def _line_starts(fh: IO[bytes], size: int, chunk: int) -> list[int]:
+    """Offsets about `chunk` apart, from 0, at which a line of the `size`-byte file `fh` begins."""
+    starts = [0]
+    for cut in range(chunk, size, chunk):
+        if cut <= starts[-1]:
+            continue  # the line that began the last range runs past this cut
+        fh.seek(cut - 1)
+        start = cut - 1 + len(fh.readline())
+        if starts[-1] < start < size:
+            starts.append(start)
+    return starts
+
+
 @SOURCES.register("json")
 class JSONSource(FileSource):
     """One or more newline-delimited (line) JSON files (file, directory, or glob).
@@ -228,6 +242,50 @@ class JSONSource(FileSource):
         return bad_row_handler(
             self._on_bad_lines, path or self._path, format_name="json", observe=observe
         )
+
+    def _read_by_path(self, path: str, projection: list[str] | None) -> list[pa.RecordBatch] | None:
+        """`path` parsed as line-aligned ranges on Batcher's own threads, or None.
+
+        `parse_range_bytes` says why pyarrow cannot parse it in parallel itself under Ray.
+        NDJSON cannot hold a raw newline inside a value, so a range that starts just after a
+        newline starts a record. The boundaries are found once, each range is read in a single
+        call, and each is parsed against the schema this source already holds, so the result is
+        the single read's. Parsing the distributed read's `LineRangeSplit`s instead rebuilt the
+        source per range to find that schema and copied each range twice under the GIL, which
+        held 45 threads to the speed of nine: 550 ms for a 6M-row file.
+
+        Returns:
+            The batches in file order, or None to read the file whole: when `parse_range_bytes`
+            declines, a bad line may be tolerated (each range would count and warn on its own),
+            or the source holds several files (`FileSource.read` parses a file per thread).
+        """
+        import pyarrow.json as pajson
+
+        from batcher.io._concurrent import parse_each, parse_range_bytes
+
+        if self._on_bad_lines != "error" or len(self._files()) != 1:
+            return None
+        cut = parse_range_bytes(self._fs, path)
+        if cut is None:
+            return None
+        size, chunk = cut
+        with self._fs.open(path) as fh:
+            starts = _line_starts(fh, size, chunk)
+        schema = self.schema()
+        parse = pajson.ParseOptions(explicit_schema=schema, unexpected_field_behavior="ignore")
+        read = pajson.ReadOptions(use_threads=False)
+
+        def parse_range(bounds: tuple[int, int]) -> pa.Table | None:
+            with self._fs.open(path) as fh:
+                fh.seek(bounds[0])
+                data = fh.read(bounds[1] - bounds[0])
+            if data.isspace():
+                return None
+            table = read_json_records(data, parse, None, read)
+            return table if projection is None else table.select(projection)
+
+        tables = parse_each(pairwise([*starts, size]), parse_range)
+        return [batch for table in tables if table is not None for batch in table.to_batches()]
 
     def _read_schema(self, fh: IO[Any]) -> pa.Schema:
         # `observe=False`: inference parses the same records the read is about to, so

@@ -307,9 +307,67 @@ class CSVSource(FileSource):
 
         A directory read's error used to name the directory, and the same failure raised on
         a worker, whose one-file source *is* the file, named the file: one read, two messages.
+        A large local file is parsed as record-aligned ranges instead (`_read_ranges`).
         """
+        batches = self._read_ranges(path, projection)
+        if batches is not None:
+            return batches
         with self._open(path) as fh:
             return self._read_table(fh, projection, path)
+
+    def _read_ranges(self, path: str, projection: list[str] | None) -> list[pa.RecordBatch] | None:
+        """`path` parsed as record-aligned ranges on Batcher's own threads, or None.
+
+        The CSV counterpart of `JSONSource._read_by_path`; `parse_range_bytes` says why. A cut
+        inside a quoted field would split a record, so the ranges start where
+        `record_aligned_starts` proves a record does, the proof the distributed split uses.
+        Each range after the first is parsed with the header line prepended and with this
+        source's own options, types pinned to its schema, so the result is the single read's.
+
+        Returns:
+            The batches in file order, or None to read the file whole: when
+            `parse_range_bytes` declines, the options reframe rows (`range_safe`), a bad line
+            may be tolerated (each range would warn on its own), the source holds several files
+            (`FileSource.read` parses a file per thread), the header line holds an odd number
+            of quotes, or no cut can be proven.
+        """
+        from batcher.io._concurrent import parse_each, parse_range_bytes
+
+        if not self._options.range_safe or self._options.on_bad_lines != "error":
+            return None
+        if len(self._files()) != 1:
+            return None
+        cut = parse_range_bytes(self._fs, path)
+        if cut is None:
+            return None
+        size, chunk = cut
+        with self._fs.open(path) as fh:
+            header = fh.readline()
+        quote = '"' if self._options.quote_char is None else self._options.quote_char
+        if quote and header.count(quote.encode()) % 2:
+            return None
+        starts = self._record_starts(path, size, chunk)
+        if starts is None:
+            return None
+        tables = parse_each(
+            pairwise([*starts, size]),
+            lambda r: self._parse_range(path, r[0], r[1], header, projection),
+        )
+        return [batch for table in tables for batch in table.to_batches()]
+
+    def _parse_range(
+        self, path: str, start: int, end: int, header: bytes, projection: list[str] | None
+    ) -> pa.Table:
+        """Bytes `[start, end)` of `path`, a whole number of records, parsed on this thread."""
+        import io
+
+        import pyarrow.csv as pacsv
+
+        data = read_aligned_range(path, start, end)
+        kwargs = self._parse_kwargs(projection, pin_types=True, path=path)
+        kwargs["read_options"].use_threads = False
+        with mismatch_reported(path):
+            return pacsv.read_csv(io.BytesIO(header + data if start else data), **kwargs)
 
     def _read_table(
         self, fh: IO[Any], projection: list[str] | None, path: str

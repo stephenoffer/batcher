@@ -1898,7 +1898,7 @@ Credential verification: turning a presented credential into a verified `Princip
 | module | lines | what it is |
 |---|---|---|
 | `_backend.py` | 606 | The `pyarrow.fs`-backed filesystem façade every IO source and sink talks to. |
-| `_concurrent.py` | 122 | Concurrent per-file reads — the shared fan-out for footer/header stats and file bytes. |
+| `_concurrent.py` | 189 | Concurrent per-file reads — the shared fan-out for footer/header stats and file bytes. |
 | `_file_cache.py` | 352 | Local-SSD read-through file cache (the Disk-Cache analog) for remote reads. |
 | `catalog.py` | 131 | Unified lakehouse catalog resolver. |
 | `credentials.py` | 353 | Credential resolution for connectors, plus Databricks Unity Catalog vending. |
@@ -2092,9 +2092,9 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 
 | module | lines | what it is |
 |---|---|---|
-| `json.py` | 502 | JSON format — newline-delimited (line) JSON read + write. |
+| `json.py` | 560 | JSON format — newline-delimited (line) JSON read + write. |
 | `json_encoding.py` | 231 | Process-pool machinery for the JSON **write** path. |
-| `json_tolerance.py` | 187 | Dropping the unparseable line from a newline-delimited JSON buffer. |
+| `json_tolerance.py` | 212 | Dropping the unparseable line from a newline-delimited JSON buffer. |
 | `json_vector.py` | 317 | Vectorized NDJSON encoding — the JSON writer's fast path, built from Arrow kernels. |
 | `logs.py` | 222 | Log format — line-delimited text logs read as raw lines (core, no extra). |
 | `msgpack.py` | 100 | MessagePack format — row-oriented read + write via `ormsgpack`, to Arrow. |
@@ -2230,11 +2230,11 @@ Streaming-query checkpointing — offset log, commit log, and state store.
 | module | lines | what it is |
 |---|---|---|
 | `_csv_diagnostics.py` | 173 | Turning pyarrow's CSV read failures into errors that say what to do about them. |
-| `_csv_ranges.py` | 110 | Where a CSV file may be cut into byte ranges without cutting a record in half. |
+| `_csv_ranges.py` | 140 | Where a CSV file may be cut into byte ranges without cutting a record in half. |
 | `_parquet_native.py` | 225 | Native Rust Parquet reads (via `bc_io` through `batcher._native`), with PyArrow fallback. |
 | `arrow_ipc.py` | 280 | Arrow IPC / Feather format — zero-conversion read + write via `pyarrow.ipc`. |
 | `avro.py` | 417 | Avro format — row-oriented read + write via `fastavro`, assembled to Arrow. |
-| `csv.py` | 617 | CSV format — lazy read + write via pyarrow, with byte-range splits. |
+| `csv.py` | 675 | CSV format — lazy read + write via pyarrow, with byte-range splits. |
 | `excel.py` | 139 | Excel format — read-only sheet ingestion via `python-calamine`, to Arrow. |
 | `lance.py` | 342 | Lance format — columnar, random-access read + write via `pylance` (lance). |
 | `orc.py` | 416 | ORC format — lazy, projection-pushdown read + write via `pyarrow.orc`. |
