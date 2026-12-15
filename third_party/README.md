@@ -23,17 +23,32 @@ build, the two together took the geometric mean over all 22 queries from 1.171x 
 was 4.2%. A `perf` profile of q1 attributed 13.9% of the scan's CPU to `memset`, from these two
 sites, before the patches.
 
-### Why they are sound
+### What they rely on
 
-Each writes into reserved, uninitialized capacity through one `unsafe` block, and each exposes only
-the elements the decoder reports it wrote:
+Each writes into the vector's spare capacity through one `unsafe` block and moves the vector's
+length only after the callee returns, to the count it reports. An error or a panic mid-decode
+leaves the vector as it was, so no unwritten value is reachable through it. Each also asserts the
+reported count fits the slice it handed out.
 
 - **Snappy.** `snap` writes the output slice and returns the decompressed length; `set_len` exposes
   exactly that many bytes, and `parquet` already checks it against the page header.
 - **Value decode.** Taken only when `T::T` has no drop glue (`std::mem::needs_drop`), which holds for
   the integer, float, boolean and `Int96` columns and excludes the byte-array types, which keep the
-  zero-fill. Every `Decoder::get` only writes the slice. The vector is truncated to the count `get`
-  returns, or back to its starting length when it fails, so no unwritten value is ever readable.
+  zero-fill. It relies on every `Decoder::get` writing each value it reports and reading none it
+  has not written. That holds for every decoder in 60.0.0, read one by one: plain, dictionary, RLE
+  booleans, delta-binary-packed, byte-stream-split and ALP.
+
+Two limits remain, and they are why the patches are not ready to send upstream as written:
+
+- **Both hand the callee a `&mut [T]` over uninitialized memory.** The Rust Reference counts a
+  reference to an invalid value as undefined behaviour, while noting that rule is still debated,
+  and Miri's default mode does not flag it. No value is read before it is written, but there is no
+  fully sound form at these call sites: `snap` takes `&mut [u8]` and `Decoder::get` takes
+  `&mut [T]`. A sound version needs the decoder API change tracked in apache/arrow-rs#5177.
+- **A malformed Snappy page now fails rather than decoding with trailing zeros.** When a page's
+  Snappy stream is shorter than the uncompressed size its header claims, upstream zero-pads the
+  difference and decodes it; patched, the length is the bytes written, so parquet's size check
+  rejects the page. Upstream's zstd path already behaves this way.
 
 `tests/integration/test_parquet_decode_matrix.py` reads every value encoding pyarrow writes (plain,
 dictionary, delta-binary-packed, byte-stream-split), under Snappy, zstd and no compression, with nulls,
@@ -45,11 +60,14 @@ Copy the new release from `~/.cargo/registry/src/*/parquet-<version>/` over `thi
 apply the patches with `patch -p1` from `third_party/` (the paths are `a/parquet/...`), and update the
 version here and in `Cargo.toml`. A patch that no longer applies means upstream changed the code it
 edits, so check whether upstream fixed it: then drop the patch, and with it this copy once none remains.
+A patch that applies cleanly is not enough on its own for `0002`: read every `Decoder::get` in the new
+release, including any decoder it adds, and confirm each still writes every value it reports.
 
 ### Sending them upstream
 
 The patch paths match the arrow-rs repository, so each applies at the root of an arrow-rs checkout
-with `git apply`. They make two independent pull requests:
+with `git apply`. Because of the limits above, raise them as proposals on apache/arrow-rs#5177 rather
+than as finished fixes. They make two independent pull requests:
 
 - `0001`: "parquet: decompress Snappy pages without zero-filling the output". It is a self-contained
   change to `SnappyCodec::decompress`.

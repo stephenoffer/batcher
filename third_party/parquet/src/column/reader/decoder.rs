@@ -241,23 +241,23 @@ impl<T: DataType> ColumnValueDecoder for ColumnValueDecoderImpl<T> {
         let start = out.len();
         if std::mem::needs_drop::<T::T>() {
             out.resize(start + num_values, T::T::default());
-        } else {
-            // Batcher patch (third_party/README.md): a value with no drop glue is plain data,
-            // so the slice the decoder writes need not be zero-filled first. The fill was a
-            // full extra pass over every decoded integer and float (#5177 upstream).
-            out.reserve(num_values);
-            // SAFETY: `T::T` has no drop glue; the decoder only writes the slice, and only the
-            // `read` values it reports written stay exposed (`truncate` below, or on error).
-            unsafe { out.set_len(start + num_values) };
+            let read = current_decoder.get(&mut out[start..])?;
+            out.truncate(start + read);
+            return Ok(read);
         }
-        let read = match current_decoder.get(&mut out[start..]) {
-            Ok(read) => read,
-            Err(e) => {
-                out.truncate(start);
-                return Err(e);
-            }
-        };
-        out.truncate(start + read);
+        // Batcher patch (third_party/README.md): a value with no drop glue is plain data, so
+        // the decoder writes into spare capacity rather than a zero-filled slice. The fill was
+        // a full extra pass over every decoded integer and float (#5177 upstream). The length
+        // moves only after `get` returns, so an error or a panic mid-decode leaves `out` as it
+        // was and no unwritten value is ever reachable through it.
+        out.reserve(num_values);
+        let spare = &mut out.spare_capacity_mut()[..num_values];
+        // SAFETY: `T::T` has no drop glue, and the decoder only writes the slice.
+        let spare = unsafe { &mut *(spare as *mut [std::mem::MaybeUninit<T::T>] as *mut [T::T]) };
+        let read = current_decoder.get(spare)?;
+        assert!(read <= num_values, "decoder reported {read} values for a {num_values}-slot slice");
+        // SAFETY: the decoder wrote the first `read` values of the spare capacity.
+        unsafe { out.set_len(start + read) };
         Ok(read)
     }
 

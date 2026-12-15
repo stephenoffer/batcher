@@ -266,6 +266,8 @@ mod snappy_codec {
             // are exposed through `set_len` below.
             let spare = unsafe { &mut *(spare as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) };
             let n = self.decoder.decompress(input_buf, spare)?;
+            assert!(n <= len, "snappy reported {n} bytes for a {len}-byte buffer");
+            // SAFETY: `snap` wrote the first `n` bytes of the spare capacity.
             unsafe { output_buf.set_len(offset + n) };
             Ok(n)
         }
