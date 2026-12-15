@@ -8,7 +8,8 @@ engine could compute it:
 * ``json_extract(j, path_col)`` / ``j ->> path_col`` — a per-row path runs through
   `StrFuncDyn`, which groups rows by path and calls the same kernel.
 * ``list_sort(l, 'DESC')`` / ``array_sort(l, 'ASC', 'NULLS FIRST')`` — DuckDB's string
-  direction was read as a boolean and **returned the ascending order**.
+  direction was read as a boolean and **returned the ascending order**. The reverse sorts
+  and Spark's ``sort_array`` carry a null order as well, held to DuckDB's spelling of it.
 * ``ntile(1 + 1)`` / ``nth_value(x, 3 - 1)`` — a constant *expression* was refused as if it
   were per-row.
 * ``sha2(s, 224 | 384 | 512)`` — Spark's other digest widths (DuckDB has no `sha2`, so
@@ -25,8 +26,11 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from batcher._internal.errors import PlanError
 
 pytestmark = pytest.mark.differential
+
+duckdb = pytest.importorskip("duckdb")
 
 
 def _rows(table: pa.Table) -> list[tuple]:
@@ -99,6 +103,68 @@ _UNSORTED = pa.table(
 )
 def test_a_string_sort_direction_is_honoured(duck, expr):
     _check(duck, f"SELECT id, {expr} AS r FROM t ORDER BY id", t=_UNSORTED)
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "list_reverse_sort(l)",
+        "list_reverse_sort(l, 'NULLS FIRST')",
+        "array_reverse_sort(l, 'NULLS LAST')",
+        "list_sort(l, 'ASC', 'NULLS LAST')",
+        "list_sort(l, 'DESC', 'NULLS LAST')",
+    ],
+)
+def test_a_sort_honours_its_direction_and_null_order(duck, expr):
+    """sqlglot from 30.24 reads all of these into one node carrying both settings."""
+    _check(duck, f"SELECT id, {expr} AS r FROM t ORDER BY id", t=_UNSORTED)
+
+
+@pytest.mark.parametrize(
+    ("spark", "duckdb_spelling"),
+    [
+        ("sort_array(l)", "list_sort(l, 'ASC', 'NULLS FIRST')"),
+        ("sort_array(l, true)", "list_sort(l, 'ASC', 'NULLS FIRST')"),
+        ("sort_array(l, false)", "list_sort(l, 'DESC', 'NULLS LAST')"),
+        ("array_sort(l)", "list_sort(l, 'ASC', 'NULLS LAST')"),
+    ],
+)
+def test_spark_sorts_place_nulls_where_spark_does(duck, spark, duckdb_spelling):
+    """Spark's ``sort_array`` puts nulls first ascending and last descending.
+
+    DuckDB has no ``sort_array``, so the oracle is the DuckDB call that says the same thing.
+    """
+    duck.register("t", _UNSORTED)
+    got = bt.sql(f"SELECT id, {spark} AS r FROM t ORDER BY id", t=_UNSORTED, dialect="spark")
+    want = duck.sql(f"SELECT id, {duckdb_spelling} AS r FROM t ORDER BY id").fetchall()
+    assert _rows(got.collect()) == want
+
+
+@pytest.mark.parametrize(
+    ("query", "dialect", "error"),
+    [
+        ("SELECT list_sort(l, 'SIDEWAYS') FROM t", "duckdb", PlanError),
+        ("SELECT list_sort(l, 'ASC', 'NULLS SIDEWAYS') FROM t", "duckdb", PlanError),
+        ("SELECT list_reverse_sort(l, 'NULLS SIDEWAYS') FROM t", "duckdb", PlanError),
+        ("SELECT list_sort(l, d) FROM t", "duckdb", PlanError),
+        ("SELECT array_sort(l, (x, y) -> x - y) FROM t", "duckdb", NotImplementedError),
+        ("SELECT sort_array(l, b) FROM t", "spark", PlanError),
+    ],
+)
+def test_a_sort_order_duckdb_refuses_is_refused(duck, query, dialect, error):
+    """Refused rather than answered: the lambda and a per-row order used to sort ascending.
+
+    DuckDB has no ``sort_array``, so the Spark row has no oracle to hold it to.
+    """
+    table = _UNSORTED.append_column("d", pa.array(["DESC"] * 3)).append_column(
+        "b", pa.array([True] * 3)
+    )
+    if dialect == "duckdb":
+        duck.register("t", table)
+        with pytest.raises(duckdb.Error):
+            duck.sql(query).fetchall()
+    with pytest.raises(error):
+        bt.sql(query, t=table, dialect=dialect)
 
 
 def test_a_constant_expression_is_a_constant_window_argument(duck):

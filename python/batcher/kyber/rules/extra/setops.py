@@ -299,9 +299,13 @@ def push_filter_through_distinct(node: Filter, _ctx: OptimizerContext) -> Logica
     keep="first", order_by="ts").filter(v > 5)` takes each key's earliest row and keeps it only
     if it clears the predicate; filtering first would instead take the earliest row *among those
     clearing it*, which is a different row and a different number of them.
+
+    Nor with a capped one (`limit` fused in by `fuse_limit_into_distinct`): the first `n`
+    distinct rows that then clear `p` are not the first `n` distinct rows clearing `p`, and
+    the positional rebuild would drop the cap besides.
     """
     inner = node.input
-    if isinstance(inner, Distinct) and not inner.keys:
+    if isinstance(inner, Distinct) and not inner.keys and inner.limit is None:
         return Distinct(Filter(inner.input, node.predicate))
     return None
 

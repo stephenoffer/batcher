@@ -53,8 +53,9 @@ pub(crate) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 /// file, but a planted file that decodes cleanly is read as authoritative shuffle data and
 /// silently changes the answer. This is the same exposure the tiered spill store closes
 /// with `private_dir`/`open_private`, and it is sharper here: the Flight path this
-/// replaces is token-authenticated and optionally mTLS, so the same-node fast path must
-/// not be the unauthenticated way in. Peers are the same OS user by construction (one Ray
+/// replaces demands the fleet's shuffle token (the Python driver generates one per process
+/// when none is configured) and is optionally mTLS, so the same-node fast path must not be
+/// the unauthenticated way in. Peers are the same OS user by construction (one Ray
 /// cluster, one worker account), so owner-only costs nothing that was ever intended to work.
 ///
 /// Owner-only is *verified*, not just requested (see [`trusted_dir`]): a root another local
@@ -694,7 +695,11 @@ mod tests {
     /// a SIGKILL, an OOM kill, or a spot reclamation never does. Each restart advertises a
     /// fresh ephemeral port, so dead directories accumulate rather than being reused. The
     /// reaper must take those and must never take a live peer's.
-    #[cfg(unix)]
+    ///
+    /// Linux only: liveness is read from `/proc`, and `pid_alive` deliberately answers
+    /// "alive" where there is none (macOS), so nothing is ever reaped there and the first
+    /// assertion cannot hold, while the other two hold whatever the reaper does.
+    #[cfg(target_os = "linux")]
     #[test]
     fn stale_peer_directories_are_reaped_and_live_ones_are_not() {
         let root = shm_root().expect("a shm root");

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from collections.abc import Iterable, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from batcher._internal.errors import PlanError, require_choice, require_int
@@ -225,6 +226,18 @@ _PART_TO_DT = {
 }
 
 
+#: How many times a builder below has read the wall clock in this context. A caller that
+#: caches what it built (the SQL session's prepared-statement cache) compares it before and
+#: after translating, so a plan holding an instant is never reused -- whatever spelling
+#: reached the clock. Private on purpose: every name in `__all__` is a SQL function.
+_CLOCK_READS: ContextVar[int] = ContextVar("batcher_clock_reads", default=0)
+
+
+def _clock_reads() -> int:
+    """How many wall-clock reads `current_timestamp`/`current_date` made in this context."""
+    return _CLOCK_READS.get()
+
+
 def current_timestamp() -> Lit:
     """Return the current timestamp as a literal, bound once at plan-build time.
 
@@ -244,6 +257,7 @@ def current_timestamp() -> Lit:
             >>> out["t"][0] == out["t"][1]  # same value for every row
             True
     """
+    _CLOCK_READS.set(_CLOCK_READS.get() + 1)
     return Lit(_dt.datetime.now())
 
 
@@ -265,6 +279,7 @@ def current_date() -> Lit:
             >>> out["d"][0] == out["d"][1]  # same date for every row
             True
     """
+    _CLOCK_READS.set(_CLOCK_READS.get() + 1)
     return Lit(_dt.date.today())
 
 

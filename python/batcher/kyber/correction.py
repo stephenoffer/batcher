@@ -152,14 +152,18 @@ def estimate_is_reliable(hub: MetadataHub | None, signature: str) -> bool:
         min_samples = cfg.cardinality_correction_min_samples
         window = cfg.cardinality_correction_window
         tolerance = float(cfg.reoptimize_error)
-        if min_samples <= 0 or window <= 0 or tolerance <= 1.0:
+        if min_samples <= 0 or window <= 0 or tolerance <= 0.0:
             return False
         from batcher.kyber.learning import q_error_window
 
         samples = q_error_window(hub, signature, window)
         if samples is None or len(samples) < min_samples:
             return False
-        bound = math.log(tolerance)
+        # The band the adaptive loop re-plans on (`api.adaptive.gating._estimate_accurate`):
+        # a symmetric q-error within a factor of `1 + reoptimize_error`, 3x at the default.
+        # Bounding by `log(tolerance)` asked a stricter question (2x) than the one it claims
+        # to answer, "would stage-boundary re-optimization have fired?".
+        bound = math.log(1.0 + tolerance)
         return all(abs(log_q) <= bound for log_q in samples)
     except Exception as exc:  # pragma: no cover - a learned read must never break planning
         note_suppressed("kyber", "read q-error reliability", exc)

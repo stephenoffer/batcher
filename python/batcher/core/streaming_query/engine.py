@@ -382,19 +382,22 @@ class StreamingQueryEngine:
     @staticmethod
     def _restartable_errors() -> tuple[type[BaseException], ...]:
         """Transient fault types worth a checkpoint restart (a lost worker / dropped
-        connection), not a logic error. Built lazily so `ray`/`_native` stay optional."""
-        from batcher._internal.errors import ResourceError
+        connection), not a logic error. Built lazily so `ray` stays optional.
 
-        errs: tuple[type[BaseException], ...] = (ResourceError,)
-        with contextlib.suppress(Exception):
-            from batcher._internal.native import engine_or_none
+        `RayTaskError` itself is deliberately absent: it carries whatever a task raised, so a
+        restart on it re-runs a deterministic bug, and every side effect of the epoch, up to
+        `recovery_max_attempts` times before the same error surfaces. Ray fuses the task's
+        own exception type into the class it raises, so a task that lost data is still caught
+        here as the `ResourceError` or `RetryableShuffleError` it raised -- the same rule
+        `dist`'s `is_recoverable_task_failure` applies, which `core` cannot import.
+        """
+        from batcher._internal.errors import ResourceError, RetryableShuffleError
 
-            if (mod := engine_or_none()) is not None:
-                errs = (*errs, mod.RetryableShuffleError)
+        errs: tuple[type[BaseException], ...] = (ResourceError, RetryableShuffleError)
         with contextlib.suppress(Exception):
             import ray
 
-            errs = (*errs, ray.exceptions.RayActorError, ray.exceptions.RayTaskError)
+            errs = (*errs, ray.exceptions.RayActorError)
         return errs
 
     def _emit_finalize(self, *, replay: bool = False) -> None:

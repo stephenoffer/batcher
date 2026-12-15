@@ -117,12 +117,11 @@ These constructors convert their input when they are called and hold it in memor
 ### Python values Arrow cannot type
 
 Every column crossing into the engine has to be an Arrow type. Numbers, strings, bytes,
-lists, dicts, dates, timestamps, decimals, and NumPy arrays all convert. A few everyday
+lists, dicts, dates, timestamps, decimals, UUIDs (as Arrow's `arrow.uuid` type), and NumPy arrays all convert. A few everyday
 Python types do not, and each has a one-line answer:
 
 | Value | Pass instead |
 | --- | --- |
-| `uuid.UUID` | `str(u)` for a text column, or `u.bytes` for 16-byte binary |
 | An `enum.Enum` member | its `.value` |
 | `pathlib.Path` | `str(path)` |
 | A PIL `Image` | `np.asarray(img)`, or keep the encoded bytes |
@@ -133,12 +132,17 @@ it holds. Nothing is silently pickled into an object column, because a failure y
 slowdown you have to go looking for.
 
 ```python
-import uuid
+import enum
+
+
+class Color(enum.Enum):
+    RED = "red"
+
 
 try:
-    bt.from_pydict({"id": [uuid.uuid4()]})
+    bt.from_pydict({"color": [Color.RED]})
 except bt.PlanError as err:
-    print("id" in str(err))
+    print("color" in str(err))
 # True
 ```
 

@@ -876,7 +876,9 @@ class OptimizerConfig:
     # Opt-in (default off): the index is built over every int/text column on write
     # (~1.2 MB per million rows per column) and stored in the source's metadata.
     build_bloom_index: bool = False
-    reoptimize_error: float = 2.0  # re-optimize when |actual-est|/est exceeds this
+    # Re-optimize when actual and estimated rows differ by more than a factor of
+    # `1 + reoptimize_error` in either direction (3x at the default).
+    reoptimize_error: float = 2.0
     # Target rows handled by one distributed task; a breaker's estimated parallelism
     # is ceil(rows / this), so worker fan-out tracks data size instead of cpu_count.
     target_rows_per_task: int = 4_000_000
@@ -1594,18 +1596,19 @@ class DistributedConfig:
     #   True  — always engage (for a known-selective workload).
     #   False — never engage (pin the plain shuffle).
     runtime_bloom_join: bool | str = "auto"
-    # Shared-secret token authenticating Flight shuffle fetches. When set, a
-    # peer must present it to fetch a partition, so a process that can merely reach
-    # the port cannot exfiltrate shuffle data. None (default) disables the check —
-    # appropriate on a trusted/isolated cluster network. Also read from the
+    # Shared-secret token authenticating Flight shuffle fetches: a peer must present it to
+    # fetch a partition, so a process that can merely reach the port cannot exfiltrate
+    # shuffle data. None (default) does not turn the check off: the driver generates a
+    # random secret once per process and ships it to every fleet it spawns
+    # (`dist.fleet.auth`), held only in memory and never on this config. Set it to share
+    # one secret across drivers or to supply it from a secret store. Also read from the
     # `BATCHER_SHUFFLE_TOKEN` env var so it can be injected without a config file.
     shuffle_token: str | None = None
-    # Refuse to start a Flight shuffle fleet unless it is authenticated AND encrypted: a
-    # `shuffle_token` (or `BATCHER_SHUFFLE_TOKEN`) and `tls.enabled`. Both default off, so a
+    # Refuse to start a Flight shuffle fleet unless it is authenticated AND encrypted. The
+    # token half always holds, configured or generated; `tls.enabled` defaults off, so a
     # fleet on a trusted network works with no setup, which is also how a deployment that
-    # moves regulated data ends up serving it in plaintext to anything that can reach the
-    # port. On, a missing token or TLS is a `ConfigError` before the first worker is spawned
-    # (checked there because the token may arrive by env var), never a silent downgrade.
+    # moves regulated data ends up sending it in plaintext over the wire. On, TLS off is a
+    # `ConfigError` before the first worker is spawned, never a silent downgrade.
     require_secure_shuffle: bool = False
     # Closed port range the Flight shuffle listener may bind, as (min, max) inclusive.
     # None (default) takes an OS-ephemeral port, which never collides and needs no
@@ -2600,12 +2603,12 @@ class Config:
           here because an audit trail a caller can omit is not one.
         * ``execution.udf_isolation="strict"``: a UDF child gets a scrubbed environment and
           resource ceilings. It is not a sandbox.
-        * ``distributed.require_secure_shuffle=True``: a shuffle fleet with no token or no
-          TLS refuses to start.
+        * ``distributed.require_secure_shuffle=True``: a shuffle fleet without TLS refuses to
+          start. Its token needs nothing: one is generated when none is configured.
 
         What it cannot supply is the material those switches need: a verifier installed with
-        `bt.set_verifier`, the shuffle token, and the TLS certificates. Each missing one fails
-        where it is first needed, rather than being defaulted.
+        `bt.set_verifier` and the TLS certificates. Each missing one fails where it is first
+        needed, rather than being defaulted.
 
         Examples:
             .. doctest::

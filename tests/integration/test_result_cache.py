@@ -1,6 +1,6 @@
 """End-to-end `Dataset.cache()`: a hit is identical to re-executing, never stale.
 
-The cache is opt-in and keyed by the plan signature plus each input's object identity,
+The cache is opt-in and keyed by the plan's content key plus each input's object identity,
 so it serves an equivalent prior result without re-running and never returns one
 dataset's result for a different (even same-shaped) dataset.
 
@@ -57,6 +57,36 @@ def test_no_false_hit_for_same_shape_different_data():
     b = bt.from_pydict({"v": [4, 5, 6]}).cache()
     assert a.collect().to_pydict() == {"v": [1, 2, 3]}
     assert b.collect().to_pydict() == {"v": [4, 5, 6]}  # not a's cached result
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        # Each pair differs only in something a shape hash drops: a sort's direction, a
+        # limit's `n`, a projection's expression under the same alias. Keyed by
+        # `plan_signature`, every second query got the first one's rows.
+        (
+            lambda t: t.sort("a"),
+            lambda t: t.sort("a", descending=True),
+            {"a": [3, 2, 1]},
+        ),
+        (
+            lambda t: t.sort("a").limit(1),
+            lambda t: t.sort("a").limit(2),
+            {"a": [1, 2]},
+        ),
+        (
+            lambda t: t.select(x=bt.col("a") + 1).sort("x"),
+            lambda t: t.select(x=bt.col("a") * 10).sort("x"),
+            {"x": [10, 20, 30]},
+        ),
+    ],
+    ids=["sort-direction", "limit-n", "projection-expression"],
+)
+def test_no_false_hit_for_plans_that_differ_only_in_detail(first, second, expected):
+    t = bt.from_pydict({"a": [3, 1, 2]})
+    first(t).cache().to_pydict()
+    assert second(t).cache().to_pydict() == expected
 
 
 def test_cache_actually_stores_an_entry():

@@ -12,12 +12,14 @@ Neither reached a handler. `_table` looked the name up in the *registered* funct
 registry, found nothing, and reported ``unknown table ''`` — the empty name coming from a
 node that carries no table name at all.
 
-**Model scoring.** ``FROM ML_PREDICT(t, 'model.pkl')`` scores a fitted model over a
-relation, which is the one thing a warehouse can do that a DataFrame-only engine makes you
-leave SQL for. BigQuery's ``ML.PREDICT(MODEL m, TABLE t)`` is accepted as the same thing,
-because a query being ported should not have to be rewritten to run. Both spellings lower to
+**Model scoring.** ``FROM ML_PREDICT(t, m)`` scores a fitted model over a relation, which
+is the one thing a warehouse can do that a DataFrame-only engine makes you leave SQL for.
+BigQuery's ``ML.PREDICT(MODEL m, TABLE t)`` is accepted as the same thing, because a query
+being ported should not have to be rewritten to run. Both spellings lower to
 `Dataset.ml.predict`, so the model loads once per worker and each batch is scored as one
 dense matrix — there is no second inference path here, only a second way to ask for it.
+The model is always one registered with `Session.register_model`; see `_model` for why a
+quoted path is refused.
 
 These are relation *sources*, built at plan time, the same way `bt.from_pydict` builds one.
 Nothing here is a hot path and none of it touches a row: the series values come from a single
@@ -33,6 +35,7 @@ import pyarrow as pa
 from sqlglot import expressions as exp
 
 from batcher._internal.errors import PlanError
+from batcher._internal.sql_errors import unsupported
 from batcher.api.dataset import Dataset
 from batcher.api.session import from_arrow
 
@@ -147,6 +150,9 @@ def relation_argument(tr, node, what: str) -> Dataset:
     Raises:
         PlanError: When the argument names no known table, or is not a relation at all.
     """
+    if type(node).__name__ == "TableArgument":
+        # BigQuery's `TABLE t`, which sqlglot wraps in this node from 30.39 and not before.
+        node = node.this
     if isinstance(node, exp.Subquery):
         return tr.statement(node.this)
     if isinstance(node, (exp.Select, exp.Union)):
@@ -174,14 +180,12 @@ def predict_table(tr, node) -> Dataset:
 
     Accepts both spellings and lowers them to the same `Dataset.ml.predict` call:
 
-    * ``FROM ML_PREDICT(t, 'model.pkl')`` — relation first, model second, parsed by every
-      dialect;
+    * ``FROM ML_PREDICT(t, m)`` — relation first, model second, parsed by every dialect;
     * ``FROM ML.PREDICT(MODEL m, TABLE t)`` — BigQuery's own grammar, so a ported query runs
       as written under ``dialect="bigquery"``.
 
-    The model is either a string literal naming a saved model (a path or URI) or an
-    identifier naming one registered with `Session.register_model`, which is how a model
-    fitted in the same process is reachable from SQL at all.
+    The model is an identifier naming one registered with `Session.register_model`, either
+    a fitted model object or a path the operator chose to a saved one.
 
     Args:
         tr: The translator, holding the table and model registries.
@@ -193,6 +197,8 @@ def predict_table(tr, node) -> Dataset:
     Raises:
         PlanError: For an unknown model or table, a bad argument count, or an option that is
             not one of ``features``, ``method`` or ``output_column``.
+        SQLUnsupportedError: For a model given as a quoted path rather than a registered
+            name.
     """
     inner = node.this
     if isinstance(inner, exp.Predict):
@@ -216,20 +222,30 @@ def predict_table(tr, node) -> Dataset:
 
 
 def _model(tr, node) -> Any:
-    """The model a scoring call names: a registered object, or a path/URI to a saved one."""
+    """The registered model a scoring call names.
+
+    A quoted path is refused rather than loaded. Loading a saved model runs code from the
+    file (`pickle`, `joblib` and `torch.load` all do), and query text can come from any
+    client the server answers, so which file to load is the operator's choice, made by
+    registering it. `Dataset.ml.predict(path)` still loads a path: its caller already runs
+    its own code.
+    """
     if isinstance(node, exp.Literal) and node.is_string:
-        return node.this
+        raise unsupported(
+            f"the model argument must be a registered model name, not the quoted path "
+            f"{node.this!r}: SQL does not load a model from a file, because loading one runs "
+            f"code from it. Register it in Python with Session.register_model('name', "
+            f"model_or_path), then name it unquoted: ML_PREDICT(t, name)",
+            node,
+        )
     name = node.name if isinstance(node, (exp.Column, exp.Table, exp.Identifier)) else None
     if not name:
-        raise PlanError(
-            f"the model argument must be a registered model name or a quoted path to a saved "
-            f"model, got {node.sql()!r}"
-        )
+        raise PlanError(f"the model argument must be a registered model name, got {node.sql()!r}")
     models = getattr(tr, "_models", {})
     if name not in models:
         raise PlanError(
-            f"unknown model {name!r}; registered: {sorted(models)}. Register a fitted model "
-            f"with Session.register_model(name, model), or pass a quoted path to a saved one"
+            f"unknown model {name!r}; registered: {sorted(models)}. Register a fitted model, "
+            f"or a path to a saved one, with Session.register_model(name, model)"
         )
     return models[name]
 

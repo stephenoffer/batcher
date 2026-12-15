@@ -12,7 +12,7 @@ feeds the optimizer with EXACT provenance.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pyarrow as pa
 
@@ -32,12 +32,14 @@ class FlightFetchSplit:
     worker actor that still hosts it — the shared-nothing unit a
     [`FlightMaterializedSource`] advertises (each next-stage worker fetches its bucket
     straight from the holding actor, never through the driver). `schema_` is carried
-    so an empty bucket still yields a schema."""
+    so an empty bucket still yields a schema. `token` is the holder's shuffle secret, which
+    the read presents wherever it runs; it is kept out of `repr` and equality."""
 
     addr: str
     ticket: ShuffleTicket
     rows: int
     schema_: pa.Schema
+    token: str | None = field(default=None, repr=False, compare=False)
 
     def schema(self) -> pa.Schema:
         return self.schema_
@@ -60,17 +62,20 @@ class FlightFetchSplit:
         # (`DIRECT_MEMORY`), a same-node peer's bucket comes over mmap'd shared memory, and
         # only a genuinely remote one crosses the network. Going straight to the client
         # made every cross-stage read a loopback gRPC round-trip, serializing bytes that
-        # were already in the reader's heap. The session also carries the shuffle token,
-        # so a secured (`shuffle_token`) fleet's intermediate is now readable from a
-        # worker at all.
+        # were already in the reader's heap. The split's own token goes with it, since a
+        # session of another fleet (a streaming stage actor) would present the wrong one.
         session = local_session(self.addr)
         if session is not None:
-            batches = session.fetch(self.addr, str(self.ticket), required=True)
+            batches = session.fetch(self.addr, str(self.ticket), required=True, token=self.token)
         else:
-            # No session in this process (the driver collecting an intermediate itself).
+            # No session in this process: the driver collecting an intermediate itself, or a
+            # plain Ray task (a distributed write) reading one bucket. It presents the token
+            # the split carries, since the holder refuses a fetch without it.
             # Pooled, so an adaptive stage re-reading this intermediate reuses the channel
             # it already has to the holding actor rather than dialling it again per read.
-            batches = process_client().fetch(self.addr, str(self.ticket), required=True)
+            batches = process_client().fetch(
+                self.addr, str(self.ticket), token=self.token, required=True
+            )
         if projection is not None:
             batches = [b.select(projection) for b in batches]
         return batches
@@ -103,7 +108,7 @@ class FlightMaterializedSource:
     here with the buckets and `cleanup()` hands it back, at the point the reader is done —
     the same moment the actors would have been torn down on the owned path."""
 
-    __slots__ = ("_actors", "_handles", "_pg", "_schema", "_session_lease")
+    __slots__ = ("_actors", "_handles", "_pg", "_schema", "_session_lease", "_token")
     bounded = True
 
     #: This relation exists for one query and cannot be named by another. Its splits are
@@ -119,10 +124,16 @@ class FlightMaterializedSource:
         self._actors = actors
         self._pg = pg
         self._session_lease = session_lease
+        # The secret the holding fleet demands, read here on the driver that spawned it so
+        # every split can carry it to a reader with no shuffle session (`FlightFetchSplit`).
+        from batcher.config import active_config
+        from batcher.dist.fleet.auth import shuffle_token
+
+        self._token = shuffle_token(active_config().distributed)
 
     def _split(self, handle) -> FlightFetchSplit:
         addr, ticket, rows = handle
-        return FlightFetchSplit(addr, ticket, rows, self._schema)
+        return FlightFetchSplit(addr, ticket, rows, self._schema, self._token)
 
     def _release_buckets(self) -> None:
         """Tell each holding worker to drop the buckets this intermediate advertised.

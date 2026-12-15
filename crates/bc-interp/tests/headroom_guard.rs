@@ -18,13 +18,20 @@ use bc_resource::headroom;
 
 static FORCING: Mutex<()> = Mutex::new(());
 
-/// Hold the lock and force the reading; the guard restores the real reading when dropped.
-struct Low(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+/// Every test holds this for its whole body, positive control included: the forced reading
+/// is process-global, so a control run while a sibling test holds memory "low" saw that
+/// reading and failed (about one run in three under the default parallel harness).
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    FORCING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Force the reading; the guard restores the real reading when dropped. Take it after
+/// `serial()`, so it drops (and restores) before the lock is released.
+struct Low;
 impl Low {
     fn force(available: u64) -> Self {
-        let g = FORCING.lock().unwrap_or_else(|e| e.into_inner());
         headroom::force_available(Some(available));
-        Low(g)
+        Low
     }
 }
 impl Drop for Low {
@@ -73,6 +80,7 @@ fn budgeted() -> ExecOptions {
 
 #[test]
 fn the_streaming_executor_hands_off_when_memory_runs_short() {
+    let _serial = serial();
     let plan = RelOp::from_json(PLAN).unwrap();
     let src = [facts()];
     // Positive control: with memory to spare, a budget this size never hands off.
@@ -92,6 +100,7 @@ fn the_streaming_executor_hands_off_when_memory_runs_short() {
 
 #[test]
 fn the_materializing_executor_spills_when_memory_runs_short_and_agrees() {
+    let _serial = serial();
     let plan = RelOp::from_json(PLAN).unwrap();
     let src = [facts()];
     let want = sorted(&execute(&plan, &src).expect("oracle"));
@@ -114,6 +123,7 @@ fn the_materializing_executor_spills_when_memory_runs_short_and_agrees() {
 
 #[test]
 fn the_pool_refuses_reservations_when_memory_runs_short() {
+    let _serial = serial();
     let pool = bc_resource::MemoryPool::new(1 << 40);
     pool.try_reserve_bytes(1 << 20)
         .expect("ample memory admits");

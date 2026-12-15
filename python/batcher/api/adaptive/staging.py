@@ -159,6 +159,13 @@ def execute_adaptive(
         except _worker_loss_errors() as exc:
             # The fleet lost a worker holding a cross-stage intermediate. The failed
             # attempt already freed the dead fleet (its `finally`); retry on a fresh one.
+            # A task that *raised* arrives as the same `RayTaskError` type, and re-running
+            # the whole query for it repeats every side effect it had (a UDF, an LLM call)
+            # only to fail the same way, so the fault taxonomy decides, not the type.
+            from batcher.dist.executors.ray_runtime import is_worker_loss
+
+            if not is_worker_loss(exc):
+                raise
             last = exc
             log.warning(
                 "persistent-fleet worker loss (%s); retry %d/%d on a fresh fleet",
@@ -182,8 +189,10 @@ def execute_adaptive(
 
 
 def _worker_loss_errors() -> tuple[type[BaseException], ...]:
-    """Exception types that signal a lost worker/task (safe to retry deterministically),
-    not a logic error. Built lazily so `ray` stays an optional import."""
+    """Exception types that *can* signal a lost worker; `is_worker_loss` decides which do.
+
+    A `RayTaskError` also carries a task's own deterministic failure, so the type alone
+    never licenses a retry. Built lazily so `ray` stays an optional import."""
     from batcher._internal.errors import ResourceError
 
     errs: tuple[type[BaseException], ...] = (ResourceError,)

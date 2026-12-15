@@ -584,10 +584,14 @@ def _ran_and_held_up(key: str | None, hub) -> bool:
 
 
 def _within(planned: float, actual: float | None, tolerance: float) -> bool:
-    """Whether a planned row count sits within `tolerance` (a ratio) of the measured one."""
+    """Whether a planned row count passes `_estimate_accurate` against the measured one.
+
+    The same band the staged loop re-plans on (`1 + reoptimize_error`, 3x at the default),
+    because the question asked here is whether a stage boundary would re-plan anything.
+    """
     if actual is None or actual <= 0.0 or not 0.0 < planned < float("inf"):
         return False
-    return max(planned, actual) / min(planned, actual) <= tolerance
+    return _estimate_accurate(actual, planned, tolerance)
 
 
 # `_unsized_operands` results, keyed and trimmed exactly like `_INPUT_SIZES`.
@@ -632,7 +636,7 @@ def _estimate_rows(node: LogicalPlan, sources: list[Source], hub) -> int:
         return 0
 
 
-def _estimate_accurate(actual: int, estimate: int, reopt_error: float) -> bool:
+def _estimate_accurate(actual: float, estimate: float, reopt_error: float) -> bool:
     """Whether `actual` and `estimate` agree within a factor of `1 + reopt_error`.
 
     The **symmetric q-error**, not a relative error normalized by the estimate: the latter is

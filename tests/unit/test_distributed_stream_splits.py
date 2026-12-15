@@ -8,6 +8,9 @@ Both halves are pinned here, because getting the second one wrong strands data s
 from __future__ import annotations
 
 import pyarrow as pa
+import pytest
+
+pytest.importorskip("ray")  # `batcher.dist.streaming` imports Ray at module level
 
 from batcher.dist.streaming.microbatch import _SPLIT_REFRESH_SECONDS, DistributedRunner
 

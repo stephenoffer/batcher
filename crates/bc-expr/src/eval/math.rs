@@ -482,10 +482,13 @@ fn apply_unary(func: MathFunc, v: f64) -> f64 {
         Sinh => v.sinh(),
         Cosh => v.cosh(),
         Tanh => v.tanh(),
-        // std's routines are the FDLIBM ones, so they hold at the range ends where the
-        // `ln(x ± sqrt(x*x ∓ 1))` identities overflow or cancel.
-        Asinh => v.asinh(),
-        Acosh => v.acosh(),
+        // `libm`'s FDLIBM routines, not std's: std computes `acosh` as
+        // `ln(x + sqrt(x - 1) * sqrt(x + 1))` and `asinh` through `|x| + |x| / (...)`, and
+        // both sums overflow to `inf` once `|x|` passes `f64::MAX / 2`, where DuckDB returns
+        // ~710.48. FDLIBM switches to `ln(|x|) + ln(2)` above 2^26, so it holds to the top
+        // of the range. `atanh` has no such sum (its domain is `|x| < 1`), so std's is kept.
+        Asinh => libm::asinh(v),
+        Acosh => libm::acosh(v),
         Atanh => v.atanh(),
         Degrees => v.to_degrees(),
         Radians => v.to_radians(),
@@ -749,6 +752,31 @@ mod int_math_tests {
                 }
             }
         }
+    }
+
+    /// `asinh`/`acosh` stay finite to the top of the `f64` range. std's routines overflowed
+    /// their intermediate sum to `inf` above `f64::MAX / 2`, where `ln(x) + ln(2)` (DuckDB
+    /// answers 710.4758600739439 at `f64::MAX`) is the value.
+    #[test]
+    fn inverse_hyperbolics_do_not_overflow_at_the_top_of_the_range() {
+        use MathFunc::{Acosh, Asinh};
+        for x in [9.0e307, f64::MAX] {
+            let want = x.ln() + std::f64::consts::LN_2;
+            for (func, arg, sign) in [(Asinh, x, 1.0), (Asinh, -x, -1.0), (Acosh, x, 1.0)] {
+                let got = apply_unary(func, arg);
+                assert!(
+                    (got - sign * want).abs() <= 1e-12 * want,
+                    "{func:?}({arg:e}) = {got}, want {}",
+                    sign * want
+                );
+            }
+        }
+        // The ends that were already right stay right.
+        assert_eq!(apply_unary(Asinh, f64::NEG_INFINITY), f64::NEG_INFINITY);
+        assert_eq!(apply_unary(Acosh, f64::INFINITY), f64::INFINITY);
+        assert_eq!(apply_unary(Acosh, 1.0), 0.0);
+        assert!(apply_unary(Acosh, 0.5).is_nan());
+        assert!(apply_unary(Acosh, -f64::MAX).is_nan());
     }
 
     /// `gcd`/`bit_count` stay Int64 and are exact above 2^53 — the old f64 route both

@@ -26,9 +26,12 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import json
+import math
 import threading
 import time
+import urllib.parse
 import warnings
 from dataclasses import dataclass, field
 from typing import Any
@@ -101,14 +104,29 @@ def _b64url_encode(raw: bytes) -> str:
 def _principal_from_claims(claims: dict, issuer: str) -> Principal:
     """Build a verified `Principal` from already-validated claims.
 
+    The expiry is required here, for both verifiers. A token with no `exp`, or one that is
+    not a finite number, was accepted and then never expired: `Principal.expired` treats a
+    missing expiry as "never", so a leaked token stayed good for as long as its key did.
+
     Raises:
-        AuthenticationError: If the claims carry no subject, or roles of the wrong shape.
+        AuthenticationError: If the claims carry no subject, no finite numeric `exp`, or
+            roles of the wrong shape.
     """
     name = claims.get("sub") or claims.get("name")
     if not isinstance(name, str) or not name:
         raise AuthenticationError(
             "credential carries no subject.",
             hint="The token needs a `sub` (or `name`) claim identifying the principal.",
+        )
+    expires_at = claims.get("exp")
+    if (
+        isinstance(expires_at, bool)
+        or not isinstance(expires_at, (int, float))
+        or not math.isfinite(expires_at)
+    ):
+        raise AuthenticationError(
+            f"credential for {name!r} carries no numeric expiry.",
+            hint="The token needs an `exp` claim: a finite number of Unix seconds.",
         )
     roles = claims.get("roles", [])
     if isinstance(roles, str):
@@ -119,13 +137,12 @@ def _principal_from_claims(claims: dict, issuer: str) -> Principal:
             hint='Encode roles as a JSON array, e.g. "roles": ["analyst"].',
         )
     attrs = {k: v for k, v in (claims.get("attrs") or {}).items() if isinstance(v, str)}
-    expires_at = claims.get("exp")
     return Principal(
         name=name,
         roles=frozenset(str(r) for r in roles),
         attrs=attrs,
         issuer=issuer,
-        expires_at=float(expires_at) if isinstance(expires_at, (int, float)) else None,
+        expires_at=float(expires_at),
     )
 
 
@@ -253,7 +270,8 @@ class HmacTokenVerifier:
             The verified `Principal`.
 
         Raises:
-            AuthenticationError: If the token is malformed, mis-signed, or expired.
+            AuthenticationError: If the token is malformed, mis-signed, expired, or carries
+                no numeric ``exp``.
         """
         if not credential or "." not in credential:
             raise AuthenticationError("credential is not a signed token.")
@@ -332,12 +350,18 @@ class JwtVerifier:
     algorithms: tuple[str, ...] = ("RS256", "ES256")
 
     def __post_init__(self) -> None:
-        """Warn about the two checks that are skipped when left unset.
+        """Refuse a plaintext key set, and warn about the two checks left unset.
 
-        At construction rather than at `verify`, so the warning names the line that
+        At construction rather than at `verify`, so the error or warning names the line that
         configured the verifier rather than a line in the middle of a pipeline, and so it is
-        emitted once per verifier instead of once per credential.
+        raised once per verifier instead of once per credential. An explicit `jwks_url` gets
+        the same https rule `from_issuer`'s discovery does: whoever answers a plaintext fetch
+        supplies the signing keys.
+
+        Raises:
+            AuthenticationError: If `jwks_url` is plain http to a host other than this one.
         """
+        _require_https(self.jwks_url, "jwks_url")
         skipped = [
             f"{what} unset, so a token issued to {who} verifies"
             for what, value, who in (
@@ -382,6 +406,7 @@ class JwtVerifier:
 
         Args:
             issuer: The provider's issuer URL, as it appears in the token's ``iss`` claim.
+                It must be https; plain http is accepted only for a loopback host.
             audience: Expected ``aud`` claim; empty skips the audience check.
             timeout: Seconds to wait for the discovery request.
 
@@ -389,10 +414,10 @@ class JwtVerifier:
             A `JwtVerifier` bound to the discovered JWKS endpoint and to `issuer`.
 
         Raises:
-            AuthenticationError: If the discovery document cannot be read or names no
-                ``jwks_uri``. Raised here, at configuration time, rather than on the first
-                credential, so a misconfigured issuer fails where it is set rather than
-                where it is used.
+            AuthenticationError: If the issuer or the ``jwks_uri`` it publishes is not
+                https, or the discovery document cannot be read or names no ``jwks_uri``.
+                Raised here, at configuration time, rather than on the first credential, so
+                a misconfigured issuer fails where it is set rather than where it is used.
         """
         return cls(
             jwks_url=_discover_jwks(issuer, timeout=timeout), issuer=issuer, audience=audience
@@ -424,7 +449,9 @@ class JwtVerifier:
                 algorithms=list(self.algorithms),
                 issuer=self.issuer or None,
                 audience=self.audience or None,
-                options={"verify_aud": bool(self.audience)},
+                # PyJWT checks `exp` only when the token carries one; `require` makes a
+                # token without it fail rather than verify forever.
+                options={"verify_aud": bool(self.audience), "require": ["exp"]},
             )
         except Exception as exc:
             # Everything PyJWT raises — bad signature, expired, wrong audience,
@@ -434,8 +461,40 @@ class JwtVerifier:
         return _principal_from_claims(claims, self.issuer or str(claims.get("iss") or "jwt"))
 
 
+def _require_https(url: str, what: str) -> None:
+    """Refuse a discovery URL that is not https, unless it names this machine.
+
+    Whoever answers a plaintext fetch chooses the signing keys, and so can mint any token
+    this verifier then accepts. Loopback is exempt because traffic to it never leaves the
+    host, which is what a local development issuer (and this package's tests) run on.
+
+    Raises:
+        AuthenticationError: If `url` is plain http to another host, or not http(s) at all.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https" or (parts.scheme == "http" and _is_loopback(parts.hostname)):
+        return
+    raise AuthenticationError(
+        f"{what} is not https ({url!r}), so whoever answers it could supply the signing keys.",
+        hint="Use the provider's https URL; plain http is accepted only for localhost.",
+    )
+
+
+def _is_loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return host is not None and ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _discover_jwks(issuer: str, *, timeout: float) -> str:
-    """The ``jwks_uri`` an issuer publishes, fetched once per process and cached."""
+    """The ``jwks_uri`` an issuer publishes, fetched once per process and cached.
+
+    Both the issuer and the ``jwks_uri`` it names must be https (`_require_https`): an https
+    discovery document pointing at a plaintext key set would undo the check.
+    """
     import urllib.error
     import urllib.request
 
@@ -443,6 +502,7 @@ def _discover_jwks(issuer: str, *, timeout: float) -> str:
     cached = _discovered.get(base)
     if cached is not None:
         return cached
+    _require_https(base, "OIDC issuer")
     url = f"{base}/.well-known/openid-configuration"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -458,6 +518,7 @@ def _discover_jwks(issuer: str, *, timeout: float) -> str:
             f"OIDC metadata for issuer {issuer!r} names no 'jwks_uri'",
             hint="Pass jwks_url= explicitly if the provider does not publish one.",
         )
+    _require_https(str(jwks_uri), f"the jwks_uri that OIDC issuer {issuer!r} publishes")
     with _jwks_lock:
         _discovered[base] = str(jwks_uri)
     return str(jwks_uri)

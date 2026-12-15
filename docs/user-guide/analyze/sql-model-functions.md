@@ -27,7 +27,7 @@ print(
 # {'n': [1]}
 ```
 
-Scoring stays inside the plan, so the model runs where the data is rather than pulling rows back to the driver. A saved model can be named by quoted path instead of registering it first. See the {doc}`SQL API </api/relational/sql>`.
+Scoring stays inside the plan, so the model runs where the data is rather than pulling rows back to the driver. A saved model registers the same way, by path: `s.register_model("churn", "/models/churn.pkl")`. A quoted path in the query itself, such as `ML_PREDICT(points, '/models/churn.pkl')`, raises {py:exc}`SQLUnsupportedError <batcher.SQLUnsupportedError>`. Loading a saved model runs code from its file, and query text can come from any client a server answers, so choosing the file is left to whoever registers it. {py:obj}`ds.ml.predict(path) <batcher.Dataset.ml>` still loads a path. See the {doc}`SQL API </api/relational/sql>`.
 
 ## Generative AI functions
 

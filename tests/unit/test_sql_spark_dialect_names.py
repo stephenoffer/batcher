@@ -128,8 +128,10 @@ def test_spark_semantics_that_are_deliberately_not_adopted():
     spark = {"dialect": "spark"}
     # Spark's `weekday` is Monday-based (Thursday is 3); DuckDB's is Sunday-based (4).
     assert bt.sql("SELECT weekday('2009-07-30') AS r", **spark).to_pydict()["r"] == [4]
-    # Spark's `regexp_replace` replaces every match; DuckDB's replaces the first.
-    assert bt.sql(r"SELECT regexp_replace('100-200', '(\d+)', 'num') AS r", **spark).to_pydict()[
+    # Spark's `regexp_replace` replaces every match; DuckDB's replaces the first. The pattern
+    # is spelled `'(\\d+)'` because a Spark string literal drops the backslash of an unknown
+    # escape, as sqlglot's Spark reader does from 30.30: `'(\d+)'` is the pattern `(d+)`.
+    assert bt.sql(r"SELECT regexp_replace('100-200', '(\\d+)', 'num') AS r", **spark).to_pydict()[
         "r"
     ] == ["num-200"]
     # Spark abbreviates the day name; DuckDB spells it out.

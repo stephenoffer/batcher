@@ -255,6 +255,11 @@ class LanceSink:
 
     __slots__ = ("mode",)
 
+    #: Every mode commits to one transactional manifest, so no mode can take two shards: the
+    #: distributed writer refuses a multi-shard Lance write before any shard runs, rather
+    #: than letting shard 0 commit while the others raise.
+    destructive_modes: frozenset[str] = frozenset({"create", "append", "overwrite"})
+
     def __init__(self, mode: str = "create") -> None:
         self.mode = mode
 

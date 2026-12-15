@@ -49,14 +49,35 @@ __all__ = ["run_streamed"]
 
 
 def _worker_loss_errors() -> tuple[type[BaseException], ...]:
-    """Ray exception types that signal a lost actor/task (safe to recover), built lazily
-    so `ray` stays an optional import."""
+    """Ray exception types that *can* signal a lost actor (`_recoverable` decides), built
+    lazily so `ray` stays an optional import."""
     try:
         import ray as _ray
 
         return (_ray.exceptions.RayActorError, _ray.exceptions.RayTaskError)
     except Exception:  # pragma: no cover - ray optional
         return ()
+
+
+def _recoverable(exc: BaseException) -> bool:
+    """Whether a loss-typed failure is one a replay can fix, by the map barrier's own rule.
+
+    `RayTaskError` is a loss type because a holder that died reaches the stage above as a
+    fetch failure inside its call. It is also how a call reports that it *raised*: replaying
+    a deterministic UDF error onto a fresh actor re-runs the morsel, and every side effect it
+    has, `recovery_max_attempts` times before failing the same way. So a task error is
+    replayed only when it carries lost data or a transient fault (`gather_map_results`).
+    """
+    from ray.exceptions import RayTaskError
+
+    from batcher.dist.executors.ray_runtime.policies import (
+        _is_transient_udf_error,
+        is_recoverable_task_failure,
+    )
+
+    if not isinstance(exc, RayTaskError):
+        return True
+    return is_recoverable_task_failure(exc) or _is_transient_udf_error(exc)
 
 
 class _Morsels:
@@ -474,6 +495,8 @@ def _on_open(ctx: _Context, open_inflight: dict, ref, loss_errors) -> None:
     try:
         ctx.addr_of[prod] = ray.get(ref)
     except loss_errors as exc:
+        if not _recoverable(exc):
+            raise
         _lose_producer(ctx, prod, exc=exc)
         return
     if prod in ctx.state:
@@ -485,6 +508,8 @@ def _on_publish(ctx: _Context, publish_inflight: dict, ref, loss_errors) -> None
     try:
         more = ray.get(ref)
     except loss_errors as exc:
+        if not _recoverable(exc):
+            raise
         _lose_producer(ctx, prod, exc=exc)
         return
     st = ctx.state.get(prod)
@@ -506,6 +531,8 @@ def _on_work(ctx: _Context, work_inflight: dict, ref, loss_errors) -> None:
     try:
         out = ray.get(ref)
     except loss_errors as exc:
+        if not _recoverable(exc):
+            raise
         _replace_actor(ctx, actor, k)
         # The morsel is still published on its holder, so re-dispatch it — unless the holder
         # itself is gone, in which case its own ancestor is already being replayed and this

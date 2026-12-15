@@ -183,6 +183,25 @@ def test_an_expired_token_is_rejected(keypair, jwks_server):
         verifier.verify(stale)
 
 
+@pytest.mark.parametrize(
+    ("exp", "match"),
+    [(None, "exp"), (str(int(time.time()) + 300), "no numeric expiry")],
+    ids=["absent", "numeric-string"],
+)
+def test_a_token_without_a_numeric_expiry_is_rejected(keypair, jwks_server, exp, match):
+    """A correctly signed token with no `exp` used to verify, and then never expire."""
+    private, _ = keypair
+    payload = {"iss": "https://idp.test", "aud": "batcher", "sub": "alice"}
+    if exp is not None:
+        payload["exp"] = exp
+    token = jwt.encode(payload, private, algorithm="RS256", headers={"kid": "test-key"})
+    verifier = JwtVerifier(
+        jwks_url=_url(jwks_server), issuer="https://idp.test", audience="batcher"
+    )
+    with pytest.raises(AuthenticationError, match=match):
+        verifier.verify(token)
+
+
 class _Discovery(BaseHTTPRequestHandler):
     """Serves an OIDC discovery document pointing at a JWKS URL, and counts fetches."""
 

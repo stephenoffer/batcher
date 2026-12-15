@@ -123,11 +123,10 @@ def test_binary_round_and_division_declare_what_the_engine_returns(rows, column)
         lambda c: c / bt.col("i64"),
         lambda c: bt.col("i64") / c,
     ):
-        try:
-            dataset = bt.from_arrow(rows).select(v=build(bt.col(column)))
-            declared, actual = _declared_and_actual(dataset)
-        except Exception:
-            continue
+        # No `except: continue` here: every pair in `_BINARY_COLUMNS` is one the engine
+        # accepts, so a build that raises is a regression, not a pair to skip.
+        dataset = bt.from_arrow(rows).select(v=build(bt.col(column)))
+        declared, actual = _declared_and_actual(dataset)
         assert declared == actual, f"over {column!r}: declared {declared}, engine {actual}"
 
 

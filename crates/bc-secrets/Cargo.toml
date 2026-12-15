@@ -13,3 +13,6 @@ authors.workspace = true
 # the `cmd:` backend or a host-registered backend instead — see the module docs.
 [dependencies]
 thiserror = { workspace = true }
+
+[lints]
+workspace = true

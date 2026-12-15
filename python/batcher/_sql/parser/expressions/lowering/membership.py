@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from sqlglot import expressions as exp
 
+from batcher._internal.sql_errors import unsupported
 from batcher._sql.parser.expressions.lowering.nulls import null_boolean
 from batcher.plan.expr_ir import Expr, coalesce
 
@@ -106,6 +107,14 @@ def _in_values(tr, target: Expr, items) -> Expr:
 
 def between(tr, node) -> Expr:
     # x BETWEEN lo AND hi  →  (x >= lo) & (x <= hi)
+    if node.args.get("symmetric"):
+        # `BETWEEN SYMMETRIC` swaps reversed bounds; reading it as plain BETWEEN answered
+        # `a BETWEEN SYMMETRIC 10 AND 1` with no rows. DuckDB refuses it too.
+        raise unsupported(
+            "BETWEEN SYMMETRIC is not supported; write the bounds in order, or "
+            "x BETWEEN least(a, b) AND greatest(a, b)",
+            node,
+        )
     target = tr._scalar(node.this)
     low = tr._scalar(node.args["low"])
     high = tr._scalar(node.args["high"])

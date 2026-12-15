@@ -1,6 +1,6 @@
 # Flight SQL
 
-{py:func}`batcher.integrations.flightsql.serve` starts an Arrow Flight SQL service over a {py:class}`Session <batcher.Session>`, so a remote client sends SQL and reads Arrow back over gRPC. It's a pilot covering statements, bound parameters, streamed results, cancellation, and token authentication.
+{py:func}`batcher.integrations.flightsql.serve` starts an Arrow Flight SQL service over a {py:class}`Session <batcher.Session>`, so a remote client sends SQL and reads Arrow back over gRPC. It's a pilot covering statements, bound parameters, streamed results, cancellation, token authentication, and per-caller governance.
 
 :::{warning}
 Not yet verified against a live Flight SQL client such as the ADBC or JDBC driver; see tests/PENDING_VERIFICATION.md. The tests run a localhost round trip with a pyarrow Flight client, and check the protobuf encoding against the protobuf runtime.
@@ -23,6 +23,33 @@ server.shutdown()
 ```
 
 `auth` is one shared bearer token. Every call must send it as an `authorization: Bearer <token>` header, and the server compares it in constant time. It may be a secret reference such as `env:NAME` or `file:PATH`, resolved once at startup. With `auth=None` the server accepts every call, which is only appropriate on a trusted interface. Over anything but localhost, listen on a `grpc+tls://` location and pass `tls_certificates=`, because a bearer token over plaintext gRPC is readable on the path.
+
+## Govern each caller
+
+A shared token makes every client the same identity. To run each call as its own {py:class}`Principal <batcher.Principal>` under a governance policy, pass `catalog=` and `principal_for=` instead of `auth=`:
+
+```python
+from batcher.governance.authn import HmacTokenVerifier
+
+verifier = HmacTokenVerifier(key="s3cret-signing-key", issuer="gateway")
+policy = bt.SecurityCatalog().mask_column(
+    "/lake/main/people", "ssn", lambda c: bt.mask(c, show_last=4), exempt=["admin"]
+)
+server = flightsql.serve(session, catalog=policy, principal_for=verifier.verify)
+print(server.port > 0)
+# True
+server.shutdown()
+```
+
+Each client sends its own bearer token, here one minted by `verifier.mint(...)`. `principal_for` receives that token and returns the principal the call runs as. It must verify the token and raise `AuthenticationError` to refuse it, so pass a verifier's `verify` method, or {py:obj}`bt.authenticate <batcher.authenticate>` with a verifier installed. A call with no token, a token that fails verification, or an expired one gets an unauthenticated error.
+
+The server then opens {py:obj}`bt.security(catalog, principal) <batcher.security>` around every engine call it makes for that caller: building the plan, streaming its batches, and running DML. It has to, because {py:obj}`bt.security() <batcher.security>` is scoped to the thread that opens it, and the gRPC threads that answer calls don't inherit it. A read or write the policy denies gets an unauthorized error. A ticket from `GetFlightInfo`, a prepared statement, and a cancellation are answered only for the principal that created them, identified by issuer, name, roles and attributes, so a refreshed token keeps its tickets and one that lost a role does not.
+
+Every caller shares the session, so a governed server refuses any statement that would change what the others see: `CREATE`, `DROP` and `ALTER`, `INSERT`, `UPDATE`, `DELETE` and `MERGE` into a table registered on the session, and `USE`, `SET` and similar session commands. A `CREATE TABLE ... AS` run by an administrator would otherwise bind the administrator's rows to a name every analyst then reads. Queries, `DESCRIBE`, `SHOW`, `EXPLAIN` of an allowed statement, and DML on a catalog table still run, each checked against the caller's own policy. Define tables, views and the current catalog on the `Session` before serving it.
+
+Governance applies where a table is read. A table a statement names from the session's catalog, such as one attached with `session.catalog.attach(bt.Catalog.from_directory(...))`, is read during the call and governed for that caller. A `Dataset` registered with `session.register` was read when it was registered, so it keeps whatever policy it was read under. Keep governed tables in a catalog.
+
+`catalog=` and `principal_for=` go together, and `principal_for=` replaces `auth=` rather than adding to it. Calling `serve` inside a {py:obj}`bt.security() <batcher.security>` block without them raises `PlanError`, because that block would not reach the threads that answer calls and every call would run ungoverned.
 
 ## What a client can do
 

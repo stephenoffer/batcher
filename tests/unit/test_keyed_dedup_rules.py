@@ -132,6 +132,12 @@ def test_a_filter_does_not_commute_with_a_keyed_dedup():
     assert push_filter_through_distinct(keyed, _ctx()) is None
 
 
+def test_a_filter_does_not_commute_with_a_capped_dedup():
+    """The first `n` distinct rows that clear `p` are not the first `n` distinct rows."""
+    capped = Filter(Distinct(_scan(), limit=2), Col("v") > 5)
+    assert push_filter_through_distinct(capped, _ctx()) is None
+
+
 def test_a_keyed_dedup_beneath_a_duplicate_insensitive_aggregate_stays():
     """`min`/`max` are unchanged by removing *identical* rows, which is all a whole-row dedup
     removes. A keyed dedup removes rows that differ, so the values reaching each group change."""

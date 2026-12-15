@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import pytest
 
+pytest.importorskip("ray")  # `batcher.dist.streaming` imports Ray at module level
+
 from batcher.dist.streaming.pipeline import driver
 
 
@@ -117,6 +119,23 @@ def test_no_options_call_when_there_is_nothing_to_apply(monkeypatch, stub_pipeli
 
     assert relay.option_calls == []
     assert len(relay.spawned) == 1
+
+
+def test_every_streaming_actor_gets_the_drivers_shuffle_token(monkeypatch, stub_pipeline):
+    """Producers and relays serve over Flight on a routable address, so they must demand the
+    driver's shuffle secret, and the relay and terminal must present it to the stage above."""
+    from batcher.dist.fleet import auth
+
+    monkeypatch.setattr(auth, "_generated", None)
+    monkeypatch.delenv("BATCHER_SHUFFLE_TOKEN", raising=False)
+    producer, relay, terminal = stub_pipeline
+    driver._build_pools([_Stage(0.0), _Stage(0.0), _Stage(1.0)], [(1, 1)] * 3, credits=4)
+
+    token = auth._generated
+    assert token, "building a pipeline must draw the driver's secret"
+    assert producer.spawned[0][1][-1] == token
+    assert relay.spawned[0][1][-1] == token
+    assert terminal.spawned[0][1][-1] == token
 
 
 # --------------------------------------------------------------------------- #

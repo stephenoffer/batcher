@@ -153,12 +153,12 @@ Before the disk shuffle runs on more than one node, `dist/shuffle_io.py::verify_
 
 ## Security
 
-Two independent layers protect the shuffle, both off by default:
+Two independent layers protect the shuffle:
 
-- A shuffle token, `distributed.shuffle_token` or `BATCHER_SHUFFLE_TOKEN`, checked in constant time against `path[1]` before any data is served. It's one shared secret for the fleet, authenticating membership rather than a principal or a query, and it is read when the fleet is spawned.
-- `distributed.tls`, through {py:class}`ShuffleTlsConfig <batcher.config.config.ShuffleTlsConfig>`, with `require_client_auth` for mutual TLS.
+- A shuffle token, `distributed.shuffle_token` or `BATCHER_SHUFFLE_TOKEN`, checked in constant time against `path[1]` before any data is served. It's one shared secret for the fleet, authenticating membership rather than a principal or a query, and it is read when the fleet is spawned. With neither set, `dist/fleet/auth.py` draws a random one once per driver process, so a fleet's servers never run open. A reader with no shuffle session of its own, the driver or a plain Ray task reading a `FlightFetchSplit`, presents the token the split carries.
+- `distributed.tls`, through {py:class}`ShuffleTlsConfig <batcher.config.config.ShuffleTlsConfig>`, with `require_client_auth` for mutual TLS. It's off by default.
 
-`distributed.require_secure_shuffle=True` makes an unsecured fleet a startup failure: TLS off fails validation, and a missing token raises {py:exc}`ConfigError <batcher.ConfigError>` before any worker is spawned.
+`distributed.require_secure_shuffle=True` makes a plaintext fleet a startup failure: spawning one with TLS off raises {py:exc}`ConfigError <batcher.ConfigError>` before any worker is spawned.
 
 ## Code map
 

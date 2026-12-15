@@ -345,16 +345,17 @@ def _cached_or_run(
             # Promote into the process cache. `cost` is unknown here — what was measured
             # was another process's run — so it enters at zero, which ranks it as the
             # cheap entry it *is* to re-obtain: a read-back, not a recompute.
-            cache.put(key, remote, keepalive=tuple(sources), cost=0.0, level=ctx.cache)
+            cache.put(key, remote, keepalive=(*sources, plan), cost=0.0, level=ctx.cache)
             return remote
 
     started = time.perf_counter()
     table = run()
     cost = time.perf_counter() - started
-    # Pin the source objects as the entry's keep-alive: the key uses their object
-    # identity, so holding them alive makes a collision with a reused id impossible.
+    # Pin the source objects (and the plan, whose content key falls back to its address
+    # for an opaque node) as the entry's keep-alive: the key uses their object identity,
+    # so holding them alive makes a collision with a reused id impossible.
     # `cost` (recompute seconds) lets eviction keep expensive results over cheap ones.
-    cache.put(key, table, keepalive=tuple(sources), cost=cost, level=ctx.cache)
+    cache.put(key, table, keepalive=(*sources, plan), cost=cost, level=ctx.cache)
     if shared is not None and shared_key is not None:
         shared.put(shared_key, table)
     return table
@@ -379,13 +380,21 @@ def _shared_lookup(
         The shared cache and the key to use, or `(None, None)` when the result must stay
         in this process.
     """
+    from batcher.api.security import current_security
     from batcher.carbonite.cache_shared import shareable_key, shared_cache
-    from batcher.kyber.signature import plan_signature
+    from batcher.plan.logical.base import content_memo_key
 
     store = shared_cache()
-    if store is None:
+    # A governed result stays in this process: its scope names the catalog by object
+    # identity, which another process cannot share, and a cross-process key must hold
+    # nothing per-process.
+    if store is None or current_security() is not None:
         return None, None
-    return store, shareable_key(plan_signature(plan), list(sources), _cache_scope())
+    # `None` for an opaque plan, whose content key is a per-process object address.
+    content = content_memo_key(plan)
+    if content is None:
+        return None, None
+    return store, shareable_key(content, list(sources), _cache_scope())
 
 
 def cached_result(plan: LogicalPlan, sources: list[Source]) -> pa.Table | None:
@@ -415,7 +424,12 @@ def cached_result(plan: LogicalPlan, sources: list[Source]) -> pa.Table | None:
 
 
 def result_cache_key(plan: LogicalPlan, sources: list[Source]) -> str:
-    """A correctness-safe result-cache key: plan signature, inputs, tenant, and viewer.
+    """A correctness-safe result-cache key: plan content, inputs, tenant, and viewer.
+
+    The plan component is `content_key`, the hash of the lowered IR, not `plan_signature`:
+    the signature is a *shape* hash for learned statistics and deliberately drops sort keys
+    and direction, a limit's `n`, projection expressions and literals, so keying results on
+    it served `sort(descending=True)` the ascending result cached before it.
 
     Object identity (`id`) distinguishes inputs that share a shape — `Source.identity()`
     is shape-based for in-memory data (``mem:schema:rows``), so two *different* in-memory
@@ -437,10 +451,8 @@ def result_cache_key(plan: LogicalPlan, sources: list[Source]) -> str:
     Both components are empty outside a `tenant()`/`security()` block, so an un-tenanted,
     ungoverned deployment produces byte-identical keys to before.
     """
-    from batcher.kyber.signature import plan_signature
-
     inputs = "|".join(f"{id(s)}:{s.identity()}" for s in sources)
-    return f"{plan_signature(plan)}|{inputs}|{_cache_scope()}"
+    return f"{plan.content_key()}|{inputs}|{_cache_scope()}"
 
 
 def _cache_scope() -> str:

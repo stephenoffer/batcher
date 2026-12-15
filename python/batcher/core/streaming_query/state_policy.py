@@ -37,8 +37,7 @@ def worth_a_delta(delta: pa.RecordBatch, state: pa.RecordBatch | None) -> bool:
     snapshots it would otherwise pay.
 
     `retained_bytes` rather than `nbytes` for the same reason `RunningAggregate.nbytes` uses
-    it: a bare `nbytes` raises on Arrow's view layouts, which would turn a checkpoint policy
-    question into a failed query.
+    it: a bare `nbytes` under-counts a zero-copy slice, which pins its whole parent.
 
     Args:
         delta: This micro-batch's changelog entry.

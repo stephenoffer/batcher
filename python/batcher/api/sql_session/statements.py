@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from batcher.api.dataset import Dataset
     from batcher.api.sql_session.session import Session
 
-__all__ = ["create", "dml", "drop", "explain"]
+__all__ = ["create", "dml", "drop", "explain", "shared_state_change"]
 
 # Statements a session performs as it translates them, so `EXPLAIN` must not run them.
 _CHANGES = (
@@ -104,6 +104,48 @@ def create(session: Session, ast: Any, tables: dict[str, Dataset | pa.Table]) ->
     ds = views.rename_columns(session._translate(body, tables), columns, name)
     session._define_view(name, views.View(body=body.copy(), columns=columns, bindings=bound))
     return ds
+
+
+def shared_state_change(session: Session, query: str) -> str | None:
+    """What `query` would change for every user of `session`, or None when nothing shared.
+
+    For a server that runs many callers through one session (`integrations.flightsql`).
+    A query, ``SHOW``, ``DESCRIBE`` and ``EXPLAIN`` change nothing, and DML on a *catalog*
+    table is checked against the caller's own write privileges. Everything else is shared
+    state: ``CREATE``/``DROP``/``ALTER`` define or remove a name every caller resolves, DML
+    on a session table rebinds it to the caller's governed rows, and ``USE``/``SET``/
+    ``PRAGMA`` change how every caller's names and settings resolve. An allow-list, so a
+    statement kind added later is refused until it is classified.
+
+    Args:
+        session: The session the statement would run in.
+        query: The SQL text.
+
+    Returns:
+        A short description of the shared change (e.g. ``"INSERT on session table 't'"``),
+        or None when the statement touches nothing shared.
+    """
+    from batcher.api.sql_session.catalog_sql import qualified_name
+
+    ast = parse_sql(query, dialect=session._dialect)
+    if isinstance(ast, (exp.Query, exp.Describe, exp.Show)):
+        return None
+    if isinstance(ast, exp.Command) and str(ast.this).upper() == "EXPLAIN":
+        # Classified by what it explains: `statements.explain` refuses only a deny-list of
+        # inner kinds, so a statement kind given a handler later would otherwise slip
+        # through here as "just an EXPLAIN".
+        inner = str(getattr(ast.expression, "this", ast.expression) or "").strip()
+        if inner.upper().startswith("ANALYZE"):
+            inner = inner[len("ANALYZE") :].strip()
+        return shared_state_change(session, inner) if inner else None
+    if isinstance(ast, (exp.Insert, exp.Delete, exp.Update, exp.Merge)):
+        target = ast.this.this if isinstance(ast.this, exp.Schema) else ast.this
+        written = qualified_name(target)
+        key = session._key(written) if "." not in written else None
+        if key is None and session.catalog.has_table(written):
+            return None
+        return f"{type(ast).__name__.upper()} on session table {written!r}"
+    return type(ast).__name__.upper()
 
 
 def dml(session: Session, ast: Any, tables: dict[str, Dataset | pa.Table]) -> Dataset:

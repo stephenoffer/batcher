@@ -266,9 +266,9 @@ def register_function(name: str, fn: Callable, **options: Any) -> None:
 def register_model(name: str, model: Any) -> None:
     """Register a fitted model that `bt.sql` can score with ``ML_PREDICT`` (default session).
 
-    Registers on the default catalog; see `Session.register_model`. A query can also name a
-    saved model by quoted path without registering anything. For an isolated registry use
-    `bt.Session`.
+    Registers on the default catalog; see `Session.register_model`. SQL names only a
+    registered model: a quoted path in the query is refused, so a SQL client cannot make the
+    server unpickle a file of its choosing. For an isolated registry use `bt.Session`.
 
     Args:
         name: The SQL name the model is scored by.

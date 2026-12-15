@@ -29,6 +29,12 @@ reached through the scalar path it answers correctly with no grouping and then f
 `GROUP BY` with an internal error about a window column. Half a feature with a confusing
 error is worse than a clear "not served here", so they raise and say where to go instead.
 
+**A key given by secret reference is refused.** `aes_encrypt`, `aes_decrypt` and
+`hmac_sha256` take ``'env:NAME'`` (or ``file:``/``cmd:``) so a key never enters a plan, and
+the data plane reads the key on the machine that runs the query. That suits a pipeline the
+operator wrote and not SQL text, which can come from any client the server answers: Flight
+SQL, the DB-API, a dbt model. See `_refuse_key_references`.
+
 Layer note: this belongs beside `maps.py`, `strings.py` and `temporal.py` in `expressions/`,
 which is at its twelve-file limit. It sits here rather than growing that directory past the
 structural gate.
@@ -41,10 +47,14 @@ from typing import Any
 
 from sqlglot import expressions as exp
 
+from batcher._internal.sql_errors import unsupported
 from batcher._sql.parser.expressions.lowering.named import keyword_arguments, split_keywords
 from batcher._sql.parser.expressions.lowering.signatures import build_arguments, parameter_kinds
-from batcher.plan.expr_ir import Expr
+from batcher.plan.expr_ir import Expr, StrFunc
+from batcher.plan.expr_ir.fn_names import KEYED_STR_FNS
 from batcher.plan.expr_ir.walk import contains_aggregate
+from batcher.plan.expr_rewrite import transform_expr_up
+from batcher.plan.functions.security import _is_key_ref
 
 __all__ = ["family_function", "is_scalar_callable", "library_aggregate", "positional_arity"]
 
@@ -253,6 +263,7 @@ def family_function(tr, node) -> Expr | None:
             expected = str(required) if required == total else f"{required} to {total}"
         raise NotImplementedError(f"{node.name or key}() takes {expected} argument(s), got {given}")
     result = fn(*built, **named)
+    _refuse_key_references(node, [*built, *named.values()], result)
     if contains_aggregate(result):
         # An aggregate needs the *aggregate* dispatch — the translator has to know a
         # projection reduces, so it can build the GROUP BY around it. Reached through the
@@ -265,6 +276,45 @@ def family_function(tr, node) -> Expr | None:
             f"(`ds.group_by(...).agg(v=bt.{fn.__name__}(...))`) for it"
         )
     return result
+
+
+def _refuse_key_references(node, given: list[Any], result: Expr) -> None:
+    """Refuse a keyed function whose key the SQL text names by secret reference.
+
+    Resolving the reference is the server's act on the caller's behalf: ``SELECT
+    aes_decrypt(ssn, 'env:AES_KEY')`` hands back the plaintext an `Encrypt` mask hid, and
+    ``hmac_sha256('guess', 'env:HMAC_KEY')`` lets a caller test guesses against a
+    `Pseudonymize` mask. An inline key is still accepted, because it is the caller's own.
+    Governance masks are unaffected: the catalog builds them as expressions, never as SQL.
+
+    Decided on the built expression rather than on the function's name, so a builder that
+    wraps a keyed function is covered too, and only a reference this call's own arguments
+    supplied is refused. The schemes are `plan.functions.security`'s, which mirror the data
+    plane's resolver.
+
+    Raises:
+        SQLUnsupportedError: If a keyed function in `result` takes its key from a secret
+            reference among `given`.
+    """
+    references = {value for value in given if isinstance(value, str) and _is_key_ref(value)}
+    if not references:
+        return
+    keyed: list[StrFunc] = []
+
+    def visit(expr: Expr) -> Expr:
+        if isinstance(expr, StrFunc) and expr.fn in KEYED_STR_FNS and expr.pattern in references:
+            keyed.append(expr)
+        return expr
+
+    transform_expr_up(result, visit)
+    if keyed:
+        raise unsupported(
+            f"{keyed[0].fn}() does not take a key by secret reference ({keyed[0].pattern!r}) "
+            f"in SQL: the server would read its own secret for whoever sent the query. "
+            f"Protect the column with a governance mask (Encrypt or Pseudonymize in a "
+            f"SecurityCatalog), or call bt.{keyed[0].fn}(...) from Python",
+            node,
+        )
 
 
 #: Normalized name → whether the builder produces an aggregate. Cached because deciding it

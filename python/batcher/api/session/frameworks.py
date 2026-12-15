@@ -411,10 +411,11 @@ _BY_TYPE: dict[tuple[str, str], str] = {
 def _dispatch_name(obj: Any) -> str | None:
     """The `from_*` function name for `obj`, matched on its type without importing it."""
     for cls in type(obj).__mro__:
-        if ".interchange." in cls.__module__:
+        if "interchange" in cls.__module__.split("."):
             # pandas' interchange-protocol object subclasses a protocol class that is also
             # called `DataFrame`, and it is not a pandas frame: `from_any` converts it
-            # through the protocol instead.
+            # through the protocol instead. Matched as a module *component*: pandas 3 moved
+            # the base to `pandas.api.interchange`, which a `".interchange."` substring missed.
             continue
         key = (cls.__module__.split(".", 1)[0], cls.__name__)
         if key in _BY_TYPE:

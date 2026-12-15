@@ -30,7 +30,7 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from ._faults import _reduce_failure_is_worker_loss, recovery_policy
+from ._faults import is_worker_loss, recovery_policy
 
 __all__ = ["topn_partition"]
 
@@ -65,7 +65,7 @@ def topn_partition(
     except Exception as exc:
         # Broad on purpose, then classified on the next line: worker loss arrives as several
         # unrelated Ray types and a deterministic bug must still be re-raised untouched.
-        if not _reduce_failure_is_worker_loss(exc):
+        if not is_worker_loss(exc):
             raise
         dead.add(index)
         return _recompute_elsewhere(index, exc, actors, local_ir, parts, dead)
@@ -95,7 +95,7 @@ def _recompute_elsewhere(
                 # A deterministic failure fails identically on every host, so surfacing it
                 # here keeps the real traceback instead of spending the budget and reporting
                 # a resource error for a Python bug.
-                if not _reduce_failure_is_worker_loss(exc):
+                if not is_worker_loss(exc):
                     raise
                 dead.add(target)
                 last = exc

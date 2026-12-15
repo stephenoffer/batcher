@@ -254,12 +254,22 @@ html_theme_options = {
 # -- Options for autodoc -----------------------------------------------------
 
 # Mock imports for modules that may not be installed
+#: Optional frameworks the docs build does not install. sphinx-autodoc-typehints executes a
+#: module's `if TYPE_CHECKING:` imports to resolve annotations, so an interop module that
+#: names `daft.DataFrame` or `dd.DataFrame` there failed the `-W` build with "Failed guarded
+#: type import" unless the framework is mocked here.
 autodoc_mock_imports = [
     "ray",
     "torch",
     "tensorflow",
     "cuda",
     "vllm",
+    "daft",
+    "dask",
+    "datasets",
+    "pandas",
+    "polars",
+    "pyspark",
 ]
 
 # The generated API reference (docs/api/complete/) renders docstrings written in a

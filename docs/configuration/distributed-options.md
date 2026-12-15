@@ -95,8 +95,8 @@ output is recomputed from its (durable) source partition and re-fetched.
 | `speculation_min_finished_frac` | `0.75` | Fraction of tasks that must finish before speculation starts. |
 | `skew_join_salt` | `0` | How many reducers a hot join key's rows spread across. `0` does not mean off: salting engages on measured skew and sizes its own fan-out. A positive value forces the detection pre-pass and pins the fan-out; a negative value never salts. |
 | `skew_join_fraction` | `0.10` | A value is "hot" when it exceeds this fraction of a side's rows. |
-| `shuffle_token` | `None` | Shared secret authenticating Flight shuffle fetches. Also read from `BATCHER_SHUFFLE_TOKEN`. |
-| `require_secure_shuffle` | `False` | Refuse to run a Flight shuffle that isn't both authenticated and encrypted. With it on, a config whose `tls.enabled` is off fails validation, and a fleet with no `shuffle_token` or `BATCHER_SHUFFLE_TOKEN` raises `ConfigError` before any worker starts. |
+| `shuffle_token` | `None` | Shared secret authenticating Flight shuffle fetches. Also read from `BATCHER_SHUFFLE_TOKEN`. Unset, the driver generates a random secret per process, so the shuffle never runs unauthenticated. |
+| `require_secure_shuffle` | `False` | Refuse to run a Flight shuffle that isn't both authenticated and encrypted. The token is always present, configured or generated, so with it on, spawning a fleet whose `tls.enabled` is off raises `ConfigError` before any worker starts. |
 | `shuffle_replication` | `1` | Workers holding each mapper's published shuffle buckets. At `2` or more, a reducer whose mapper is gone fetches a byte-identical copy from another node instead of waiting for a recompute. Covers aggregate, join, sort, and window shuffles. Not safe above `1` yet: on worker loss it can drop that worker's rows instead of failing, so no profile raises it. |
 | `drain_lead_s` | `120.0` | How long before a known termination deadline a worker starts migrating its shuffle output to a survivor. Consulted only when a deadline is discoverable, from `SLURM_JOB_END_TIME` or `BATCHER_DEADLINE_EPOCH_S`. |
 | `on_read_error` | `"error"` | Distributed scan policy for an unreadable file or row group. `"error"` fails the query. `"skip"` skips the failing split, keeps its healthy siblings, and records the skipped count on the worker. |
@@ -277,7 +277,7 @@ set_config(
 Pair it with `shuffle_token` above: TLS proves *who* the peer is, the token proves it is
 allowed to fetch this partition.
 
-Both layers are off by default. Set `require_secure_shuffle=True` alongside them, so a deployment that loses one of them to a config change fails at startup rather than falling back to a plaintext, unauthenticated shuffle.
+The token is on by default: the driver generates one per process when you don't set it. TLS is off by default. Set `require_secure_shuffle=True` alongside it, so a deployment that loses TLS to a config change fails at startup rather than falling back to a plaintext shuffle.
 
 
 ## See also

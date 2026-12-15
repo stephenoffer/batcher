@@ -118,7 +118,9 @@ bt.set_verifier(None)
 
 With that on, entering {py:obj}`bt.security(catalog, principal) <batcher.security>` with an asserted principal raises
 `AccessDeniedError`. Expired claims are refused whether or not the setting is on, so a
-long-running process cannot keep acting on a token that lapsed hours ago.
+long-running process cannot keep acting on a token that lapsed hours ago. Both token
+verifiers also require the expiry to be there: a token with no `exp` claim, or an `exp` that
+isn't a finite number, is rejected rather than accepted forever.
 
 For a fleet where a submitter authenticates users and hands tokens to workers, use
 `HmacTokenVerifier` (standard library only, key resolvable as `env:`/`file:`). For an
@@ -141,6 +143,12 @@ bt.set_verifier(
 `<issuer>/.well-known/openid-configuration` and binds to the `jwks_uri` it publishes. A
 provider that does not publish metadata still works: pass `jwks_url` to the constructor
 directly.
+
+The issuer and the `jwks_uri` it publishes must both be https, because whoever answers a
+plaintext fetch chooses the keys every token is checked against, and so can mint any token.
+Plain `http://` is accepted only for a loopback host such as `localhost` or `127.0.0.1`,
+where a local development issuer runs. Anything else raises `AuthenticationError` from
+`from_issuer`, before any request is sent.
 
 Both the metadata and the key set are cached per process, and each worker on a distributed
 query fetches for itself against its own network path to the provider. That matters for
@@ -221,9 +229,9 @@ environment, because it is that process.
 
 ## Secure the shuffle
 
-A distributed query moves its rows directly between worker processes over Arrow Flight, including columns a governance policy has already masked or decrypted. Each worker's Flight server binds on every interface. Two layers protect it, and both are off by default: a shared `distributed.shuffle_token` that a peer must present before any data is served, and `distributed.tls`, which encrypts the channel and, with `require_client_auth`, authenticates peers by certificate. See {doc}`Distributed options </configuration/distributed-options>` for the TLS fields.
+A distributed query moves its rows directly between worker processes over Arrow Flight, including columns a governance policy has already masked or decrypted. Each worker's Flight server binds on every interface. Two layers protect it. The first is always on: a shared secret that a peer must present before any data is served. Set `distributed.shuffle_token` to choose it, or leave it unset and the driver generates a random one per process and hands it to every fleet it spawns. The second is `distributed.tls`, which is off by default. It encrypts the channel and, with `require_client_auth`, authenticates peers by certificate. See {doc}`Distributed options </configuration/distributed-options>` for the TLS fields.
 
-Set `distributed.require_secure_shuffle=True` so a missing layer fails at startup rather than falling back to plaintext:
+Set `distributed.require_secure_shuffle=True` so a fleet without TLS fails at startup rather than falling back to plaintext:
 
 ```python
 import dataclasses
@@ -236,9 +244,9 @@ print(secured.distributed.require_secure_shuffle)
 # True
 ```
 
-With it on, spawning a shuffle fleet with no token, or with TLS off, raises `ConfigError` before any worker starts. It's checked there rather than when the config is set because the token can arrive by the `BATCHER_SHUFFLE_TOKEN` environment variable or a secret reference, and because the same config also runs single-node, where there is no shuffle to secure.
+With it on, spawning a shuffle fleet with TLS off raises `ConfigError` before any worker starts. It's checked there rather than when the config is set because the same config also runs single-node, where there is no shuffle to secure.
 
-The token is one secret shared by the whole cluster. It proves a peer belongs to the fleet, not which principal or query it serves, so it grants no per-query authorization. It's read when the fleet starts, so a rotated token applies to the next fleet and doesn't revoke a running one.
+A configured token is one secret shared by every fleet that runs under the config. A generated one is shared by every fleet one driver process spawns, lives only in that process's memory, and never appears in the config or any printed view of it. Either way it proves a peer belongs to the fleet, not which principal or query it serves, so it grants no per-query authorization. It's read when the fleet starts, so a rotated token applies to the next fleet and doesn't revoke a running one. A process outside the driver's fleets that fetches shuffle partitions, such as your own Flight client, must present the token, so give it a configured one.
 
 ## Turn every switch on at once
 
@@ -255,7 +263,7 @@ print(hardened.governance.mode, hardened.execution.udf_isolation)
 # strict strict
 ```
 
-It can't supply the material those switches consume: a verifier installed with {py:obj}`bt.set_verifier <batcher.set_verifier>`, a shuffle token, and the TLS certificates. Each one that's missing fails where it's first needed. It sets no UDF memory limit or timeout either, because the right values depend on the workload, so set `udf_memory_limit_bytes` and `udf_timeout_s` as shown above. An asserted principal is refused on entering {py:obj}`bt.security() <batcher.security>`, and an unsecured shuffle is refused before its fleet starts.
+It can't supply the material those switches consume: a verifier installed with {py:obj}`bt.set_verifier <batcher.set_verifier>` and the TLS certificates. Each one that's missing fails where it's first needed. It sets no UDF memory limit or timeout either, because the right values depend on the workload, so set `udf_memory_limit_bytes` and `udf_timeout_s` as shown above. An asserted principal is refused on entering {py:obj}`bt.security() <batcher.security>`, and an unsecured shuffle is refused before its fleet starts.
 
 ## Bound how many queries run at once
 
@@ -385,7 +393,7 @@ Two things follow when you write a policy:
 Before a deployment that matters, complete the following:
 
 1. Decide the trust boundary and run one process per trust domain.
-1. Start from `Config().hardened(audit_path=...)` and supply what it names: a verifier, a shuffle token and TLS certificates.
+1. Start from `Config().hardened(audit_path=...)` and supply what it names: a verifier and TLS certificates.
 1. Run under `governance.mode="advisory"`, fix every warning, then switch to `"strict"`.
 1. Set `execution.udf_isolation="strict"` with a memory limit and a timeout, or run
    untrusted UDFs in a container.
@@ -406,7 +414,7 @@ Before a deployment that matters, complete the following:
   filesystem-level encryption underneath.
 - UDF isolation covers the process path, not the thread path, and is not a sandbox.
 - Admission is per-process. There is no cross-node queue, so each driver bounds only itself.
-- The shuffle token is one shared secret per cluster. It authenticates fleet membership, not a principal or a query.
+- The shuffle token is one shared secret per configuration, or per driver process when generated. It authenticates fleet membership, not a principal or a query.
 
 ## See also
 

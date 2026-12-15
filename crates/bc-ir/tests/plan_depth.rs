@@ -21,13 +21,34 @@ fn nested_plan(depth: usize) -> String {
     json
 }
 
+/// The stack of the thread that really calls `from_json`, which `bc_ir::depth`'s
+/// measurements and its margin are stated against.
+const PARSE_STACK_BYTES: usize = 8 << 20;
+
+/// Parse `json` on a thread with [`PARSE_STACK_BYTES`] of stack, and hand the plan back.
+///
+/// libtest runs each test on a 2 MiB thread, and serde's derived visitor for `RelOp` needs
+/// about 4 KiB per level in a debug build (measured on aarch64-darwin, rustc 1.94), so a
+/// document at [`MAX_PLAN_DEPTH`] overflows *the parse* there before anything else runs.
+/// That is the harness's stack rather than the engine's, so the parse gets the stack it has
+/// in production. Whatever the caller does with the plan afterwards runs back on the test's
+/// own thread, which is where the walkers have to prove they do not recurse.
+fn parse_on_caller_stack(json: String) -> Result<RelOp, IrError> {
+    std::thread::Builder::new()
+        .stack_size(PARSE_STACK_BYTES)
+        .spawn(move || RelOp::from_json(&json))
+        .expect("spawn the parse thread")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 #[test]
 fn a_plan_at_the_limit_still_parses() {
     // The guard must not reject anything it was not built to reject. `MAX_PLAN_DEPTH - 1`
     // operators is a document of exactly `MAX_PLAN_DEPTH` levels.
     let json = nested_plan(MAX_PLAN_DEPTH - 1);
     assert_eq!(json_max_depth(&json), MAX_PLAN_DEPTH);
-    let plan = RelOp::from_json(&json).expect("a plan at the limit must parse");
+    let plan = parse_on_caller_stack(json).expect("a plan at the limit must parse");
     assert_eq!(plan.node_count(), MAX_PLAN_DEPTH as u32);
 }
 
@@ -66,9 +87,9 @@ fn the_error_message_says_what_to_do_about_it() {
 fn deep_plans_do_not_overflow_the_walkers() {
     // `node_count` and `contains_media_decode` used to recurse, so a deep plan aborted in
     // them even when it had parsed fine. They walk a heap worklist now, which this proves
-    // at a depth far past what any stack would survive.
-    let json = nested_plan(MAX_PLAN_DEPTH - 1);
-    let plan = RelOp::from_json(&json).expect("parses");
+    // at a depth far past what any stack would survive. The parse runs on the caller's
+    // stack; the walks below run on this test's 2 MiB one.
+    let plan = parse_on_caller_stack(nested_plan(MAX_PLAN_DEPTH - 1)).expect("parses");
     assert_eq!(plan.node_count(), MAX_PLAN_DEPTH as u32);
     assert!(!plan.contains_media_decode());
 }

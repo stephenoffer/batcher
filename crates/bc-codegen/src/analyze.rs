@@ -20,6 +20,22 @@ fn is_safe_int_divisor(expr: &bc_expr::Expr) -> bool {
     )
 }
 
+/// The scalar type a cast to `dtype` produces in the JIT, or `None` for a target it does not
+/// compile (anything but `Int64` and `Float64`).
+///
+/// The name is resolved through the canonical [`bc_arrow::dtype_from_name`], and `analyze`,
+/// the scalar emitter and its `case_ty` all classify through here, so every alias the
+/// interpreter accepts (`long`, `bigint`, `double`) means the same thing in all three. The
+/// emitter once matched its own short list of names, so a cast to `bigint` that `analyze`
+/// admitted reached an `unreachable!` there.
+pub(crate) fn cast_target(dtype: &str) -> Option<ScalarTy> {
+    match bc_arrow::dtype_from_name(dtype)? {
+        DataType::Int64 => Some(ScalarTy::I64),
+        DataType::Float64 => Some(ScalarTy::F64),
+        _ => None,
+    }
+}
+
 /// Validate the expression and infer its result scalar type, recording every
 /// referenced column in `cols`.
 /// Largest `IN` set the JIT lowers to a compare chain. Kept equal to the interpreter's
@@ -175,20 +191,11 @@ pub(crate) fn analyze(
                 return Err(CodegenError::Unsupported("try_cast".into()));
             }
             let inner = analyze(input, batch, cols)?;
-            // Classify the target dtype name to a JIT scalar type. The name→type
-            // vocabulary is resolved by the canonical `bc_arrow::dtype_from_name`
-            // so aliases (`long`/`double`) never drift from the interpreter;
+            // Classify the target dtype name to a JIT scalar type (see `cast_target`);
             // anything outside Int64/Float64 (int32, bool, string, date, ...) is
             // unsupported here and falls back to the interpreter.
-            let target = match bc_arrow::dtype_from_name(dtype) {
-                Some(DataType::Int64) => ScalarTy::I64,
-                Some(DataType::Float64) => ScalarTy::F64,
-                _ => {
-                    return Err(CodegenError::Unsupported(format!(
-                        "cast to dtype `{dtype}`"
-                    )))
-                }
-            };
+            let target = cast_target(dtype)
+                .ok_or_else(|| CodegenError::Unsupported(format!("cast to dtype `{dtype}`")))?;
             match (inner, target) {
                 // int64 -> float64: rounds to nearest past 2^53, exactly as Arrow's int->float
                 // cast does (`fcvt_from_sint`), so the tiers agree bit for bit.

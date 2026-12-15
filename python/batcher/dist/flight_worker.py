@@ -1834,23 +1834,13 @@ def spawn_flight_workers(workers: int, credits: int, cfg_json: str, plan_id: int
     adaptive = dc.adaptive_credits
     # The shuffle auth token is decided on the driver (the worker can't see the
     # driver's config_context) and shipped to every actor, so all servers expect and
-    # all clients present the same secret. Env var overrides config.
+    # all clients present the same secret. Never empty: with none configured it is this
+    # driver's generated secret, so a fleet's Flight servers are never open by default.
     import os
 
-    # An `env:`/`file:` reference is resolved here so an operator can mount the token as a
-    # secret file instead of writing it into a config. It resolves on the *driver*, not per
-    # worker, because every peer must present the SAME shared secret — shipping the
-    # reference and resolving per node would silently split the fleet if one node's mount
-    # differed. The token then travels to actors exactly as it does today.
-    from batcher.io.credentials import resolve_secret
+    from batcher.dist.fleet.auth import shuffle_token
 
-    token = (
-        resolve_secret(
-            os.environ.get("BATCHER_SHUFFLE_TOKEN") or dc.shuffle_token or "",
-            what="shuffle_token",
-        )
-        or ""
-    )
+    token = shuffle_token(dc)
     from batcher.config.validation.distributed import require_secure_shuffle
 
     require_secure_shuffle(dc, token)

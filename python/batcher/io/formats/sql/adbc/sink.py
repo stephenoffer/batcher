@@ -15,7 +15,7 @@ both the source and the sink.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import pyarrow as pa
 
@@ -25,10 +25,6 @@ from batcher.io.formats.sql.adbc import source as _source
 from batcher.io.manifest import WrittenFile
 
 __all__ = ["ADBCSink"]
-
-#: `adbc_ingest` dispositions that discard whatever the table already held. Safe for a
-#: single writer; ruinous when every shard of a distributed write applies one.
-_DESTRUCTIVE_MODES = frozenset({"replace", "create"})
 
 #: Batcher save mode → the `adbc_ingest` disposition that means the same thing.
 #:
@@ -78,6 +74,11 @@ class ADBCSink:
     mode: str = "create_append"
     uri: str | None = None
     password: str | None = field(default=None, repr=False)
+
+    #: `adbc_ingest` dispositions that discard whatever the table already held (``create``
+    #: fails on a table another shard made). Safe for a single writer; ruinous when every
+    #: shard of a distributed write applies one, so a multi-shard write refuses them.
+    destructive_modes: ClassVar[frozenset[str]] = frozenset({"replace", "create"})
 
     def __post_init__(self) -> None:
         from batcher._internal.errors import BackendError
@@ -148,7 +149,7 @@ class ADBCSink:
         Raises:
             BackendError: If a destructive `mode` meets a multi-shard write.
         """
-        if file_index > 0 and self.mode in _DESTRUCTIVE_MODES:
+        if file_index > 0 and self.mode in self.destructive_modes:
             raise BackendError(
                 f"mode={self.mode!r} cannot be used for a distributed write to table "
                 f"{path!r}: every shard would apply it to the same table, so each one "

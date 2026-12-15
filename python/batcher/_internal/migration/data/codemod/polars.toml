@@ -101,6 +101,7 @@
 "is_between" = "Expr"
 "is_close" = "Expr"
 "is_duplicated" = "Expr"
+"is_empty" = "Expr"
 "is_finite" = "Expr"
 "is_first_distinct" = "Expr"
 "is_in" = "Expr"
@@ -279,6 +280,7 @@
 "fill_nan" = "DataFrame"
 "fill_null" = "DataFrame"
 "filter" = "DataFrame"
+"gather" = "DataFrame"
 "gather_every" = "DataFrame"
 "glimpse" = "DataFrame"
 "group_by" = "GroupBy"
@@ -442,6 +444,7 @@
 "is_between" = "Expr"
 "is_close" = "Expr"
 "is_duplicated" = "Expr"
+"is_empty" = "Expr"
 "is_finite" = "Expr"
 "is_first_distinct" = "Expr"
 "is_in" = "Expr"
@@ -829,6 +832,7 @@
 "fill_null" = "LazyFrame"
 "filter" = "LazyFrame"
 "first" = "LazyFrame"
+"gather" = "LazyFrame"
 "gather_every" = "LazyFrame"
 "group_by" = "LazyGroupBy"
 "group_by_dynamic" = "LazyGroupBy"
@@ -1011,6 +1015,7 @@
 "is_between" = "Expr"
 "is_close" = "Expr"
 "is_duplicated" = "Expr"
+"is_empty" = "Expr"
 "is_finite" = "Expr"
 "is_first_distinct" = "Expr"
 "is_in" = "Expr"
@@ -1374,7 +1379,7 @@
 "floordiv" = ["other"]
 "forward_fill" = ["limit="]
 "from_json" = ["value"]
-"gather" = ["indices~"]
+"gather" = ["indices~", "*", "null_on_oob="]
 "gather_every" = ["n", "offset="]
 "ge" = ["other"]
 "get" = ["index", "*", "null_on_oob="]
@@ -1391,6 +1396,7 @@
 "is_between" = ["lower_bound~", "upper_bound~", "closed="]
 "is_close" = ["other~", "*", "abs_tol=", "rel_tol=", "nans_equal="]
 "is_duplicated" = []
+"is_empty" = ["*", "ignore_nulls="]
 "is_finite" = []
 "is_first_distinct" = []
 "is_in" = ["other", "*", "nulls_equal="]
@@ -1583,6 +1589,7 @@
 "filter" = ["*predicates~", "**constraints"]
 "flags" = ["@property"]
 "fold" = ["operation"]
+"gather" = ["indices~", "*", "null_on_oob="]
 "gather_every" = ["n", "offset="]
 "get_column" = ["name", "*", "default="]
 "get_column_index" = ["name"]
@@ -1617,7 +1624,7 @@
 "mean_horizontal" = ["*", "ignore_nulls="]
 "median" = []
 "melt" = ["id_vars=", "value_vars=", "variable_name=", "value_name="]
-"merge_sorted" = ["other", "key"]
+"merge_sorted" = ["other", "key", "*", "maintain_order="]
 "min" = []
 "min_horizontal" = []
 "n_chunks" = ["strategy="]
@@ -1779,7 +1786,7 @@
 "floordiv" = ["other"]
 "forward_fill" = ["limit="]
 "from_json" = ["value"]
-"gather" = ["indices~"]
+"gather" = ["indices~", "*", "null_on_oob="]
 "gather_every" = ["n", "offset="]
 "ge" = ["other"]
 "get" = ["index", "*", "null_on_oob="]
@@ -1796,6 +1803,7 @@
 "is_between" = ["lower_bound~", "upper_bound~", "closed="]
 "is_close" = ["other~", "*", "abs_tol=", "rel_tol=", "nans_equal="]
 "is_duplicated" = []
+"is_empty" = ["*", "ignore_nulls="]
 "is_finite" = []
 "is_first_distinct" = []
 "is_in" = ["other", "*", "nulls_equal="]
@@ -2195,6 +2203,7 @@
 "drop_nans" = ["subset="]
 "drop_nulls" = ["subset="]
 "dtypes" = ["@property"]
+"execute" = ["*", "optimizations=", "engine=", "**_kwargs"]
 "explain" = ["*", "format=", "optimized=", "type_coercion=", "predicate_pushdown=", "projection_pushdown=", "simplify_expression=", "slice_pushdown=", "comm_subplan_elim=", "comm_subexpr_elim=", "cluster_with_columns=", "collapse_joins=", "streaming=", "engine=", "tree_format=", "optimizations="]
 "explode" = ["columns", "*more_columns", "empty_as_null=", "keep_nulls="]
 "fetch" = ["n_rows=", "**kwargs"]
@@ -2202,6 +2211,7 @@
 "fill_null" = ["value=", "strategy=", "limit=", "*", "matches_supertype="]
 "filter" = ["*predicates~", "**constraints"]
 "first" = []
+"gather" = ["indices~", "*", "null_on_oob="]
 "gather_every" = ["n", "offset="]
 "group_by" = ["*by~", "maintain_order=", "**named_by~"]
 "group_by_dynamic" = ["index_column~", "*", "every", "period=", "offset=", "include_boundaries=", "closed=", "label=", "group_by~=", "start_by="]
@@ -2220,7 +2230,7 @@
 "mean" = []
 "median" = []
 "melt" = ["id_vars=", "value_vars=", "variable_name=", "value_name=", "*", "streamable="]
-"merge_sorted" = ["other", "key"]
+"merge_sorted" = ["other", "key", "*", "maintain_order="]
 "min" = []
 "null_count" = []
 "pipe" = ["function", "*args", "**kwargs"]
@@ -2379,7 +2389,7 @@
 "floordiv" = ["other"]
 "forward_fill" = ["limit="]
 "from_json" = ["value"]
-"gather" = ["indices~"]
+"gather" = ["indices~", "*", "null_on_oob="]
 "gather_every" = ["n", "offset="]
 "ge" = ["other"]
 "get" = ["index", "*", "null_on_oob="]
@@ -2396,6 +2406,7 @@
 "is_between" = ["lower_bound~", "upper_bound~", "closed="]
 "is_close" = ["other~", "*", "abs_tol=", "rel_tol=", "nans_equal="]
 "is_duplicated" = []
+"is_empty" = ["*", "ignore_nulls="]
 "is_finite" = []
 "is_first_distinct" = []
 "is_in" = ["other", "*", "nulls_equal="]
@@ -2579,7 +2590,7 @@
 "Schema" = ["schema=", "*", "check_dtypes="]
 "Series" = ["name=", "values=", "dtype=", "*", "strict=", "nan_to_null="]
 "String" = []
-"StringCache" = []
+"StringCache" = ["*args", "**kwargs"]
 "Struct" = ["fields"]
 "Time" = []
 "UInt128" = []
@@ -2667,7 +2678,7 @@
 "mean" = ["*columns"]
 "mean_horizontal" = ["*exprs~", "ignore_nulls="]
 "median" = ["*columns"]
-"merge_sorted" = ["items", "key"]
+"merge_sorted" = ["items", "key", "*", "maintain_order="]
 "min" = ["*names"]
 "min_horizontal" = ["*exprs~"]
 "n_unique" = ["*columns"]

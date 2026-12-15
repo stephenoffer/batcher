@@ -389,7 +389,9 @@ Scalar functions aren't supported directly in a `GROUP BY` key, an aggregate arg
 
 `ML_PREDICT(relation, model)` appends a fitted model's predictions to a relation, so a query
 can score and then keep filtering, joining and aggregating the result without leaving SQL.
-Register the model on the session first, or name a saved one by quoted path:
+Register the model on the session first, as a fitted object or as the path to a saved one.
+A quoted path in the query raises `SQLUnsupportedError`, because loading a saved model runs
+code from its file:
 
 ```python
 from batcher.ml import LinearRegression

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -115,6 +115,9 @@ class BigQuerySink:
     mode: str = "append"
     location: str | None = None
 
+    #: Modes that discard rows another shard wrote, so a multi-shard write refuses them.
+    destructive_modes: ClassVar[frozenset[str]] = frozenset({"overwrite"})
+
     def __post_init__(self) -> None:
         if self.mode not in _MODES:
             raise BackendError(
@@ -187,7 +190,7 @@ class BigQuerySink:
         Raises:
             BackendError: If ``mode="overwrite"`` meets a multi-shard write.
         """
-        if file_index > 0 and self.mode == "overwrite":
+        if file_index > 0 and self.mode in self.destructive_modes:
             raise BackendError(
                 f"mode='overwrite' cannot be used for a distributed write to BigQuery table "
                 f"{path!r}: each shard's load job would truncate the table. Use "

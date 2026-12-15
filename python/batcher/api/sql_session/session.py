@@ -469,9 +469,9 @@ class Session:
         that names the model runs.
 
         `model` is a fitted model object (XGBoost, LightGBM, CatBoost, scikit-learn, ONNX) or
-        a path to a saved one. A query can also name a saved model by quoted path without
-        registering it at all; the catalog exists for the case a path cannot express, which is
-        a model fitted in this process and never written to storage.
+        a path to a saved one. SQL names only a registered model: a quoted path in the query
+        is refused, so a SQL client cannot make the server unpickle a file of its choosing.
+        Registering a path here is the operator's decision to trust that file.
 
         Args:
             name: The SQL name the model is scored by.
@@ -878,14 +878,22 @@ class Session:
             return statements.drop(self, ast), False
         if isinstance(ast, (exp.Insert, exp.Delete, exp.Update, exp.Merge)):
             return statements.dml(self, ast, tables), False
+        from batcher._sql.parser.expressions.temporal import reads_clock
+        from batcher.plan.functions.temporal import _clock_reads
+
         ast, resolved, dynamic = catalog_sql.bind(self, ast, tables)
+        clock_before = _clock_reads()
         ds = self._translate_bound(ast, {**tables, **resolved})
+        # Any wall-clock read while building, by whatever spelling reached it, holds an
+        # instant in the plan; `reads_clock` also catches what the AST shows up front.
+        dynamic = dynamic or _clock_reads() != clock_before
         # A view is re-translated on every reference, so a plan over one is never reused.
         dynamic = dynamic or bool(views.referenced_views(self, ast, tables))
-        # A plan over a catalog table, or one that inlined session state such as
-        # `current_catalog()`, is rebuilt every call: the table's storage and the session's
-        # position both change without the query text changing.
-        return ds, not dynamic
+        # A plan over a catalog table, one that inlined session state such as
+        # `current_catalog()`, or one holding the instant `now()` read, is rebuilt every
+        # call: the table's storage, the session's position and the clock all move without
+        # the query text changing.
+        return ds, not (dynamic or reads_clock(ast))
 
     # How many prepared plans to keep. Entries pin their bound datasets alive, so this is
     # a memory bound, not just a lookup bound: a caller that queries a stream of distinct

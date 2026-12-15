@@ -188,6 +188,80 @@ class TestARowFilterAlsoFollowsItsTable:
         assert len(rows) == 5, f"{order}: expected the filter to halve the join, got {len(rows)}"
 
 
+class TestAPathInsideAGovernedTable:
+    """A policy on a directory covers what is read from inside it.
+
+    `table_a` is a directory and its policy names the directory. Reading one of its files, or
+    a glob over them, used to ask the catalog about that exact path, find nothing, and return
+    the column in the clear.
+    """
+
+    @pytest.mark.parametrize("inner", ["p.parquet", "*.parquet"], ids=["file", "glob"])
+    def test_a_read_below_the_policy_is_masked(self, catalog, analyst, table_a, inner):
+        rows = _read(catalog, analyst, lambda: bt.read.parquet(f"{table_a}/{inner}"))
+        assert len(rows) == 10
+        assert not any(v in _text(rows) for v in _A_VALUES)
+
+    def test_a_read_below_the_policy_is_row_filtered(self, catalog, analyst, table_a):
+        catalog.filter_rows(table_a, lambda p: bt.col("region") == "eu", name="eu_only")
+        rows = _read(catalog, analyst, lambda: bt.read.parquet(f"{table_a}/p.parquet"))
+        assert {r["region"] for r in rows} == {"eu"}
+
+    def test_the_sibling_table_below_its_own_grant_stays_readable(self, catalog, analyst, table_b):
+        rows = _read(catalog, analyst, lambda: bt.read.parquet(f"{table_b}/p.parquet"))
+        assert any(v in _text(rows) for v in _B_VALUES)
+
+
+class TestAReadWiderThanAGovernedTable:
+    """A read that reaches a governed table's files without naming it is refused.
+
+    `table_a` and `table_b` are sibling directories. A glob whose wildcard sits above them,
+    or a read of their shared parent, lists both, and one scan can carry only one policy.
+    """
+
+    @pytest.mark.parametrize(
+        "pattern", ["{parent}/*/p.parquet", "{parent}", "{parent}/**/*.parquet"]
+    )
+    def test_it_is_refused(self, catalog, analyst, table_a, pattern):
+        from pathlib import Path
+
+        from batcher._internal.errors import AccessDeniedError
+
+        path = pattern.format(parent=Path(table_a).parent)
+        with pytest.raises(AccessDeniedError, match="reaches"), security(catalog, analyst):
+            bt.read.parquet(path)
+
+    def test_declaring_the_path_as_its_own_name_changes_nothing(self, catalog, analyst, table_a):
+        """`governed_as` equal to the read's own path skipped both checks."""
+        from pathlib import Path
+
+        from batcher._internal.errors import AccessDeniedError
+
+        inner = f"{table_a}/p.parquet"
+        rows = _read(catalog, analyst, lambda: bt.read.table("parquet", inner, governed_as=inner))
+        assert rows and not any(v in _text(rows) for v in _A_VALUES)
+        parent = str(Path(table_a).parent)
+        with pytest.raises(AccessDeniedError, match="reaches"), security(catalog, analyst):
+            bt.read.table("parquet", parent, governed_as=parent)
+
+    def test_a_file_list_beside_a_governed_table_is_not_a_read_of_it(
+        self, catalog, analyst, tmp_path_factory
+    ):
+        """Two plain files whose common parent also holds a governed table read normally."""
+        files = []
+        for name in ("plain_x", "plain_y"):
+            path = tmp_path_factory.mktemp(name) / "f.parquet"
+            pq.write_table(pa.table({"id": [1]}), path)
+            files.append(str(path))
+        rows = _read(catalog, analyst, lambda: bt.read.parquet(files))
+        assert rows == [{"id": 1}, {"id": 1}]
+
+    def test_the_governed_table_itself_is_still_readable(self, catalog, analyst, table_a):
+        """The control: the refusal is about reads above a table, not reads of it."""
+        rows = _read(catalog, analyst, lambda: bt.read.parquet(table_a))
+        assert len(rows) == 10
+
+
 class TestTheUngovernedControl:
     """Without a block there is no policy, which is what makes every assertion above mean
     something. `security()` documents that a table read outside any block is ungoverned."""

@@ -76,6 +76,8 @@ def test_a_local_module_shipped_by_the_runtime_env_is_covered(user_module, monke
 
 
 def test_imports_made_inside_the_fn_are_reported_and_packages_carry_versions():
+    pytest.importorskip("ray")  # package versions come from Ray's runtime-env view
+
     def needs_more(batch):
         import numpy  # noqa: F401  (resolved on the worker, at call time)
         import xai_definitely_missing_pkg  # noqa: F401
@@ -108,6 +110,7 @@ def test_an_unpicklable_closure_is_an_error_naming_the_variable():
 
 def test_a_model_engine_factory_import_is_seen_through_the_class_udf():
     """`vllm_engine` imports vLLM inside its factory, so the driver never needs it."""
+    pytest.importorskip("ray")  # package versions come from Ray's runtime-env view
     ds = bt.from_pydict({"q": ["hi"]})
     report = _report(ds.ml.generate(bt.ml.vllm_engine("some/model"), prompt_column="q"))
     names = {m["module"] for m in report["stages"][0]["modules"]}

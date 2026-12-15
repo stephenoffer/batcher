@@ -131,11 +131,8 @@ def _iter_spill_morsels(
         if n == 0:
             continue
         # `logical_bytes`, not `batch.nbytes`: this is the single tap every out-of-core
-        # phase reads through, and a bare `nbytes` *raises* on the Arrow view layouts
-        # (`string_view`/`binary_view`/`list_view`) that a Parquet reader with view types
-        # on, DuckDB, Polars, or any Velox-backed producer hands over. A spilling query
-        # over such a column died in the sizing arithmetic — before a byte was spilled —
-        # with an ArrowTypeError naming a layout the user never chose.
+        # phase reads through, so the one helper keeps the figure consistent (before
+        # pyarrow 24, the floor, a bare `nbytes` raised on the Arrow view layouts here).
         nbytes = logical_bytes(batch)
         if nbytes >= _SPILL_INPUT_CHUNK_BYTES:
             # Emit any buffered small batches first (order-preserving), then split.

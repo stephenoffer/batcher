@@ -13,7 +13,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from batcher.io.predicate._literals import _col_and_literal, _literal
+from batcher.io.predicate._literals import _col_and_literal, _literal, _nonfinite_float
 from batcher.io.predicate._shapes import _combine, _const_bool, _in_list, _str_predicate
 from batcher.plan.ir_tags import COMPARISON_FLIP, COMPARISON_OPS
 
@@ -27,7 +27,18 @@ _SQL_OP = {"eq": "=", "ne": "<>", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
 #: literal itself. A pattern containing one simply declines: the engine's `Filter` still
 #: applies it, and the prefix filters worth pushing (``starts_with("US")``,
 #: ``starts_with("2024-01")``) contain none of these.
-_LIKE_UNSAFE = frozenset({"%", "_", "\\", "!"})
+_LIKE_UNSAFE = frozenset({"%", "_", "\\", "!", "\x00", "'"})
+
+#: Characters a string literal cannot carry the same way in every dialect these connectors
+#: target, so a value holding one declines, like an unsafe `LIKE` pattern: the engine's
+#: `Filter` still applies the predicate, so declining costs pushdown, never a row.
+#:
+#: A backslash: MySQL, MariaDB, BigQuery, Snowflake, Databricks and ClickHouse read it as
+#: an escape inside `'...'`, so ``\' OR SLEEP(5) --`` rendered as ``'\'' OR SLEEP(5) -- '``
+#: closed the literal early and ran the rest as SQL with the connector's credentials.
+#: A quote: doubling it is ANSI, but Spark and Databricks join adjacent literals
+#: (``'O''Brien'`` is ``OBrien`` there, the wrong value) and BigQuery rejects it.
+_TEXT_UNSAFE = frozenset({"\\", "\x00", "'"})
 
 #: Longest `IN` list folded into SQL text. Oracle rejects a list past 1,000 expressions
 #: outright and every server's parser slows on a long one, so a longer list declines and
@@ -35,11 +46,14 @@ _LIKE_UNSAFE = frozenset({"%", "_", "\\", "!"})
 _SQL_IN_MAX = 1000
 
 
-def _sql_literal(value: Any) -> str:
+def _sql_literal(value: Any) -> str | None:
+    """`value` as SQL text, or None when it has no spelling every dialect reads the same."""
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     if isinstance(value, str):
-        return "'" + value.replace("'", "''") + "'"
+        if any(char in value for char in _TEXT_UNSAFE):
+            return None
+        return "'" + value + "'"
     if value is None:
         return "NULL"
     # Temporal literals MUST be emitted as typed, quoted SQL literals. A bare
@@ -82,7 +96,8 @@ def _sql_like(ir: dict[str, Any], quote: Callable[[str], str] = _identity) -> st
         "ends_with": f"%{pattern}",
         "contains": f"%{pattern}%",
     }[fn]
-    return f"{quote(column)} LIKE {_sql_literal(wrapped)}"
+    rendered = _sql_literal(wrapped)
+    return None if rendered is None else f"{quote(column)} LIKE {rendered}"
 
 
 def to_sql_where(
@@ -125,8 +140,10 @@ def to_sql_where(
         column, members = in_list
         if len(members) > _SQL_IN_MAX:
             return None
-        rendered = ", ".join(_sql_literal(_literal({"value": m})) for m in members)
-        return f"{quote(column)} IN ({rendered})"
+        rendered = [_sql_literal(_literal({"value": m})) for m in members]
+        if any(r is None for r in rendered):
+            return None
+        return f"{quote(column)} IN ({', '.join(rendered)})"
     if not exact:
         like = _sql_like(ir, quote)
         if like is not None:
@@ -140,6 +157,8 @@ def to_sql_where(
         both = f"({left} {op.upper()} {right})" if left and right else None
         return both if exact else _combine(op, left, right, both)
     if op in COMPARISON_OPS:
+        if _nonfinite_float(ir["left"]) or _nonfinite_float(ir["right"]):
+            return None
         parsed = _col_and_literal(ir["left"], ir["right"])
         if parsed is None:
             return None
@@ -151,5 +170,8 @@ def to_sql_where(
         if isinstance(value, float) and not math.isfinite(value):
             return None
         effective = COMPARISON_FLIP[op] if flipped else op
-        return f"{quote(col)} {_SQL_OP[effective]} {_sql_literal(value)}"
+        rendered = _sql_literal(value)
+        if rendered is None:
+            return None
+        return f"{quote(col)} {_SQL_OP[effective]} {rendered}"
     return None

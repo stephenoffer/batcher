@@ -618,6 +618,15 @@ class DBAPISink:
 
     # --- the Sink protocol ------------------------------------------------------------
 
+    @property
+    def destructive_modes(self) -> frozenset[str]:
+        """Modes that discard rows another shard wrote, so a multi-shard write refuses them.
+
+        None when `staged`: each shard then fills its own staging table, and `commit`
+        applies an ``overwrite`` once for the whole write.
+        """
+        return frozenset() if self.staged else _DESTRUCTIVE_MODES
+
     def write_partitioned(
         self,
         table: pa.Table,
@@ -641,7 +650,7 @@ class DBAPISink:
         Raises:
             BackendError: If a destructive `mode` meets a multi-shard write.
         """
-        if file_index > 0 and self.mode in _DESTRUCTIVE_MODES and not self.staged:
+        if file_index > 0 and self.mode in self.destructive_modes:
             raise BackendError(
                 f"mode={self.mode!r} cannot be used for a distributed write to table "
                 f"{path!r}: every shard would apply it to the same table, so each one "

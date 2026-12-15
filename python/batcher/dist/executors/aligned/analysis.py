@@ -211,12 +211,19 @@ def key_classes(plan: LogicalPlan) -> list[KeyClass]:
 
 
 def _key_outputs(node: LogicalPlan, key: KeyClass, aligned: frozenset[int]) -> frozenset[str]:
-    """The output columns of `node` that carry the aligned key, by origin."""
+    """The output columns of `node` that carry the aligned key, by origin.
+
+    Only a source's *range* column counts (`KeyClass.column_of`, the one its scans are cut
+    on). A class can hold two columns of one table: a self-join `e.manager_id = m.emp_id`
+    puts `(e, manager_id)` and `(m, emp_id)` in it, and the twin rule adds `(e, emp_id)` and
+    `(m, manager_id)`. Both scans are then cut on `emp_id`, so `manager_id` is not the key
+    of any range, and a join on it pairs rows from different units.
+    """
     names = _output_names(node)
     out = set()
     for n in names:
         o = _origin(node, n)
-        if o is not None and o[0] in aligned and o in key.columns:
+        if o is not None and o[0] in aligned and o[1] == key.column_of(o[0]):
             out.add(n)
     return frozenset(out)
 
@@ -465,20 +472,23 @@ def _transform_down(node: LogicalPlan, fn) -> LogicalPlan:
 
 
 def cut_signature(cut: AlignedCut, sources: list[Source]) -> object | None:
-    """`cut`'s computation with each scan named by its table's identity, or None."""
+    """`cut`'s computation with each scan named by the table it reads, or None.
+
+    A table is named by `source_stats_key`, not `identity()`: an in-memory source's identity
+    is its schema and row count, so two different lookups of one shape would name one table
+    and the second cut would be handed the first one's result.
+    """
+    from batcher.plan.source_stats import source_stats_key
     from batcher.plan.visitor import transform_up
+
+    keys = [source_stats_key(s) for s in sources]
 
     def canonical(node: LogicalPlan) -> LogicalPlan:
         if isinstance(node, Scan) and node.source_id < len(sources):
-            identity = getattr(sources[node.source_id], "identity", None)
-            if identity is None:
+            key = keys[node.source_id]
+            if key is None:
                 raise LookupError("a source with no identity")
-            first = next(
-                i
-                for i, s in enumerate(sources)
-                if getattr(s, "identity", None) is not None and s.identity() == identity()
-            )
-            return dataclasses.replace(node, source_id=first)
+            return dataclasses.replace(node, source_id=keys.index(key))
         return node
 
     try:

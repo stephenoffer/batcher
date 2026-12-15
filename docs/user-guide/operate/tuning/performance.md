@@ -128,7 +128,7 @@ print(out)
 
 ## Adaptive re-optimization
 
-Every cost estimate is a guess until the query runs. At a pipeline breaker, meaning a sort, an aggregate, or a join build, the engine has *measured* what it just produced. When an estimate missed by more than `optimizer.reoptimize_error`, 2x by default, it re-plans the rest of the query on the measured numbers. This is stage-boundary re-optimization, the same grain as Spark's AQE, and Batcher runs it on a single node as well as on a cluster.
+Every cost estimate is a guess until the query runs. At a pipeline breaker, meaning a sort, an aggregate, or a join build, the engine has *measured* what it just produced. When an estimate missed by more than a factor of `1 + optimizer.reoptimize_error`, 3x by default and in either direction, it re-plans the rest of the query on the measured numbers. This is stage-boundary re-optimization, the same grain as Spark's AQE, and Batcher runs it on a single node as well as on a cluster.
 
 {py:meth}`collect(adaptive=...) <batcher.Dataset.collect>` controls it. `True` and `False` force it. The default, `"auto"`, turns it on only where it can change a decision: the query has a join whose input size is a pure estimate, and its input clears a per-stage floor of 5M rows or about 320 MB for each pipeline breaker the loop would cut at, so roughly 10M rows for the simplest joined shape. Below that, the one-shot plan is cheaper than staging it. A distributed plan that can only run staged takes that path at any size. The result is identical whichever way it runs.
 

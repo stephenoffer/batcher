@@ -845,21 +845,29 @@ pub(crate) fn normalize_sort_key(arr: ArrayRef) -> ArrayRef {
 /// One column has one scale, so its unscaled integers order exactly as its values do -- the
 /// reinterpretation changes the representation, never the order. It is *not* arrow's
 /// `Decimal128 -> Int64` cast, which divides by the scale and would merge values that differ
-/// only in their fractional digits. A precision of 18 or less always fits an `i64`; a wider one
-/// is admitted only when every live value does, and otherwise keeps the comparator path. As
-/// with the float canonicalization above, only the key is rewritten: the sort gathers the
-/// original rows, so the output is still the user's decimal column.
+/// only in their fractional digits. As with the float canonicalization above, only the key is
+/// rewritten: the sort gathers the original rows, so the output is still the user's decimal
+/// column.
+///
+/// The decision is made on the **type alone**: a precision of 18 or less always fits an
+/// `i64`, and a wider one never narrows. It must not depend on the values, because the key of
+/// each batch is normalized separately and the consumers combine them: the parallel top-N
+/// concatenates per-shard keys, the spilling merge encodes every run with the converter built
+/// from the first batch, and an ordered `array_agg` compares row-encoded keys from different
+/// batches by `memcmp`. Admitting a wide column whose values happened to fit gave one batch an
+/// `Int64` key and the next a `Decimal128` key, which failed the concatenation outright and
+/// silently misordered the aggregate. A `DECIMAL(38, _)` key therefore keeps the comparator
+/// path even when every value would fit.
 fn decimal_as_unscaled_i64(arr: &ArrayRef) -> Option<ArrayRef> {
     let DataType::Decimal128(precision, _) = arr.data_type() else {
         return None;
     };
+    if *precision > 18 {
+        return None;
+    }
     let dec = arr
         .as_any()
         .downcast_ref::<arrow::array::Decimal128Array>()?;
-    let fits = |v: i128| i64::try_from(v).is_ok();
-    if *precision > 18 && !dec.iter().flatten().all(fits) {
-        return None;
-    }
     let values: Vec<i64> = dec.values().iter().map(|v| *v as i64).collect();
     Some(Arc::new(Int64Array::new(
         values.into(),
@@ -3442,11 +3450,91 @@ mod decimal_sort_key_tests {
             normalize_sort_key(huge).data_type(),
             DataType::Decimal128(38, 2)
         ));
-        assert_eq!(
-            normalize_sort_key(decimals(38, 50)).data_type(),
-            &DataType::Int64,
-            "a wide type whose values all fit still narrows"
+        assert!(
+            matches!(
+                normalize_sort_key(decimals(38, 50)).data_type(),
+                DataType::Decimal128(38, 2)
+            ),
+            "a wide type never narrows, even when every value would fit: the key type of a \
+             batch must not depend on its values"
         );
+    }
+
+    /// `n` rows of `(d: DECIMAL(38, 18), id: Int64)`. A `small` batch holds values in
+    /// `[0, 9)`, whose unscaled integers fit an `i64`; otherwise they lie in `[10, 19)`, past
+    /// `i64::MAX` once scaled by `10^18`. Values repeat, so ties are exercised, and `id` makes
+    /// the row order observable.
+    fn wide_decimal_batch(base: usize, n: usize, small: bool) -> RecordBatch {
+        let hundredth = 10_i128.pow(16);
+        let offset = if small { 0 } else { 1_000 };
+        let d: Vec<Option<i128>> = (base..base + n)
+            .map(|i| Some((offset + ((i * 7_919) % 900) as i128) * hundredth))
+            .collect();
+        let d = Decimal128Array::from(d)
+            .with_precision_and_scale(38, 18)
+            .unwrap();
+        let id = Int64Array::from_iter_values((base..base + n).map(|i| i as i64));
+        RecordBatch::try_from_iter(vec![
+            ("d", Arc::new(d) as ArrayRef),
+            ("id", Arc::new(id) as ArrayRef),
+        ])
+        .unwrap()
+    }
+
+    /// Batches of one wide decimal column must get one key type whatever their magnitudes.
+    /// When the narrowing read the values, a batch of small values got an `Int64` key and a
+    /// batch of large ones a `Decimal128` key: the parallel top-N's concatenation of the
+    /// per-morsel candidates failed, and the spilling merge, whose row converter is built from
+    /// the first batch it reads, refused the second run. Both orders of the two batches and both
+    /// directions are compared row for row against the serial sort of the whole relation.
+    #[test]
+    fn a_wide_decimal_key_mixing_magnitudes_across_batches_sorts_as_one_column() {
+        let small = wide_decimal_batch(0, 3_000, true);
+        let large = wide_decimal_batch(3_000, 3_000, false);
+        let key_type = |b: &RecordBatch| {
+            normalize_sort_key(Arc::clone(b.column(0)))
+                .data_type()
+                .clone()
+        };
+        assert_eq!(key_type(&small), key_type(&large));
+
+        for parts in [
+            vec![small.clone(), large.clone()],
+            vec![large.clone(), small.clone()],
+        ] {
+            let whole = materialize(&parts).unwrap();
+            for descending in [false, true] {
+                let keys = vec![key(descending, false)];
+                let want = sort_batch(&whole, &keys, None).unwrap();
+                // Positive control: the answer really draws from one batch at each end.
+                let first = want.column(0).as_any().downcast_ref::<Decimal128Array>();
+                assert_eq!(first.unwrap().value(0) >= 10_i128.pow(19), descending);
+
+                let top = parallel_top_n(&parts, &keys, 5).unwrap();
+                assert_eq!(top, want.slice(0, 5), "top-N descending={descending}");
+
+                let dir = std::env::temp_dir().join(format!(
+                    "bc_wide_decimal_sort_{descending}_{}",
+                    std::process::id()
+                ));
+                let (sorted, _) = external_sort::external_merge_sort(
+                    parts.clone(),
+                    &keys,
+                    &dir,
+                    2,
+                    1,
+                    bc_runtime::agg::spill::SpillCodec::None,
+                    None,
+                )
+                .unwrap();
+                let _ = std::fs::remove_dir_all(&dir);
+                assert_eq!(
+                    materialize(&sorted).unwrap(),
+                    want,
+                    "external sort descending={descending}"
+                );
+            }
+        }
     }
 
     /// Serial, parallel sample-sort and top-N all order a decimal key exactly as the comparator

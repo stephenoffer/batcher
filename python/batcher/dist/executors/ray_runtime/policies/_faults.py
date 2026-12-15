@@ -100,7 +100,7 @@ def blame_host_for_reduce_failure(exc: BaseException, host: int | None) -> int |
     Raises:
         BaseException: `exc` itself, when it is deterministic and a retry would only re-run it.
     """
-    if not _reduce_failure_is_worker_loss(exc):
+    if not is_worker_loss(exc):
         raise exc
     return host
 
@@ -147,8 +147,14 @@ def kill_workers(actors, ids, timeout_s: float = 30.0) -> None:
             time.sleep(0.01)
 
 
-def _reduce_failure_is_worker_loss(exc: BaseException) -> bool:
-    """Whether a failed bucket reduce lost a host, rather than hitting a deterministic bug."""
+def is_worker_loss(exc: BaseException) -> bool:
+    """Whether a distributed failure lost a host or its data, rather than hit a deterministic bug.
+
+    The one answer to "would re-running this fix it?" for a whole failed stage or query, as
+    `gather_map_results` answers it per task: a bucket reduce, a top-N fold, and the staged
+    loop's whole-query retry (`api.adaptive.staging`) all ask it, so a UDF that raises is
+    never re-run -- with whatever side effects it has -- as though a worker had died.
+    """
     if _is_fatal_ray_error(exc):
         return False  # a broken environment, a cancellation, a caller's deadline — not a death
     try:

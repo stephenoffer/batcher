@@ -57,10 +57,6 @@ if TYPE_CHECKING:
 
 __all__ = ["ADBCSource"]
 
-#: `adbc_ingest` dispositions that discard whatever the table already held. Safe for a
-#: single writer; ruinous when every shard of a distributed write applies one.
-_DESTRUCTIVE_MODES = frozenset({"replace", "create"})
-
 _EXTRA = "sql"
 _MODULE = "adbc_driver_manager.dbapi"
 

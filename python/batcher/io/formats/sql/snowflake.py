@@ -271,6 +271,9 @@ class SnowflakeSink:
     connection_kwargs: dict[str, Any] = field(repr=False)
     mode: str = "append"
 
+    #: Modes that discard rows another shard wrote, so a multi-shard write refuses them.
+    destructive_modes: ClassVar[frozenset[str]] = frozenset({"overwrite"})
+
     def write(self, table: pa.Table, path: str) -> WrittenFile:
         """Ingest `table` into the Snowflake table named by `path`, staged through ``write_pandas``.
 
@@ -342,7 +345,7 @@ class SnowflakeSink:
                 "every shard connects from its own worker, and a worker has no browser to "
                 "sign in with. Use auth='key_pair' or auth='oauth', or write single-node."
             )
-        if file_index > 0 and self.mode == "overwrite":
+        if file_index > 0 and self.mode in self.destructive_modes:
             raise BackendError(
                 f"mode='overwrite' cannot be used for a distributed write to table "
                 f"{path!r}: every shard would overwrite the shards before it, leaving "

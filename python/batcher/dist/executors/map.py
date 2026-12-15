@@ -2666,12 +2666,15 @@ class _MapActor:
         plan0: LogicalPlan,
         write_spec: dict | None = None,
         cpu_workers: int | None = None,
+        shuffle_token: str | None = None,
     ) -> None:
         # Build the (class) UDFs locally, once — the model load happens here. The pool's
         # size is the parallelism, so each actor runs its UDF serially (workers=1) rather
         # than spawning a full-width intra-actor pool that would oversubscribe the node.
         self._plan = _with_inference_workers(_prebuild_factories(plan0), cpu_workers)
         self._write_spec = write_spec
+        # Presented by `run_split` to the upstream stage's auth-gated Flight server.
+        self._shuffle_token = shuffle_token
         self._gpu_vram_max: float | None = None
         # Far enough in the past that the first call always samples.
         self._gpu_vram_at = float("-inf")
@@ -2793,7 +2796,7 @@ class _MapActor:
         # full connection handshake ahead of each morsel it was supposed to be overlapping
         # with the previous one's forward pass. `server.fetch`'s own docstring names the
         # pooled client as the form for repeated fetches; this was the repeated fetch.
-        rows = process_client().fetch(addr, str(ticket))
+        rows = process_client().fetch(addr, str(ticket), token=self._shuffle_token)
         if not rows:
             return None
         self._util.begin_call()
@@ -2962,7 +2965,7 @@ def _write_udf_output(batches: list, write_spec: dict, idx: int) -> tuple[list, 
     at 16.7 GB, both before a row was written. The worker has just produced the rows; it can
     say what they are for the cost of returning a schema object.
     """
-    from batcher.dist.executors.write import _shard_rows_per_file
+    from batcher.dist.executors.write import write_partitioned_shard
     from batcher.io.sink import SINKS
 
     table = pa.Table.from_batches(batches)
@@ -2970,13 +2973,14 @@ def _write_udf_output(batches: list, write_spec: dict, idx: int) -> tuple[list, 
     layout = write_spec.get("layout")
     if layout is not None:
         layout = layout.for_shard(idx, int(write_spec.get("shards", 1)))
-    files = sink.write_partitioned(
+    files = write_partitioned_shard(
+        sink,
         table,
         write_spec["path"],
-        partition_by=write_spec.get("partition_by"),
-        file_index=idx,
-        resume=bool(write_spec.get("resume", False)),
-        max_rows_per_file=_shard_rows_per_file(table, layout),
+        write_spec.get("partition_by"),
+        idx,
+        layout,
+        bool(write_spec.get("resume", False)),
     )
     return files, table.schema
 

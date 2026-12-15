@@ -106,8 +106,10 @@ def _push_into_join(predicate: Expr, join: Join) -> LogicalPlan | None:
     # Join keys are always available on each side even if not in the output.
     for out_name, src in zip(join.left_keys, join.left_keys, strict=True):
         left_map.setdefault(out_name, src)
-    for out_name, src in zip(join.left_keys, join.right_keys, strict=True):
-        right_map.setdefault(out_name, src)
+    # Only an inner join's rows all matched (l.k = r.k); a right join null-extends l.k.
+    if join.join_type == "inner":
+        for out_name, src in zip(join.left_keys, join.right_keys, strict=True):
+            right_map.setdefault(out_name, src)
 
     left_aliases = set(left_map)
     right_aliases = set(right_map)

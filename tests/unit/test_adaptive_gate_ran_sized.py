@@ -99,6 +99,21 @@ def test_a_guess_stops_the_gate_only_once_its_planned_rows_held_up(monkeypatch, 
     assert not gating._ran_and_held_up("other", hub=object()), "an unrecorded plan is not stopped"
 
 
+@pytest.mark.parametrize("measured", [300.0, 400.0, 2500.0, 3000.0, 3500.0])
+def test_the_gate_holds_a_guess_to_the_band_the_staged_loop_replans_on(monkeypatch, measured):
+    """`_ran_and_held_up` asks whether a stage boundary would re-plan anything, so its band is
+    `_estimate_accurate`'s, `1 + reoptimize_error`. It was the bare `reoptimize_error`, so a
+    2.5x miss staged a query whose stage would then have held and re-planned nothing."""
+    from batcher.config import active_config
+
+    gating._ROUTED.set("k")
+    gating.note_one_shot_ops(_plan(Provenance.DEFAULT))  # planned on 1000 rows
+    monkeypatch.setattr(learning, "measured_rows", lambda hub: {"agg-sig": measured})
+    tolerance = active_config().optimizer.reoptimize_error
+    loop_holds = gating._estimate_accurate(measured, 1000.0, tolerance)
+    assert gating._ran_and_held_up("k", hub=object()) is loop_holds
+
+
 def test_resolve_clears_the_in_flight_key():
     from batcher.plan.logical import Scan
     from batcher.plan.schema import SchemaRef

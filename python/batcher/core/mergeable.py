@@ -70,9 +70,8 @@ class RunningAggregate:
         """The in-memory size of the running state (0 when empty).
 
         Callers compare this against a state budget to decide when to spill or emit, so it
-        reports what the running batch *pins* rather than what its rows address, and it is
-        total on every Arrow layout — a bare `nbytes` raises on the view types, which would
-        turn "how big is my state" into a failed query.
+        reports what the running batch *pins* rather than what its rows address: a bare
+        `nbytes` under-counts a zero-copy slice, which pins its whole parent.
         """
         return 0 if self._running is None else retained_bytes(self._running)
 

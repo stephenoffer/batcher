@@ -31,15 +31,27 @@ class _Opaque:
     """An object with no Arrow representation and no known remedy."""
 
 
-def test_from_pydict_names_the_column_and_the_uuid_fix():
-    with pytest.raises(PlanError, match=r"column 'id'.*str\(u\)"):
-        bt.from_pydict({"id": [uuid.uuid4()], "n": [1]})
+#: Since pyarrow 24 (the floor) a column of `uuid.UUID` converts to `arrow.uuid` on its own;
+#: what still fails is one carrying a stray string, and that is diagnosed as the mixing it is.
+_MIXED_IDS = [uuid.uuid4(), "legacy-0001"]
+
+
+def test_a_uuid_column_converts_natively():
+    ids = [uuid.uuid4(), None]
+    ds = bt.from_pydict({"id": ids})
+    assert str(ds.schema.field("id").type) == "extension<arrow.uuid>"
+    assert ds.to_pydict() == {"id": ids}
+
+
+def test_from_pydict_names_the_column_and_the_mixed_kinds():
+    with pytest.raises(PlanError, match=r"column 'id' mixes uuid\.UUID .* and str"):
+        bt.from_pydict({"id": _MIXED_IDS, "n": [1, 2]})
 
 
 def test_from_pylist_names_the_column_too():
     """Row-oriented input has to be pivoted before a *column* can be named at all."""
     with pytest.raises(PlanError, match=r"column 'id'"):
-        bt.from_pylist([{"id": uuid.uuid4(), "n": 1}])
+        bt.from_pylist([{"id": _MIXED_IDS[0], "n": 1}, {"id": _MIXED_IDS[1], "n": 2}])
 
 
 def test_an_enum_member_is_told_to_pass_its_value():
@@ -59,20 +71,20 @@ def test_an_unknown_object_still_gets_the_generic_remedy():
 
 def test_the_constructor_is_named_so_the_error_says_where_it_came_from():
     with pytest.raises(PlanError, match=r"from_pydict\(\)"):
-        bt.from_pydict({"id": [uuid.uuid4()]})
+        bt.from_pydict({"id": _MIXED_IDS})
 
 
 def test_both_sides_of_the_boundary_give_the_same_remedy():
     """A fix learned for a returned column must be the fix for a supplied one."""
-    ingest = _message(lambda: bt.from_pydict({"id": [uuid.uuid4()]}))
+    ingest = _message(lambda: bt.from_pydict({"id": _MIXED_IDS}))
     emitted = _message(
         lambda: (
-            bt.from_pydict({"x": [1]})
-            .map_batches(lambda b: {"id": [uuid.uuid4()]}, output_columns=["id"])
+            bt.from_pydict({"x": [1, 2]})
+            .map_batches(lambda b: {"id": _MIXED_IDS}, output_columns=["id"])
             .to_pydict()
         )
     )
-    remedy = "For a uuid.UUID, pass `str(u)`"
+    remedy = "column 'id' mixes uuid.UUID (first at row 0) and str (first at row 1)"
     assert remedy in ingest
     assert remedy in emitted
 

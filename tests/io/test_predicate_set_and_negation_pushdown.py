@@ -36,8 +36,13 @@ def test_sql_pushes_an_in_list():
 
 
 def test_sql_quotes_string_members_of_an_in_list():
-    got = to_sql_where(bt.col("c").is_in(["US", "O'Brien"]).to_ir())
-    assert got == "c IN ('US', 'O''Brien')"
+    got = to_sql_where(bt.col("c").is_in(["US", "CA"]).to_ir())
+    assert got == "c IN ('US', 'CA')"
+
+
+def test_sql_declines_an_in_list_holding_a_quote():
+    """`'O''Brien'` is ANSI, but Spark/Databricks read it as `OBrien`, a different value."""
+    assert to_sql_where(bt.col("c").is_in(["US", "O'Brien"]).to_ir()) is None
 
 
 def test_sql_declines_an_in_list_past_the_length_cap():
