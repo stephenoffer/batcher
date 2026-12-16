@@ -577,9 +577,10 @@ def _unreadable_reason(table: Any) -> str | None:
     its Parquet files under a *physical* name (``col-<uuid>``) and records the logical name
     only in the log, so a reader matching columns by logical name finds none of them and
     fills every column with NULL: the right row count, every value wrong, no error. delta-rs
-    1.6's own pyarrow dataset does exactly that, so there is no fallback to route to and
-    refusing is the only safe answer. The mode is read from the configuration rather than
-    the feature list because reader version 2 enables column mapping with no feature list.
+    1.6's pyarrow reader cannot read such a table either (it raises `DeltaProtocolError`), so
+    there is no fallback to route to and refusing is the only safe answer. The mode is read
+    from the configuration rather than the feature list because reader version 2 enables
+    column mapping with no feature list.
     """
     protocol = table.protocol()
     if protocol.min_reader_version > _MAX_READER_VERSION:
