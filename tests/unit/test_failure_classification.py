@@ -173,6 +173,62 @@ def test_rays_synthesized_wrapper_is_still_scanned_by_text():
     assert c.is_retryable(exc) is True
 
 
+class RayTaskError(RuntimeError):
+    """Named as Ray names its wrapper, which is how the classifier knows its text is a traceback."""
+
+
+def _remote(traceback: str) -> BaseException:
+    """A remote failure as Ray raises it: the original type fused into the wrapper's name."""
+    return type("RayTaskError(ValueError)", (RayTaskError,), {})(traceback)
+
+
+def test_where_a_remote_failure_was_raised_does_not_make_it_retryable():
+    # Ray's header names the worker's pid, address and actor id, and each frame adds a path, a
+    # line number and a line of source. Every marker below is in that part, none in the
+    # failure itself: the pid holds "502", the actor id "429", the address "503", and a frame's
+    # source passes a timeout. The scan read them all, so a stage that raised was replayed.
+    exc = _remote(
+        "ray::_Consumer.run_split() (pid=15029, ip=10.1.0.115, "
+        "actor_id=fda08928bc9e1af3c7d8429d01000000, repr=<_Consumer object at 0x7ca473a50300>)\n"
+        '  File "/srv/jobs/udf.py", line 503, in run_split\n'
+        "    return self.fn(batch, timeout=self.timeout_s)\n"
+        '  File "/srv/jobs/udf.py", line 429, in fn\n'
+        '    raise ValueError("a deterministic stage bug")\n'
+        "ValueError: a deterministic stage bug"
+    )
+    assert c.failure_class(exc) == "application"
+    assert c.is_retryable(exc) is False
+
+
+def test_a_transient_cause_inside_a_remote_traceback_is_still_found():
+    # The control for the test above: the exception lines are kept, a chained cause's among
+    # them, so a dropped connection under a UDF's own error is still a retry.
+    exc = _remote(
+        "ray::_Consumer.run_split() (pid=4100, ip=10.1.0.115, actor_id=ab01, repr=<_Consumer>)\n"
+        '  File "/srv/jobs/udf.py", line 12, in fetch\n'
+        "    return session.get(url)\n"
+        "ConnectionResetError: [Errno 104] Connection reset by peer\n"
+        "\n"
+        "The above exception was the direct cause of the following exception:\n"
+        "\n"
+        "ray::_Consumer.run_split() (pid=4100, ip=10.1.0.115, actor_id=ab01, repr=<_Consumer>)\n"
+        '  File "/srv/jobs/udf.py", line 14, in fetch\n'
+        '    raise ValueError("could not load the image") from exc\n'
+        "ValueError: could not load the image"
+    )
+    assert c.failure_class(exc) == "network"
+    assert c.is_retryable(exc) is True
+
+
+def test_a_status_code_counts_only_with_its_reason_text():
+    assert c.failure_class(RuntimeError("row 15029 of part-00429 failed validation")) == (
+        "application"
+    )
+    assert c.failure_class(RuntimeError("502 Server Error for url: https://x")) == "network"
+    assert c.failure_class(RuntimeError("503 Server Error for url: https://x")) == "throttled"
+    assert c.failure_class(RuntimeError("429 Client Error for url: https://x")) == "throttled"
+
+
 # --- The code spellings every cloud SDK actually uses -------------------------------------------
 
 
