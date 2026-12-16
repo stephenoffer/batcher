@@ -99,6 +99,10 @@ The naive way to run a decode-then-inference pipeline is stage-at-a-time: decode
 
 This is an execution property of the engine rather than a feature of the inference operator, so any CPU-heavy chain feeding a compute stage inherits it, for any modality.
 
+Relational work in the chain streams with it. A run of row-wise operators between the scan and a model stage, such as a `with_columns` that decodes images, a `filter`, or an `explode`, runs natively one chunk at a time on its own thread rather than over the whole partition first. Each such operator is one `plan.logical.transforms.is_partition_independent` accepts, which is the condition under which running it per chunk returns what running it per partition does. A chunk is the next model stage's `batch_size` in rows, or 64 MiB of input, whichever comes first, so a per-row kernel such as a decode has enough rows to spread over every core.
+
+With `distributed.device_image_decode` on, a `.image.to_tensor(...)` or `.image.to_tensor_f32(...)` decode beneath a GPU stage moves into the stage itself. The stage receives the JPEG bytes and splits each batch between a device decoder, NVIDIA's nvImageCodec where it is installed and torchvision's nvJPEG path otherwise, and the engine's own decoder on the host. Several batches decode at once while one forward pass runs, so the decode runs ahead of the model rather than in series with it. The split is not fixed. It is climbed on the rows a second the stage delivers, because a row the device decodes is time the model does not get, and whether that trade pays depends on the part and the node's cores. A worker without a device decoder uses the engine's decoder for all of it. This is off by default, behind `distributed.device_image_decode`: on the A10G nodes measured, which have no hardware JPEG engine, streaming the host decode kept the devices busier and ran faster.
+
 :::{note}
 Throughput is the number that matters. Utilization explains it, and a slower engine spreading the same GPU work over more wall-clock reads as higher utilization.
 :::

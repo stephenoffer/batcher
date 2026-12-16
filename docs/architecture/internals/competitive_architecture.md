@@ -235,6 +235,15 @@ These are real, and none of the competitors have all of them:
    this shape without naming the row count**, and do not claim one at the saturated end at all:
    both engines call the same kernels on the same devices, and the engine at the floor cannot
    be beaten by more than the other's distance from it.
+
+   Where the engine's own work is the larger half, it is ahead. A JPEG decode feeding the model,
+   75,752 photographs on four A10G nodes, ran **1.83x Ray Data's PIL pipeline with eight cores a
+   GPU and 1.72x with four**, and 2.89x Daft (`benchmarks/cluster/gpu_image_decode.py`,
+   2026-12-16). That needed one change: a projection beneath a GPU stage used to force the
+   materializing path, so the decode of a whole partition finished before the first forward
+   pass; it now streams per chunk (`core.udf.stream.EngineStep`). Ray Data's own PIL function run
+   as a Batcher stage is **0.47x** Ray Data: a Python host stage on the staged route is still
+   behind Ray Data's process-per-core tasks, and the cause is not established.
 3. **A learned cross-query loop.** Sketch-backed cardinality (HLL/KLL wired end to
    end), cost coefficients *calibrated from measured `op_stats`*, a UCB1 bandit over join
    strategies, learned partition counts and hot keys (`kyber/learning.py`, `learned_tuning/`,
@@ -258,7 +267,10 @@ These are real, and none of the competitors have all of them:
 6. **Adaptive aggregate switching on *measured* reduction ratio** (`bc-interp/src/agg_par.rs`) —
    more principled than a static optimizer estimate.
 7. **Session-warm inference actor pools** — the model loads once per *session*, reused across
-   `collect()`s. Ray Data respawns per execution. The CPU map/aggregate pool returns its cores
+   `collect()`s, on the route that runs a chain in one actor pool. Ray Data respawns per
+   execution. The streamed route, which a CPU stage feeding a GPU stage takes by default, does
+   not keep its pools: `dist/streaming/pipeline/driver.py` kills every actor it spawned when the
+   query ends, so there the model reloads per query, as Ray Data's does. The CPU map/aggregate pool returns its cores
    after `distributed.session_fleet_idle_s` of no use, under a lease so it cannot fire under a
    running query, because that pool holds general-purpose cores rather than devices: a
    finished query held 960 of this cluster's 1,024 CPUs for the life of the driver

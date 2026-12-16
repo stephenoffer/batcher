@@ -1,5 +1,134 @@
 # Batcher CPU benchmark results
 
+## GPU image inference against Ray Data and Daft: 1.83x Ray Data, and where an image should be decoded (2026-12-16, later)
+
+`benchmarks/cluster/gpu_image_decode.py` on four `g5.2xlarge` workers (one A10G and 8 cores
+each, `gpu4`) and four `g5.xlarge` (one A10G and 4 cores each, `gpu4small`), CPU-less head,
+image `anyscale/ray:2.58.0-py311-cu128`, torch and torchvision from the cu128 index on every
+node. The corpus is Ray's public imagenette train split: 9,469 photographs, about 110 KB of JPEG
+each, written 8 times over (75,752 images, 8.2 GiB) as Parquet `(id, jpeg)` shards on each
+node's local disk, so no shared mount sits in the measurement. Every arm runs the same
+`Classifier` -- ResNet-50 with ImageNet weights, half precision chosen by the model itself and
+`batcher_autocast = False`, so Batcher's default autocast is not measured against Ray Data's
+FP32 -- one actor per GPU, batch 256. One warm run, then the best of four.
+
+The arms: **ray**, Ray Data as its guides write it (a PIL decode in a CPU `map_batches`, the
+model in a GPU actor pool); **batcher-udf**, Batcher running that same PIL function; **batcher**,
+Batcher as its docs write it, `.image.to_tensor(224, 224)` beneath the model, with
+`distributed.device_image_decode` on; **batcher-host**, the same plan with it off; **daft**, Daft
+0.7.26 as its docs write it (`decode_image` and `resize` natively, the model as a GPU UDF).
+Predictions are compared, not counted: `batcher-udf` sees Ray Data's exact pixels and agrees on
+99.98% of images, and the native-decode arms agree with the PIL-decoded predictions on 99.5% to
+99.6%, the difference two JPEG decoders and two resize kernels always make.
+
+### The board
+
+`gpu4`, final state of the branch. `batcher-host` is the default; `batcher` turns `distributed.device_image_decode` on, here with torchvision as the device decoder:
+
+| Arm | Best | img/s | GPU busy | CPU busy | vs Ray Data |
+|---|---:|---:|---:|---:|---:|
+| ray | 21.93 s | 3,454 | 39% | 76% | 1.00x |
+| daft | 34.55 s | 2,192 | 23% | 74% | 0.63x |
+| batcher-udf | 46.57 s | 1,627 | 21% | 48% | 0.47x |
+| batcher-host | **11.97 s** | **6,326** | 50% | 64% | **1.83x** |
+| batcher | 15.14 s | 5,002 | 36% | 48% | 1.45x |
+
+Ray Data's four timed runs landed between 21.5 and 22.3 s across five separate jobs; Batcher's
+host arm between 11.97 and 12.16 s across three. GPU busy is NVML's sampled utilization, CPU
+busy `psutil` on the GPU nodes, both averaged over the first timed run.
+
+### A projection beneath a GPU stage kept the chain off the stream
+
+The same pipeline on the same engine went from 20.69 s (1.07x Ray Data) to 11.97 s (1.83x) with
+one change, and it was not to the decode. `core.udf.stream` overlaps a linear `Scan -> map ->
+... -> map` chain stage by stage, but a `Project` between the scan and the model made the chain
+non-linear, so the GPU actor took the materializing path: read the whole partition, decode the
+whole partition across the cores, and only then start the first forward pass. The device idled
+through every decode, which is what a 33% GPU and 43% CPU reading on the old arm says. A run of
+row-wise relational nodes (`is_partition_independent`: `Project`, `Filter`, `Unnest`, ...) is
+now an `EngineStep` of the stream, run natively one chunk at a time on its own thread, chunks
+cut at the next stage's batch size or 64 MiB. `tests/differential/test_diff_streamed_engine_steps.py`
+holds it to DuckDB, with a spy showing the rows really went through the per-chunk step.
+
+### Where to decode: the ceilings on one A10G node
+
+`benchmarks/cluster/gpu_decode_ceiling.py`, 256 photographs, each step alone:
+
+| Step | img/s |
+|---|---:|
+| torchvision `decode_jpeg(device="cuda")` (nvJPEG, no hardware engine on an A10G) | 613 |
+| the same, plus resize to 224 on the device | 595 |
+| the engine's `.image.to_tensor(224, 224)`, 8 cores | 1,391 |
+| nvImageCodec batched decode | **3,544** |
+| PIL decode and resize, 1 core | 272 |
+| ResNet-50 fp16 forward | 2,071 |
+
+The device decoder first wired in was torchvision's, and on a part with no hardware JPEG engine
+it is half the speed of the engine on eight cores while taking time from the model on the same
+device. Three controllers for splitting a batch between the two were measured, all on `gpu4`:
+balancing the two decode rates, 16.00 s; solving for the share at which the host keeps pace
+with the model, 19.22 s; and climbing the stage's own throughput with the decode decoupled from
+the forward pass (four batches in flight, one forward at a time), 15.14 s. Every one lost to the
+host alone at 11.97 s, because with torchvision there is no device share worth taking.
+nvImageCodec changes the ceiling: 3,544 images a second is 2.5x the eight-core host and 1.7x the
+model. Wired in as the preferred device decoder and measured on the 4-core fleet below, the
+device decode with nvImageCodec still lost to the host, 13.73 s against 12.16 s, with neither
+the GPUs (25%) nor the cores (62%) saturated. The decoder alone is not what limits the in-stage
+design, then, and finding what does is the next piece of work. Until it is found,
+`device_image_decode` is **off by default**: the default is the streamed host decode, which won
+on every A10G configuration measured. The device path stays, tested against the engine's
+decode row by row (`tests/unit/test_device_image_decode*.py`), and the placement probe confirms
+the model receives its batches as tensors on `cuda:0` when it is on.
+
+### The 4-core nodes
+
+`gpu4small`, the 4-core nodes, half the corpus (37,876 images), same model and batch:
+
+| Arm | Best | img/s | GPU busy | CPU busy | vs Ray Data |
+|---|---:|---:|---:|---:|---:|
+| ray | 20.89 s | 1,813 | 19% | 84% | 1.00x |
+| batcher-host | **12.16 s** | **3,114** | 24% | 67% | **1.72x** |
+| batcher, nvImageCodec | 13.73 s | 2,759 | 25% | 62% | 1.52x |
+
+Ray Data is CPU-bound here, at 84% of 16 cores, which is the case a device decode is meant for;
+the engine's decode is fast enough per core that the host still wins. Two jobs on these nodes
+were lost to the PIL arm: under the old 4-producer sizing it ran past the 30-minute cap, and the
+abandoned run kept the devices, so the arms after it could not place.
+
+### A Python decode stage ran on four interpreters
+
+`batcher-udf` was 79.5 s, 0.28x Ray Data, with 20% of the cluster's CPU busy. The actor census
+the benchmark now prints showed why: the streamed host stage ran as **4 producers of 8 threads**
+(`workers` producers, `cluster cores / workers` threads each), and a PIL decode holds the GIL for
+most of its call, so each node decoded on about one interpreter's worth of cores. Ray Data runs
+the same function as one process per core. A host stage that calls a `map_batches` function now
+opens a producer per core (`dist.streaming.pipeline.driver.runs_python`); an engine-only host
+stage keeps the fleet width, since the engine releases the GIL. The producers past `workers`
+share the credit window those would have held, so 32 producers hold no more morsels than 4 did
+(`producer_credits`). 32 producers: 79.5 s -> 45.0 s, 0.49x Ray Data.
+
+The rest of that gap is not the producers. Their arithmetic -- 32 cores at about 270 images a
+second each -- clears 8,000 images a second, and the GPUs sit at 21%. Each GPU consumer takes
+about 625 ms per 256-image morsel against 124 ms of model. A consumer's call fetched its morsel
+over Flight and then ran the model, and a Ray actor runs one call at a time, so the driver's
+submit-ahead queued rather than overlapped; consumers now run their submit depth at once with
+the model under a lock (`_overlap_options`, `_MapActor._compute`). The arm measured 46.6 s with
+that against 45.0 s without, inside its own run-to-run spread (45.0 to 62.1 s across one job's
+runs), which says the fetch was not most of it either. What is is not established, and the
+next measurement is a per-call breakdown inside the consumer on a real run, not more reasoning.
+
+### Found and not fixed
+
+- **No part with hardware JPEG engines was measured.** `g6.xlarge` and `g6.2xlarge` (L4) never
+  received capacity on this cloud; two jobs sat in STARTING for over an hour. On an L4, A100 or
+  H100 a device decode costs the SMs nothing, and the throughput climb should take most of it.
+- **The streamed pipeline kills its actors after every query**, so each `collect()` respawns
+  its producers and reloads the model, which the warm-pool mechanism does not cover.
+- **On macOS with torch installed, local Ray workers fail with `partially initialized module
+  'torch'`** in `ml.gpu._no_autograd` when two threads import torch at once. Seen on four
+  `test_stream_inference.py` tests locally, which pass with torch blocked (116 of 116) and on
+  `HEAD` fail the same way; not seen on the Linux GPU runs.
+
 ## DATE kernels, DECIMAL casts, and where TPC-DS's losses actually are (2026-12-16)
 
 Same node type and harness as the entry below (one m6id.16xlarge, 45 cores granted, DuckDB

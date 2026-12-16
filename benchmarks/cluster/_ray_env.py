@@ -235,7 +235,9 @@ def init_batcher_ray(
         env_vars.setdefault("HF_HOME", os.environ.get("HF_HOME", hf_cache))
 
     pkg = os.path.dirname(os.path.abspath(batcher.__file__))
-    runtime_env = {"py_modules": [pkg], "pip": worker_pip(), "env_vars": env_vars}
+    runtime_env: dict[str, Any] = {"py_modules": [pkg], "env_vars": env_vars}
+    if not _job_brings_pip():
+        runtime_env["pip"] = worker_pip()
 
     base = active_config()
     set_config(
@@ -257,6 +259,25 @@ def init_batcher_ray(
             logging_level="ERROR",
             log_to_driver=False,
         )
+
+
+def _job_brings_pip() -> bool:
+    """Whether this driver runs inside a submitted job whose runtime env already installs pip
+    packages on every node.
+
+    Ray refuses a ``ray.init`` runtime env that names a field the job's own env names too, so
+    an Anyscale job submitted with ``requirements`` (`anyscale/submit.py`'s GPU torch, say)
+    failed at init. Its env already pins every node to one package set, the driver's included,
+    which is the agreement `worker_pip`'s numpy pin exists to make.
+    """
+    import json
+
+    raw = os.environ.get("RAY_JOB_CONFIG_JSON_ENV_VAR", "")
+    try:
+        job = json.loads(raw) if raw else {}
+    except ValueError:
+        return False
+    return bool((job.get("runtime_env") or {}).get("pip"))
 
 
 def with_timeout(fn, timeout_s: float):

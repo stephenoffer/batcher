@@ -80,7 +80,16 @@ Byte-aware morsels make that default safe on wide rows. A morsel splits at 16,38
 
 ## Against Ray Data and Daft
 
-Two cluster runs measure the same pipelines on other engines.
+Three cluster runs measure the same pipelines on other engines.
+
+**Decoding and scoring photographs.** Each engine read 75,752 JPEG photographs from Parquet on each node's local disk, decoded and resized them to 224x224, and scored them with ResNet-50 in half precision, one actor per GPU, batch 256. Ray Data and Daft ran as their docs write it: a PIL decode in a CPU stage for Ray Data, Daft's native `decode_image` and `resize`. Batcher ran `.image.to_tensor(224, 224)` beneath the model. Predictions agree with the PIL-decoded ones on 99.5% to 99.6% of images, the difference two JPEG decoders always make ([`benchmarks/cluster/gpu_image_decode.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/cluster/gpu_image_decode.py), 2026-12-16, best of four after a warm run):
+
+| Cluster | Batcher | Ray Data | Daft |
+|---|---:|---:|---:|
+| 4x A10G, 8 cores each | **11.97 s** | 21.93 s | 34.55 s |
+| 4x A10G, 4 cores each, half the images | **12.16 s** | 20.89 s | not run |
+
+That is **1.83x Ray Data and 2.89x Daft** on the 8-core nodes and **1.72x Ray Data** on the 4-core ones. Batcher's decode runs in the engine on the host, one chunk at a time on its own thread, while the model runs the previous batch. Decoding on the GPU instead, which `distributed.device_image_decode` turns on, was slower on these A10Gs, which have no hardware JPEG engine. Running Ray Data's own PIL function as a Batcher stage was 0.47x Ray Data, and that gap is open.
 
 **Scoring an image corpus.** On six single-T4 nodes, every engine built the identical seeded network, scored the corpus through one actor per GPU, and returned a checksum that gated the timing ([`benchmarks/gpu_backend/vs_ray_daft_gpu_inference.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/gpu_backend/vs_ray_daft_gpu_inference.py), 2026-09-06):
 

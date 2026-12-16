@@ -58,23 +58,46 @@ SHAPES: dict[str, dict] = {
             }
         ],
     },
-    "gpu4": {
+}
+
+
+def _gpu_fleet(instance_type: str, nodes: int = 4) -> dict:
+    """A CPU-less head and `nodes` GPU workers, so every task and actor lands on a GPU node."""
+    return {
         "head_node": {"instance_type": "m5.2xlarge", "resources": {"CPU": 0}},
         "worker_nodes": [
             {
-                "instance_type": "g5.2xlarge",
-                "min_nodes": 4,
-                "max_nodes": 4,
+                "instance_type": instance_type,
+                "min_nodes": nodes,
+                "max_nodes": nodes,
                 "market_type": "ON_DEMAND",
             }
         ],
-    },
-}
+    }
+
+
+# A10G with 8 cores each; A10G with 4, the ratio where a host decode runs out of cores first;
+# and L4 with 4, the one of the three with hardware JPEG decoders.
+SHAPES["gpu4"] = _gpu_fleet("g5.2xlarge")
+SHAPES["gpu4small"] = _gpu_fleet("g5.xlarge")
+SHAPES["gpu4l4"] = _gpu_fleet("g6.xlarge")
 
 # Installed on every node, on top of the image. Distributed workers receive only Batcher's
 # `python/` (as `py_modules`), so anything the package needs at a newer version than the
 # image ships has to be here, not in `jobmain.py`'s head-only install. uv.lock's version.
 NODE_REQUIREMENTS = ["pyarrow==24.0.0"]
+# The GPU image ships no torch. Every GPU node gets the build for the image's CUDA (12.8), and
+# the NVML bindings the benchmarks' utilization probes read.
+GPU_NODE_REQUIREMENTS = [
+    "--extra-index-url https://download.pytorch.org/whl/cu128",
+    "torch",
+    "torchvision",
+    "nvidia-ml-py",
+    "nvidia-nvimgcodec-cu12",
+    # On every node so Daft's Ray runner can start its workers; installed with the cluster,
+    # so no engine's timed run pays for it.
+    "daft",
+]
 
 # Directories the job never reads; leaving them out keeps the upload small.
 EXCLUDE_TOP = {"docs", "paper", "packaging", "examples"}
@@ -135,7 +158,8 @@ def main() -> None:
         "image_uri": GPU_IMAGE if args.shape.startswith("gpu") else CPU_IMAGE,
         "compute_config": {"cloud": CLOUD, **shape},
         "working_dir": str(work),
-        "requirements": NODE_REQUIREMENTS,
+        "requirements": NODE_REQUIREMENTS
+        + (GPU_NODE_REQUIREMENTS if args.shape.startswith("gpu") else []),
         "entrypoint": "python benchmarks/cluster/anyscale/jobmain.py",
         "env_vars": env,
         "max_retries": 0,
