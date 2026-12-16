@@ -1,0 +1,297 @@
+--- a/parquet/src/encodings/rle.rs
++++ b/parquet/src/encodings/rle.rs
+@@ -464,8 +464,14 @@
+                 }
+                 self.bit_packed_left -= num_values as u32;
+                 values_read += num_values;
+-            } else if !self.reload()? {
+-                break;
++            } else {
++                let rest = &mut buffer[values_read..];
++                let room = rest.len();
++                let n = self.decode_short_runs(Some(rest), room, |v| Ok(T::from_u64(v)))?;
++                values_read += n;
++                if n == 0 && !self.reload()? {
++                    break;
++                }
+             }
+         }
+ 
+@@ -496,8 +502,13 @@
+                 }
+                 self.bit_packed_left -= num_values as u32;
+                 values_skipped += num_values;
+-            } else if !self.reload()? {
+-                break;
++            } else {
++                let room = num_values - values_skipped;
++                let n = self.decode_short_runs::<u64>(None, room, Ok)?;
++                values_skipped += n;
++                if n == 0 && !self.reload()? {
++                    break;
++                }
+             }
+         }
+ 
+@@ -606,12 +617,80 @@
+                         break;
+                     }
+                 }
+-            } else if !self.reload()? {
+-                break;
++            } else {
++                let rest = &mut buffer[values_read..max_values];
++                let room = rest.len();
++                let n = self.decode_short_runs(Some(rest), room, |i| {
++                    dict.get(i as usize).cloned().ok_or_else(|| {
++                        general_err!(
++                            "dictionary index out of bounds: the len is {} but the index is {}",
++                            dict.len(),
++                            i
++                        )
++                    })
++                })?;
++                values_read += n;
++                if n == 0 && !self.reload()? {
++                    break;
++                }
+             }
+         }
+ 
+         Ok(values_read)
++    }
++
++    /// Decodes the RLE runs that start at the reader's position, while each has a one-byte
++    /// header, writing up to `out.len()` values mapped through `value`, or only counting them
++    /// when `out` is `None`. Returns how many values it consumed: 0 when the next run is not one
++    /// it decodes, which is then [`Self::reload`]'s. A run longer than the room left is left in
++    /// `rle_left`, as `reload` would leave it.
++    ///
++    /// Batcher patch (third_party/README.md). A writer that emits only RLE runs, as DuckDB 1.1
++    /// does, gives low-cardinality data runs of about one value each, and decoding those one
++    /// `reload` at a time costs a varint parse and an aligned read per value. It stops at
++    /// anything else -- a bit-packed run, a header longer than one byte, the zero indicator,
++    /// the end of the data, a value short of its width -- so `reload` sees exactly the bytes,
++    /// and reports exactly the errors, it would have without this.
++    fn decode_short_runs<T: Clone>(
++        &mut self,
++        mut out: Option<&mut [T]>,
++        room: usize,
++        value: impl Fn(u64) -> Result<T>,
++    ) -> Result<usize> {
++        debug_assert!(self.rle_left == 0 && self.bit_packed_left == 0);
++        let width = bit_util::ceil(self.bit_width as usize, 8);
++        let Some(reader) = self.bit_reader.as_mut() else {
++            return Ok(0);
++        };
++        if width == 0 {
++            return Ok(0);
++        }
++        let bytes = reader.aligned_remaining();
++        let (mut pos, mut done) = (0, 0);
++        while done < room {
++            // A one-byte header has its high bit clear; an RLE run's has its low bit clear.
++            let header = match bytes.get(pos) {
++                Some(&h) if h != 0 && h & 0x81 == 0 => h,
++                _ => break,
++            };
++            let Some(raw) = bytes.get(pos + 1..pos + 1 + width) else {
++                break;
++            };
++            let raw = bit_util::read_num_bytes::<u64>(width, raw);
++            let len = (header >> 1) as usize;
++            let n = len.min(room - done);
++            if let Some(out) = out.as_deref_mut() {
++                out[done..done + n].fill(value(raw)?);
++            }
++            pos += 1 + width;
++            done += n;
++            if n < len {
++                self.rle_left = (len - n) as u32;
++                self.current_value = Some(raw);
++            }
++        }
++        reader.advance_aligned(pos);
++        Ok(done)
+     }
+ 
+     #[inline]
+@@ -1209,6 +1288,147 @@
+             let bit_width = bit_util::num_required_bits(values.len() as u64);
+             assert!(bit_width < 64);
+             test_round_trip(&values[..], bit_width);
++        }
++    }
++
++    // Batcher patch (third_party/README.md): `decode_short_runs`.
++
++    /// One run of a hybrid stream: an RLE run of a value, or a bit-packed run of whole groups.
++    enum Run {
++        Rle(u64, usize),
++        Packed(Vec<u64>),
++    }
++
++    fn put_vlq(out: &mut Vec<u8>, mut v: u64) {
++        loop {
++            let byte = (v & 0x7F) as u8;
++            v >>= 7;
++            if v == 0 {
++                out.push(byte);
++                return;
++            }
++            out.push(byte | 0x80);
++        }
++    }
++
++    /// The bytes a writer emits for `runs`, and the values they decode to.
++    fn hybrid(runs: &[Run], bit_width: u8) -> (Vec<u8>, Vec<u64>) {
++        let (mut bytes, mut values) = (vec![], vec![]);
++        let width = ceil(bit_width as usize, 8);
++        for run in runs {
++            match run {
++                Run::Rle(v, len) => {
++                    put_vlq(&mut bytes, (*len as u64) << 1);
++                    bytes.extend_from_slice(&v.to_le_bytes()[..width]);
++                    values.extend(std::iter::repeat_n(*v, *len));
++                }
++                Run::Packed(vs) => {
++                    assert_eq!(vs.len() % BIT_PACK_GROUP_SIZE, 0);
++                    put_vlq(&mut bytes, ((vs.len() / BIT_PACK_GROUP_SIZE) as u64) << 1 | 1);
++                    let mut w = BitWriter::new(vs.len() * 8);
++                    vs.iter().for_each(|v| w.put_value(*v, bit_width as usize));
++                    bytes.extend_from_slice(&w.consume());
++                    values.extend_from_slice(vs);
++                }
++            }
+         }
++        (bytes, values)
+     }
++
++    /// Runs as DuckDB 1.1 writes them, RLE only and mostly one value long, with the shapes the
++    /// fast path must hand back to `reload` mixed in: multi-byte headers and bit-packed groups.
++    fn random_runs(r#gen: &mut rand::rngs::StdRng, bit_width: u8, n: usize) -> Vec<Run> {
++        let max = if bit_width == 64 { u64::MAX } else { (1u64 << bit_width) - 1 };
++        let mut runs = vec![];
++        for _ in 0..n {
++            let kind = r#gen.random_range(0..20);
++            let value = r#gen.random_range(0..=max);
++            runs.push(match kind {
++                0 => Run::Rle(value, r#gen.random_range(64..300)),
++                1 => {
++                    let len = 8 * r#gen.random_range(1..4);
++                    Run::Packed((0..len).map(|_| r#gen.random_range(0..=max)).collect())
++                }
++                _ => Run::Rle(value, r#gen.random_range(1..4)),
++            });
++        }
++        runs
++    }
++
++    #[test]
++    fn test_short_runs_decode_as_reload_would() {
++        let mut r#gen = rand::rngs::StdRng::seed_from_u64(20261215);
++        for bit_width in [1u8, 3, 7, 8, 9, 16, 17, 31, 32] {
++            for _ in 0..20 {
++                let runs = random_runs(&mut r#gen, bit_width, 400);
++                let (bytes, want) = hybrid(&runs, bit_width);
++                let bytes = Bytes::from(bytes);
++
++                // get_batch, in buffers of random size.
++                let mut d = RleDecoder::new(bit_width);
++                d.set_data(bytes.clone()).unwrap();
++                let mut got = vec![];
++                loop {
++                    let mut buf = vec![0u64; r#gen.random_range(1..700)];
++                    let n = d.get_batch(&mut buf).unwrap();
++                    got.extend_from_slice(&buf[..n]);
++                    if n < buf.len() {
++                        break;
++                    }
++                }
++                assert_eq!(got, want, "get_batch at bit width {bit_width}");
++
++                // skip and get_batch_with_dict, interleaved, against the same positions.
++                if bit_width > 16 {
++                    continue;
++                }
++                let dict: Vec<i64> = (0..1i64 << bit_width).map(|i| i * 7 + 1).collect();
++                let mut d = RleDecoder::new(bit_width);
++                d.set_data(bytes.clone()).unwrap();
++                let mut at = 0;
++                while at < want.len() {
++                    let skip = r#gen.random_range(0..40);
++                    let skipped = d.skip(skip).unwrap();
++                    assert_eq!(skipped, skip.min(want.len() - at), "skip at {at}");
++                    at += skipped;
++                    let max = r#gen.random_range(1..300);
++                    let mut buf = vec![0i64; max];
++                    let n = d.get_batch_with_dict(&dict, &mut buf, max).unwrap();
++                    assert_eq!(n, max.min(want.len() - at), "read at {at}");
++                    let expect: Vec<i64> = want[at..at + n].iter().map(|&i| dict[i as usize]).collect();
++                    assert_eq!(buf[..n], expect[..], "get_batch_with_dict at {at}, width {bit_width}");
++                    at += n;
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn test_short_runs_stop_where_reload_does() {
++        // An index past the dictionary, in a one-byte-header RLE run: the same error as before.
++        let (bytes, _) = hybrid(&[Run::Rle(1, 2), Run::Rle(5, 1)], 3);
++        let mut d = RleDecoder::new(3);
++        d.set_data(bytes.into()).unwrap();
++        let mut buf = vec![0i32; 3];
++        let err = d.get_batch_with_dict(&[10, 20], &mut buf, 3).unwrap_err();
++        assert!(err.to_string().contains("the len is 2 but the index is 5"), "{err}");
++
++        // The zero indicator ends the data, after the runs before it decode.
++        let (mut bytes, _) = hybrid(&[Run::Rle(2, 3)], 3);
++        bytes.extend_from_slice(&[0, 0, 0]);
++        let mut d = RleDecoder::new(3);
++        d.set_data(bytes.into()).unwrap();
++        let mut buf = vec![0i32; 8];
++        assert_eq!(d.get_batch(&mut buf).unwrap(), 3);
++        assert_eq!(buf[..3], [2, 2, 2]);
++
++        // A run whose value is cut off: what `reload` reports for it.
++        let (mut bytes, _) = hybrid(&[Run::Rle(1, 1), Run::Rle(0x0302, 2)], 16);
++        bytes.pop();
++        let mut d = RleDecoder::new(16);
++        d.set_data(bytes.into()).unwrap();
++        let mut buf = vec![0i32; 3];
++        let err = d.get_batch(&mut buf).unwrap_err();
++        assert!(err.to_string().contains("not enough data for RLE decoding"), "{err}");
++    }
+ }
+--- a/parquet/src/util/bit_util.rs
++++ b/parquet/src/util/bit_util.rs
+@@ -863,8 +863,28 @@
+         self.byte_offset += num_bytes;
+ 
+         Some(v)
++    }
++
++    /// The unread bytes from the next byte boundary on, for a caller that decodes a
++    /// byte-aligned stretch of the stream itself. The reader is first advanced to that
++    /// boundary, as [`BitReader::get_aligned`] does; [`BitReader::advance_aligned`] then
++    /// consumes what the caller decoded.
++    ///
++    /// Batcher patch (third_party/README.md): the RLE decoder's run loop.
++    #[inline]
++    pub(crate) fn aligned_remaining(&mut self) -> &[u8] {
++        self.byte_offset = self.get_byte_offset();
++        self.bit_offset = 0;
++        self.buffer.get(self.byte_offset..).unwrap_or_default()
+     }
+ 
++    /// Consumes `num_bytes` bytes of what [`BitReader::aligned_remaining`] returned.
++    #[inline]
++    pub(crate) fn advance_aligned(&mut self, num_bytes: usize) {
++        debug_assert!(self.bit_offset == 0 && self.byte_offset + num_bytes <= self.buffer.len());
++        self.byte_offset += num_bytes;
++    }
++
+     /// Reads a VLQ-encoded (in little-endian order) integer from the stream.
+     ///
+     /// The encoded integer must start at the beginning of a byte; the reader

@@ -865,6 +865,26 @@ impl BitReader {
         Some(v)
     }
 
+    /// The unread bytes from the next byte boundary on, for a caller that decodes a
+    /// byte-aligned stretch of the stream itself. The reader is first advanced to that
+    /// boundary, as [`BitReader::get_aligned`] does; [`BitReader::advance_aligned`] then
+    /// consumes what the caller decoded.
+    ///
+    /// Batcher patch (third_party/README.md): the RLE decoder's run loop.
+    #[inline]
+    pub(crate) fn aligned_remaining(&mut self) -> &[u8] {
+        self.byte_offset = self.get_byte_offset();
+        self.bit_offset = 0;
+        self.buffer.get(self.byte_offset..).unwrap_or_default()
+    }
+
+    /// Consumes `num_bytes` bytes of what [`BitReader::aligned_remaining`] returned.
+    #[inline]
+    pub(crate) fn advance_aligned(&mut self, num_bytes: usize) {
+        debug_assert!(self.bit_offset == 0 && self.byte_offset + num_bytes <= self.buffer.len());
+        self.byte_offset += num_bytes;
+    }
+
     /// Reads a VLQ-encoded (in little-endian order) integer from the stream.
     ///
     /// The encoded integer must start at the beginning of a byte; the reader

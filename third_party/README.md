@@ -8,22 +8,32 @@ from the sdist cannot resolve the dependency.
 
 ## parquet 60.0.0
 
-`third_party/parquet` is the crates.io release of `parquet` 60.0.0, unchanged except for the two
-patches in `third_party/patches/parquet/`. Both stop parquet-rs filling a buffer with zeros that the
-decoder then overwrites in full, a pass over every decoded byte that DuckDB's reader does not make.
+`third_party/parquet` is the crates.io release of `parquet` 60.0.0, unchanged except for the three
+patches in `third_party/patches/parquet/`. The first two stop parquet-rs filling a buffer with zeros
+that the decoder then overwrites in full, a pass over every decoded byte that DuckDB's reader does
+not make. The third decodes runs of dictionary indices one value long without a full run-header
+parse per value.
 
 | Patch | Where | What it removes |
 |---|---|---|
 | `0001-snappy-decompress-without-zero-fill.patch` | `third_party/parquet/src/compression.rs`, `SnappyCodec::decompress` | `output_buf.resize(len, 0)` before Snappy writes the page |
 | `0002-value-decode-without-zero-fill.patch` | `third_party/parquet/src/column/reader/decoder.rs`, `ColumnValueDecoderImpl::read` | `out.resize(n, T::default())` before the decoder writes the values (upstream TODO #5177) |
+| `0003-rle-decode-short-runs-in-a-loop.patch` | `third_party/parquet/src/encodings/rle.rs`, `RleDecoder`; two accessors in `src/util/bit_util.rs` | a `reload` (varint parse, aligned read) per value when every run is a few values long |
 
 Measured on TPC-H sf100, read from local Parquet on a 64-core Anyscale node against the unpatched
 build, the two together took the geometric mean over all 22 queries from 1.171x DuckDB to 1.085x,
 7.7% less time, with every query faster and every answer still matching DuckDB. The first alone
 was 4.2%. A `perf` profile of q1 attributed 13.9% of the scan's CPU to `memset`, from these two
-sites, before the patches.
+sites, before the patches. Re-measured on 2026-12-15 against an unpatched build on the same node,
+after `0002` was changed to set the length only once the decoder returns, they took 7.1% off
+(geometric mean 0.929), 1.177x DuckDB to 1.093x, with 21 of 22 queries faster and q16 unchanged.
 
-### What they rely on
+`0003`, measured the same way on the same day by reversing it alone on one node, took another 2.0%
+off (geometric mean 0.980): q12 10.9%, q16 9.1%, q19 7.5%, and 1.095x DuckDB to 1.073x. q19's CPU
+went from 83.9 s to 75.1 s. Every answer matched DuckDB in all four runs. Its record is the
+2026-12-15 entry in `benchmarks/BENCHMARK_RESULTS.md`.
+
+### What the zero-fill patches rely on
 
 Each writes into the vector's spare capacity and moves the vector's length only after the callee
 returns, to the count it reports. An error or a panic mid-decode leaves the vector at its starting
@@ -44,8 +54,9 @@ Two limits remain, and they are why the patches are not ready to send upstream a
 - **Both hand the callee a `&mut [T]` over uninitialized memory.** The Rust Reference counts a
   reference to an invalid value as undefined behaviour, while noting that rule is still debated.
   No unwritten value is read as a value: Snappy's fast path does copy unwritten bytes forward as
-  raw bytes, which it then overwrites. But there is no fully sound form at these call sites: `snap` takes `&mut [u8]` and `Decoder::get` takes
-  `&mut [T]`. A sound version needs the decoder API change tracked in apache/arrow-rs#5177.
+  raw bytes, which it then overwrites. But there is no fully sound form at these call sites:
+  `snap` takes `&mut [u8]` and `Decoder::get` takes `&mut [T]`. A sound version needs the decoder
+  API change tracked in apache/arrow-rs#5177.
 - **A malformed Snappy page now fails rather than decoding with trailing zeros.** When a page's
   Snappy stream is shorter than the uncompressed size its header claims, upstream zero-pads the
   difference and decodes it; patched, the length is the bytes written, so parquet's size check
@@ -58,6 +69,36 @@ the result to pyarrow's own read. `crates/bc-io/tests/parquet_decode_panic.rs` p
 panicking mid-fill leaves the vector empty; it fails on the patch as first written, which left the
 unwritten tail readable.
 
+### The RLE run loop (0003)
+
+Parquet's RLE/bit-packing hybrid stores dictionary indices as runs, each behind a varint header.
+DuckDB 1.1 writes them as RLE runs only, never bit-packed, so random low-cardinality data comes out
+as runs of about one value: TPC-H's `l_shipmode` takes 1.71 bytes per value in the sf100 files
+DuckDB 1.1.3 wrote, where bit-packing would take 0.375. DuckDB 1.5.4 bit-packs the same column.
+parquet-rs decodes such a stream one `reload` per run, and a `perf` profile put `reload`,
+`get_batch` and `get_vlq_int` at 23% of q19's CPU and of q12's.
+
+`RleDecoder::decode_short_runs` reads the runs straight from the reader's bytes while each header is
+one byte and marks an RLE run, filling (or, for `skip`, counting) as it goes. `get_batch`,
+`get_batch_with_dict` and `skip` call it wherever they called `reload`, and fall back to `reload`
+when it consumes nothing. It is safe code, with no `unsafe`. What it relies on:
+
+- **It stops before anything it does not decode**: a bit-packed run, a header longer than one byte,
+  the zero indicator, the end of the data, or a value shorter than its width. `reload` then reads
+  exactly the bytes, and reports exactly the errors, it would have without the patch.
+- **A run longer than the room left is split the way `reload` splits it**: the rest goes in
+  `rle_left` and `current_value`, which the next call reads.
+- **The reader is byte-aligned between runs.** A run header always starts on a byte, and
+  `BitReader::aligned_remaining` aligns first, as `get_aligned` does.
+
+The unit tests at the end of `src/encodings/rle.rs` decode random hybrid streams (one- to
+three-value RLE runs, runs with two-byte headers, bit-packed groups, bit widths 1 to 32) through
+`get_batch`, `get_batch_with_dict` and interleaved `skip`, and check the edge cases above.
+`crates/bc-io/tests/parquet_rle_runs.rs` reads such a column through the public column reader
+with reads and skips that split runs. Both fail when the run split or the value written is broken.
+The vendored crate's own suite passes with them: 1,382 library tests, with the Apache
+`parquet-testing` and `arrow-testing` data.
+
 ### Upgrading parquet
 
 Copy the new release from `~/.cargo/registry/src/*/parquet-<version>/` over `third_party/parquet`,
@@ -65,18 +106,27 @@ apply the patches with `patch -p1` from `third_party/` (the paths are `a/parquet
 version here and in `Cargo.toml`. A patch that no longer applies means upstream changed the code it
 edits, so check whether upstream fixed it: then drop the patch, and with it this copy once none remains.
 A patch that applies cleanly is not enough on its own for `0002`: read every `Decoder::get` in the new
-release, including any decoder it adds, and confirm each still writes every value it reports.
+release, including any decoder it adds, and confirm each still writes every value it reports. For
+`0003`, check that `reload` still reads a run header as `decode_short_runs` assumes.
+
+The crate's own tests do not run inside this workspace. Copy `third_party/parquet` somewhere else,
+add an empty `[workspace]` table to its `Cargo.toml`, and run `cargo test --lib` with
+`PARQUET_TEST_DATA` and `ARROW_TEST_DATA` pointing at checkouts of apache/parquet-testing and
+apache/arrow-testing; without them about 90 tests fail looking for their data.
 
 ### Sending them upstream
 
 The patch paths match the arrow-rs repository, so each applies at the root of an arrow-rs checkout
-with `git apply`. Because of the limits above, raise them as proposals on apache/arrow-rs#5177 rather
-than as finished fixes. They make two independent pull requests:
+with `git apply`. Because of the limits above, raise `0001` and `0002` as proposals on
+apache/arrow-rs#5177 rather than as finished fixes. `0003` has no such limit. They make three
+independent pull requests:
 
 - `0001`: "parquet: decompress Snappy pages without zero-filling the output". It is a self-contained
   change to `SnappyCodec::decompress`.
 - `0002`: "parquet: skip the zero-fill when decoding plain-data values". It addresses the TODO at
   `ColumnValueDecoderImpl::read` that points to apache/arrow-rs#5177, and that issue may prefer
   pushing the vector into the decoder instead.
+- `0003`: "parquet: decode one-byte-header RLE runs without a reload per run". It is
+  self-contained in `RleDecoder`, with two crate-private accessors on `BitReader`.
 
-When a parquet release includes both, delete `third_party/` and the `[patch.crates-io]` entry.
+When a parquet release includes all three, delete `third_party/` and the `[patch.crates-io]` entry.
