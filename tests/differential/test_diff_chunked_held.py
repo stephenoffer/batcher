@@ -12,6 +12,8 @@ declines: run on two executors, the two sums could differ in the last bit and lo
 
 from __future__ import annotations
 
+import json
+
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -87,8 +89,11 @@ def held(monkeypatch):
     outcomes: list[int | None] = []
     real = chunked.run_staged_held
 
-    def spy(*args, **kwargs):
-        out = real(*args, **kwargs)
+    def spy(sources, opt, *args, **kwargs):
+        # Staging rewrites a copy: the optimized plan is what the plan cache serves next time.
+        before = json.dumps(opt.ir, sort_keys=True, default=str)
+        out = real(sources, opt, *args, **kwargs)
+        assert json.dumps(opt.ir, sort_keys=True, default=str) == before, "opt.ir was mutated"
         outcomes.append(None if out is None else sum(b.num_rows for b in out))
         return out
 

@@ -150,7 +150,9 @@ def run_staged_held(
     if len(set(scanned)) < 2:
         return None
     driving = max(set(scanned), key=input_bytes_of)
-    ir = copy.deepcopy(opt.ir)
+    # Copied only once a held input qualifies: most plans have none, and a deep copy of a
+    # TPC-DS plan's IR was most of the time this function spent saying so.
+    ir = opt.ir
     staged = list(sources)
     for scan_id in sorted(set(scanned) - {driving}):
         if input_bytes_of(scan_id) <= held_limit:
@@ -158,6 +160,8 @@ def run_staged_held(
         path = _held_subtree(ir, scan_id)
         if path is None or _computed_twice(ir, path, staged):
             continue
+        if ir is opt.ir:
+            ir = copy.deepcopy(opt.ir)
         out = run_stage(staged, _stage(opt, copy.deepcopy(_at(ir, path))))
         if not out:
             return None
