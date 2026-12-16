@@ -52,6 +52,7 @@ from batcher.metadata.hub import MetadataHub
 from batcher.metadata.smoothed import load_scalar, record_smoothed_scalar
 
 __all__ = [
+    "carry_udf_identity",
     "load_udf_row_seconds",
     "load_udf_row_seconds_table",
     "record_udf_row_seconds",
@@ -95,10 +96,39 @@ def udf_cost_key(fn: object) -> str | None:
     key = f"{module}.{qual}"
     if "<locals>" not in qual and "<lambda>" not in qual:
         return key
-    # A row adapter (`api.dataset.callbacks`) wraps a user callback and carries its identity
-    # rather than being one, so it has no code object and supplies the line itself.
+    # A wrapper (`carry_udf_identity`) carries a user function's identity rather than being
+    # one, so it has no code object and supplies the line itself.
     line = code.co_firstlineno if code is not None else getattr(fn, "_batcher_def_line", None)
     return f"{key}:{line}" if line is not None else key
+
+
+def carry_udf_identity(wrapper: object, fn: object) -> None:
+    """Give an engine-built `wrapper` the identity of the user's `fn` it runs.
+
+    `udf_cost_key` names the measured per-row cost and the ``max_errored_rows`` allowance,
+    and a wrapper keyed as itself is one key for every function it ever wraps. A `__slots__`
+    row adapter exposes no name at all, so its key was `None`: the cost probe re-ran on every
+    query and the budget fell back to ``id(fn)``, reusable after a garbage collection. A class
+    built per call inside `ml.generate` was keyed by that class, so every `generate` call in a
+    process drew on one allowance, whichever engine it ran.
+
+    The defining line rides along under a private attribute because a *locally* defined `fn`
+    has no unique qualname: every lambda in one enclosing function is
+    ``mod.outer.<locals>.<lambda>``. `udf_cost_key` reads the line off `__code__` when it
+    can; a wrapper has no code object of its own, so it is handed one. A profile then names
+    the stage after the function the user wrote rather than after the wrapper.
+
+    Args:
+        wrapper: The adapter instance or wrapper class the engine runs.
+        fn: The user's function, whose identity it takes.
+    """
+    for attr in ("__module__", "__qualname__", "__name__"):
+        value = getattr(fn, attr, None)
+        if value is not None:
+            setattr(wrapper, attr, value)
+    code = getattr(fn, "__code__", None)
+    if code is not None:
+        wrapper._batcher_def_line = code.co_firstlineno  # type: ignore[attr-defined]
 
 
 def record_udf_row_seconds(hub: MetadataHub | None, key: str | None, seconds: float) -> None:
