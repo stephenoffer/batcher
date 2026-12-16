@@ -17,6 +17,8 @@ Swept 2026-09-13 on a 48-core (24 physical plus SMT), 92 GiB box, four engines, 
 
 Against DuckDB reading the same Arrow, Batcher is 4x faster on TPC-H and 6x on ClickBench. Against DuckDB's native compressed store it leads five suites of six.
 
+A re-run on 2026-12-15, on a 64-core Anyscale node of which the job had 45 cores and against DuckDB 2.0.1, improved four of these figures: ClickBench **0.54** and H2O.ai `groupby` **1.02** against DuckDB's native store, and H2O.ai `groupby` **0.42** and `join` **0.38** against Polars. Two read worse there: H2O.ai `join` at 0.74 against the native store, and the operator mix at 0.82, measured over 100 cases rather than these 46.
+
 | Also measured 2026-09-11, same box | DuckDB | Polars |
 |---|---:|---:|
 | Scan and I/O (27 cases: Parquet, CSV, JSON) | **0.57x** | **0.24x** |

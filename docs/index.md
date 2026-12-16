@@ -269,6 +269,8 @@ These are speedups, so bigger is better. They come from one 48-core sweep on 202
 
 Batcher is faster than Polars and than DuckDB on the same Arrow in all six suites.
 
+Re-measured on 2026-12-15 on a 64-core Anyscale node against DuckDB 2.0.1, four of these grew: ClickBench to 1.9x and H2O.ai `groupby` to 0.98x against DuckDB's native store, and H2O.ai `groupby` to 2.4x and `join` to 2.6x against Polars. TPC-H at sf100, 600 million rows read from the same Parquet files, is 2.2x faster than Polars and 0.93x DuckDB's speed. {doc}`benchmarks/results/tpch` has the detail.
+
 | Other workloads | Result |
 |---|---|
 | GPU batch inference, 100,000 images on six T4 nodes | 2.4x Ray Data and 5.4x Daft, identical checksums |

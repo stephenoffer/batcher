@@ -39,6 +39,8 @@ Lower is better. Each ratio is the suite's geometric mean of `batcher_ms / engin
 
 The two DuckDB columns ask different questions. *DuckDB on the same Arrow* reads the identical zero-copy buffers Batcher reads, so it compares two execution engines. *DuckDB on its native store* first ingests the data into its compressed format. That pits DuckDB's storage engine and execution engine together against Batcher's execution engine alone, the harder bar.
 
+A re-run on 2026-12-15, on a 64-core Anyscale node of which the job had 45 cores and against DuckDB 2.0.1, improved four of these figures: ClickBench **0.54** and H2O.ai `groupby` **1.02** against DuckDB's native store, and H2O.ai `groupby` **0.42** and `join` **0.38** against Polars. Two read worse there: H2O.ai `join` at 0.74 against the native store, and the operator mix at 0.82, measured over 100 cases rather than these 46. `benchmarks/BENCHMARK_RESULTS.md` has that board.
+
 ## Larger data, harder planning, other engines
 
 Three more suites stress what a scale-factor-1 board can't. All three ran against DuckDB on its native store:
@@ -48,6 +50,7 @@ Three more suites stress what a scale-factor-1 board can't. All three ran agains
 | TPC-H sf10 (60M-row `lineitem`) | 0.963x, suite total down from 2,938 ms to 2,323 ms | 2026-08-25, 96 cores, 184 GiB |
 | TPC-DS sf1 (99) | 0.98x, all 99 correctness checks passing | 2026-09-11, 48 cores, 92 GiB |
 | Join Order Benchmark (113) | Total 8,131 ms against DuckDB's 8,885 ms | 2026-08-25, 96 cores, 184 GiB |
+| TPC-H sf100 (600M-row `lineitem`) | 1.073x against DuckDB 2.0.1, both reading the same Parquet files; 7 of 22 won | 2026-12-15, 64-core Anyscale node, 45 cores |
 
 Against the other engines the margins are wider. Each row below comes from its own sweep, so compare within a row:
 
@@ -56,6 +59,7 @@ Against the other engines the margins are wider. Each row below comes from its o
 | Daft | TPC-H sf1 0.21x, sf10 0.17x, ClickBench 0.11x, operators 0.07x | 2026-08-28, 92-core box |
 | Spark | TPC-H sf1 20x to 50x faster than local-mode Spark | 2026-08-15, 96-core box |
 | PyArrow | Operator mix 0.03x | 2026-08-28, 92-core box |
+| Polars | TPC-H sf100 0.45x (19 of 22 won), H2O.ai `groupby` 0.42x, H2O.ai `join` 0.38x | 2026-12-15, 64-core Anyscale node |
 | Ray Data and Daft | 100,000 images on six single-T4 nodes: 18.72 s against 44.19 s and 101.10 s | 2026-09-06 |
 
 ## AI, GPU and multimodal
