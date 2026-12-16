@@ -97,5 +97,6 @@ jobs:
           echo "files=$files" >> "$GITHUB_OUTPUT"
 
       - name: Framework tests
-        run: pytest ${{ steps.suites.outputs.files }} -q --timeout=600 -p no:randomly
+        # `thread`, not the default `signal`: see the distributed step in ci.yml.
+        run: pytest ${{ steps.suites.outputs.files }} -q --timeout=600 --timeout-method=thread -p no:randomly
         timeout-minutes: 45
