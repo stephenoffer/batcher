@@ -39,7 +39,7 @@ Lower is better. Each ratio is the suite's geometric mean of `batcher_ms / engin
 
 The two DuckDB columns ask different questions. *DuckDB on the same Arrow* reads the identical zero-copy buffers Batcher reads, so it compares two execution engines. *DuckDB on its native store* first ingests the data into its compressed format. That pits DuckDB's storage engine and execution engine together against Batcher's execution engine alone, the harder bar.
 
-A re-run on 2026-12-15, on a 64-core Anyscale node of which the job had 45 cores and against DuckDB 2.0.1, improved four of these figures: ClickBench **0.54** and H2O.ai `groupby` **1.02** against DuckDB's native store, and H2O.ai `groupby` **0.42** and `join` **0.38** against Polars. Two read worse there: H2O.ai `join` at 0.74 against the native store, and the operator mix at 0.82, measured over 100 cases rather than these 46. `benchmarks/BENCHMARK_RESULTS.md` has that board.
+A re-run on 2026-12-15, on a 64-core Anyscale node of which the job had 45 cores and against DuckDB 2.0.1, improved four of these figures: ClickBench **0.54** and H2O.ai `groupby` **1.02** against DuckDB's native store, and H2O.ai `groupby` **0.42** and `join` **0.38** against Polars. Two read worse there: H2O.ai `join` at 0.74 against the native store, and the operator mix at 0.82, measured over 100 cases rather than these 46. [`benchmarks/BENCHMARK_RESULTS.md`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/BENCHMARK_RESULTS.md) has that board.
 
 ## Larger data, harder planning, other engines
 
