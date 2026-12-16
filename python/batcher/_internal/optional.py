@@ -31,7 +31,7 @@ from typing import Any
 
 from batcher._internal.errors import MissingDependencyError
 
-__all__ = ["require"]
+__all__ = ["loaded", "require"]
 
 
 def require(
@@ -80,3 +80,38 @@ def require(
         # the handler (as here) and never from inside the guarded `try` body — moving
         # this line up would make the guard catch its own failure.
         raise MissingDependencyError.of(feature=feature, provides=provides, extra=extra) from exc
+
+
+def loaded(module: str) -> ModuleType | None:
+    """`module` if this process has finished importing it, else `None`; never imports it.
+
+    The question a guard asks when it must not pay for an import -- "is torch here already?"
+    -- and the reason it is a function rather than ``sys.modules.get``. A module is in
+    `sys.modules` from the moment its import *starts*, so a thread that looks while another
+    is still importing it gets a half-built module: ``torch.no_grad`` raised `AttributeError`
+    on exactly that, in a GPU stage whose model imported torch in its first call while a
+    second call was already running. CPython marks a module mid-import with
+    ``__spec__._initializing``; a module so marked is answered as not loaded, which is what it
+    is.
+
+    Examples:
+        .. doctest::
+
+            >>> from batcher._internal.optional import loaded
+            >>> loaded("json") is None or loaded("json").__name__ == "json"
+            True
+            >>> loaded("a_module_nobody_imported") is None
+            True
+
+    Args:
+        module: The dotted module name.
+
+    Returns:
+        The module object, or `None` when it is absent or still importing.
+    """
+    import sys
+
+    mod = sys.modules.get(module)
+    if mod is None or getattr(getattr(mod, "__spec__", None), "_initializing", False):
+        return None
+    return mod

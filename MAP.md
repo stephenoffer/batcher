@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1648 Python modules across 236 packages and 350 Rust files across 14 crates.
+Covering 1649 Python modules across 236 packages and 350 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -221,7 +221,7 @@ The `Dataset` builder package.
 | `_window.py` | 237 | Lowering of window expressions into the relational `Window` operator. |
 | `callbacks.py` | 619 | Callback adapters and the ``@udf`` decorator for the callback transforms. |
 | `frame.py` | 7777 | `Dataset` — the lazy, immutable, fluent entry point. |
-| `ml.py` | 2995 | The `Dataset.ml` namespace — batch inference / embedding / model UDFs. |
+| `ml.py` | 2997 | The `Dataset.ml` namespace — batch inference / embedding / model UDFs. |
 | `scd.py` | 422 | The `Dataset.scd` namespace — dimension maintenance from snapshots and change feeds. |
 
 ### `batcher/api/dataset/_build/` — 5 · conductor
@@ -245,7 +245,7 @@ The shared machinery behind the batch-UDF verbs on `Dataset`.
 
 | module | lines | what it is |
 |---|---|---|
-| `build.py` | 463 | Build the `MapBatches` stage behind `map_batches`, `map`, `flat_map` and `filter(fn)`. |
+| `build.py` | 468 | Build the `MapBatches` stage behind `map_batches`, `map`, `flat_map` and `filter(fn)`. |
 | `checks.py` | 408 | Edge validation and advisory warnings for the batch-UDF verbs. |
 | `cluster.py` | 163 | Checks a UDF stage must pass against the live Ray cluster before it is submitted. |
 | `ray_options.py` | 275 | Resolve the Ray Data resource parameters of the UDF verbs onto what the scheduler honours. |
@@ -533,7 +533,7 @@ ML data plane — actor-pool batch inference, training ingest, and preprocessing
 | `feature_scores.py` | 334 | Univariate feature scoring — rank every feature against the target in one pass each. |
 | `feature_spec.py` | 335 | `FeatureSpec` — pinning the exact feature contract between training and serving. |
 | `glm.py` | 643 | Generalized linear models fitted by iteratively reweighted least squares. |
-| `gpu.py` | 1631 | Accelerator detection + utilization feedback — the adaptive half of scheduling. |
+| `gpu.py` | 1629 | Accelerator detection + utilization feedback — the adaptive half of scheduling. |
 | `interpret.py` | 224 | Model interpretation at scale — why the model predicts what it does, over the whole set. |
 | `linear.py` | 828 | Native linear models — ordinary and ridge regression trained inside the engine. |
 | `mixture.py` | 368 | Gaussian mixture models — soft clustering and density estimation by expectation-maximization. |
@@ -576,7 +576,8 @@ Decode media columns into tensors — natively wherever the engine has the codec
 
 | module | lines | what it is |
 |---|---|---|
-| `accelerated.py` | 255 | Decoding on the device, so the bus carries compressed bytes instead of pixels. |
+| `accelerated.py` | 474 | Decoding on the device, so the bus carries compressed bytes instead of pixels. |
+| `device_stage.py` | 592 | Decode a GPU stage's images on the stage's own device. |
 | `media.py` | 161 | Image and audio decode — the two media kinds the data plane handles natively. |
 | `stage.py` | 140 | Shared scaffolding every decode stage is built on. |
 | `transfer.py` | 189 | Moving bytes in and out of a dataset — the ends of a multimodal pipeline. |
@@ -1004,7 +1005,7 @@ Per-operator distributed executor implementations.
 | `distinct.py` | 196 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 890 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 219 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3376 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `map.py` | 3382 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 590 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 643 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 531 | Distributed sort over a disk Arrow-IPC shuffle. |
@@ -1199,7 +1200,7 @@ Distributed streaming heterogeneous execution — overlapped, resource-class sta
 | `consumers.py` | 173 | The GPU consumer pool of the streaming pipeline: how many, and which one next. |
 | `microbatch.py` | 465 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
 | `producers.py` | 297 | The CPU producer stage of the streaming CPU-to-GPU pipeline. |
-| `relay.py` | 128 | The middle stage of an N-stage streaming pipeline: fetch upstream, transform, republish. |
+| `relay.py` | 135 | The middle stage of an N-stage streaming pipeline: fetch upstream, transform, republish. |
 
 ### `batcher/dist/streaming/pipeline/` — 4 · backend
 
@@ -1207,7 +1208,7 @@ The distributed streaming heterogeneous inference pipeline (the GPU-feeding moat
 
 | module | lines | what it is |
 |---|---|---|
-| `driver.py` | 472 | Build the stage pools of a streaming inference pipeline and run one query through them. |
+| `driver.py` | 528 | Build the stage pools of a streaming inference pipeline and run one query through them. |
 | `recovery.py` | 160 | Keeping a streamed pipeline's stage pools alive: probe, grow, replace, replay. |
 | `schedule.py` | 639 | The overlap loop: stream partitions through N stage pools, morsel by morsel. |
 
@@ -1660,7 +1661,7 @@ Accelerator resource management: device memory, partitioning, KV cache, and heal
 | module | lines | what it is |
 |---|---|---|
 | `affinity.py` | 202 | Putting a device's host-side work on the cores next to it, and knowing when it is shared. |
-| `allocator.py` | 488 | The device allocator a GPU worker computes on — the pool in front of `cudaMalloc`. |
+| `allocator.py` | 489 | The device allocator a GPU worker computes on — the pool in front of `cudaMalloc`. |
 | `amd_health.py` | 79 | The same admission decision, for a vendor NVML cannot see. |
 | `fractional.py` | 303 | Putting several claimants on one device — Carbonite's half of fractional scheduling. |
 | `health.py` | 619 | Device health as an admission decision — Carbonite protecting a run from a sick GPU. |
@@ -1856,14 +1857,14 @@ Execution of pipelines containing `map_batches` (opaque Python/ML operators).
 | `apply.py` | 414 | Apply one `map_batches` stage to a set of batches (Core, layer 3). |
 | `async_udf.py` | 197 | Run an async (`async def`) `map_batches` fn: overlap I/O-bound calls across batches. |
 | `call.py` | 480 | The per-batch `map_batches` call boundary (Core, layer 3). |
-| `execute.py` | 313 | Execution of pipelines containing `map_batches` (opaque Python/ML operators). |
+| `execute.py` | 315 | Execution of pipelines containing `map_batches` (opaque Python/ML operators). |
 | `isolation.py` | 236 | What a UDF child process is allowed to see and consume. |
 | `lifecycle.py` | 90 | Build and tear down a `map_batches` UDF instance (Core, layer 3). |
 | `processes.py` | 457 | The warm, shared process pool that runs CPU-bound `map_batches` UDFs off the GIL. |
 | `resilience.py` | 304 | Retry and timeout policy wrapping a per-batch `map_batches` call (Core, layer 3). |
 | `sizing.py` | 281 | What the streaming UDF path learned last run, folded back into this run's sizing. |
 | `strategy.py` | 499 | How a `map_batches` `fn` is run: threads vs processes, and the per-batch row count. |
-| `stream.py` | 366 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
+| `stream.py` | 522 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
 
 ### `batcher/governance/` — 3 · subsystem
 
@@ -2880,7 +2881,7 @@ Configuration: one frozen, typed `Config` object.
 | module | lines | what it is |
 |---|---|---|
 | `accelerator.py` | 345 | Accelerator and energy tunables — the facts about a GPU fleet only its operator knows. |
-| `config.py` | 3451 | The single frozen `Config` and its typed sections. |
+| `config.py` | 3467 | The single frozen `Config` and its typed sections. |
 | `deadline.py` | 257 | The wall-clock deadline this process will be killed at, so it drains before that. |
 | `env.py` | 283 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
 | `fault_tolerance.py` | 133 | Tunables for surviving an unstable fleet — quarantine and retry budgets. |
@@ -2914,7 +2915,7 @@ Config range/consistency validation, applied at every `Config` entry point.
 | `logging.py` | 376 | Centralized logging for the whole engine — one configured `batcher.*` hierarchy. |
 | `mathx.py` | 131 | Small, exact numeric helpers shared across every subsystem — the one home for the idioms. |
 | `native.py` | 92 | The single accessor for the compiled Rust data plane (``batcher._native``). |
-| `optional.py` | 82 | The one optional-dependency import guard. |
+| `optional.py` | 117 | The one optional-dependency import guard. |
 | `paths.py` | 130 | Filesystem locations of the installed package, and how to create things there safely. |
 | `prefetch.py` | 116 | Overlap a producer generator with its consumer on a background thread. |
 | `registry.py` | 309 | Keyed lookup tables: the generic extension-point registry and the identity memo. |

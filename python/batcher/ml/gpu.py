@@ -35,6 +35,7 @@ from batcher._internal.hardware.devices import (
 )
 from batcher._internal.hardware.nvml import nvml_session
 from batcher._internal.logging import note_suppressed
+from batcher._internal.optional import loaded
 from batcher.config import active_config
 from batcher.metadata.hardware_scope import scoped
 from batcher.metadata.smoothed import load_scalar, record_smoothed_scalar
@@ -564,9 +565,8 @@ def _vram_handle() -> Any | None:
     if not handles:
         return None
     visible = _visible_device_indices(len(handles))
-    import sys
 
-    torch = sys.modules.get("torch")  # never import torch to answer a placement question
+    torch = loaded("torch")  # never import torch to answer a placement question
     ordinal = _bound_ordinal(getattr(torch, "cuda", None)) if torch is not None else 0
     return handles[visible[ordinal if 0 <= ordinal < len(visible) else 0]]
 
@@ -1456,9 +1456,7 @@ def _torch() -> Any | None:
     Checked per call rather than once, so a model that imports torch lazily inside its first
     `__call__` is still wrapped from the next batch onward.
     """
-    import sys
-
-    return sys.modules.get("torch")
+    return loaded("torch")
 
 
 def autocast_call(call: Callable) -> Callable:

@@ -36,6 +36,7 @@ from dataclasses import dataclass
 
 from batcher._internal.accelerators import NO_DEVICE_TOKENS, VISIBLE_DEVICE_ENVS
 from batcher._internal.hardware.nvml import device_telemetry
+from batcher._internal.optional import loaded
 
 __all__ = [
     "DEVICE_ORDER_ENV",
@@ -400,7 +401,7 @@ def current_ordinal() -> int | None:
     """
     import sys
 
-    torch = sys.modules.get("torch")
+    torch = loaded("torch")
     if torch is not None:
         for name in ("cuda", "xpu"):
             backend = getattr(torch, name, None)
@@ -437,9 +438,8 @@ def _torch_free_bytes(index: int) -> int | None:
     real free memory including every other process on it. Only valid for a device this
     process can address, so it is attempted for the current device only.
     """
-    import sys
 
-    torch = sys.modules.get("torch")
+    torch = loaded("torch")
     if torch is None or current_physical_index() != index:
         return None
     try:

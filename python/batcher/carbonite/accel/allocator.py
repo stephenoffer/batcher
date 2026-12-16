@@ -38,6 +38,7 @@ import threading
 from dataclasses import dataclass
 
 from batcher._internal.logging import note_suppressed
+from batcher._internal.optional import loaded
 from batcher.carbonite.accel.device.rmm_adopt import adopt_rmm_everywhere, install_rmm_resource
 
 __all__ = [
@@ -476,7 +477,7 @@ def _runtime_mem_info() -> tuple[int, int]:
     if (cupy := sys.modules.get("cupy")) is not None:
         with contextlib.suppress(Exception):
             return tuple(cupy.cuda.runtime.memGetInfo())
-    if (torch := sys.modules.get("torch")) is not None:
+    if (torch := loaded("torch")) is not None:
         with contextlib.suppress(Exception):
             return tuple(torch.cuda.mem_get_info())
     for name, read in (

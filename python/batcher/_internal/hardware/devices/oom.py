@@ -41,6 +41,7 @@ from batcher._internal.hardware.devices.torch_memory import (
     FRAGMENTATION_THRESHOLD,
     fragmentation_ratio,
 )
+from batcher._internal.optional import loaded
 
 __all__ = [
     "OomKind",
@@ -345,9 +346,8 @@ def release_device_cache() -> bool:
         not a failure, just a worker with no framework loaded.
     """
     import gc
-    import sys
 
-    torch = sys.modules.get("torch")
+    torch = loaded("torch")
     if torch is None:
         return _xla_mark_step()
     gc.collect()

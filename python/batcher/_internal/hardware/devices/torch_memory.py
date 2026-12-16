@@ -75,9 +75,9 @@ def _torch():
     that never used it — and a process that has not imported torch has no allocator to ask
     about, so the answer is `None` either way.
     """
-    import sys
+    from batcher._internal.optional import loaded
 
-    return sys.modules.get("torch")
+    return loaded("torch")
 
 
 def accelerator_namespace(backend: str | None = None) -> object | None:
