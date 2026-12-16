@@ -142,6 +142,9 @@ pub(crate) fn cast_expr(
     if let Some(out) = narrow_int(arr, target) {
         return Ok(out);
     }
+    if let (DataType::Decimal128(_, scale), Float64) = (arr.data_type(), target) {
+        return Ok(decimal128_to_f64(arr, *scale));
+    }
     if int_target && float_src {
         if let Some(out) = round_f64_to_int(arr, target) {
             return Ok(out);
@@ -383,6 +386,25 @@ fn trim_string_array(arr: &ArrayRef) -> Option<ArrayRef> {
 /// a non-decimal source (the caller then uses its float / kernel paths) and for an
 /// already-integral (`scale <= 0`) decimal, whose arrow int cast is exact. The result
 /// keeps the source precision at scale 0, so the caller's arrow cast handles overflow.
+/// `DECIMAL → DOUBLE`, bit-identical to Arrow's kernel and without its software `i128 → f64`.
+///
+/// Arrow computes `(x as f64) / 10^scale` per value, and `i128 as f64` is a software routine
+/// (`__floattidf`, 8.4% of TPC-DS q5's CPU). A value that fits an `i64` -- every value of a
+/// `DECIMAL(p ≤ 18)`, and any value a wider type happens to hold -- converts in one instruction,
+/// and to the same double: both conversions round the same integer to the nearest double once.
+/// A value outside `i64` keeps Arrow's conversion, so the result never depends on the declared
+/// precision being honoured.
+fn decimal128_to_f64(arr: &ArrayRef, scale: i8) -> ArrayRef {
+    let divisor = 10_f64.powi(i32::from(scale));
+    let to_f64 = |x: i128| match i64::try_from(x) {
+        Ok(v) => v as f64,
+        Err(_) => x as f64,
+    };
+    let values = arr.as_primitive::<arrow::datatypes::Decimal128Type>();
+    let out: Float64Array = arrow::compute::kernels::arity::unary(values, |x| to_f64(x) / divisor);
+    Arc::new(out)
+}
+
 fn round_decimal_to_integral(arr: &ArrayRef) -> Option<ArrayRef> {
     use arrow::array::{Decimal128Array, Decimal256Array};
     use arrow::datatypes::{i256, ArrowNativeTypeOp, DataType};
@@ -1252,5 +1274,66 @@ mod fused_float_to_int_tests {
                 .null_count(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod decimal_to_f64_tests {
+    use super::*;
+    use arrow::array::Decimal128Array;
+    use arrow::datatypes::DataType;
+
+    /// Arrow's own kernel is the oracle: the fast path must give the same bits, not merely
+    /// close values, on both sides of the `i64` boundary it switches at.
+    #[test]
+    fn decimal_to_double_is_bit_identical_to_the_arrow_kernel() {
+        let mut values: Vec<Option<i128>> = vec![
+            Some(0),
+            Some(1),
+            Some(-1),
+            Some(5),
+            Some(177_500),
+            Some(-12_345),
+            Some(i128::from(i64::MAX)),
+            Some(i128::from(i64::MIN)),
+            Some(i128::from(i64::MAX) + 1),
+            Some(i128::from(i64::MIN) - 1),
+            Some((1i128 << 53) + 1),
+            Some(-(1i128 << 53) - 1),
+            Some(10i128.pow(37) + 12_345),
+            None,
+        ];
+        let mut x: i128 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..2000 {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            values.push(Some(x % 10i128.pow(18)));
+            values.push(Some(x >> 20));
+        }
+        for (precision, scale) in [(18, 0), (18, 2), (18, 7), (38, 2), (38, 10), (38, 0)] {
+            let arr: ArrayRef = Arc::new(
+                Decimal128Array::from(values.clone())
+                    .with_precision_and_scale(precision, scale)
+                    .unwrap(),
+            );
+            let fast = cast_expr(&arr, &DataType::Float64, false).unwrap();
+            let opts = CastOptions::default();
+            let kernel = cast_with_options(&arr, &DataType::Float64, &opts).unwrap();
+            let (fast, kernel) = (
+                fast.as_primitive::<Float64Type>(),
+                kernel.as_primitive::<Float64Type>(),
+            );
+            assert_eq!(fast.nulls(), kernel.nulls());
+            for (i, value) in values.iter().enumerate() {
+                if fast.is_valid(i) {
+                    assert_eq!(
+                        fast.value(i).to_bits(),
+                        kernel.value(i).to_bits(),
+                        "decimal({precision},{scale}) value {value:?}"
+                    );
+                }
+            }
+        }
     }
 }

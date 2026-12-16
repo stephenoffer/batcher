@@ -3431,7 +3431,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/branch/literal_case.rs` | 181 | A `CASE` whose arms are all literals, built in one pass instead of one array per arm. |
 | `eval/branch/mod.rs` | 148 | Short-circuiting evaluation of the branch-selecting forms: `CASE` and `COALESCE`. |
 | `eval/branch/nullif.rs` | 54 | `NULLIF(left, right)`: `left`, except null wherever `left = right`. |
-| `eval/cast.rs` | 707 | `cast` evaluation with DuckDB float→int rounding semantics. |
+| `eval/cast.rs` | 729 | `cast` evaluation with DuckDB float→int rounding semantics. |
 | `eval/cmp/mod.rs` | 21 | Comparison kernels beside the generic one: typed fast paths, and the nested path. |
 | `eval/cmp/nested.rs` | 97 | `=`, `<>`, `<`, `<=`, `>`, `>=` over lists, structs and maps. |
 | `eval/cmp/prim.rs` | 522 | `<integer or temporal column> <cmp> <literal>`, and a two-sided range over one column, a word of mask bits at a time. |
