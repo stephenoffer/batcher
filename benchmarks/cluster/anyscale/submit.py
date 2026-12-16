@@ -78,6 +78,10 @@ NODE_REQUIREMENTS = ["pyarrow==24.0.0"]
 
 # Directories the job never reads; leaving them out keeps the upload small.
 EXCLUDE_TOP = {"docs", "paper", "packaging", "examples"}
+# The one dot-directory the job does read: `.cargo/config.toml` sets the x86-64-v2 ISA floor the
+# shipped wheels are built with. Leaving it out built every job's engine for plain SSE2, so
+# `floor` and `rint` were libm calls per element and POPCNT was off -- not the engine users run.
+INCLUDE_DOT_TOP = {".cargo"}
 
 
 def stage(dest: Path, with_examples: bool) -> None:
@@ -92,7 +96,9 @@ def stage(dest: Path, with_examples: bool) -> None:
     for rel in filter(None, out.split("\0")):
         top = rel.split("/", 1)[0]
         src = ROOT / rel
-        if top in skip or top.startswith(".") or not src.is_file():
+        if top in skip or (top.startswith(".") and top not in INCLUDE_DOT_TOP):
+            continue
+        if not src.is_file():
             continue
         dst = dest / rel
         dst.parent.mkdir(parents=True, exist_ok=True)

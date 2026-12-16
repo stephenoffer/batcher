@@ -6,9 +6,9 @@ This script then:
 
 1. Obtains the Linux engine. The release ``.so`` is keyed by a hash of every input to the Rust
    build (``crates/``, ``third_party/``, ``Cargo.toml``, ``Cargo.lock``,
-   ``rust-toolchain.toml``) and cached in the cloud's artifact storage, so a job whose Rust is
-   unchanged downloads a ~150 MB file instead of spending minutes compiling. A miss builds it
-   with a fresh ``rustup`` and uploads it for the next job.
+   ``rust-toolchain.toml``, ``.cargo/config.toml``) and cached in the cloud's artifact storage,
+   so a job whose Rust is unchanged downloads a ~150 MB file instead of spending minutes
+   compiling. A miss builds it with a fresh ``rustup`` and uploads it for the next job.
 2. Installs the competitor engines and Batcher's pure-Python dependencies, and puts the
    working tree's ``python/`` first on ``PYTHONPATH``. Batcher ships that package directory,
    ``.so`` included, to Ray workers on its own (``worker_runtime_env``); what the workers need
@@ -90,6 +90,8 @@ def engine_key() -> str:
     """A hash of every file the Rust build reads, so the cache key moves only with the engine."""
     h = hashlib.sha256()
     files = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "rust-toolchain.toml"]
+    # The build's rustflags (the ISA floor) live here, so a change to them is a new engine.
+    files += [p for p in [ROOT / ".cargo" / "config.toml"] if p.is_file()]
     # `third_party/` too: the vendored, patched crates there are compiled into the engine, and
     # a key blind to them would hand a job the engine built before a patch changed.
     files += sorted(
