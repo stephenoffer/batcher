@@ -127,7 +127,7 @@ def execute_with_udfs(
     if not has_map_batches(plan):
         return _run_whole_plan(plan, sources, projections, cfg)
     op_ids = logical_op_ids(plan) if recorder is not None else None
-    gen = _linear_stream(plan, sources, projections, recorder, op_ids)
+    gen = _linear_stream(plan, sources, projections, recorder, op_ids, cfg)
     if gen is not None:
         # Reconcile the streamed output to one union schema, exactly as the materializing
         # path does per stage (`_execute_node`). A UDF whose output schema DRIFTS across
@@ -148,17 +148,19 @@ def _linear_stream(
     projections: dict[int, list[str]],
     recorder: StageRecorder | None = None,
     op_ids: dict[int, int] | None = None,
+    cfg: str | None = None,
 ) -> Iterator[pa.RecordBatch] | None:
     """The stage-overlapped batch stream for `plan`, or `None` if it isn't eligible.
 
-    The one place the streaming route is decided.
+    The one place the streaming route is decided. `cfg` is the engine config the chain's
+    native steps run under, the same one `_execute_node` would have used.
     """
     from batcher.core.udf.stream import linear_map_chain, stream_eligible, stream_linear_chain
 
     chain = linear_map_chain(plan)
     if chain is None or not stream_eligible(chain[1]):
         return None
-    return stream_linear_chain(chain[0], chain[1], sources, projections, recorder, op_ids)
+    return stream_linear_chain(chain[0], chain[1], sources, projections, recorder, op_ids, cfg)
 
 
 def _run_whole_plan(

@@ -383,7 +383,7 @@ def _apply_udf_autobatch(op: MapBatches, batches: list[pa.RecordBatch]) -> list[
     slots share one built model and one CUDA context, so this buys overlap, not a second load.
     """
     from batcher.core.udf.sizing import learned_gpu_cap
-    from batcher.core.udf.stream import _GPU_SOLO_PIPELINE_DEPTH
+    from batcher.core.udf.stream import _GPU_SOLO_PIPELINE_DEPTH, declared_pipeline_depth
     from batcher.ml.gpu import autocast_call, inference_mode_call
     from batcher.ml.inference import InferencePool
 
@@ -404,7 +404,7 @@ def _apply_udf_autobatch(op: MapBatches, batches: list[pa.RecordBatch]) -> list[
 
     pool = InferencePool(
         lambda: worker,
-        num_workers=max(op.num_workers, _GPU_SOLO_PIPELINE_DEPTH),
+        num_workers=max(op.num_workers, _GPU_SOLO_PIPELINE_DEPTH, declared_pipeline_depth(op.fn)),
         target_batch_rows=learned_gpu_cap(op),
         objective="throughput",
     )

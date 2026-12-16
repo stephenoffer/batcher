@@ -15,9 +15,11 @@ lives in `core.udf.call`, and `execute_with_udfs` routes a linear chain here.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import pyarrow as pa
 
@@ -45,6 +47,9 @@ from batcher.plan.profile import StageRecorder, metered, stage_kind
 from batcher.plan.types import total_logical_bytes
 
 __all__ = [
+    "ChainStep",
+    "EngineStep",
+    "declared_pipeline_depth",
     "linear_map_chain",
     "stream_eligible",
     "stream_linear_chain",
@@ -61,25 +66,62 @@ _GPU_PIPELINE_DEPTH = env_int("BATCHER_GPU_PIPELINE_DEPTH", 1, floor=1)
 # sizes its dispatch pool from it, so a solo GPU stage gets the same two in-flight forwards
 # whichever path the plan shape routes it to. One definition, not two that can drift.
 _GPU_SOLO_PIPELINE_DEPTH = env_int("BATCHER_GPU_SOLO_PIPELINE_DEPTH", 2, floor=1)
+# Input an `EngineStep` takes per native call, at most. The rows are the next stage's batch
+# (or the morsel); the bytes keep a chunk of encoded images, where a row is ~100 KB and the
+# decoded output larger, from becoming a multi-gigabyte call. Enough rows for the engine to
+# spread a per-row kernel such as a decode over every core.
+_ENGINE_CHUNK_BYTES = 64 << 20
 # The per-batch sizing constants and the learned refinements that narrow them live in
 # `core.udf.sizing`; this module owns the *scheduling* of the overlap, not the sizing.
 
 
-def linear_map_chain(plan: LogicalPlan) -> tuple[Scan, list[MapBatches]] | None:
-    """`(scan, [stage1, …, stageN])` if `plan` is a linear `Scan → map → … → map` chain
-    (bottom-up), else `None`. Any non-map / branching node makes it ineligible."""
-    stages: list[MapBatches] = []
+@dataclass(frozen=True, slots=True)
+class EngineStep:
+    """A run of row-wise relational operators the chain applies natively, one chunk at a time.
+
+    A `Project` or `Filter` between the scan and a model stage used to take the whole chain
+    off this path: the partition was read and projected in full, and only then did the first
+    model call start, so a GPU waited through every decode, tokenize and filter before its
+    first batch. Each node here is `plan.logical.transforms.is_partition_independent`, the
+    one definition of "safe to run per batch", so running it per chunk and concatenating
+    returns exactly what running it on the partition does.
+    """
+
+    nodes: tuple[LogicalPlan, ...]  # bottom-up
+
+
+#: A step of a linear chain: a `map_batches` stage, or native relational work between them.
+ChainStep = MapBatches | EngineStep
+
+
+def linear_map_chain(plan: LogicalPlan) -> tuple[Scan, list[ChainStep]] | None:
+    """`(scan, [step1, …, stepN])` if `plan` is a linear chain over one scan, else `None`.
+
+    Bottom-up. A step is a `map_batches` stage or an `EngineStep` of consecutive row-wise
+    relational nodes. Any other node, or a chain with no `map_batches` at all, is not one.
+    """
+    from batcher.plan.logical.transforms import is_partition_independent
+
+    steps: list[ChainStep] = []
     node: LogicalPlan = plan
-    while isinstance(node, MapBatches):
-        stages.append(node)
+    while not isinstance(node, Scan):
+        if isinstance(node, MapBatches):
+            steps.append(node)
+        elif is_partition_independent(node):
+            if steps and isinstance(steps[-1], EngineStep):
+                steps[-1] = EngineStep((node, *steps[-1].nodes))
+            else:
+                steps.append(EngineStep((node,)))
+        else:
+            return None
         node = node.input
-    if not stages or not isinstance(node, Scan):
+    if not any(isinstance(s, MapBatches) for s in steps):
         return None
-    stages.reverse()
-    return node, stages
+    steps.reverse()
+    return node, steps
 
 
-def stream_eligible(stages: list[MapBatches]) -> bool:
+def stream_eligible(steps: list[ChainStep]) -> bool:
     """Whether a linear chain should run on the streaming, stage-overlapped path.
 
     Targets the **GPU inference shape**, where the streaming path keeps the device fed by
@@ -98,9 +140,13 @@ def stream_eligible(stages: list[MapBatches]) -> bool:
       it re-chunks internally); a single CPU stage keeps the materializing thread/process
       strategy — neither is streaming-eligible.
 
+    An `EngineStep` counts as a stage: native relational work feeding a GPU stage is exactly
+    the CPU stage of the first bullet.
+
     An explicit `multiprocessing` stage runs across processes — it stays on the materializing
     path regardless.
     """
+    stages = [s for s in steps if isinstance(s, MapBatches)]
     if not any(op.num_gpus > 0 for op in stages):
         return False
     if any(getattr(op, "multiprocessing", False) for op in stages):
@@ -110,18 +156,19 @@ def stream_eligible(stages: list[MapBatches]) -> bool:
     # stage on the materializing path, which routes it correctly.
     if any(is_async_udf(op.fn) for op in stages):
         return False
-    if len(stages) >= 2:
+    if len(steps) >= 2:
         return True
     return stages[0].num_gpus > 0 and stages[0].batch_size is not None
 
 
 def stream_linear_chain(
     scan: Scan,
-    stages: list[MapBatches],
+    stages: list[ChainStep],
     sources: list,
     projections: dict[int, list[str]] | None = None,
     recorder: StageRecorder | None = None,
     op_ids: dict[int, int] | None = None,
+    engine_config: str | None = None,
 ) -> Iterator[pa.RecordBatch]:
     """Yield the chain's output morsels, each stage pipelined on its own thread.
 
@@ -163,11 +210,120 @@ def stream_linear_chain(
         # stage's `rows_in` is read from, and without it that stage reports consuming nothing.
         read = metered(read, recorder, op_ids[id(scan)], "Scan")
     gen: Iterator[pa.RecordBatch] = prefetch(read, depth=read_depth)
-    for op in stages:
+    cfg = engine_config or active_config().engine_config_json()
+    for k, op in enumerate(stages):
+        if isinstance(op, EngineStep):
+            rows = _next_batch_rows(stages[k + 1 :])
+            hook = _engine_recorder_hook(recorder, op_ids, op)
+            run = _apply_engine_stream(gen, op, rows, cfg, hook)
+            gen = prefetch(run, depth=_STREAM_PREFETCH_DEPTH)
+            continue
         depth = _GPU_SOLO_PIPELINE_DEPTH if solo_gpu else _GPU_PIPELINE_DEPTH
+        depth = max(depth, declared_pipeline_depth(op.fn))
         hook = _stage_recorder_hook(recorder, op_ids, op)
         gen = prefetch(_apply_udf_stream(gen, op, depth, hook), depth=_STREAM_PREFETCH_DEPTH)
     yield from gen
+
+
+def declared_pipeline_depth(fn: object) -> int:
+    """Calls a GPU stage's `fn` says it can usefully have in flight, or 0 when it says nothing.
+
+    A stage whose call does real preparation outside a serialized forward (a decode that runs
+    ahead of the model, `ml.decode.device_stage`) overlaps that preparation across its in-flight
+    calls; the engine's own default depth, sized for a call that is all forward, would leave
+    it in series. The `fn` names the number because only it knows the split, the same way it
+    opts out of autocast with `batcher_autocast`.
+    """
+    depth = getattr(fn, "batcher_pipeline_depth", 0)
+    return depth if isinstance(depth, int) and depth > 0 else 0
+
+
+def _next_batch_rows(above: list[ChainStep]) -> int:
+    """Rows the first `map_batches` above an engine step takes per call, else the morsel."""
+    for step in above:
+        if isinstance(step, MapBatches) and step.batch_size:
+            return int(step.batch_size)
+    return max(1, active_config().execution.morsel_rows)
+
+
+def _apply_engine_stream(
+    gen: Iterator[pa.RecordBatch],
+    step: EngineStep,
+    rows: int,
+    cfg: str,
+    record: Callable[[int, list, list], None] | None = None,
+) -> Iterator[pa.RecordBatch]:
+    """Run `step`'s nodes natively over each chunk of `gen`, in order.
+
+    One native call per chunk of up to `rows` rows or `_ENGINE_CHUNK_BYTES`, whichever comes
+    first, over the chunk's batches as they are: nothing is concatenated in Python. A chunk
+    ends early where the input schema changes, so each call sees one schema, and the plan is
+    serialized once per schema rather than once per chunk.
+    """
+    from batcher._internal.native import engine
+    from batcher.plan.schema import SchemaRef
+    from batcher.plan.visitor import with_children
+
+    nat = engine()
+    plans: dict[pa.Schema, str] = {}
+    for chunk in _chunks(gen, rows, _ENGINE_CHUNK_BYTES):
+        schema = chunk[0].schema
+        ir = plans.get(schema)
+        if ir is None:
+            node: LogicalPlan = Scan(0, SchemaRef.from_arrow(schema))
+            for parent in step.nodes:
+                node = with_children(parent, [node])
+            ir = plans[schema] = json.dumps(node.to_ir())
+        started = time.perf_counter_ns() if record is not None else 0
+        out = list(nat.execute_plan(ir, [chunk], cfg))
+        if record is not None:
+            record(time.perf_counter_ns() - started, chunk, out)
+        yield from (b for b in out if b.num_rows)
+
+
+def _chunks(
+    gen: Iterator[pa.RecordBatch], rows: int, max_bytes: int
+) -> Iterator[list[pa.RecordBatch]]:
+    """Group `gen` into lists of one schema, closed at `rows` rows or `max_bytes` bytes."""
+    held: list[pa.RecordBatch] = []
+    held_rows = held_bytes = 0
+    for batch in gen:
+        if not batch.num_rows:
+            continue
+        if held and batch.schema != held[0].schema:
+            yield held
+            held, held_rows, held_bytes = [], 0, 0
+        held.append(batch)
+        held_rows += batch.num_rows
+        held_bytes += batch.nbytes
+        if held_rows >= rows or held_bytes >= max_bytes:
+            yield held
+            held, held_rows, held_bytes = [], 0, 0
+    if held:
+        yield held
+
+
+def _engine_recorder_hook(
+    recorder: StageRecorder | None, op_ids: dict[int, int] | None, step: EngineStep
+) -> Callable[[int, list, list], None] | None:
+    """The per-chunk profiling callback for an engine step, charged to its top node."""
+    top = step.nodes[-1]
+    if recorder is None or op_ids is None or id(top) not in op_ids:
+        return None
+    op_id, kind = op_ids[id(top)], type(top).__name__
+
+    def _record(elapsed_ns: int, chunk: list, out: list) -> None:
+        recorder.record(
+            op_id,
+            kind=kind,
+            rows_in=sum(b.num_rows for b in chunk),
+            rows_out=sum(b.num_rows for b in out),
+            elapsed_ns=elapsed_ns,
+            result_bytes=total_logical_bytes(out),
+            backend="",
+        )
+
+    return _record
 
 
 def _stage_recorder_hook(
