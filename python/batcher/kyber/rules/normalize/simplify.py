@@ -109,9 +109,8 @@ def _simplify(expr: Expr, schema: SchemaRef | None = None) -> Expr:
             return left
         if _is_int_one(left) and _keeps_its_type(right, schema):
             return right
-    elif op == "div":
-        if _is_int_one(right) and _keeps_its_type(left, schema):
-            return left
+    elif op == "div" and _is_int_one(right) and _keeps_its_type(left, schema):
+        return left
     return expr
 
 

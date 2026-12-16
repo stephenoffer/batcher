@@ -154,8 +154,8 @@ impl Op {
             Self::Sharpen(amount) if amount > 0.0 => unsharp(&mut rgba, amount),
             Self::Invert => {
                 for px in rgba.pixels_mut() {
-                    for c in 0..3 {
-                        px.0[c] = 255 - px.0[c];
+                    for v in &mut px.0[..3] {
+                        *v = 255 - *v;
                     }
                 }
             }
@@ -164,16 +164,16 @@ impl Op {
                 // quantizing-and-rescaling is what PIL does, so 1 bit gives 0 and 128.
                 let mask = !0u8 << (8 - bits);
                 for px in rgba.pixels_mut() {
-                    for c in 0..3 {
-                        px.0[c] &= mask;
+                    for v in &mut px.0[..3] {
+                        *v &= mask;
                     }
                 }
             }
             Self::Solarize(threshold) => {
                 for px in rgba.pixels_mut() {
-                    for c in 0..3 {
-                        if px.0[c] >= threshold {
-                            px.0[c] = 255 - px.0[c];
+                    for v in &mut px.0[..3] {
+                        if *v >= threshold {
+                            *v = 255 - *v;
                         }
                     }
                 }
@@ -253,8 +253,8 @@ fn bounded(
 /// Apply `f` to each colour channel in 0..=255 float space, clamped back to a byte.
 fn scale_channels(img: &mut image::RgbaImage, f: impl Fn(f32) -> f32) {
     for px in img.pixels_mut() {
-        for c in 0..3 {
-            px.0[c] = f(f32::from(px.0[c])).clamp(0.0, 255.0).round() as u8;
+        for v in &mut px.0[..3] {
+            *v = f(f32::from(*v)).clamp(0.0, 255.0).round() as u8;
         }
     }
 }
@@ -277,8 +277,8 @@ fn mean_luma(img: &image::RgbaImage) -> f32 {
 fn saturate(img: &mut image::RgbaImage, f: f32) {
     for px in img.pixels_mut() {
         let grey = f32::from(rec601([px.0[0], px.0[1], px.0[2]]));
-        for c in 0..3 {
-            px.0[c] = (grey + (f32::from(px.0[c]) - grey) * f)
+        for v in &mut px.0[..3] {
+            *v = (grey + (f32::from(*v) - grey) * f)
                 .clamp(0.0, 255.0)
                 .round() as u8;
         }
@@ -579,8 +579,8 @@ mod tests {
         let src = png(4, 1, |x, _| [(x * 64) as u8, 255, 130]);
         let out = run(ImageFunc::Posterize, Some(1.0), &src);
         for px in out.pixels() {
-            for c in 0..3 {
-                assert!(px.0[c] == 0 || px.0[c] == 128, "got {}", px.0[c]);
+            for &v in &px.0[..3] {
+                assert!(v == 0 || v == 128, "got {v}");
             }
         }
         // 8 bits is the identity.
