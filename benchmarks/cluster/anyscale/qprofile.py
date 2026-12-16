@@ -21,13 +21,21 @@ Run it as a job step (see `submit.py`):
 `--config optimizer.common_subplan_max_bytes=0` to profile with subplan reuse off.
 `--source DIR` scans the suite's Parquet under DIR, as `run.py --scan --source DIR` does,
 instead of profiling in-memory tables.
+
+`--cprofile N` also profiles one warm run of each query with `cProfile` and prints its `N`
+costliest functions by cumulative time, with the time `explain()` alone takes. That is the view
+for a query whose `explain(analyze=True)` puts its time "elsewhere": planning, optimization and
+the control plane, where `perf` sees only the interpreter.
 """
 
 from __future__ import annotations
 
 import argparse
+import cProfile
 import dataclasses
 import importlib
+import io
+import pstats
 import sys
 import time
 from collections.abc import Callable
@@ -97,6 +105,7 @@ def main() -> None:
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--config", action="append", default=[], help="section.field=value")
     p.add_argument("--source", default=None, help="scan Parquet under this base (run.py --scan)")
+    p.add_argument("--cprofile", type=int, default=0, help="print the N costliest functions")
     args = p.parse_args()
     require_release_build()
     _apply_config(args.config)
@@ -140,6 +149,24 @@ def main() -> None:
         out = build()
         if isinstance(out, bt.Dataset):
             print(out.explain(analyze=True), flush=True)
+        if args.cprofile:
+            _cprofile(name, build, args.cprofile)
+
+
+def _cprofile(name: str, build: Callable[[], object], top: int) -> None:
+    """Print the time `explain()` takes, then `top` functions of one warm run by cumulative time."""
+    out = build()
+    if isinstance(out, bt.Dataset):
+        t0 = time.perf_counter()
+        out.explain()
+        print(f"CPROFILE {name} explain_ms={(time.perf_counter() - t0) * 1000:.1f}", flush=True)
+    prof = cProfile.Profile()
+    prof.enable()
+    _run(build)
+    prof.disable()
+    text = io.StringIO()
+    pstats.Stats(prof, stream=text).sort_stats("cumulative").print_stats(top)
+    print(f"CPROFILE {name}\n{text.getvalue()}", flush=True)
 
 
 if __name__ == "__main__":
