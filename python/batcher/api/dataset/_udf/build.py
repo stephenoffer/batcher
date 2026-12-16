@@ -251,7 +251,7 @@ def build_map_batches(
         per_row=per_row,
     )
     if stage.num_gpus > 0:
-        # With `distributed.device_image_decode` on, the decode beneath a GPU stage moves
+        # A decode beneath a GPU stage that asked for ``device="gpu"`` or ``"auto"`` moves
         # onto that stage's device (`ml.decode.device_stage`).
         from batcher.ml.decode.device_stage import decode_images_on_device
 

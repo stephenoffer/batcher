@@ -79,7 +79,7 @@ def ceilings(directory: str, batch: int) -> dict[str, float]:
 
     expr = col("bytes").image.to_tensor(224, 224)
     decoder = device_stage.BatchDecoder(
-        (device_stage.ImageColumn("bytes", "bytes", None, device_stage._over(expr, "bytes")),),
+        (device_stage.ImageColumn("bytes", expr),),
         DecodeBackend(name="torchvision", device="cuda", batched=True),
     )
     as_batch = pa.RecordBatch.from_arrays([column], names=["bytes"])
@@ -90,7 +90,7 @@ def ceilings(directory: str, batch: int) -> dict[str, float]:
 
     out["device_stage present(torch)"] = len(column) / _best(stage_decode)
     out["engine host decode (all cores)"] = len(column) / _best(
-        lambda: device_stage._engine_decode(column, device_stage._over(expr, "bytes"))
+        lambda: device_stage._engine_decode(column, expr)
     )
 
     from PIL import Image

@@ -34,6 +34,7 @@ def image_tensor_dataset(
     fit: str = "stretch",
     source_column: str = "bytes",
     output_column: str = "image",
+    device: str = "cpu",
 ) -> Dataset:
     """Decode an image-bytes column into a ``(H, W, 3)`` uint8 tensor column.
 
@@ -54,19 +55,27 @@ def image_tensor_dataset(
       stretching moves each predicted box off its object.
     * ``"center_crop"`` keeps the centre at native resolution and discards the border,
       which is where the missed detections live but also where most of the clutter is.
+
+    `device` is `.image.to_tensor`'s: where the stretch decode runs. The other two fits
+    decode in the engine only.
     """
     from batcher.plan.expr_ir import col
 
     height, width = _require_size(size, "read.images(decode=True)")
     if fit not in _FIT_MODES:
         raise PlanError(f"read.images(fit=...) must be one of {list(_FIT_MODES)}, got {fit!r}")
+    if device != "cpu" and fit != "stretch":
+        raise PlanError(
+            f"read.images(device={device!r}) decodes on a GPU stage only with fit='stretch'; "
+            f"fit={fit!r} has no device decode, so use device='cpu' or fit='stretch'"
+        )
     source = col(source_column)
     if fit == "letterbox":
         tensor = source.image.letterbox(width, height)
     elif fit == "center_crop":
         tensor = source.image.center_crop(width, height)
     else:
-        tensor = source.image.to_tensor(width, height)
+        tensor = source.image.to_tensor(width, height, device=device)
     return ds.with_columns(**{output_column: tensor})
 
 

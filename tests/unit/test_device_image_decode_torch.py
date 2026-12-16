@@ -69,7 +69,10 @@ _ROWS = [
 
 
 def _column(expr) -> ImageColumn:
-    return ImageColumn("image", "bytes", 1, device_stage._over(expr, "bytes"))
+    """The stage's view of a decode of the ``bytes`` column, decoded in place."""
+    import dataclasses
+
+    return ImageColumn("bytes", dataclasses.replace(expr, input=col("bytes")))
 
 
 def _batch(rows=_ROWS) -> pa.RecordBatch:
@@ -78,7 +81,11 @@ def _batch(rows=_ROWS) -> pa.RecordBatch:
 
 
 def _engine(rows, expr) -> pa.Array:
-    return device_stage._engine_decode(pa.array(rows, pa.binary()), device_stage._over(expr, "b"))
+    import dataclasses
+
+    return device_stage._engine_decode(
+        pa.array(rows, pa.binary()), dataclasses.replace(expr, input=col("b"))
+    )
 
 
 def _values(tensors: pa.Array) -> np.ndarray:
@@ -103,7 +110,7 @@ def test_jpeg_rows_are_found_by_their_marker():
 
 def test_device_pixels_are_the_engine_decode_to_within_decoder_noise():
     expr = col("bytes").image.to_tensor(224, 224)
-    got = _all_on_device((_column(expr),)).present(_batch(), "pyarrow").column("image")
+    got = _all_on_device((_column(expr),)).present(_batch(), "pyarrow").column("bytes")
     want = _engine(_ROWS, col("b").image.to_tensor(224, 224))
     assert got.type == want.type
     assert got.is_valid().to_pylist() == want.is_valid().to_pylist()
@@ -121,7 +128,7 @@ def test_normalization_is_the_engine_arithmetic_bit_for_bit():
     expr = col("bytes").image.to_tensor_f32(
         12, 10, mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225], channels_first=True
     )
-    got = BatchDecoder((_column(expr),), _CPU).present(_batch(rows), "pyarrow").column("image")
+    got = BatchDecoder((_column(expr),), _CPU).present(_batch(rows), "pyarrow").column("bytes")
     want = _engine(rows, expr)
     assert got.type == want.type
     assert got.equals(want)
@@ -150,10 +157,10 @@ def test_the_torch_format_gets_the_decoded_tensor_in_column_order():
     rows = [_ROWS[0], _ROWS[1], _ROWS[5]]
     expr = col("bytes").image.to_tensor_f32(32, 24, channels_first=True)
     batch = BatchDecoder((_column(expr),), _CPU).present(_batch(rows), "torch")
-    assert list(batch) == ["id", "image"]
-    assert isinstance(batch["image"], torch.Tensor)
-    assert batch["image"].shape == (3, 3, 24, 32)
-    assert batch["image"].dtype == torch.float32
+    assert list(batch) == ["id", "bytes"]
+    assert isinstance(batch["bytes"], torch.Tensor)
+    assert batch["bytes"].shape == (3, 3, 24, 32)
+    assert batch["bytes"].dtype == torch.float32
 
 
 def test_a_null_row_reaches_the_torch_format_through_the_host_layout():
@@ -162,7 +169,7 @@ def test_a_null_row_reaches_the_torch_format_through_the_host_layout():
     from batcher.interop.formats import to_format
 
     got = BatchDecoder((_column(expr),), _CPU).present(_batch(), "torch")
-    assert torch.equal(got["image"], to_format(want, "torch")["image"])
+    assert torch.equal(got["bytes"], to_format(want, "torch")["bytes"])
 
 
 def test_a_jpeg_the_decoder_rejects_sends_the_column_to_the_engine(monkeypatch):
@@ -171,7 +178,7 @@ def test_a_jpeg_the_decoder_rejects_sends_the_column_to_the_engine(monkeypatch):
     truncated = _ROWS[0][: len(_ROWS[0]) // 3]
     rows = [_ROWS[1], truncated]
     expr = col("bytes").image.to_tensor(16, 16)
-    got = _all_on_device((_column(expr),)).present(_batch(rows), "pyarrow").column("image")
+    got = _all_on_device((_column(expr),)).present(_batch(rows), "pyarrow").column("bytes")
     assert seen == ["decode images on the device"]
     assert got.equals(_engine(rows, expr))
 
@@ -199,15 +206,15 @@ def test_a_split_batch_is_the_all_device_batch_with_host_rows_from_the_engine():
     device = _all_on_device(columns).present(_batch(), "pyarrow")
     engine = _engine(_ROWS, col("b").image.to_tensor(24, 24))
     split, dev, eng = (
-        _values(halves.column("image")),
-        _values(device.column("image")),
+        _values(halves.column("bytes")),
+        _values(device.column("bytes")),
         _values(engine),
     )
     jpegs = accelerated.jpeg_rows(pa.array(_ROWS, pa.binary())).tolist()
     first, rest = jpegs[:2], [r for r in range(len(_ROWS)) if r not in jpegs[:2]]
     assert (split[first] == dev[first]).all(), "the device's share is the device's pixels"
     assert (split[rest] == eng[rest]).all(), "every other row is the engine's"
-    assert halves.column("image").is_valid().equals(engine.is_valid())
+    assert halves.column("bytes").is_valid().equals(engine.is_valid())
 
 
 class TestTheSplitClimbsTheStagesThroughput:
@@ -265,14 +272,14 @@ def test_the_stage_decodes_ahead_of_one_forward_at_a_time():
     cls = device_stage._make_stage(Model, (_column(expr),), "pyarrow")
     assert cls.batcher_pipeline_depth > 1
     stage = cls()
-    stage._decoder = BatchDecoder((_column(expr),), _CPU)
+    stage._decoder = BatchDecoder((_column(expr),), _CPU, DecodeSplit())
     threads = [threading.Thread(target=stage, args=(_batch(),)) for _ in range(4)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(30)
     assert active["peak_forward"] == 1
-    assert len(stage._decoder._split._times) == 4, "each completed batch was counted"
+    assert len(stage._decoder._splits["bytes"]._times) == 4, "each completed batch was counted"
 
 
 def _grey_jpeg(width: int = 64, height: int = 48) -> bytes:
@@ -339,7 +346,7 @@ def test_the_nvimgcodec_path_hands_unreadable_rows_to_the_engine(stand_in_nvimgc
     expr = col("bytes").image.to_tensor(224, 224)
     backend = DecodeBackend(name="nvimgcodec", device="cpu", batched=True)
     got = BatchDecoder((_column(expr),), backend, DecodeSplit(1.0)).present(_batch(rows), "pyarrow")
-    got = got.column("image")
+    got = got.column("bytes")
     want = _engine(rows, col("b").image.to_tensor(224, 224))
     params = stand_in_nvimgcodec[0]
     assert (params.color_spec, params.apply_exif_orientation) == ("srgb", False)
@@ -348,3 +355,13 @@ def test_the_nvimgcodec_path_hands_unreadable_rows_to_the_engine(stand_in_nvimgc
     diff = np.abs(_values(got) - _values(want))
     assert diff[[0, 1, 5, 6]].mean(axis=1).max() <= 1.0, "decoded rows match within noise"
     assert diff[[2, 3, 4]].max() == 0, "every row the device did not read is the engine's"
+
+
+def test_a_gpu_request_pins_every_jpeg_to_the_device_and_auto_climbs():
+    gpu = DecodeSplit.for_device("gpu")
+    assert (gpu.share, gpu.adaptive) == (1.0, False)
+    for k in range(40):
+        gpu.observe_batch(100, now=float(k))
+    assert gpu.share == 1.0, "an explicit request is not searched away"
+    auto = DecodeSplit.for_device("auto")
+    assert (auto.share, auto.adaptive) == (0.0, True)

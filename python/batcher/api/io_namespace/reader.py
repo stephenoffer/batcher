@@ -994,6 +994,7 @@ class Reader:
         decode: bool = False,
         size: tuple[int, int] | None = None,
         fit: str = "stretch",
+        device: str = "cpu",
         **opts: Any,
     ) -> Dataset:
         """List image file(s) as ``{uri, bytes, size, mime}`` + header-metadata rows.
@@ -1016,13 +1017,18 @@ class Reader:
                 remainder, the object-detection choice since stretching moves every
                 predicted box), or ``"center_crop"`` (keep the centre at native resolution
                 and discard the border).
+            device: Where the decode runs: ``"cpu"`` (the engine, on the host), ``"gpu"``
+                (on the device of the GPU `map_batches` stage that reads ``image``) or
+                ``"auto"`` (split between that stage's device and its host cores). See
+                `.image.to_tensor`. Only ``fit="stretch"`` has a device decode.
             opts: Format-specific reader options forwarded to the source.
 
         Returns:
             A lazy `Dataset` of image rows, optionally with a decoded tensor column.
 
         Raises:
-            PlanError: If `fit` is not one of the three, or `size` is missing or invalid.
+            PlanError: If `fit` is not one of the three, `size` is missing or invalid, or a
+                `device` other than ``"cpu"`` is asked of a `fit` with no device decode.
 
         Examples:
             .. doctest::
@@ -1035,11 +1041,15 @@ class Reader:
                 >>> detections = bt.read.images(  # doctest: +SKIP
                 ...     "s3://bucket/frames/", size=(640, 640), fit="letterbox"
                 ... )
+
+                >>> on_gpu = bt.read.images(  # doctest: +SKIP
+                ...     "s3://bucket/images/*.jpg", size=(224, 224), device="gpu"
+                ... )
         """
         ds = _read(path, format="images", **opts)
         if not (decode or size):
             return ds
-        return _decode(ds, "image_tensor_dataset", size=size, fit=fit)
+        return _decode(ds, "image_tensor_dataset", size=size, fit=fit, device=device)
 
     def audio(
         self,

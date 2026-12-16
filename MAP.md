@@ -323,7 +323,7 @@ The unified read/write namespace — `bt.read` (readers) and `ds.write` (sinks).
 |---|---|---|
 | `_discovery.py` | 244 | Discoverability machinery shared by the `bt.read` and `ds.write` namespaces. |
 | `_write_opts.py` | 344 | The save-mode and keyword vocabulary `ds.write` accepts, normalized in one place. |
-| `reader.py` | 2422 | The `bt.read` namespace — typed, per-format dataset readers. |
+| `reader.py` | 2432 | The `bt.read` namespace — typed, per-format dataset readers. |
 | `writer.py` | 2950 | The `ds.write` namespace — typed, per-format dataset sinks. |
 
 ### `batcher/api/merge/` — 5 · conductor
@@ -577,8 +577,8 @@ Decode media columns into tensors — natively wherever the engine has the codec
 | module | lines | what it is |
 |---|---|---|
 | `accelerated.py` | 474 | Decoding on the device, so the bus carries compressed bytes instead of pixels. |
-| `device_stage.py` | 592 | Decode a GPU stage's images on the stage's own device. |
-| `media.py` | 161 | Image and audio decode — the two media kinds the data plane handles natively. |
+| `device_stage.py` | 586 | Decode a GPU stage's images on the stage's own device. |
+| `media.py` | 170 | Image and audio decode — the two media kinds the data plane handles natively. |
 | `stage.py` | 140 | Shared scaffolding every decode stage is built on. |
 | `transfer.py` | 189 | Moving bytes in and out of a dataset — the ends of a multimodal pipeline. |
 | `video.py` | 283 | Video decode — sampling a fixed number of resized frames per clip. |
@@ -2551,7 +2551,7 @@ The scalar expression algebra.
 | `core.py` | 7247 | The scalar expression base class and its core IR nodes. |
 | `fn_names.py` | 376 | The scalar-function vocabulary — the documented home for `fn` discriminators. |
 | `func_nodes.py` | 570 | IR node classes built by the accessor namespaces (`.str`/`.dt`/`.list`/…). |
-| `image.py` | 1540 | The `.image` expression namespace — lazy, batch-level image decode. |
+| `image.py` | 1588 | The `.image` expression namespace — lazy, batch-level image decode. |
 | `node_base.py` | 421 | Declarative base for the scalar `Expr` IR nodes — kills the `to_ir()` boilerplate. |
 | `nodes.py` | 721 | Leaf IR nodes the `Expr` base class does not construct. |
 | `render.py` | 278 | A readable ``repr`` for the scalar `Expr` tree. |
@@ -2881,7 +2881,7 @@ Configuration: one frozen, typed `Config` object.
 | module | lines | what it is |
 |---|---|---|
 | `accelerator.py` | 345 | Accelerator and energy tunables — the facts about a GPU fleet only its operator knows. |
-| `config.py` | 3467 | The single frozen `Config` and its typed sections. |
+| `config.py` | 3451 | The single frozen `Config` and its typed sections. |
 | `deadline.py` | 257 | The wall-clock deadline this process will be killed at, so it drains before that. |
 | `env.py` | 283 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
 | `fault_tolerance.py` | 133 | Tunables for surviving an unstable fleet — quarantine and retry budgets. |

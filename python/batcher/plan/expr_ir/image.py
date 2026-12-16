@@ -8,6 +8,7 @@ the JIT falls back; there is one implementation, so the tiers cannot diverge.
 from __future__ import annotations
 
 import base64
+import dataclasses
 
 from batcher._internal.errors import PlanError
 from batcher.plan.expr_ir.core import Expr
@@ -27,6 +28,20 @@ _IMAGE_FORMATS = frozenset({"png", "jpeg", "bmp", "gif"})
 # same vocabulary `.image.decode()` reports — so a mode read off `decode` can be handed
 # straight back to `convert`.
 _IMAGE_MODES = frozenset({"L", "LA", "RGB", "RGBA"})
+
+
+#: Where a tensor decode may run. ``"cpu"`` is the engine on the host; ``"gpu"`` and ``"auto"``
+#: hand it to the GPU `map_batches` stage that reads the column (`ml.decode.device_stage`).
+DECODE_DEVICES = ("cpu", "gpu", "auto")
+
+
+def _decode_device(func: str, device: str) -> str:
+    """Validate a decode's `device` at plan build, where the error names the caller's method."""
+    if device not in DECODE_DEVICES:
+        raise PlanError(
+            f"image.{func}(): device must be one of {list(DECODE_DEVICES)}, got {device!r}"
+        )
+    return device
 
 
 def _non_negative(func: str, value: float) -> float:
@@ -116,6 +131,11 @@ class ImageFunc(IRNode):
     factor: float | None = scalar(omit_none=True, default=None)
     # `letterbox`/`pad` only: the byte the leftover canvas is filled with.
     fill: int | None = scalar(omit_none=True, default=None)
+    # `to_tensor` / `to_tensor_f32` only: where the decode runs. Deliberately **not on the
+    # wire** (a plain field, which `IRNode.to_ir` does not serialize): placement is the
+    # control plane's decision, made when a GPU `map_batches` stage is built over the column
+    # (`ml.decode.device_stage`), and a decode that reaches the engine always runs on the host.
+    device: str = dataclasses.field(default="cpu")
 
 
 # A 1x1 red PNG. Exported so the doctests here (and the docs) have a real image to
@@ -330,19 +350,33 @@ class _ImageNamespace:
             )
         return ImageFunc("convert", self._e, mode=mode, **_container("convert", format, quality))
 
-    def to_tensor(self, width: int, height: int) -> ImageFunc:
+    def to_tensor(self, width: int, height: int, *, device: str = "cpu") -> ImageFunc:
         """Decode and resize to ``(width, height)``, flattened to RGB8 pixels.
 
         The training-ingest path: it produces a fixed-size numeric column that feeds
         a model directly, with no per-row Python.
 
+        `device` chooses where the decode runs. ``"cpu"`` decodes in the engine on the host,
+        one chunk at a time on its own thread, overlapped with whatever reads the column.
+        ``"gpu"`` hands the decode to the `map_batches` stage with ``num_gpus > 0`` directly
+        above it: the stage receives the JPEG bytes and decodes every batch on its own device
+        (nvImageCodec where installed, else torchvision), so the host cores never see a pixel.
+        ``"auto"`` lets that stage split each batch between its device and its host cores at
+        the share that gives it the most rows a second. With no GPU stage reading the column,
+        the engine decodes it on the host whatever `device` says. A device decode can differ
+        from the host's by a level or two on some pixels, as any two JPEG decoders do.
+
         Args:
             width: Target width in pixels.
             height: Target height in pixels.
+            device: ``"cpu"`` (the default), ``"gpu"``, or ``"auto"``.
 
         Returns:
             An expression evaluating to a ``FixedSizeList<u8>`` of ``height * width * 3``
             RGB8 samples; null for null or undecodable input.
+
+        Raises:
+            PlanError: If `device` is not one of the three.
 
         Examples:
             .. doctest::
@@ -352,8 +386,14 @@ class _ImageNamespace:
                 >>> ds = bt.from_pydict({"img": [_PNG_1X1]})
                 >>> len(ds.select(t=bt.col("img").image.to_tensor(2, 2)).to_pydict()["t"][0])
                 12
+
+                >>> # On the GPU of the stage that reads it; read here, it decodes on the host.
+                >>> t = bt.col("img").image.to_tensor(2, 2, device="gpu")
+                >>> len(ds.select(t=t).to_pydict()["t"][0])
+                12
         """
-        return ImageFunc("to_tensor", self._e, width=width, height=height)
+        device = _decode_device("to_tensor", device)
+        return ImageFunc("to_tensor", self._e, width=width, height=height, device=device)
 
     def to_tensor_f32(
         self,
@@ -363,6 +403,7 @@ class _ImageNamespace:
         mean: list[float] | None = None,
         std: list[float] | None = None,
         channels_first: bool = False,
+        device: str = "cpu",
     ) -> ImageFunc:
         """Decode, resize, and normalize to a model-ready ``float32`` tensor.
 
@@ -382,11 +423,17 @@ class _ImageNamespace:
                 the mean shift; defaults to no scaling. Values must be non-zero.
             channels_first: Emit ``CHW`` (channel, height, width) instead of the default
                 ``HWC`` — the layout most torch models expect.
+            device: Where the decode runs, as for `to_tensor`: ``"cpu"`` (the default),
+                ``"gpu"`` or ``"auto"``. On a GPU stage the normalization runs on the device
+                too, with the engine's arithmetic, so the same pixels give the same floats.
 
         Returns:
             An expression evaluating to a ``FixedSizeList<float32>`` of
             ``height * width * 3`` samples (a fixed-shape-tensor column); null for null
             or undecodable input.
+
+        Raises:
+            PlanError: If `device` is not ``"cpu"``, ``"gpu"`` or ``"auto"``.
 
         Examples:
             .. doctest::
@@ -409,6 +456,7 @@ class _ImageNamespace:
             mean=mean,
             std=std,
             channels_first=channels_first,
+            device=_decode_device("to_tensor_f32", device),
         )
 
     def to_grayscale(self, width: int, height: int) -> ImageFunc:

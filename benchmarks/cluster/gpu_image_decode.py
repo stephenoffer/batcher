@@ -9,10 +9,12 @@ same shards with the same model class at the same precision:
 - ``batcher-udf``: Batcher running that same PIL function as its CPU stage. Identical input
   pixels to ``ray``, so the two differ only in scheduling and their predictions must agree
   exactly.
-- ``batcher-host``: Batcher as its own docs write it, and its default. ``.image.to_tensor(224,
+- ``batcher``: Batcher as its own docs write it, and its default. ``.image.to_tensor(224,
   224)`` beneath the model stage, decoded by the engine on the host, streamed per chunk.
-- ``batcher``: the same plan with `distributed.device_image_decode` on, which moves the decode
-  into each GPU stage and splits it between the device and the host.
+- ``batcher-gpu``: the same with ``device="gpu"``, so each GPU stage decodes every JPEG on its
+  own device.
+- ``batcher-auto``: the same with ``device="auto"``, so each GPU stage splits the decode
+  between its device and its host cores, climbed on its throughput.
 - ``daft``: Daft as its docs write it. ``decode_image`` and ``resize`` in its native kernels,
   then the model as a GPU UDF with one actor per device. It runs last on purpose: Daft's Ray
   runner keeps its actors, devices included, for the life of the process.
@@ -43,7 +45,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
-import dataclasses
 import functools
 import io
 import os
@@ -66,7 +67,7 @@ _MEAN = (0.485, 0.456, 0.406)
 _STD = (0.229, 0.224, 0.225)
 #: Ray's public example bucket: imagenette, full-size ImageNet photographs (~110 KB JPEGs).
 _CORPUS = "air-example-data-2/imagenette2/train"
-_ARMS = ("ray", "batcher-udf", "batcher", "batcher-host", "daft")
+_ARMS = ("ray", "batcher-udf", "batcher", "batcher-gpu", "batcher-auto", "daft")
 
 
 def _cfg() -> dict:
@@ -189,14 +190,14 @@ class WhereDecoded:
 
 
 def placement(cfg: dict) -> dict[str, int]:
-    """Images per device the ``batcher`` arm's model was handed, over the first shards."""
+    """Images per device the ``batcher-gpu`` arm's model was handed, over the first shards."""
     import batcher as bt
     from batcher import col
 
     shards = sorted(Path(cfg["dir"]).glob("*.parquet"))[: 4 * _gpus()]
     scored = (
         bt.read.parquet([str(p) for p in shards])
-        .with_columns(image=col("jpeg").image.to_tensor(_HW, _HW))
+        .with_columns(image=col("jpeg").image.to_tensor(_HW, _HW, device="gpu"))
         .map_batches(
             WhereDecoded,
             output_columns=["device", "rows"],
@@ -217,30 +218,23 @@ def placement(cfg: dict) -> dict[str, int]:
 def batcher_thunk(arm: str, cfg: dict):
     import batcher as bt
     from batcher import col
-    from batcher.config import active_config, config_context
 
-    gpus = _gpus()
     ds = bt.read.parquet(f"{cfg['dir']}/*.parquet")
     if arm == "batcher-udf":
         ds = ds.map_batches(pil_decode, output_columns=["id", "image"])
         fmt = "numpy"
     else:
-        ds = ds.with_columns(image=col("jpeg").image.to_tensor(_HW, _HW))
+        device = {"batcher-gpu": "gpu", "batcher-auto": "auto"}.get(arm, "cpu")
+        ds = ds.with_columns(image=col("jpeg").image.to_tensor(_HW, _HW, device=device))
         fmt = "torch"
-    cfg_now = active_config()
-    device = arm != "batcher-host"
-    off = cfg_now.replace(
-        distributed=dataclasses.replace(cfg_now.distributed, device_image_decode=device)
+    scored = ds.map_batches(
+        Classifier,
+        output_columns=["id", "pred"],
+        batch_format=fmt,
+        num_gpus=1,
+        concurrency=_gpus(),
+        batch_size=cfg["batch"],
     )
-    with config_context(off):
-        scored = ds.map_batches(
-            Classifier,
-            output_columns=["id", "pred"],
-            batch_format=fmt,
-            num_gpus=1,
-            concurrency=gpus,
-            batch_size=cfg["batch"],
-        )
     return lambda: _signature(scored.collect(distributed=True))
 
 
@@ -525,9 +519,9 @@ def main() -> int:
     cpus = sum(x["Resources"].get("CPU", 0) for x in gpu_nodes)
     print(f"cluster: {_gpus()} GPU on {len(gpu_nodes)} nodes, {cpus:.0f} CPU on those nodes")
     print(f"corpus: {n} images in {len(shards)} shards; batch {cfg['batch']}\n")
-    if "batcher" in cfg["arms"]:
+    if "batcher-gpu" in cfg["arms"]:
         try:
-            print(f"placement of the batcher arm's images: {placement(cfg)}")
+            print(f"placement of the batcher-gpu arm's images: {placement(cfg)}")
         except Exception as exc:
             print(f"placement check failed: {type(exc).__name__}: {exc}")
         _release_batcher()

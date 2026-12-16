@@ -14,16 +14,21 @@ FP32 -- one actor per GPU, batch 256. One warm run, then the best of four.
 
 The arms: **ray**, Ray Data as its guides write it (a PIL decode in a CPU `map_batches`, the
 model in a GPU actor pool); **batcher-udf**, Batcher running that same PIL function; **batcher**,
-Batcher as its docs write it, `.image.to_tensor(224, 224)` beneath the model, with
-`distributed.device_image_decode` on; **batcher-host**, the same plan with it off; **daft**, Daft
+`.image.to_tensor(224, 224)` beneath the model with the decode moved onto the GPU stage;
+**batcher-host**, the same plan decoded by the engine on the host; **daft**, Daft
 0.7.26 as its docs write it (`decode_image` and `resize` natively, the model as a GPU UDF).
 Predictions are compared, not counted: `batcher-udf` sees Ray Data's exact pixels and agrees on
 99.98% of images, and the native-decode arms agree with the PIL-decoded predictions on 99.5% to
 99.6%, the difference two JPEG decoders and two resize kernels always make.
 
+The switch these runs flipped, then a config field, became the `device` argument of
+`.image.to_tensor` the same day: the host decode measured here is ``device="cpu"`` (the
+default), and the climbing split of the final `batcher` runs is ``device="auto"``. The script's
+arms are now `batcher`, `batcher-gpu` and `batcher-auto`.
+
 ### The board
 
-`gpu4`, final state of the branch. `batcher-host` is the default; `batcher` turns `distributed.device_image_decode` on, here with torchvision as the device decoder:
+`gpu4`, final state of the branch. `batcher-host` is the default; `batcher` moves the decode onto the GPU stage, here with torchvision as the device decoder:
 
 | Arm | Best | img/s | GPU busy | CPU busy | vs Ray Data |
 |---|---:|---:|---:|---:|---:|
@@ -74,9 +79,9 @@ nvImageCodec changes the ceiling: 3,544 images a second is 2.5x the eight-core h
 model. Wired in as the preferred device decoder and measured on the 4-core fleet below, the
 device decode with nvImageCodec still lost to the host, 13.73 s against 12.16 s, with neither
 the GPUs (25%) nor the cores (62%) saturated. The decoder alone is not what limits the in-stage
-design, then, and finding what does is the next piece of work. Until it is found,
-`device_image_decode` is **off by default**: the default is the streamed host decode, which won
-on every A10G configuration measured. The device path stays, tested against the engine's
+design, then, and finding what does is the next piece of work. Until it is found, the device
+decode is **opt-in**: the default is the streamed host decode, which won on every A10G
+configuration measured. The device path stays, tested against the engine's
 decode row by row (`tests/unit/test_device_image_decode*.py`), and the placement probe confirms
 the model receives its batches as tensors on `cuda:0` when it is on.
 

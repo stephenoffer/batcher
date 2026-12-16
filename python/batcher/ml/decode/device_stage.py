@@ -21,10 +21,10 @@ a level or two on some pixels, the same order of difference `autocast_inference`
 for speed. And under ``batch_format="torch"`` a device-decoded column arrives as a tensor on the
 device, which is the point of decoding there; every other format gets host memory.
 
-Only the decodes whose output is a fixed-shape tensor move: ``to_tensor`` and
-``to_tensor_f32``, directly beneath the stage, on a column the stage may read and does not
-declare preserved, and only with `distributed.device_image_decode` on, which it is not by
-default: on the A10G nodes measured, streaming the decode on the host was faster.
+Only a decode that asks for it moves: ``to_tensor`` or ``to_tensor_f32`` with
+``device="gpu"`` or ``"auto"``, directly beneath the stage, on a column the stage may read and
+does not declare preserved. ``device="cpu"`` is the default because on the A10G nodes
+measured, streaming the decode on the host was faster.
 
 Turning the encoded bytes into per-row decoder inputs is a Python loop over the batch's rows.
 It builds views, one per row, and the decoding itself runs in the decoder; it is the same
@@ -34,7 +34,6 @@ per-batch assembly a model's own ``__call__`` does, not per-row computation.
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import json
 import threading
 from typing import Any
@@ -51,7 +50,6 @@ from batcher.ml.decode.accelerated import (
 )
 from batcher.plan.expr_ir import col
 from batcher.plan.expr_ir.image import ImageFunc
-from batcher.plan.expr_ir.nodes import Col
 from batcher.plan.logical import MapBatches, Project, Scan
 from batcher.plan.logical.relational import Projection
 
@@ -66,29 +64,30 @@ _DEVICE_DECODES = frozenset({"to_tensor", "to_tensor_f32"})
 class ImageColumn:
     """One image column a GPU stage decodes itself rather than receiving decoded.
 
+    The column reaches the stage under its own name holding the encoded bytes, and the stage
+    replaces it with the pixels. In place, not inserted: an empty input skips the stage's call
+    and passes its input schema through, and the column has to be in that schema too.
+
     Attributes:
         name: The column the model reads.
-        source: The column holding the encoded bytes, which may be `name` itself.
-        position: Where `name` is inserted among the stage's input columns, or `None` when
-            `source` is `name` and the bytes are decoded in place.
-        expr: The engine's decode, over ``col(source)``: what the host path evaluates and
-            what the device path reproduces.
+        expr: The engine's decode, over ``col(name)``: what the host path evaluates and what
+            the device path reproduces. Its `device` is the request it was built with.
     """
 
     name: str
-    source: str
-    position: int | None
     expr: ImageFunc
 
 
 def decode_images_on_device(node: MapBatches) -> MapBatches:
-    """`node` with the image decodes directly beneath it moved into it, where that applies.
+    """`node` with the device decodes directly beneath it moved into it.
 
-    The rewrite is the whole of the plan change, so it is decided once, here, when the stage
-    is built: `distributed.device_image_decode` on, a stage holding a GPU, a synchronous
-    batch `fn`, and torchvision importable on the driver, which stands in for the workers
-    whose environment the driver's usually is. A worker that turns out to have no device
-    decoder still answers, with the engine's own kernel.
+    A decode asks for this itself, with ``.image.to_tensor(..., device="gpu")`` or
+    ``"auto"``; the rewrite takes every such decode in the projection directly beneath a
+    synchronous batch stage with ``num_gpus > 0`` that may read the column. A worker that
+    turns out to have no device decoder still answers, with the engine's own kernel. A
+    device decode this stage cannot take, because something stands between them or the
+    stage may not read the column, is decoded by the engine on the host, and the caller is
+    told so here, at the line that built the stage, since nothing about the result shows it.
 
     Args:
         node: A freshly built `map_batches` stage.
@@ -97,19 +96,22 @@ def decode_images_on_device(node: MapBatches) -> MapBatches:
         `node` itself when nothing applies, otherwise an equivalent stage whose input carries
         the encoded bytes and whose `fn` decodes them before calling the original.
     """
-    project = node.input
-    if not (_eligible(node) and isinstance(project, Project)):
+    if node.num_gpus <= 0:
         return node
-    columns, items = _split_decodes(node, project)
+    project = node.input
+    columns: tuple[ImageColumn, ...] = ()
+    items: list[Projection] = []
+    if _eligible(node) and isinstance(project, Project):
+        columns, items = _split_decodes(node, project)
+    taken = {c.name for c in columns}
+    _warn_untaken([name for name in _requested(node.input) if name not in taken])
     if not columns:
         return node
-    below = _without_identity(project, items)
     return dataclasses.replace(
         node,
-        input=below,
+        input=Project(project.input, tuple(items)),
         fn=_stage_class(node.fn, columns, node.batch_format),
         batch_format="pyarrow",
-        input_columns=_reads(node.input_columns, columns),
     )
 
 
@@ -117,84 +119,73 @@ def _eligible(node: MapBatches) -> bool:
     """Whether `node` is a stage this rewrite may change at all."""
     from batcher.core.udf.async_udf import is_async_udf
 
-    return (
-        node.num_gpus > 0
-        and not node.per_row
-        and not node.multiprocessing
-        and not is_async_udf(node.fn)
-        and active_config().distributed.device_image_decode
-        and _torchvision_present()
+    return not (node.per_row or node.multiprocessing or is_async_udf(node.fn))
+
+
+def _requested(plan) -> list[str]:
+    """The columns a device decode is asked for in the row-wise run of nodes below a stage.
+
+    Walked down to the next `map_batches` or the scan, which is how far a decode could have
+    reached this stage: past a `map_batches` it belongs to that stage, and past a scan there
+    is nothing.
+    """
+    from batcher.plan.logical.transforms import is_partition_independent
+
+    names: list[str] = []
+    while not isinstance(plan, (MapBatches, Scan)) and is_partition_independent(plan):
+        if isinstance(plan, Project):
+            names.extend(
+                i.alias
+                for i in plan.items
+                if isinstance(i.expr, ImageFunc) and i.expr.device != "cpu"
+            )
+        plan = plan.input
+    return names
+
+
+def _warn_untaken(names: list[str]) -> None:
+    """Say that a decode asked to run on this stage's device will run on the host instead."""
+    if not names:
+        return
+    import warnings
+
+    from batcher._internal.errors import PerformanceWarning
+
+    warnings.warn(
+        f"image decode(s) {names} asked for a device decode, but this GPU stage cannot take "
+        "them, so the engine will decode them on the host. A stage takes a decode that sits "
+        "in the projection directly beneath it, on a column it may read and does not declare "
+        "preserved, when its fn is a synchronous batch function; move a filter or other "
+        "operator above the stage, or below the decode.",
+        PerformanceWarning,
+        stacklevel=5,  # the caller's `map_batches` line, past build_map_batches
     )
-
-
-def _torchvision_present() -> bool:
-    """Whether the driver can import a device JPEG decoder: nvImageCodec or torchvision."""
-    for module in ("nvidia.nvimgcodec", "torchvision"):
-        try:
-            if importlib.util.find_spec(module) is not None:
-                return True
-        except ModuleNotFoundError:  # `nvidia` itself absent
-            continue
-    return False
 
 
 def _split_decodes(
     node: MapBatches, project: Project
 ) -> tuple[tuple[ImageColumn, ...], list[Projection]]:
-    """The decodes `node` takes over, and the projection items that remain beneath it."""
+    """The decodes `node` takes over, and the projection with each one's bytes in its place."""
     reads = None if node.input_columns is None else set(node.input_columns)
     preserved = set(node.preserves_columns or ())
-    identity = {
-        i.alias for i in project.items if isinstance(i.expr, Col) and i.expr.name == i.alias
-    }
     columns: list[ImageColumn] = []
     items: list[Projection] = []
-    for position, item in enumerate(project.items):
+    for item in project.items:
         expr = item.expr
-        if not (
+        if (
             isinstance(expr, ImageFunc)
             and expr.fn in _DEVICE_DECODES
+            and expr.device != "cpu"
             and (reads is None or item.alias in reads)
             and item.alias not in preserved
         ):
-            items.append(item)
-            continue
-        source = expr.input.name if isinstance(expr.input, Col) else None
-        if source is not None and source in identity:
-            # The bytes already reach the stage under their own name; read them there.
-            columns.append(ImageColumn(item.alias, source, position, _over(expr, source)))
-        else:
-            # Ship the encoded bytes under the column's own name and decode them in place.
             items.append(Projection(item.alias, expr.input))
-            columns.append(ImageColumn(item.alias, item.alias, None, _over(expr, item.alias)))
+            columns.append(
+                ImageColumn(item.alias, dataclasses.replace(expr, input=col(item.alias)))
+            )
+        else:
+            items.append(item)
     return tuple(columns), items
-
-
-def _over(expr: ImageFunc, column: str) -> ImageFunc:
-    """`expr` reading `column` instead of whatever sub-expression it read before."""
-    return dataclasses.replace(expr, input=col(column))
-
-
-def _without_identity(project: Project, items: list[Projection]):
-    """`items` as a projection over `project.input`, or that input when they are the identity.
-
-    Dropping an identity projection is what puts the stage directly on the scan, which is the
-    shape `core.udf.stream.linear_map_chain` streams.
-    """
-    names = project.input.available_columns()
-    if [i.alias for i in items] == names and all(
-        isinstance(i.expr, Col) and i.expr.name == i.alias for i in items
-    ):
-        return project.input
-    return Project(project.input, tuple(items))
-
-
-def _reads(declared: tuple[str, ...] | None, columns: tuple[ImageColumn, ...]):
-    """The stage's declared input columns, with each decoded column read through its source."""
-    if declared is None:
-        return None
-    sources = {c.name: c.source for c in columns}
-    return tuple(dict.fromkeys(sources.get(name, name) for name in declared))
 
 
 #: Batches a decoding stage keeps in flight: three decoding while the fourth runs the model.
@@ -208,7 +199,7 @@ _STAGES_LOCK = threading.Lock()
 
 def _stage_class(fn: object, columns: tuple[ImageColumn, ...], fmt: str) -> type:
     """The memoized stage class wrapping `fn` (see `_STAGES`)."""
-    shape = tuple((c.name, c.source, c.position, json.dumps(c.expr.to_ir())) for c in columns)
+    shape = tuple((c.name, c.expr.device, json.dumps(c.expr.to_ir())) for c in columns)
     try:
         key = (fn, shape, fmt)
         hash(key)
@@ -282,7 +273,12 @@ class BatchDecoder:
         self._backend = image_decode_backend() if backend is None else backend
         self._types: dict[str, pa.DataType] = {}
         self._local = threading.local()
-        self._split = DecodeSplit() if split is None else split
+        # One split per column: ``device="gpu"`` pins every JPEG to the device, ``"auto"``
+        # climbs. An explicit `split` stands for every column, which is how a test pins one.
+        self._splits = {
+            c.name: split if split is not None else DecodeSplit.for_device(c.expr.device)
+            for c in columns
+        }
         # One host decode per in-flight batch; each is itself parallel inside the engine.
         self._host_pool = ThreadPoolExecutor(
             max_workers=_PIPELINE_DEPTH, thread_name_prefix="image-decode"
@@ -295,7 +291,8 @@ class BatchDecoder:
 
     def observe_batch(self, rows: int) -> None:
         """Tell the split a batch finished; its throughput is what the split climbs."""
-        self._split.observe_batch(rows)
+        for split in self._splits.values():
+            split.observe_batch(rows)
 
     def present(self, batch: pa.RecordBatch, fmt: str) -> Any:
         """`batch` with its image columns decoded, as the `fmt` object the model takes."""
@@ -315,7 +312,7 @@ class BatchDecoder:
         """One column decoded: `(tensor, valid)` on the device, or the engine's `pa.Array`."""
         if self._backend:
             try:
-                return self._decode_on_device(batch.column(column.source), column)
+                return self._decode_on_device(batch.column(column.name), column)
             except Exception as exc:  # a chunk torchvision rejects, device memory
                 note_suppressed("ml", "decode images on the device", exc)
         return self._decode_on_host(batch, column)
@@ -323,7 +320,7 @@ class BatchDecoder:
     def _decode_on_device(self, data: pa.Array, column: ImageColumn) -> tuple[Any, Any]:
         """Decode `data` into a device tensor, the JPEGs split between the device and the host.
 
-        The device decoder takes `self._split`'s share of the JPEG rows while the engine
+        The device decoder takes this column's split's share of the JPEG rows while the engine
         decodes the rest, and every row the device cannot read, on a helper thread; the engine
         releases the GIL, so the two run at once. Both halves land in one tensor on the
         device, normalized once.
@@ -334,7 +331,7 @@ class BatchDecoder:
         expr, device = column.expr, self._backend.device
         jpegs = jpeg_rows(data)
         valid = np.asarray(data.is_valid().to_numpy(zero_copy_only=False), dtype=bool)
-        on_device = jpegs[: self._split.device_rows(len(jpegs))]
+        on_device = jpegs[: self._splits[column.name].device_rows(len(jpegs))]
         on_host = np.flatnonzero(valid & ~np.isin(np.arange(len(data)), on_device))
         host = self._host_pool.submit(
             _engine_decode, data.take(pa.array(on_host, pa.int64())), _pixels_of(expr)
@@ -381,7 +378,7 @@ class BatchDecoder:
 
     def _decode_on_host(self, batch: pa.RecordBatch, column: ImageColumn) -> pa.Array:
         """The engine's own decode of `column`, so a host fallback changes nothing."""
-        return _engine_decode(batch.column(column.source), column.expr)
+        return _engine_decode(batch.column(column.name), column.expr)
 
     def _type(self, expr: ImageFunc) -> pa.DataType:
         """The exact Arrow type the engine gives this decode, read once from an empty run."""
@@ -406,16 +403,9 @@ class BatchDecoder:
         return pa.ExtensionArray.from_storage(ext, storage)
 
     def _assemble(self, batch: pa.RecordBatch, decoded: dict[str, pa.Array]) -> pa.RecordBatch:
-        """`batch` with each decoded column replaced in place or inserted where it belongs."""
-        # Ascending position by construction (`_split_decodes`), which is what puts each
-        # inserted column back where the projection had it.
-        for column in self._columns:
-            array = decoded[column.name]
-            if column.position is None:
-                index = batch.schema.get_field_index(column.name)
-                batch = batch.set_column(index, column.name, array)
-            else:
-                batch = batch.add_column(column.position, column.name, array)
+        """`batch` with each image column's bytes replaced by its decoded pixels."""
+        for name, array in decoded.items():
+            batch = batch.set_column(batch.schema.get_field_index(name), name, array)
         return batch
 
     def _on_device(self, batch: pa.RecordBatch, decoded: dict[str, tuple[Any, Any]]) -> Any:
@@ -425,16 +415,10 @@ class BatchDecoder:
         if any(not valid.all() for _, valid in decoded.values()):
             hosted = {n: self._to_arrow(n, *d) for n, d in decoded.items()}
             return to_format(self._assemble(batch, hosted), "torch")
-        in_place = {c.name for c in self._columns if c.position is None}
-        rest = batch.drop_columns(sorted(in_place)) if in_place else batch
-        tensors = to_format(rest, "torch")
-        names = list(batch.schema.names)
-        for column in self._columns:
-            if column.position is not None:
-                names.insert(column.position, column.name)
+        tensors = to_format(batch.drop_columns(sorted(decoded)), "torch")
         return {
             n: decoded[n][0] if n in decoded else tensors[n]
-            for n in names
+            for n in batch.schema.names
             if n in decoded or n in tensors
         }
 
@@ -504,19 +488,27 @@ class DecodeSplit:
     The climb starts on the host. After each window it keeps moving the way that raised
     throughput and turns back, at half the step, the way that lowered it. The step never
     falls below `_MIN_STEP`, so the share keeps probing and follows a change in either side.
+    That is ``device="auto"``. ``device="gpu"`` is a request rather than a search, so its
+    split holds every JPEG on the device and does not climb (`for_device`).
     """
 
     _WINDOW = 8
     _MIN_STEP = 0.05
 
-    def __init__(self, share: float = 0.0, step: float = 0.2) -> None:
+    def __init__(self, share: float = 0.0, step: float = 0.2, *, adaptive: bool = True) -> None:
         self.share = share
+        self.adaptive = adaptive
         self._step = step
         self._direction = 1.0
         self._last: float | None = None
         self._times: list[float] = []
         self._rows = 0
         self._lock = threading.Lock()
+
+    @classmethod
+    def for_device(cls, device: str) -> DecodeSplit:
+        """The split a decode's `device` asks for: all on the device, or climbed (``"auto"``)."""
+        return cls() if device == "auto" else cls(1.0, adaptive=False)
 
     def device_rows(self, jpegs: int) -> int:
         """How many of `jpegs` rows the device takes this batch."""
@@ -526,6 +518,8 @@ class DecodeSplit:
         """Count one completed batch, and move the share at the end of each window."""
         import time
 
+        if not self.adaptive:
+            return
         now = time.perf_counter() if now is None else now
         with self._lock:
             if self._times:
