@@ -29,7 +29,8 @@ The private names re-exported below are the seams the decode tests drive directl
 the bus carries the compressed payload rather than the pixels, which for a photographic JPEG
 is roughly twelve times less traffic, and for video means NVDEC does the work instead of the
 SMs the model wanted. It reports an unavailable backend rather than failing wherever the
-libraries are absent, which is most CPU images.
+libraries are absent, which is most CPU images. `device_stage` applies it without being asked:
+a GPU `map_batches` stage directly above ``.image.to_tensor`` decodes its own images.
 """
 
 from __future__ import annotations

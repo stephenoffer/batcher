@@ -99,6 +99,27 @@ Everything before `.ml.infer` is a lazy plan the engine runs on CPU workers whil
 :::
 ::::
 
+## Decode on the GPU
+
+By default the decode runs on the host, in the engine, and it does not hold the device up. A `with_columns` beneath a GPU stage runs one chunk at a time on its own thread, so the host decodes the next batch while the model runs this one. Measured on four A10G nodes with ResNet-50 over 76k photographs, that ran 1.83x Ray Data's PIL pipeline with eight cores a GPU and 1.72x with four.
+
+`distributed.device_image_decode` moves the decode onto the GPU instead. When `.image.to_tensor(w, h)` or `.image.to_tensor_f32(...)` sits directly beneath a stage with `num_gpus > 0`, as it does after `bt.read.images(..., size=(h, w))`, the JPEG bytes travel to the GPU worker, which splits each batch between its device and its host cores at the share that gives the stage the most rows a second. It needs a device JPEG decoder on the workers: NVIDIA's nvImageCodec (`pip install nvidia-nvimgcodec-cu12`) where it is installed, torchvision's nvJPEG path otherwise.
+
+It is off by default because on the A10G nodes measured it was slower than the host, 1.45x and 1.52x Ray Data rather than 1.83x and 1.72x. An A10G has no hardware JPEG engine, so a decode on it takes time from the model. Parts that have them, such as the A100, H100 and L4, have not been measured. To try it, set the field and build the pipeline after:
+
+```python
+# docs: skip
+import dataclasses
+
+import batcher as bt
+from batcher.config import active_config, set_config
+
+base = active_config()
+set_config(base.replace(distributed=dataclasses.replace(base.distributed, device_image_decode=True)))
+```
+
+Ask for `batch_format="torch"` when you do. The image column then arrives as a tensor already on the device, so moving it there again is a no-op. Every other batch format receives host memory, exactly as before. A worker without a device decoder, a PNG, and a JPEG the device decoder rejects all fall back to the engine's own decoder, so the stage computes what the projection would have. A device decode is not bit-identical to the host decoder: like any two JPEG decoders, they differ by a level or two on some pixels.
+
 :::{warning}
 A GPU stage handed a bare function raises a `PerformanceWarning`, and that warning is nearly always a real 10× on the table. The weights belong in `__init__`, which runs once per worker, not in the call the engine makes on every batch.
 :::

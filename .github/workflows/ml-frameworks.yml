@@ -66,14 +66,16 @@ jobs:
         uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
 
       # torch from its CPU index: the default wheel pulls several GB of CUDA libraries a
-      # CPU runner cannot use. The version floors are the extras' own (`torch>=2.2`,
+      # CPU runner cannot use. torchvision comes from the same index, as the decoder the GPU
+      # image-decode stage's tests run on the CPU (`test_device_image_decode_torch.py`), which
+      # otherwise skips here too. The version floors are the extras' own (`torch>=2.2`,
       # `tensorflow>=2.15` in pyproject.toml). Everything else is held to `uv.lock`, for the
       # reason `ci.yml`'s install step gives.
       - name: Install engine + dev dependencies + frameworks
         run: |
           python -m pip install --upgrade pip 'uv==0.11.7'
           uv export --locked --no-hashes --no-emit-project --extra dev --extra tensorflow -o "$RUNNER_TEMP/constraints.txt"
-          pip install 'torch>=2.2' --index-url https://download.pytorch.org/whl/cpu
+          pip install 'torch>=2.2' torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -c "$RUNNER_TEMP/constraints.txt" -e '.[dev,tensorflow]'
           pip freeze > "$RUNNER_TEMP/resolved-requirements.txt"
 

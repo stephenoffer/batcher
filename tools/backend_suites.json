@@ -190,6 +190,7 @@
     "tests/integration/test_udf_result_shapes.py",
     "tests/unit/test_accelerator.py",
     "tests/unit/test_cpu_inference.py",
+    "tests/unit/test_device_image_decode_torch.py",
     "tests/unit/test_framework_ingest.py",
     "tests/unit/test_gpu_torch_kernel.py",
     "tests/unit/test_gpu_transform.py",

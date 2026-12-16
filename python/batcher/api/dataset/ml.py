@@ -494,7 +494,9 @@ class DatasetML:
 
         Either way `num_gpus`/`concurrency`/`accelerator_type`/`model_memory_gb` place
         and size the model on GPU actors while upstream preprocessing stays on CPU
-        workers — the heterogeneous pipeline Ray Data specializes in. For arbitrary
+        workers — the heterogeneous pipeline Ray Data specializes in. With
+        `distributed.device_image_decode` on, an ``.image.to_tensor(...)`` decode directly
+        beneath a GPU stage runs on that stage's device instead. For arbitrary
         batch work that is not model inference, use `map_batches` directly.
 
         Args:

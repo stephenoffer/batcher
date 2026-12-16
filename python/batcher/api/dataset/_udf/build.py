@@ -225,33 +225,38 @@ def build_map_batches(
     warn_async_combos(fn, multiprocessing, placement.num_gpus)
     warn_if_model_reloads(fn, placement.num_gpus)
     warn_if_pushdown_is_defeated(input_columns, ds.columns, names)
-    return ds._derive(
-        MapBatches(
-            ds._plan,
-            fn,
-            batch_size,
-            tuple(names) if names is not None else None,
-            input_columns=tuple(input_columns) if input_columns is not None else None,
-            preserves_columns=(tuple(preserves_columns) if preserves_columns is not None else None),
-            num_workers=resolve_num_workers(num_workers, placement.num_gpus),
-            num_gpus=placement.num_gpus,
-            concurrency=placement.concurrency,
-            batch_format=batch_format,
-            accelerator_type=placement.accelerator_type,
-            resources=resources,
-            model_memory_gb=model_memory_gb,
-            multiprocessing=multiprocessing,
-            max_errored_rows=max_errored_rows,
-            max_retries=retries,
-            retry_backoff_s=backoff_s,
-            retry_on=retry_types,
-            timeout_s=timeout_s,
-            max_concurrency=max_concurrency,
-            output_schema=schema,
-            error_column=error_column,
-            per_row=per_row,
-        )
+    stage = MapBatches(
+        ds._plan,
+        fn,
+        batch_size,
+        tuple(names) if names is not None else None,
+        input_columns=tuple(input_columns) if input_columns is not None else None,
+        preserves_columns=(tuple(preserves_columns) if preserves_columns is not None else None),
+        num_workers=resolve_num_workers(num_workers, placement.num_gpus),
+        num_gpus=placement.num_gpus,
+        concurrency=placement.concurrency,
+        batch_format=batch_format,
+        accelerator_type=placement.accelerator_type,
+        resources=resources,
+        model_memory_gb=model_memory_gb,
+        multiprocessing=multiprocessing,
+        max_errored_rows=max_errored_rows,
+        max_retries=retries,
+        retry_backoff_s=backoff_s,
+        retry_on=retry_types,
+        timeout_s=timeout_s,
+        max_concurrency=max_concurrency,
+        output_schema=schema,
+        error_column=error_column,
+        per_row=per_row,
     )
+    if stage.num_gpus > 0:
+        # With `distributed.device_image_decode` on, the decode beneath a GPU stage moves
+        # onto that stage's device (`ml.decode.device_stage`).
+        from batcher.ml.decode.device_stage import decode_images_on_device
+
+        stage = decode_images_on_device(stage)
+    return ds._derive(stage)
 
 
 def build_rows(

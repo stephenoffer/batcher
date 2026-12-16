@@ -264,13 +264,19 @@ def test_a_resolved_backend_needs_both_a_device_and_a_library(monkeypatch):
         accelerated.reset_decode_backend_probe()
 
 
-def test_a_resolved_image_backend_decodes_batched(monkeypatch):
+@pytest.mark.parametrize(
+    ("installed", "expected"),
+    [({"nvidia.nvimgcodec", "torchvision.io"}, "nvimgcodec"), ({"torchvision.io"}, "torchvision")],
+    ids=["both", "torchvision-only"],
+)
+def test_a_resolved_image_backend_decodes_batched(monkeypatch, installed, expected):
+    """nvImageCodec is preferred where it is installed, and torchvision serves where it is not."""
     monkeypatch.setattr(accelerated, "_cuda_device", lambda: "cuda")
-    monkeypatch.setattr(accelerated, "_importable", lambda path: True)
+    monkeypatch.setattr(accelerated, "_importable", lambda path: path in installed)
     accelerated.reset_decode_backend_probe()
     try:
         backend = accelerated.image_decode_backend()
-        assert backend.name == "torchvision"
+        assert backend.name == expected
         # A per-image call into a device decoder loses to the host decoder it replaced, so
         # batched is a property of the plan rather than a performance footnote.
         assert backend.batched is True

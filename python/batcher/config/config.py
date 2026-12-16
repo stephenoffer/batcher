@@ -1757,6 +1757,22 @@ class DistributedConfig:
     # fallback-safe (no-op on CPU / a GPU without fast half / when torch is absent / on any
     # failure). Set False to force FP32 (bit-exact repro, or a model that needs full precision).
     autocast_inference: bool = True
+    # Decode a GPU stage's images on its own device. A `map_batches` stage holding a GPU
+    # directly above `.image.to_tensor(...)` / `.image.to_tensor_f32(...)` receives the encoded
+    # bytes instead and decodes them where its model runs, split between the device
+    # (nvImageCodec, else torchvision's nvJPEG) and the engine's kernel on the host at the share
+    # that gives the stage the most rows a second (`ml.decode.device_stage`). Several batches
+    # decode while one forward pass runs. Read when the stage is built.
+    # Pixels from a device decode are not bit-identical to the host decoder's (a level or two
+    # on some pixels, as between any two JPEG decoders).
+    #
+    # **Off by default, on measurement.** On A10G nodes with 8 and with 4 cores a GPU, ResNet-50
+    # over 76k photographs, streaming the decode on the host (a `Project` beneath the stage,
+    # which `core.udf.stream` runs per chunk on its own thread) ran 1.83x and 1.72x Ray Data,
+    # and this device decode 1.45x and 1.52x, with nvImageCodec or torchvision as the decoder.
+    # An A10G has no hardware JPEG engine, so its decode takes time from the model. A part that
+    # has them (A100, H100, L4) has not been measured; turn this on to try one.
+    device_image_decode: bool = False
     # Ship cuDF (RAPIDS) to the `backend="gpu"` worker tasks so the GPU group-by uses cuDF's
     # mature kernels (~3x the hand-rolled torch fallback, and the engine behind Polars-GPU).
     # Delivered through `gpu_rapids_path` where a shared mount is configured and through a pip

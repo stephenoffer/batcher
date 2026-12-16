@@ -183,7 +183,7 @@ Stateless map and inference partitions are placed and submitted by the fields be
 
 ### Inference stages
 
-These fields govern `map_batches` model stages and `ds.ml.infer` on a cluster. Each is result-preserving, apart from the numeric precision `autocast_inference` changes.
+These fields govern `map_batches` model stages and `ds.ml.infer` on a cluster. Each is result-preserving, apart from the numeric precision `autocast_inference` changes and the decoder `device_image_decode` picks.
 
 | Field | Default | Meaning |
 |-------|---------|---------|
@@ -193,6 +193,7 @@ These fields govern `map_batches` model stages and `ds.ml.infer` on a cluster. E
 | `map_inflight_depth` | `2` | Partitions an inference actor may have in flight, so the device stays fed while the next partition is dispatched. |
 | `map_inflight_adaptive` | `True` | Let a prior run's measured low GPU utilization raise the in-flight depth, within a bound. A first run is unchanged. |
 | `autocast_inference` | `True` | Run a GPU inference forward pass under `torch.autocast` in the device's fast half-precision type. No-op on CPU, without `torch`, or on failure. `False` forces full precision for bit-exact reproduction. |
+| `device_image_decode` | `False` | Decode the images a GPU stage reads on that stage's device. When `.image.to_tensor(...)` or `.image.to_tensor_f32(...)` sits directly beneath a stage with `num_gpus > 0`, the stage receives the JPEG bytes and splits their decode between the device (nvImageCodec, else torchvision's nvJPEG) and the engine's decoder on the host, at the share that gives the stage the most rows a second. Off by default because, on the A10G nodes measured, decoding on the host was faster: an A10G has no hardware JPEG engine. Pixels differ from the host decoder's by a level or two on some pixels. Read when the stage is built. |
 | `torch_compile` | `True` | Apply `channels_last` and `torch.compile` to a convolutional vision model in the managed `ds.ml.infer` path. Text models stay eager. Set `False` for a job too small to repay the compile. |
 | `gpu_activation_bytes_per_row` | `65536` | Estimated activation bytes per row, used only to seed an inference stage's first batch size from the VRAM left after the model. The throughput controller corrects it from measurements. |
 
