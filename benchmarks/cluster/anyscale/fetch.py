@@ -34,7 +34,8 @@ def main() -> None:
     for step, body in _BLOCK.findall(log):
         (out / f"{step}.json").write_text(body)
         print(f"wrote {out / f'{step}.json'}")
-    print("\n".join(log.splitlines()[-args.tail :]))
+    if args.tail > 0:  # `[-0:]` would be the whole log
+        print("\n".join(log.splitlines()[-args.tail :]))
 
 
 if __name__ == "__main__":

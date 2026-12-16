@@ -1,8 +1,8 @@
 # TPC-H
 
-This page reports Batcher's TPC-H results against DuckDB, Polars, Daft and Spark at scale factors 1 and 10, and the planner work behind them.
+This page reports Batcher's TPC-H results against DuckDB, Polars, Daft and Spark at scale factors 1, 10 and 100, and the planner work behind them.
 
-Against DuckDB reading the same Arrow, Batcher is about four times faster at sf1 and three times faster at sf10. Against DuckDB on its own compressed store, the harder bar, it leads at both scales: 0.72x at sf1 and 0.963x at sf10.
+Against DuckDB reading the same Arrow, Batcher is about four times faster at sf1 and three times faster at sf10. Against DuckDB on its own compressed store, the harder bar, it leads at both scales: 0.72x at sf1 and 0.963x at sf10. At sf100, with both engines reading the same Parquet files, it still trails DuckDB at 1.073x and is 2.2x faster than Polars.
 
 ## Correctness first
 
@@ -51,6 +51,12 @@ The gains came from a sharded probe-side Bloom filter, a multi-join plan that ke
 ![Bar chart of the TPC-H scale-factor-10 suite on the same Arrow input, from the 2026-08-28 sweep on 92 cores. Batcher is 3.03x faster than DuckDB reading the same Arrow and 2.86x faster than Polars.](/_static/diagrams/tpch_sf10.svg)
 
 The chart is the sf10 board of 2026-08-28 on 92 cores, best of three, on the same Arrow input.
+
+## At sf100
+
+At sf100, `lineitem` holds 600 million rows. Every engine reads the same Snappy-compressed Parquet files from local NVMe, in scan mode, on a 64-core Anyscale node of which the job gets 45 cores. Against DuckDB 2.0.1 on 2026-12-15, Batcher's geometric mean is 1.073x. It wins 7 of 22 queries (q9, q11, q14, q15, q18, q21 and q22), and per query it ranges from 0.60x to 1.62x. Its largest losses are q10 at 1.62x and q19 at 1.60x. Against Polars on the same node, Batcher is 0.451x, faster on 19 of 22. Every engine's answers matched DuckDB's on all 22 queries.
+
+Batcher reads Parquet through a patched copy of parquet-rs. Two patches remove zero-filling of buffers the decoder overwrites, and a third decodes one-value dictionary runs without a header parse per value. In same-node A/Bs, the first two took 7.1% off the suite and the third another 2.0%. [`third_party/README.md`](https://github.com/stephenoffer/batcher/blob/main/third_party/README.md) describes the patches, and [`benchmarks/BENCHMARK_RESULTS.md`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/BENCHMARK_RESULTS.md) records the runs and the profiles of the queries Batcher still loses.
 
 ## Per query
 

@@ -1,5 +1,108 @@
 # Batcher CPU benchmark results
 
+## After the merge with main: TPC-H sf100 at 1.073x DuckDB with a third parquet-rs patch, and the board against DuckDB 2.0.1 (2026-12-15)
+
+Every run here is an Anyscale job from `benchmarks/cluster/anyscale/` on one m6id.16xlarge
+(Xeon 8375C, 64 vCPU of which the job's cgroup grants 45, 180 GiB), release engine, commit
+`bfbe4bf9` (`main` after the fast-forward) plus the uncommitted changes named per section.
+**The competitor is DuckDB 2.0.1**: the kit installs `duckdb>=1.0`, so the jobs took the newest
+release, not the 1.5.4 that `uv.lock` pins for the test oracle. Polars is the newest release too.
+TPC-H sf100 reads the DuckDB-1.1.3-written Snappy Parquet of `s3://ray-benchmark-data`, staged to
+local NVMe, with `--scan --isolate`; every engine reads the same files.
+
+### The parquet-rs patches, measured again on one node
+
+The A/B runs each arm on the same node, rebuilding the engine between them, and runs DuckDB in
+both arms as the control.
+
+| Arm | Batcher total | vs DuckDB (geomean) | Arm / other arm | DuckDB run 1 / run 2 |
+|---|---:|---:|---:|---:|
+| `0001`+`0002` (zero-fill) | 26,736 ms | 1.093 | 0.929 | 0.994 |
+| neither | 28,837 ms | 1.177 | | |
+| `0001`+`0002`+`0003` (RLE run loop) | 26,784 ms | **1.073** | 0.980 | 1.000 |
+| `0001`+`0002` | 27,195 ms | 1.095 | | |
+
+The first pair re-measures the zero-fill patches after `0002` was changed to set the vector's
+length only once the decoder returns: 7.1% less time, 21 of 22 queries faster and q16 unchanged,
+against 7.7% measured across two nodes before the change. The second pair measures the new
+`0003` by reversing it alone: 2.0% off the suite, with q12 10.9%, q16 9.1%, q19 7.5% and q4 5.3%
+faster, and q19's CPU 83.9 s -> 75.1 s. q9 and q10 read 3.5% slower; neither reads a short-run
+dictionary column, and the patch adds one byte comparison per run there, so this is the node's
+noise. Every answer matched DuckDB in all four arms.
+
+`0003` exists because of what a profile of the five worst queries showed. `perf` over
+`qprofile.py` on q19, q10, q12, q16 and q2 put parquet-rs's RLE index decode (`RleDecoder::reload`
+13.3%, `get_batch` 5.9%, `BitReader::get_vlq_int` 3.8%) at 23% of q19's CPU and of q12's.
+DuckDB 1.1.3 writes dictionary indices as RLE runs only, so `l_shipmode`'s seven values come out
+as runs of 7/6 value on average: 1.71 bytes per value against 0.375 bit-packed. parquet-rs paid a
+varint parse per value. `third_party/README.md` says what the patch relies on and how it is tested.
+
+The rest of the same profiles is where the remaining sf100 gap is:
+
+| Query | vs DuckDB | Largest costs in Batcher's profile |
+|---|---:|---|
+| q10 | 1.62 | Snappy 26.5%, `memmove` 17.3%; the 7-key aggregate (5 wide strings) is 40% of operator time and the cores are 80% busy |
+| q19 | 1.60 | Snappy 23.6%, `memmove` 22.1%, RLE decode 23% (before `0003`), `extend_from_dictionary` 11.1% |
+| q16 | 1.38 | `memmove` 17.6%, Snappy 9.3%, `distinct_pairs_to_list` 7.0% |
+| q2 | 1.33 | Snappy 38.2%, `memmove` 12.4%, the join key filter 6.2% |
+
+Batcher now wins 7 of 22 (q9, q11, q14, q15, q18, q21, q22), from 0.60x to 1.62x per query.
+
+### Polars on the same node
+
+Measured in the zero-fill A/B job, so against the `0001`+`0002` build: Batcher is **0.451x**
+Polars' geomean, 2.2x faster, and wins 19 of 22. Polars is faster on q2 (272 against 329 ms), q15
+(799 against 873) and q17 (738 against 1,311). Polars' answers matched DuckDB on all 22.
+
+### The board
+
+One job, `bfbe4bf9` plus the job-kit changes, before `0003`. Geomean of `batcher / engine`,
+below 1.0 is a win:
+
+| Suite | vs DuckDB | vs Polars | Wins vs DuckDB | Worst vs DuckDB |
+|---|---:|---:|---:|---|
+| Operator mix (100 cases) | 0.817 | 0.167 | 46 of 96 | `op-cube` 4.43x, `op-dt-truncate-month` 3.33x, `op-dt-strftime` 2.91x |
+| H2O groupby, 1e7 | 1.024 | 0.420 | 5 of 10 | q9 1.78x, q4 1.54x, q7 1.47x |
+| H2O join, 1e7 | 0.739 | 0.380 | 5 of 5 | q5 0.89x |
+| TPC-DS sf10 (`--isolate`) | 1.206 | | 31 of 97 | q5 5.50x, q37 4.70x, q82 4.23x |
+| ClickBench | 0.538 | | 26 of 41 | q15 2.04x, q16 1.94x, q17 1.88x |
+
+TPC-DS sf10 is not a regression from the merge. The branch before the merge (`59dd566c` plus its
+then-uncommitted work), run on the same node type in two jobs on 2026-12-09 without `--isolate`,
+read 1.317 and 1.345, with q78 failing the same way. Per query, Batcher is 0.956x its own
+pre-merge time; DuckDB's times in the two jobs differ by 4%. The merge
+fixed q44, which returned a wrong rank before (`rnk` 8 against DuckDB's 9).
+
+**q78 is the one failed check, and it is a DuckDB 2.0 semantics change, not a Batcher defect.**
+`round((ss_qty*1.00)/(...), 2)` returns 1.78 from Batcher and 1.77 from DuckDB 2.0.1 on four rows.
+A diagnostic job compared the full unlimited result by key: the store, web and catalog quantities
+and costs agree on every row, and only the rounding differs, at 71/40, 61/40 and 53/40 and at
+78/80 = 0.975. DuckDB 2.0.1 rounds the exact binary value of the double, so 1.775, which is
+1.77499999999999991 as a double, gives 1.77, and so does `round(1.775::DOUBLE, 2)`. DuckDB 1.5.4,
+the repo's test oracle, gives 1.78 like Batcher, and both versions give 1.78 for
+`round(1.775::DECIMAL(10,3), 2)`. Whether Batcher follows DuckDB 2.0 here is an open decision.
+
+### The distributed tests
+
+The same commit on 8 x m5d.4xlarge (`pm-dist8`) ran `test_distributed`, `_dataset`,
+`_function_vocabulary`, `_merge`, `_spilling`, `_partition_aligned`, `_aligned_on_the_fleet`,
+`_skewed_sort` and `test_flight_shuffle`: **296 passed, 74 skipped**, in 3 min 4 s. The
+2026-10-06 cluster run recorded 69 skips in `test_distributed_function_vocabulary` alone.
+
+### Found and not fixed
+
+- **q10's aggregate is not pushed below the join.** `pre_aggregation_through_join` would group
+  `lineitem` by `l_orderkey` first, but it requires the other side to be *provably* unique on the
+  join key, and `customer JOIN orders JOIN nation` carries no exact statistics. Its cost gates also
+  need a distinct count of `l_orderkey` over the filtered rows, which no footer gives. The
+  uniqueness gate exists because an estimated proof once halved SUM and COUNT
+  (`kyber/rules/joins/rewrites.py`), so it was left alone.
+- **Dictionary strings are expanded row by row** (`extend_from_dictionary`, 11% of q19, 9.8% of
+  q12) wherever the late-materialized read does not win its own timing. The engine has no
+  dictionary or `StringView` columns past the scan, so this is the known gap, not a decoder bug.
+- **TPC-DS q37 and q82** spend their time probing all of `catalog_sales` / `store_sales`
+  (54 against 11 ms); the plan itself is the expected one.
+
 ## Distributed TPC-H SF1000, round two: 426 s -> 391 s warm, cold runs 1134 s -> 835 s, and Daft measured on the same clusters (2026-10-07)
 
 This uses the same harness, cluster shape and data as the section below (8 x m5d.4xlarge
