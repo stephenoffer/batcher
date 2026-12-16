@@ -13,9 +13,9 @@ from decimal import Decimal
 
 import pyarrow as pa
 import pytest
-from tests._harness import assert_same, assert_same_ordered
 
 import batcher as bt
+from _harness import assert_same, assert_same_ordered
 
 pytestmark = pytest.mark.differential
 

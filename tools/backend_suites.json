@@ -141,6 +141,7 @@
     "tests/unit/test_governed_writes.py",
     "tests/unit/test_gpu_adaptive.py",
     "tests/unit/test_gpu_autoscale_ceiling.py",
+    "tests/unit/test_gpu_shard_affinity.py",
     "tests/unit/test_gpu_single_device_gate.py",
     "tests/unit/test_gpu_warm_devices.py",
     "tests/unit/test_map_agg_actor_pool.py",
