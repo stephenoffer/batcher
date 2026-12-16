@@ -67,6 +67,8 @@ def _sys_block_name(path: str) -> str:
     a partition (``nvme0n1p1``) as well as a whole disk, then walks up to the parent disk
     because the rotational and queue attributes live on the disk rather than the partition.
     """
+    if not hasattr(os, "major"):
+        return ""  # Windows: no device numbers, and no `/sys` to resolve them through
     try:
         st = os.stat(path)
     except OSError:

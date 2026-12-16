@@ -332,6 +332,18 @@ def test_storage_class_is_coarse_enough_to_be_stable():
     assert storage.device_class("/nonexistent-path-for-a-test") in {"memory", "unknown"}
 
 
+def test_storage_class_is_unknown_where_os_has_no_device_numbers(monkeypatch, tmp_path):
+    # Windows has no `os.major`, and the class is computed while fingerprinting the machine,
+    # so raising there took down the first query of every Windows process.
+    assert hasattr(os, "major"), "this platform cannot show the guard doing anything"
+    storage.device_class.cache_clear()
+    monkeypatch.delattr(storage.os, "major")
+    try:
+        assert storage.device_class(str(tmp_path)) in {"memory", "unknown"}
+    finally:
+        storage.device_class.cache_clear()
+
+
 def test_gpu_absence_never_false_negatives_off_linux(monkeypatch):
     # macOS Metal devices have no device node, so the cheap path must decline to answer there
     # rather than report "no GPU" on a machine that has one.

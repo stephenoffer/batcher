@@ -2964,7 +2964,7 @@ Effective hardware detection — what this process's machine really is and reall
 | `nvml.py` | 536 | Live device telemetry through NVML — what a GPU is *doing*, not what it is. |
 | `probes.py` | 110 | The one hook that clears every memoized hardware reading. |
 | `profile.py` | 386 | The machine's identity — one record of what this hardware is, and a key that names it. |
-| `storage.py` | 284 | The block device behind a directory — what spilling to it will actually cost. |
+| `storage.py` | 286 | The block device behind a directory — what spilling to it will actually cost. |
 | `sysfs.py` | 237 | Reading a kernel pseudo-file, where "absent" means "unknown" rather than "error". |
 | `topology.py` | 188 | NUMA and SMT topology — which cores are really independent, and where memory is cheap. |
 
