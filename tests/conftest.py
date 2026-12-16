@@ -260,6 +260,42 @@ def _isolate_topology_cache():
         scaling._reset_topology_cache()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_host_hardware(monkeypatch, tmp_path_factory):
+    """Describe every test's host as unidentified and fabric-less, unless the test says otherwise.
+
+    The site and fabric probes read the real machine: the firmware's DMI strings, and
+    `/sys/class/infiniband` and `/sys/class/net`. On a laptop all three read as nothing, so a
+    test that assumed "no cloud, no fabric" passed. A GitHub runner is an Azure VM with two
+    active RDMA ports, so the same tests asked the AWS metadata service a question the probe
+    no longer sent (the firmware said Azure), and priced a shuffled byte at the runner's
+    20 Gb/s (`net` weight 8.0, not the default 2.0). They failed because of where they ran.
+
+    Pointing the sysfs roots at a directory that does not exist is the same "absent" stand-in
+    the fabric tests already use, so a test that builds its own fake sysfs, or restores the
+    real DMI probe, overrides this with its own `monkeypatch` exactly as before.
+    """
+    from batcher._internal.hardware.fabric import ethernet, rdma
+    from batcher._internal.site import provider
+
+    absent = str(tmp_path_factory.getbasetemp() / "no-such-sysfs")
+    monkeypatch.setattr(rdma, "RDMA_SYSFS_ROOT", absent)
+    monkeypatch.setattr(ethernet, "ETHERNET_SYSFS_ROOT", absent)
+    monkeypatch.setattr(provider, "dmi_identity", lambda: ("", "", None))
+
+    def _forget() -> None:
+        rdma.reset_fabric_probes()
+        provider.reset_provider_probe()
+        # Only code that already imported the cost model can have memoized a weight.
+        fabric = sys.modules.get("batcher.kyber.cost.fabric")
+        if fabric is not None:
+            fabric.reset_fabric_weight()
+
+    _forget()
+    yield
+    _forget()
+
+
 #: Env var naming a directory mounted on **every** node of the Ray cluster under test.
 #: Takes precedence over the conventional mounts below.
 SHARED_DIR_ENV = "BATCHER_TEST_SHARED_DIR"

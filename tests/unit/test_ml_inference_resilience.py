@@ -150,3 +150,58 @@ def test_a_spent_budget_still_fails_the_job() -> None:
     ds = bt.from_pydict({"q": ["a", "b", "c"]})
     with pytest.raises(RuntimeError, match="every row is refused"):
         ds.ml.generate(factory, prompt_column="q", max_errored_rows=1).to_pydict()
+
+
+def _refusing(reply):
+    """An engine refusing any prompt that names ``bad``, and answering `reply` otherwise.
+
+    A substring, because `extract` and `classify` wrap the column value in their own prompt.
+    """
+
+    def engine(prompts):
+        if any("bad" in p for p in prompts):
+            raise RuntimeError("content filter")
+        return [reply] * len(prompts)
+
+    return engine
+
+
+def test_each_engine_draws_on_its_own_budget() -> None:
+    """The allowance belongs to the engine factory the caller passed, as the user guide says.
+
+    It was keyed on the wrapper class each call builds rather than on the factory inside it,
+    so every call of a method in a process drew on one allowance: a job that spent it left
+    none for a different engine's job, which is how the LLM guide's own example failed in CI.
+    Each factory is its own `def`, because two closures of one `def` *are* one function to
+    the budget, by the same documented rule.
+    """
+
+    def first_generator():
+        return _refusing("hi")
+
+    def second_generator():
+        return _refusing("hi")
+
+    def first_extractor():
+        return _refusing('{"v": 1}')
+
+    def second_extractor():
+        return _refusing('{"v": 1}')
+
+    def first_classifier():
+        return _refusing("yes")
+
+    def second_classifier():
+        return _refusing("yes")
+
+    ds = bt.from_pydict({"q": ["ok", "bad"]})
+    calls = {
+        "generate": ((first_generator, second_generator), {}),
+        "extract": ((first_extractor, second_extractor), {"schema": {"v": "int64"}}),
+        "classify": ((first_classifier, second_classifier), {"labels": ["yes", "no"]}),
+    }
+    for method, (factories, options) in calls.items():
+        for factory in factories:
+            call = getattr(ds.ml, method)
+            got = call(factory, prompt_column="q", max_errored_rows=1, batch_size=1, **options)
+            assert got.to_pydict()["q"] == ["ok"], (method, factory.__name__)

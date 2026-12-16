@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 
+import duckdb
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
@@ -108,13 +109,28 @@ def test_window_count_on_a_sharded_input(duck, streaming):
         "SELECT k, count(*) AS c FROM t GROUP BY k QUALIFY sum(count(*)) OVER () > 3",
         "SELECT k * 10 AS kk, sum(x) AS total, rank() OVER (ORDER BY k) AS r FROM t GROUP BY k "
         "QUALIFY kk > 10",
-        "SELECT k, sum(x) AS s FROM t WHERE x > 100 GROUP BY k "
-        "QUALIFY row_number() OVER (ORDER BY k) = 1",
         "SELECT k, x FROM t QUALIFY count(*) OVER (PARTITION BY k) >= 2",
     ],
 )
 def test_grouped_qualify(session, duck, q):
     _check(session, duck, q)
+
+
+_QUALIFY_NO_GROUPS = (
+    "SELECT k, sum(x) AS s FROM t WHERE x > 100 GROUP BY k "
+    "QUALIFY row_number() OVER (ORDER BY k) = 1"
+)
+
+
+def test_grouped_qualify_over_no_groups(session, duck):
+    # No row survives the WHERE, so there is no group to qualify and the answer is no rows.
+    # DuckDB 1.x answers one row of NULLs here (1.5.4 does; 2.0.1 answers no rows), so below
+    # 2.0 the right answer is asserted directly instead of DuckDB's.
+    got = session.sql(_QUALIFY_NO_GROUPS).collect()
+    if int(duckdb.__version__.split(".")[0]) < 2:
+        assert (got.num_rows, got.column_names) == (0, ["k", "s"])
+    else:
+        assert_same(got, duck.sql(_QUALIFY_NO_GROUPS))
 
 
 @pytest.mark.parametrize(

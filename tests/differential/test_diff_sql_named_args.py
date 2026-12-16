@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import pyarrow as pa
 import pytest
-from tests._harness import assert_same
 
 import batcher as bt
+from _harness import assert_same
 
 pytestmark = pytest.mark.differential
 

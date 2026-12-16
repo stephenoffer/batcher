@@ -13,9 +13,9 @@ import sys
 import types
 
 import pytest
-from tests._harness import assert_same
 
 import batcher as bt
+from _harness import assert_same
 from batcher._internal.errors import BackendError
 from batcher.io.formats.sql.dbapi.source import DBAPISource
 

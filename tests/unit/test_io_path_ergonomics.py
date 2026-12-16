@@ -67,6 +67,18 @@ def test_normalize_source_path_list_becomes_root_plus_files() -> None:
     assert files == ["/data/a.csv", "/data/b.csv"]
 
 
+def test_a_file_list_root_is_a_directory_every_file_is_in() -> None:
+    # Compared character by character, `ab` and `ac` share `a`: a directory neither file
+    # is in, and the name statistics and governance then key the read on.
+    root, _ = normalize_source_path(["s3://bkt/ab/x.parquet", "s3://bkt/ac/y.parquet"])
+    assert root == "s3://bkt"
+
+
+def test_a_file_list_across_buckets_falls_back_to_the_first_directory() -> None:
+    root, _ = normalize_source_path(["s3://b1/x/f.parquet", "s3://b2/y/f.parquet"])
+    assert root == "s3://b1/x"
+
+
 def test_normalize_source_path_single_has_no_file_list() -> None:
     assert normalize_source_path("/data/a.csv") == ("/data/a.csv", None)
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
+from batcher.metadata.udf_stats import carry_udf_identity
 from batcher.ml.llm.columns import _usage_columns as _usage_columns  # test seam (relocated)
 from batcher.ml.llm.engines import Engine, EngineFactory
 from batcher.ml.llm.requests import (
@@ -169,6 +170,9 @@ def llm_udf(
             if callable(close):
                 close()
 
+    # Keyed as the engine it runs rather than as this class, whose one name made every
+    # `generate` call in a process share a single `max_errored_rows` allowance.
+    carry_udf_identity(_LlmGenerate, engine_factory)
     return _LlmGenerate
 
 

@@ -25,6 +25,7 @@ import pyarrow as pa
 
 from batcher._internal.logging import note_suppressed
 from batcher._internal.mathx import ceil_div
+from batcher.config import active_config
 from batcher.core.runtime import default_hub
 from batcher.core.udf.call import shared_error_budget
 from batcher.core.udf.processes import is_picklable
@@ -251,8 +252,10 @@ def thread_batch_target(
 def _byte_bounded(target: int, morsel: int, current: list[pa.RecordBatch]) -> int:
     """`target` rows, reduced so one batch holds at most ``_THREAD_COARSE_BATCH_BYTES``.
 
-    Never below the morsel: that is already the engine's unit of work, and shrinking past it
-    would trade the memory bound for per-call overhead the morsel path itself accepts. With no
+    Never below one engine morsel: that is already the engine's unit of work, and shrinking
+    past it would trade the memory bound for per-call overhead the morsel path itself accepts.
+    A morsel is `morsel` rows *or* ``morsel_bytes``, whichever trips first, and flooring at the
+    row half alone let a 16 KiB row take a 256 MiB batch and a 1 MiB image row 16 GiB. With no
     sample to measure a row width from, the target passes through unchanged.
     """
     rows = sum(b.num_rows for b in current)
@@ -260,7 +263,8 @@ def _byte_bounded(target: int, morsel: int, current: list[pa.RecordBatch]) -> in
         return target
     per_row = max(1, total_retained_bytes(current) // rows)
     warn_if_row_is_unsplittable(per_row)  # this path's copy of the dead end; see `sizing`
-    return max(morsel, min(target, max(1, _THREAD_COARSE_BATCH_BYTES // per_row)))
+    floor = max(1, min(morsel, active_config().execution.morsel_bytes // per_row))
+    return max(floor, min(target, max(1, _THREAD_COARSE_BATCH_BYTES // per_row)))
 
 
 def _prefer_processes(op: MapBatches, total_rows: int, current: list[pa.RecordBatch]) -> bool:

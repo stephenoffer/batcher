@@ -34,6 +34,11 @@ from batcher.plan.functions.collection import map_from_arrays
 
 __all__ = ["map_function", "map_subscript"]
 
+#: `cardinality(m)`'s typed node, which sqlglot added in 30.40. Earlier releases in the
+#: supported range (`>=30.30,<31`) parse it as `exp.Anonymous`, served by the anonymous
+#: table's `"cardinality": "len"` entry; both spellings must reach the same kernel.
+_CARDINALITY = getattr(exp, "Cardinality", None)
+
 
 def map_function(tr, node) -> Expr | None:
     """Build the `.map` expression for `node`, or None if it is not a map function.
@@ -71,6 +76,8 @@ def map_function(tr, node) -> Expr | None:
         # `map_keys` gets a typed node, so without this branch it raises "unsupported SQL
         # expression" beside its own working kernel.
         return tr._scalar(node.this).map.keys()
+    if _CARDINALITY is not None and isinstance(node, _CARDINALITY):
+        return tr._scalar(node.this).map.len()
     return None
 
 

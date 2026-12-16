@@ -74,8 +74,12 @@ def test_dml_and_ddl_are_dispatched_before_the_query_translator() -> None:
     # genuinely for unsupported statement *forms* — asserted so the error message,
     # which says exactly that, stays true.
     ds = bt.from_pydict({"x": [1]})
-    for query in ("DELETE FROM t", "UPDATE t SET x = 1", "INSERT INTO t VALUES (2)"):
-        assert bt.sql(query, t=ds) is not None
+    # In a session of its own: DML writes its result back to the session it runs in, and on
+    # the process default that left a table `t` for every later test, so a "fresh session
+    # lists nothing" test elsewhere in the suite listed `t`.
+    with bt.Session().activate():
+        for query in ("DELETE FROM t", "UPDATE t SET x = 1", "INSERT INTO t VALUES (2)"):
+            assert bt.sql(query, t=ds) is not None
 
 
 def test_valid_sql_is_untouched_by_the_wrapping() -> None:

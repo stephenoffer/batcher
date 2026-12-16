@@ -14,6 +14,7 @@ import pyarrow.compute as pc
 import pytest
 
 import batcher as bt
+from batcher.config import active_config
 from batcher.core import default_hub
 from batcher.core.udf import strategy as strat
 from batcher.metadata.hardware_scope import scoped
@@ -186,6 +187,23 @@ def test_wide_rows_get_fewer_rows_than_the_light_target():
     # And the wide batch stays inside the byte budget.
     per_row = sum(b.nbytes for b in wide) // sum(b.num_rows for b in wide)
     assert wide_target * per_row <= max(strat._THREAD_COARSE_BATCH_BYTES, morsel * per_row)
+
+
+def test_a_row_too_wide_for_a_row_morsel_still_gets_the_byte_budget():
+    """A morsel is 16,384 rows *or* 1 MiB, and the byte half is the one wide rows trip.
+
+    Flooring at the row half alone handed 16 KiB rows a 16,384-row batch: 256 MiB, twice the
+    budget, which a plain `map_batches` over image rows multiplied into gigabytes per call.
+    """
+    wide = pa.table({"blob": pa.array([b"x" * 16_384] * 64, pa.large_binary())}).to_batches()
+    per_row = sum(b.nbytes for b in wide) // sum(b.num_rows for b in wide)
+
+    target = strat._byte_bounded(262_144, 16_384, wide)
+
+    assert target * per_row <= strat._THREAD_COARSE_BATCH_BYTES
+    # Still at least one engine morsel's worth of bytes, so the per-call overhead stays paid
+    # down the way the morsel path pays it.
+    assert target * per_row >= active_config().execution.morsel_bytes
 
 
 def test_byte_bound_passes_the_target_through_with_no_sample():

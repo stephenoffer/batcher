@@ -8,6 +8,8 @@ untouched. Ray is optional for Batcher, so the module skips cleanly without it.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -48,10 +50,12 @@ def test_ray_reads_webdataset_samples_with_missing_members(tmp_path):
     rows = sorted(
         ray_data.read_webdataset(out, decoder=None).take_all(), key=lambda r: r["__key__"]
     )
-    assert [(r["__key__"], r["txt"], r["cls"]) for r in rows] == [
-        ("a", b"hi", b"3"),
-        ("b", None, b"4"),
-    ]
+    assert [(r["__key__"], r["cls"]) for r in rows] == [("a", b"3"), ("b", b"4")]
+    assert rows[0]["txt"] == b"hi"
+    # The null wrote no `b.txt` member. Ray reports an absent member as None from 2.61 and
+    # as NaN before it; a member Batcher wrote, even an empty one, would come back as bytes.
+    absent = rows[1]["txt"]
+    assert absent is None or (isinstance(absent, float) and math.isnan(absent)), absent
 
 
 def test_ray_parses_tfrecord_examples_into_typed_columns(tmp_path):

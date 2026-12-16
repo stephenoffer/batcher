@@ -184,16 +184,18 @@ def test_an_expired_token_is_rejected(keypair, jwks_server):
 
 
 @pytest.mark.parametrize(
-    ("exp", "match"),
-    [(None, "exp"), (str(int(time.time()) + 300), "no numeric expiry")],
+    ("expires_in", "match"),
+    # An offset, not a timestamp: parameters are built at collection, and CI's suite runs for
+    # over two hours before reaching this test, by which time the token had simply expired.
+    [(None, "exp"), (300, "no numeric expiry")],
     ids=["absent", "numeric-string"],
 )
-def test_a_token_without_a_numeric_expiry_is_rejected(keypair, jwks_server, exp, match):
+def test_a_token_without_a_numeric_expiry_is_rejected(keypair, jwks_server, expires_in, match):
     """A correctly signed token with no `exp` used to verify, and then never expire."""
     private, _ = keypair
     payload = {"iss": "https://idp.test", "aud": "batcher", "sub": "alice"}
-    if exp is not None:
-        payload["exp"] = exp
+    if expires_in is not None:
+        payload["exp"] = str(int(time.time()) + expires_in)
     token = jwt.encode(payload, private, algorithm="RS256", headers={"kid": "test-key"})
     verifier = JwtVerifier(
         jwks_url=_url(jwks_server), issuer="https://idp.test", audience="batcher"

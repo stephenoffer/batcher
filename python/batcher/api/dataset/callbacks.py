@@ -18,6 +18,7 @@ from typing import Any
 import pyarrow as pa
 
 from batcher.api.dataset._udf.rows import gather_rows, rows_to_table
+from batcher.metadata.udf_stats import carry_udf_identity
 
 # In-flight per-row awaits within one batch for an async row `fn` with no explicit bound. An
 # I/O-bound row callback (a per-row LLM / API / vector-DB call) wants many concurrent awaits; 32
@@ -127,35 +128,6 @@ def _check_flat_row_result(value: Any, fn: Callable) -> None:
         )
 
 
-def _carry_identity(adapter: object, fn: Callable) -> None:
-    """Give a row adapter the wrapped callback's module/qualname.
-
-    `strategy._fn_probe_key` keys its measured per-row cost — and `strategy.error_budget`
-    keys the ``max_errored_rows`` allowance — on ``fn.__module__`` + ``fn.__qualname__``. A
-    `__slots__` adapter exposes neither, so the key came back `None` and the row path took
-    the *uncached* branch: the per-row cost probe ran again on every query, and the
-    cross-session warm start never applied, on the one path (row-at-a-time Python) where
-    that measurement is worth the most. The budget then fell back to ``id(fn)``, which is
-    reusable after a garbage collection.
-
-    Carrying the callback's own identity fixes all three, and makes a profile name the stage
-    after the function the user wrote rather than after this adapter.
-
-    The defining line rides along under a private attribute because a *locally* defined
-    callback has no unique qualname: every lambda in one enclosing function is
-    ``mod.outer.<locals>.<lambda>``, so ``ds.map(lambda r: ...)`` twice in one function
-    would share one cost measurement and one error allowance. `strategy._fn_probe_key` reads
-    the line off `__code__` when it can; an adapter has no code object, so it is handed one.
-    """
-    for attr in ("__module__", "__qualname__", "__name__"):
-        value = getattr(fn, attr, None)
-        if value is not None:
-            setattr(adapter, attr, value)
-    code = getattr(fn, "__code__", None)
-    if code is not None:
-        adapter._batcher_def_line = code.co_firstlineno  # type: ignore[attr-defined]
-
-
 class _RowMap:
     """Apply a per-row ``fn(row_dict) -> row_dict`` over each batch's rows."""
 
@@ -176,7 +148,7 @@ class _RowMap:
         self.out_columns = out_columns
         self.fmt = fmt
         self.writable = writable
-        _carry_identity(self, fn)
+        carry_udf_identity(self, fn)
 
     def __call__(self, batch: pa.RecordBatch) -> pa.Table:
         rows = [self.fn(row) for row in _row_dicts(batch, self.fmt, self.writable)]
@@ -205,7 +177,7 @@ class _RowFlatMap:
         self.out_columns = out_columns
         self.fmt = fmt
         self.writable = writable
-        _carry_identity(self, fn)
+        carry_udf_identity(self, fn)
 
     def __call__(self, batch: pa.RecordBatch) -> pa.Table:
         out: list[dict[str, Any]] = []
@@ -244,7 +216,7 @@ class _AsyncRowMap:
         self.limit = limit
         self.fmt = fmt
         self.writable = writable
-        _carry_identity(self, fn)
+        carry_udf_identity(self, fn)
 
     def __call__(self, batch: pa.RecordBatch) -> pa.Table:
         rows = gather_rows(self.fn, _row_dicts(batch, self.fmt, self.writable), self.limit)
@@ -275,7 +247,7 @@ class _AsyncRowFlatMap:
         self.limit = limit
         self.fmt = fmt
         self.writable = writable
-        _carry_identity(self, fn)
+        carry_udf_identity(self, fn)
 
     def __call__(self, batch: pa.RecordBatch) -> pa.Table:
         per_row = gather_rows(self.fn, _row_dicts(batch, self.fmt, self.writable), self.limit)
@@ -344,7 +316,7 @@ class _BatchFilter:
         self.fn = fn
         self.fmt = fmt
         self.read = read
-        _carry_identity(self, fn)
+        carry_udf_identity(self, fn)
 
     def _view(self, batch: pa.RecordBatch) -> Any:
         """What `fn` is handed: the declared columns, in the requested format."""

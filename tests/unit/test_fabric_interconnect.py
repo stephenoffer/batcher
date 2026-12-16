@@ -130,6 +130,22 @@ def test_rdma_summary_is_flat_and_json_shaped(monkeypatch, tmp_path):
     assert summary["devices"] == ["mlx5_0"]
 
 
+def test_resetting_skips_a_probe_a_test_has_replaced(monkeypatch, tmp_path):
+    """`reset_hardware_probes` promises a stand-in has no cache to clear and is skipped.
+
+    The fabric reset is one of its hooks and called `cache_clear` on each probe regardless,
+    so a test that replaced `pcie_link` and then reset, in either order, raised.
+    """
+    from batcher._internal.hardware import reset_hardware_probes
+
+    monkeypatch.setattr(rdma, "RDMA_SYSFS_ROOT", str(tmp_path / "ib"))
+    rdma.rdma_devices()
+    monkeypatch.setattr(pcie, "pcie_link", lambda address: None)
+    rdma.reset_fabric_probes()
+    reset_hardware_probes()
+    assert rdma.rdma_devices.cache_info().currsize == 0, "the real probe beside it kept its reading"
+
+
 # --- PCIe ---------------------------------------------------------------------------------
 
 

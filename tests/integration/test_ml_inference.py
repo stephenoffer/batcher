@@ -89,7 +89,7 @@ if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 
 
-def test_throughput_objective_engages_controller_and_preserves_output():
+def test_throughput_objective_engages_controller_and_preserves_output(monkeypatch):
     # Wiring check (deterministic): objective="throughput" engages the hill-climb
     # controller, the pool feeds it real throughput readings, and output is correct.
     # The *convergence* behaviour is covered deterministically in test_autobatch.py;
@@ -102,12 +102,23 @@ def test_throughput_objective_engages_controller_and_preserves_output():
         min_batch_rows=4,
         max_batch_rows=256,
     )
-    assert pool._throughput_ctl is not None
+    ctl = pool._throughput_ctl
+    assert ctl is not None
+    readings: list[float] = []
+    update = ctl.update
+
+    def recorded(throughput, vram=None):
+        readings.append(throughput)
+        return update(throughput, vram)
+
+    monkeypatch.setattr(ctl, "update", recorded)
     out = list(pool.run(_batch([i]) for i in range(2000)))
     assert _values(out) == list(range(2000))  # correctness preserved
-    # The controller received real readings from the pool (it was actually driven),
-    # and the batch target stayed within the configured bounds throughout.
-    assert pool._throughput_ctl._best_throughput is not None
+    # The controller received real readings from the pool (it was actually driven), counted
+    # where the pool hands them over. `_best_throughput` is no witness: the controller forgets
+    # it by design after `stale_limit` readings that do not improve, which a noisy run can end
+    # on. And the batch target stayed within the configured bounds throughout.
+    assert readings and all(r > 0 for r in readings)
     assert 4 <= pool._batcher._target <= 256
 
 

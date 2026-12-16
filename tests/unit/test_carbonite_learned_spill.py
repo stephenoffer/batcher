@@ -100,7 +100,13 @@ def test_partitions_reflect_learned_inflation():
 # --- spill compression -------------------------------------------------------
 
 
-def test_compression_from_learned_peak():
+def test_compression_from_learned_peak(monkeypatch):
+    # The size rule alone, on local flash. The other half of the decision is the class of the
+    # disk a spill lands on: a slower one compresses a state well under the threshold, so
+    # unpinned, the answer depended on the disk of whichever machine ran the suite.
+    monkeypatch.setattr(
+        "batcher._internal.hardware.storage.device_cost_factor", lambda path: 1.0, raising=True
+    )
     rm = ResourceManager(hub=_hub())
     assert rm.recommend_spill_compression(_plan("Aggregate", _SPILL_COMPRESS_ABOVE * 2)) is True
     assert rm.recommend_spill_compression(_plan("Aggregate", _SPILL_COMPRESS_ABOVE // 4)) is False
