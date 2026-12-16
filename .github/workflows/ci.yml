@@ -67,14 +67,19 @@ jobs:
       - name: Install just
         uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
 
+      # The ranges in pyproject.toml are open, so an unconstrained install takes whatever is
+      # newest that day. That is how the suite went red without a line of it changing: DuckDB
+      # 2.0, the oracle every differential test compares against, removed APIs and changed
+      # answers under it. CI installs the set `uv.lock` pins instead, so a dependency moves
+      # only in a commit that relocks it. `--locked` fails if the lock is stale against
+      # pyproject.toml, rather than quietly testing something else.
       - name: Install engine + dev dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e '.[dev]'
+          python -m pip install --upgrade pip 'uv==0.11.7'
+          uv export --locked --no-hashes --no-emit-project --extra dev -o "$RUNNER_TEMP/constraints.txt"
+          pip install -c "$RUNNER_TEMP/constraints.txt" -e '.[dev]'
           pip freeze > "$RUNNER_TEMP/resolved-requirements.txt"
 
-      # The dependency ranges in pyproject.toml are open, so a fresh install tomorrow can
-      # resolve a different pyarrow, numpy, sqlglot or duckdb than the one that passed here.
       # Keep the exact set this run tested, so a later break can be diffed against it.
       - name: Record the resolved dependency set
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -241,10 +246,12 @@ jobs:
       - name: Install just
         uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
 
+      # Pinned to `uv.lock` for the reason the gate's install step gives.
       - name: Install engine + dev dependencies + Ray
         run: |
-          python -m pip install --upgrade pip
-          pip install -e '.[dev,ray]'
+          python -m pip install --upgrade pip 'uv==0.11.7'
+          uv export --locked --no-hashes --no-emit-project --extra dev --extra ray -o "$RUNNER_TEMP/constraints.txt"
+          pip install -c "$RUNNER_TEMP/constraints.txt" -e '.[dev,ray]'
 
       - name: Build engine into the environment
         run: just build

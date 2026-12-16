@@ -67,12 +67,14 @@ jobs:
 
       # torch from its CPU index: the default wheel pulls several GB of CUDA libraries a
       # CPU runner cannot use. The version floors are the extras' own (`torch>=2.2`,
-      # `tensorflow>=2.15` in pyproject.toml).
+      # `tensorflow>=2.15` in pyproject.toml). Everything else is held to `uv.lock`, for the
+      # reason `ci.yml`'s install step gives.
       - name: Install engine + dev dependencies + frameworks
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip 'uv==0.11.7'
+          uv export --locked --no-hashes --no-emit-project --extra dev --extra tensorflow -o "$RUNNER_TEMP/constraints.txt"
           pip install 'torch>=2.2' --index-url https://download.pytorch.org/whl/cpu
-          pip install -e '.[dev,tensorflow]'
+          pip install -c "$RUNNER_TEMP/constraints.txt" -e '.[dev,tensorflow]'
           pip freeze > "$RUNNER_TEMP/resolved-requirements.txt"
 
       - name: Record the resolved dependency set
