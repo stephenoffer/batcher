@@ -130,6 +130,9 @@ pub(crate) fn eval_date(func: DateFunc, arr: &ArrayRef) -> Result<ArrayRef, Expr
     // … Sunday = 6, so add 1. Widen to Int64; nulls propagate.
     if let DateFunc::Isodow = func {
         use arrow::array::{Array, Int32Array};
+        if let Some(fast) = super::civil::extract(func, arr) {
+            return Ok(fast);
+        }
         let part = arrow::compute::kernels::temporal::date_part(arr, DatePart::DayOfWeekMonday0)?;
         let dow =
             part.as_any()
@@ -333,6 +336,17 @@ pub(crate) fn eval_date_trunc(
         super::timezone::on_wall_clock(arr, |local| truncate_to_timestamp(local, unit, keep_time))?
     {
         return Ok(out);
+    }
+    // A DATE truncated to a day or coarser is day arithmetic (`civil::truncate_date32`); the
+    // general path below takes every other unit, type and range.
+    if !keep_time {
+        if let Some(days) = super::civil::truncate_date32(arr, unit) {
+            if preserve_type {
+                return Ok(days);
+            }
+            let micros = arrow::datatypes::TimeUnit::Microsecond;
+            return Ok(cast(&days, &DataType::Timestamp(micros, None))?);
+        }
     }
     let out = truncate_to_timestamp(arr, unit, keep_time)?;
     if preserve_type && matches!(arr.data_type(), DataType::Date32) {
@@ -685,6 +699,69 @@ mod tests {
     fn date(y: i32, m: u32, d: u32) -> i32 {
         let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
         (NaiveDate::from_ymd_opt(y, m, d).unwrap() - epoch).num_days() as i32
+    }
+
+    #[test]
+    fn date32_truncation_by_day_arithmetic_matches_the_chrono_path() {
+        // Every day from 1890 to 2110 (across the lookup table's edges), the extremes chrono
+        // represents, nulls, and garbage under a null slot.
+        let mut days: Vec<Option<i32>> = (date(1890, 1, 1)..date(2110, 12, 31)).map(Some).collect();
+        days.extend([-96_465_285, -96_465_200, 95_026_236, 95_026_000, -1, 0, 1].map(Some));
+        days.push(None);
+        let mut arr = Date32Array::from(days);
+        let garbage = Date32Array::from(vec![i32::MIN]);
+        arr = Date32Array::new(
+            [arr.values().as_ref(), garbage.values().as_ref()]
+                .concat()
+                .into(),
+            Some(arrow::buffer::NullBuffer::from(
+                (0..=arr.len())
+                    .map(|i| i < arr.len() && arr.is_valid(i))
+                    .collect::<Vec<_>>(),
+            )),
+        );
+        let arr: ArrayRef = Arc::new(arr);
+        for unit in ["day", "week", "month", "quarter", "year"] {
+            assert!(
+                super::super::civil::truncate_date32(&arr, unit).is_some(),
+                "{unit}"
+            );
+            let chrono_path = truncate_to_timestamp(&arr, unit, false).unwrap();
+            for preserve in [false, true] {
+                let fast = eval_date_trunc(&arr, unit, preserve, false).unwrap();
+                let want = if preserve {
+                    cast(&chrono_path, &DataType::Date32).unwrap()
+                } else {
+                    chrono_path.clone()
+                };
+                assert_eq!(
+                    fast.data_type(),
+                    want.data_type(),
+                    "{unit} preserve={preserve}"
+                );
+                assert_eq!(fast.nulls(), want.nulls(), "{unit} preserve={preserve}");
+                for i in 0..fast.len() {
+                    if fast.is_valid(i) {
+                        assert_eq!(
+                            arrow::array::make_comparator(&fast, &want, Default::default())
+                                .unwrap()(i, i),
+                            std::cmp::Ordering::Equal,
+                            "{unit} preserve={preserve} row {i}: {:?}",
+                            days_at(&arr, i)
+                        );
+                    }
+                }
+            }
+        }
+        // A unit the fast path does not take, and a day too early for a week's margin, are
+        // left to the general path.
+        assert!(super::super::civil::truncate_date32(&arr, "decade").is_none());
+        let early: ArrayRef = Arc::new(Date32Array::from(vec![-96_465_290]));
+        assert!(super::super::civil::truncate_date32(&early, "week").is_none());
+    }
+
+    fn days_at(arr: &ArrayRef, i: usize) -> i32 {
+        arr.as_primitive::<Date32Type>().value(i)
     }
 
     #[test]

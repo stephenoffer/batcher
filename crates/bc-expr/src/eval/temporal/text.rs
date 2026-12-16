@@ -122,25 +122,53 @@ pub(crate) fn eval_strftime(arr: &ArrayRef, format: &str) -> Result<ArrayRef, Ex
     )?;
     let ts = micros.as_primitive::<TimestampMicrosecondType>();
     let mut b = StringBuilder::with_capacity(ts.len(), ts.len() * format.len().max(8));
+    // Parsed once rather than per value. A format chrono cannot parse keeps the per-value
+    // path, which renders each value as an error and so a null.
+    let items = chrono::format::StrftimeItems::new(format).parse().ok();
     let mut buf = String::new();
+    // The text for one instant, or `None` for a null. `DelayedFormat::Display` returns `Err`
+    // (not panics) for a specifier that needs data a naive instant lacks — e.g. `%Z`/`%z` (no
+    // offset). `to_string()` would turn that `Err` into a panic; format via `write!` and map
+    // the error to null instead of crashing the batch.
+    let mut render = |us: i64| -> Option<Box<str>> {
+        let dt = DateTime::from_timestamp_micros(us)?.naive_utc();
+        buf.clear();
+        let written = match &items {
+            Some(items) => write!(buf, "{}", dt.format_with_items(items.iter())),
+            None => write!(buf, "{}", dt.format(format)),
+        };
+        written.ok().map(|()| buf.as_str().into())
+    };
+    // A DATE renders one text per day, and a column of dates repeats a few thousand days over
+    // millions of rows: keep each day's text in a direct-mapped slot keyed by the day.
+    const SLOTS: usize = 4096;
+    const MICROS_PER_DAY: i64 = 86_400_000_000;
+    let mut by_day: Vec<Option<(i64, Option<Box<str>>)>> =
+        if matches!(arr.data_type(), DataType::Date32) {
+            vec![None; SLOTS]
+        } else {
+            Vec::new()
+        };
     for i in 0..ts.len() {
         if ts.is_null(i) {
             b.append_null();
             continue;
         }
-        match DateTime::from_timestamp_micros(ts.value(i)) {
-            Some(dt) => {
-                // `DelayedFormat::Display` returns `Err` (not panics) for a specifier
-                // that needs data a naive instant lacks — e.g. `%Z`/`%z` (no offset).
-                // `to_string()` would turn that `Err` into a panic; format via `write!`
-                // and map the error to null instead of crashing the batch.
-                buf.clear();
-                match write!(buf, "{}", dt.naive_utc().format(format)) {
-                    Ok(()) => b.append_value(&buf),
-                    Err(_) => b.append_null(),
-                }
+        let us = ts.value(i);
+        if by_day.is_empty() {
+            match render(us) {
+                Some(text) => b.append_value(&text),
+                None => b.append_null(),
             }
-            None => b.append_null(),
+            continue;
+        }
+        let slot = &mut by_day[(us / MICROS_PER_DAY).rem_euclid(SLOTS as i64) as usize];
+        if !matches!(slot, Some((day, _)) if *day == us) {
+            *slot = Some((us, render(us)));
+        }
+        match slot {
+            Some((_, Some(text))) => b.append_value(text),
+            _ => b.append_null(),
         }
     }
     Ok(Arc::new(b.finish()))
@@ -253,8 +281,39 @@ fn parse_partial(value: &str, format: &str) -> Option<chrono::NaiveDateTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::array::{Array, AsArray};
+    use arrow::array::{Array, AsArray, Date32Array};
     use chrono::NaiveDate;
+
+    #[test]
+    fn strftime_of_dates_matches_chrono_per_row_through_the_day_cache() {
+        // Repeats, days 4,096 apart (one cache slot), pre-1970 days and nulls, for a plain
+        // format, one chrono renders as an error (`%Z`), and one it cannot parse (`%Q`).
+        let days: Vec<Option<i32>> = (0..20_000)
+            .map(|i: i32| match i % 7 {
+                0 => None,
+                1 => Some(-4096 * (i % 3)),
+                2 => Some(4096 * (i % 5) - 700),
+                _ => Some((i * 37) % 9000 - 3000),
+            })
+            .collect();
+        let arr: ArrayRef = Arc::new(Date32Array::from(days.clone()));
+        for format in ["%Y-%m-%d %a %j", "%Y %Z", "%Y-%Q"] {
+            let out = eval_strftime(&arr, format).unwrap();
+            let out = out.as_string::<i32>();
+            let chrono_format = strftime_format_for_chrono(format);
+            for (i, day) in days.iter().enumerate() {
+                let want = day.and_then(|d| {
+                    let date = NaiveDate::from_num_days_from_ce_opt(d + 719_163)?;
+                    let mut s = String::new();
+                    use std::fmt::Write;
+                    write!(s, "{}", date.and_hms_opt(0, 0, 0)?.format(&chrono_format)).ok()?;
+                    Some(s)
+                });
+                let got = out.is_valid(i).then(|| out.value(i).to_string());
+                assert_eq!(got, want, "format {format:?} row {i} day {day:?}");
+            }
+        }
+    }
 
     #[test]
     fn strftime_unsupported_specifier_nulls_instead_of_panicking() {

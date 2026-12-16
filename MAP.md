@@ -3522,13 +3522,13 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/str/unicode/mod.rs` | 117 | Unicode-aware string kernels: normalization, case folding, and grapheme clusters. |
 | `eval/str/uri_path.rs` | 261 | URL escaping, filesystem-path decomposition, binary text, and the two string distances DuckDB spells `hamming`/`mismatches` and `jaccard`. |
 | `eval/temporal/business.rs` | 256 | The business-day calendar behind `Expr::BusinessDay`: `add_business_days`, `business_day_count`, and `is_business_day` with holidays. |
-| `eval/temporal/civil.rs` | 232 | Calendar field extraction as integer arithmetic, for the date parts a query groups by. |
-| `eval/temporal/date.rs` | 677 | Date/time evaluation for `Expr::Date`/`DateTrunc`/`DateOffset`, the event-time window keys, and dtype parsing (split out of `lib.rs`). |
+| `eval/temporal/civil.rs` | 288 | Calendar field extraction as integer arithmetic, for the date parts a query groups by. |
+| `eval/temporal/date.rs` | 691 | Date/time evaluation for `Expr::Date`/`DateTrunc`/`DateOffset`, the event-time window keys, and dtype parsing (split out of `lib.rs`). |
 | `eval/temporal/fields.rs` | 108 | The field extractions that depend on what a value *is* rather than on a calendar: a duration's components, the precision-aware epoch and nanosecond, and… |
 | `eval/temporal/make.rs` | 161 | Temporal construction for `Expr::MakeTemporal` — calendar parts and epoch counts in. |
 | `eval/temporal/mod.rs` | 21 | Date/time evaluation: field extraction, timezone conversion, and construction. |
 | `eval/temporal/shift.rs` | 112 | Per-row calendar shifts: `BinaryOp::AddMonths` and `BinaryOp::AddDays`. |
-| `eval/temporal/text.rs` | 252 | Text ↔ instant: `strftime` renders one, `strptime` reads one back. |
+| `eval/temporal/text.rs` | 280 | Text ↔ instant: `strftime` renders one, `strptime` reads one back. |
 | `eval/temporal/timezone.rs` | 327 | Time zones: `convert_timezone`, `replace_timezone`, and the local-time helpers the calendar kernels use on a tz-aware column. |
 | `lib.rs` | 2946 | `bc-expr` — scalar expression IR and its evaluation. |
 | `select.rs` | 430 | Short-circuiting evaluation of a conjunctive filter predicate into a keep mask. |

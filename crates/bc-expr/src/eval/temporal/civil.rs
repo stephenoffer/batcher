@@ -182,6 +182,8 @@ fn map_fields<T: Copy + Into<i64>>(
         DateFunc::DayOfYear => apply(vals, t, b, |d, _| ordinal(civil(d, tb))),
         // 1970-01-01 was a Thursday; Sunday is 0.
         DateFunc::DayOfWeek => apply(vals, t, b, |d, _| i64::from((d + 4).rem_euclid(7))),
+        // ISO: Monday is 1, Sunday 7.
+        DateFunc::Isodow => apply(vals, t, b, |d, _| i64::from((d + 3).rem_euclid(7) + 1)),
         DateFunc::Hour if timed => apply(vals, t, b, |_, s| i64::from(s / 3600)),
         DateFunc::Minute if timed => apply(vals, t, b, |_, s| i64::from(s / 60 % 60)),
         DateFunc::Second if timed => apply(vals, t, b, |_, s| i64::from(s % 60)),
@@ -228,6 +230,60 @@ pub(crate) fn extract(func: DateFunc, arr: &ArrayRef) -> Option<ArrayRef> {
         _ => return None,
     };
     Some(Arc::new(Int64Array::new(values.into(), nulls)))
+}
+
+/// `date_trunc(unit, d)` over a `Date32` column by day arithmetic, or `None` to leave it to
+/// `date::eval_date_trunc`'s general path: another type, another unit, or a column holding a
+/// value whose truncation could leave chrono's range, which that path answers with a null.
+///
+/// The general path casts each day to a microsecond timestamp, builds a chrono date, rebuilds
+/// the period's first day and casts back. Here a month is the day minus its day-of-month, a
+/// year the day minus its ordinal, a week the day minus its days since Monday -- from the same
+/// decomposition `extract` uses, so the two agree wherever both answer.
+pub(crate) fn truncate_date32(arr: &ArrayRef, unit: &str) -> Option<ArrayRef> {
+    if !matches!(arr.data_type(), DataType::Date32) {
+        return None;
+    }
+    let nulls = arr.logical_nulls();
+    let vals = arr.as_primitive::<Date32Type>().values();
+    // A week reaches back up to six days: keep a week's margin above the earliest day.
+    let (lo, hi) = (MIN_DAY + 7, MAX_DAY);
+    if !within(vals, nulls.as_ref(), lo, hi) {
+        return None;
+    }
+    let tb = table();
+    // Clamped like `map_fields` clamps a timestamp: it only moves a slot under a null.
+    let day = |d: &i32| (*d).clamp(lo as i32, hi as i32);
+    let out: Vec<i32> = match unit {
+        "day" => vals.to_vec(),
+        // 1970-01-01 was a Thursday, three days after a Monday.
+        "week" => vals
+            .iter()
+            .map(|d| day(d) - (day(d) + 3).rem_euclid(7))
+            .collect(),
+        "month" => vals
+            .iter()
+            .map(|d| day(d) - (civil(day(d), tb).day as i32 - 1))
+            .collect(),
+        "quarter" => vals
+            .iter()
+            .map(|d| {
+                let c = civil(day(d), tb);
+                let first = Civil {
+                    month: (c.month - 1) / 3 * 3 + 1,
+                    day: 1,
+                    ..c
+                };
+                day(d) - (ordinal(c) - ordinal(first)) as i32
+            })
+            .collect(),
+        "year" => vals
+            .iter()
+            .map(|d| day(d) - (ordinal(civil(day(d), tb)) as i32 - 1))
+            .collect(),
+        _ => return None,
+    };
+    Some(Arc::new(arrow::array::Date32Array::new(out.into(), nulls)))
 }
 
 #[cfg(test)]
@@ -354,6 +410,36 @@ mod tests {
         assert_agrees(&(Arc::new(TimestampNanosecondArray::from(nanos)) as ArrayRef));
         let millis = vec![-1, 0, -86_400_001, 1_700_000_000_123];
         assert_agrees(&(Arc::new(TimestampMillisecondArray::from(millis)) as ArrayRef));
+    }
+
+    #[test]
+    fn iso_weekday_matches_the_arrow_kernel_plus_one() {
+        let days: ArrayRef = Arc::new(Date32Array::from(
+            sweep_days()
+                .into_iter()
+                .map(Some)
+                .chain([None])
+                .collect::<Vec<_>>(),
+        ));
+        let stamps: ArrayRef = Arc::new(TimestampMicrosecondArray::from(
+            sweep_days()
+                .into_iter()
+                .map(|d| Some(i64::from(d) * 86_400_000_000 + 3_600_000_001))
+                .chain([None, Some(-1)])
+                .collect::<Vec<_>>(),
+        ));
+        for arr in [days, stamps] {
+            let fast = extract(DateFunc::Isodow, &arr).expect("the integer path takes it");
+            let kernel = date_part(&arr, DatePart::DayOfWeekMonday0).unwrap();
+            let kernel = kernel.as_primitive::<arrow::datatypes::Int32Type>();
+            let fast = fast.as_primitive::<Int64Type>();
+            assert_eq!(fast.nulls(), kernel.nulls());
+            for i in 0..fast.len() {
+                if fast.is_valid(i) {
+                    assert_eq!(fast.value(i), i64::from(kernel.value(i)) + 1, "row {i}");
+                }
+            }
+        }
     }
 
     #[test]
