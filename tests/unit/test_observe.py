@@ -211,8 +211,9 @@ def test_log_cursor_advances_and_survives_eviction(bus):
     [("off", True, False), ("on", False, True), ("auto", True, True), ("auto", False, False)],
 )
 def test_should_render_respects_mode_and_tty(mode, isatty, expected, monkeypatch):
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    monkeypatch.delenv("TERM", raising=False)
+    # Every variable `"auto"` consults besides the stream, or the answer is the runner's.
+    for name in ("NO_COLOR", "TERM", "CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
     stream = io.StringIO()
     stream.isatty = lambda: isatty
     assert should_render(mode, stream) is expected
