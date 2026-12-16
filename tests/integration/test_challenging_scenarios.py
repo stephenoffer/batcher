@@ -83,23 +83,41 @@ def test_wide_row_string_repeat():
 # --- UDFs: downloads & the unbounded-batch bound (the regression) ---------------
 
 
-def test_plain_udf_input_is_bounded_to_a_morsel():
+def test_plain_udf_input_is_split_across_workers():
     # The breaking point fixed: a plain-function `map_batches` with no `batch_size` must
     # NOT receive the whole partition as one batch (a downloading / exploding `fn` would
-    # OOM). It is bounded to the engine morsel size out of the box.
-    from batcher.config import active_config
-
-    morsel = active_config().execution.morsel_rows
+    # OOM). It gets about one worker's share per call (`core.udf.strategy.
+    # thread_batch_target`), which is coarser than a morsel by design, so the worker count
+    # is pinned: left to "auto" the share, and so the bound, would follow the host's cores.
     seen: list[int] = []
 
     def probe(b: pa.RecordBatch) -> pa.RecordBatch:
         seen.append(b.num_rows)
         return b
 
-    out = bt.from_pydict({"x": list(range(100_000))}).map_batches(probe).collect()
+    ds = bt.from_pydict({"x": list(range(100_000))})
+    out = ds.map_batches(probe, num_workers=4).collect(distributed=False)
     assert out.num_rows == 100_000
-    assert seen, "the UDF must be called"
-    assert max(seen) <= morsel, f"a plain UDF must see at most one morsel, saw {max(seen)}"
+    assert sum(seen) == 100_000
+    assert len(seen) >= 4, f"the input must be split across the workers, saw {seen}"
+    assert max(seen) <= 25_000, f"one call got more than a worker's share: {seen}"
+
+
+def test_plain_udf_input_is_byte_bounded_for_wide_rows():
+    # The row target alone cannot bound memory: 16 KiB rows at the 16,384-row morsel are
+    # 256 MiB a call, and image rows are gigabytes. Each call stays inside the 128 MiB budget.
+    budget = 128 << 20
+    rows = pa.array([b"x" * 16_384] * 10_000, pa.binary())
+    seen: list[int] = []
+
+    def probe(b: pa.RecordBatch) -> pa.RecordBatch:
+        seen.append(b.nbytes)
+        return b
+
+    ds = bt.from_arrow(pa.table({"blob": rows}))
+    out = ds.map_batches(probe, num_workers=1).collect(distributed=False)
+    assert out.num_rows == 10_000
+    assert max(seen) <= budget, f"a call held {max(seen) / 2**20:.0f} MiB"
 
 
 def test_explicit_batch_size_still_honored():
