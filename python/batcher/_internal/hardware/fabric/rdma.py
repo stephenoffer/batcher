@@ -291,13 +291,16 @@ def reset_fabric_probes() -> None:
     """Forget the memoized fabric readings, so the next call re-reads `/sys`.
 
     Registered with `reset_hardware_probes()`; called directly only by a test that fakes the
-    sysfs tree, in the same shape every other probe in this package offers.
+    sysfs tree, in the same shape every other probe in this package offers. A name currently
+    bound to a test stand-in has no cache to clear and is skipped, which is the contract
+    `reset_hardware_probes` states for every hook it calls.
     """
     from batcher._internal.hardware.fabric import pcie
 
-    rdma_devices.cache_clear()
-    pcie.pcie_link.cache_clear()
-    pcie.device_numa_node.cache_clear()
+    for probe in (rdma_devices, pcie.pcie_link, pcie.device_numa_node):
+        clear = getattr(probe, "cache_clear", None)
+        if clear is not None:
+            clear()
 
 
 def rdma_net_interfaces() -> tuple[str, ...]:

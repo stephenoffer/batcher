@@ -58,7 +58,8 @@ def _ids(path) -> list[int]:
 
 
 def _commits(path) -> int:
-    return len(deltalake.DeltaTable(str(path)).history())
+    # `list`: deltalake 1.7 returns the history as a lazy iterator, not a list.
+    return len(list(deltalake.DeltaTable(str(path)).history()))
 
 
 def test_each_micro_batch_is_exactly_one_transaction(cluster_tmp_path):

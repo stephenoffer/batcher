@@ -150,12 +150,20 @@ def cancellable(call: Callable[[_A], _T], stage: str) -> Callable[[_A], _T]:
         return call
 
     def checked(batch: _A) -> _T:
-        if state.cancelled.is_set():
+        if not state.cancelled.is_set() and _overdue(state):
+            # Read off the clock, not only the timer's flag: a `budget_s` scope has no timer.
+            state.timed_out = True
+        if state.cancelled.is_set() or state.timed_out:
             state.stage = stage
             raise _cancelled_error(state)
         return call(batch)
 
     return checked
+
+
+def _overdue(state: _QueryState) -> bool:
+    """Whether `state`'s query has run past its timeout."""
+    return state.timeout_s is not None and time.monotonic() - state.started >= state.timeout_s
 
 
 def query_time_remaining() -> float | None:
@@ -234,9 +242,14 @@ def bounded_iteration(batches: Iterable[_T], *, stage: str = "iter_batches") -> 
 
     Counts only the time spent inside the producer, never the time the consumer holds a
     batch, so a training loop that spends minutes per step is not cut off by a limit meant
-    for the query. Checked as each batch arrives. The source iterator is closed however the
-    loop ends -- exhausted, abandoned, or timed out -- so a timed-out stream releases what
-    it holds instead of waiting for the garbage collector.
+    for the query. The source iterator is closed however the loop ends -- exhausted,
+    abandoned, or timed out -- so a timed-out stream releases what it holds instead of
+    waiting for the garbage collector.
+
+    Each pull runs in a query scope holding what is left of the limit, so the cancellation
+    reaches inside the producer. Checking only as each batch arrived let a `map_batches`
+    stage that builds its first batch from the whole input run to completion first: 20 s
+    of work against a 0.3 s limit, where `collect` stopped within one batch.
 
     Args:
         batches: The batches to pass through.
@@ -248,8 +261,11 @@ def bounded_iteration(batches: Iterable[_T], *, stage: str = "iter_batches") -> 
     Raises:
         QueryCancelledError: If production exceeded `execution.query_timeout_s`.
     """
+    from batcher._internal.errors import QueryCancelledError
+
     timeout = active_config().execution.query_timeout_s
     source = iter(batches)
+    done = object()
     try:
         if timeout is None:
             yield from source
@@ -258,8 +274,17 @@ def bounded_iteration(batches: Iterable[_T], *, stage: str = "iter_batches") -> 
         while True:
             started = time.monotonic()
             try:
-                batch = next(source)
-            except StopIteration:
+                # Opened and closed around the pull alone, never across a `yield`, so the
+                # consumer's own code never runs inside this query's scope.
+                with query_scope(budget_s=timeout - spent):
+                    batch = next(source, done)
+            except QueryCancelledError as exc:
+                # The budget running out, named as this operation's timeout; a cancel
+                # someone asked for, before it ran out, propagates as it is.
+                if spent + time.monotonic() - started >= timeout:
+                    raise _timeout_error(timeout, stage) from exc
+                raise
+            if batch is done:
                 return
             spent += time.monotonic() - started
             if spent > timeout:
@@ -291,13 +316,19 @@ def running_queries() -> list[str]:
 
 
 @contextmanager
-def query_scope() -> Iterator[str]:
+def query_scope(budget_s: float | None = None) -> Iterator[str]:
     """Make the enclosed execution cancellable, and route Ctrl-C into cancelling it.
 
     Yields the query id. The id is registered with the native executor for the duration and
     removed on the way out, however the block exits. Opening a scope inside an active one
     yields the outer id and changes nothing else, so a caller that brackets its own work and
     a terminal op that brackets itself agree on which query is running.
+
+    `budget_s` times the scope out after that many seconds instead of after
+    `execution.query_timeout_s`, for a step that owns only what is left of the query's limit
+    and is entered once per batch. Such a scope arms no timer: a thread per entry cost about
+    0.2 ms a batch. Its deadline is read where the work polls instead -- each `cancellable`
+    call and the process pool's bounded wait -- and native work is checked when it returns.
 
     Ctrl-C is the reason this exists. `execute_plan` runs inside `Python::allow_threads`,
     which releases the GIL, so Python's signal handler has no bytecode boundary to run at —
@@ -334,12 +365,13 @@ def query_scope() -> Iterator[str]:
     # scope opens. Optimization runs before the native call, and a Ctrl-C during a slow
     # optimize would otherwise land on a token that did not exist yet and be dropped.
     native.register_query(query_id)
-    state = _QueryState(query_id, active_config().execution.query_timeout_s)
+    timeout_s = active_config().execution.query_timeout_s if budget_s is None else budget_s
+    state = _QueryState(query_id, timeout_s)
     _states[query_id] = state
     id_token = _current_query.set(query_id)
     interrupt_token = _interrupted.set(False)
     previous = _install_interrupt_handler(query_id)
-    timer = _arm_timeout(state)
+    timer = _arm_timeout(state) if budget_s is None else None
     try:
         yield query_id
     except QueryCancelledError as exc:

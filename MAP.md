@@ -219,7 +219,7 @@ The `Dataset` builder package.
 | `_nulls.py` | 223 | Null handling behind `Dataset.fill_null` / `drop_nulls` / `isna` (the `api` layer). |
 | `_options.py` | 61 | Check a forwarded bag of `map_batches` options before it is forwarded. |
 | `_window.py` | 237 | Lowering of window expressions into the relational `Window` operator. |
-| `callbacks.py` | 647 | Callback adapters and the ``@udf`` decorator for the callback transforms. |
+| `callbacks.py` | 619 | Callback adapters and the ``@udf`` decorator for the callback transforms. |
 | `frame.py` | 7777 | `Dataset` — the lazy, immutable, fluent entry point. |
 | `ml.py` | 2995 | The `Dataset.ml` namespace — batch inference / embedding / model UDFs. |
 | `scd.py` | 422 | The `Dataset.scd` namespace — dimension maintenance from snapshots and change feeds. |
@@ -609,12 +609,12 @@ LLM batch inference — the Ray Data LLM competitor (offline text generation).
 | `channels.py` | 89 | Per-call side channels an engine uses to report token usage and finish reasons. |
 | `columns.py` | 234 | Building the columns a generation appends, from what the engine reported. |
 | `extract_schema.py` | 398 | The declared schema of an `extract` call: resolution, JSON Schema, and per-value coercion. |
-| `generate.py` | 631 | LLM batch generation — the columnar half of offline text generation. |
+| `generate.py` | 635 | LLM batch generation — the columnar half of offline text generation. |
 | `judge.py` | 384 | Model-graded evaluation — scoring generations with a judge model, as typed columns. |
 | `packing.py` | 251 | Sequence packing — concatenate tokenized documents into fixed-length training sequences. |
 | `requests.py` | 384 | Turning a `RecordBatch` into the per-row requests an engine receives. |
 | `sizing.py` | 402 | Sizing an LLM engine from the workload instead of from the model's maximum. |
-| `structured.py` | 387 | Typed columns out of an LLM — the AI-powered-ETL primitives. |
+| `structured.py` | 390 | Typed columns out of an LLM — the AI-powered-ETL primitives. |
 | `tokens.py` | 355 | Real-tokenizer token counts, shared by the token-count column and LLM request batching. |
 
 ### `batcher/ml/llm/engines/` — 6 · front-end
@@ -660,7 +660,7 @@ Model evaluation over a `Dataset` — rank metrics, diagnostic tables, and `eval
 | `fairness.py` | 303 | Fairness metrics — does the model treat groups differently, and how. |
 | `ranked.py` | 329 | Rank-based classifier metrics — ROC AUC, average precision, KS, Gini. |
 | `ranking.py` | 468 | Ranking metrics — how good is the *order* a recommender produced, per query. |
-| `regression.py` | 397 | Regression-specific diagnostics — the residual, the interval, and the top-k label. |
+| `regression.py` | 402 | Regression-specific diagnostics — the residual, the interval, and the top-k label. |
 | `tables.py` | 443 | Diagnostic tables — confusion matrix, threshold sweep, lift, calibration. |
 | `thresholds.py` | 292 | Choosing an operating point — the step between a good AUC and a deployed model. |
 
@@ -905,7 +905,7 @@ SQL scalar-expression translation — a sqlglot value node becomes an `Expr` (la
 | `functions.py` | 414 | Named-function dispatch for the SQL translator's scalar path. |
 | `json.py` | 259 | SQL JSON functions — extraction (``json_extract`` / ``->`` / ``->>``) and inspection. |
 | `literals.py` | 556 | Literals, temporal handling, dtype mapping, and SQL dispatch tables. |
-| `maps.py` | 98 | SQL → `.map` accessor dispatch. |
+| `maps.py` | 105 | SQL → `.map` accessor dispatch. |
 | `scalar.py` | 501 | Scalar expression dispatch — translate a sqlglot value node into an `Expr`. |
 | `spark.py` | 258 | Spark SQL names whose translation is a composition rather than a rename. |
 | `strings.py` | 220 | SQL string functions whose translation is more than a name lookup. |
@@ -1528,7 +1528,7 @@ NORMALIZE-phase whole-tree rewrites, grouped by family.
 | `fold.py` | 280 | Constant folding — evaluate constant sub-expressions at plan time. |
 | `predicates.py` | 230 | Boolean-predicate normalizations in the NORMALIZE phase. |
 | `ranges.py` | 373 | Predicate → sargable-range rewrites in the NORMALIZE phase. |
-| `simplify.py` | 188 | Expression simplification — drop the algebraic identities a rewrite leaves behind. |
+| `simplify.py` | 187 | Expression simplification — drop the algebraic identities a rewrite leaves behind. |
 
 ### `batcher/kyber/rules/nulls/` — 3 · subsystem
 
@@ -1732,7 +1732,7 @@ Carbonite fault tolerance: surviving a fleet where nodes and devices fail.
 |---|---|---|
 | `blocklist.py` | 440 | Learning which nodes and devices are bad from what actually happened on them. |
 | `budget.py` | 170 | A ceiling on how much of a job may be spent retrying. |
-| `classify.py` | 510 | What kind of failure this was, and therefore what to do with it. |
+| `classify.py` | 534 | What kind of failure this was, and therefore what to do with it. |
 | `collectives.py` | 150 | Making a collective fail instead of hang. |
 | `lineage.py` | 119 | Shuffle lineage — how to recompute an output a lost worker produced. |
 | `preemption.py` | 484 | Preemption detection so the engine drains proactively, not reactively. |
@@ -1782,7 +1782,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 | `executor.py` | 476 | The Core local executor. |
 | `gpu_transform.py` | 312 | GPU-accelerated relational transform kernels (the compute core of a GPU backend). |
 | `mergeable.py` | 190 | The one running fold over the mergeable aggregate algebra. |
-| `runtime.py` | 489 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
+| `runtime.py` | 521 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
 | `scan_only.py` | 162 | A bare scan needs no engine — the reader has already produced the plan's output. |
 | `stats.py` | 256 | Column-statistics measurement — Core's lane. |
 | `streaming_runner.py` | 423 | How one micro-batch gets run — the seam between the loop and where the work happens. |
@@ -1862,7 +1862,7 @@ Execution of pipelines containing `map_batches` (opaque Python/ML operators).
 | `processes.py` | 457 | The warm, shared process pool that runs CPU-bound `map_batches` UDFs off the GIL. |
 | `resilience.py` | 304 | Retry and timeout policy wrapping a per-batch `map_batches` call (Core, layer 3). |
 | `sizing.py` | 281 | What the streaming UDF path learned last run, folded back into this run's sizing. |
-| `strategy.py` | 495 | How a `map_batches` `fn` is run: threads vs processes, and the per-batch row count. |
+| `strategy.py` | 499 | How a `map_batches` `fn` is run: threads vs processes, and the per-batch row count. |
 | `stream.py` | 366 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
 
 ### `batcher/governance/` — 3 · subsystem
@@ -1921,7 +1921,7 @@ Template-Method base classes for file-backed sources and sinks.
 | `_layout.py` | 111 | `FileLayout` — how a write divides its rows into files, resolved wherever the rows are. |
 | `_lines.py` | 198 | Line-delimited decoding, shared by the text and log sources. |
 | `_options.py` | 256 | Reader/writer keyword aliasing — one spelling table per format, one error shape. |
-| `_paths.py` | 183 | Path normalization shared by every file source and sink. |
+| `_paths.py` | 193 | Path normalization shared by every file source and sink. |
 | `_readahead.py` | 204 | Order-preserving, **byte-bounded** read-ahead over a sequence of files. |
 | `_tolerance.py` | 140 | The per-file error policy a `FileSource` read applies to an unreadable file. |
 | `_transient.py` | 199 | Retry for the IO failures that are worth retrying, and only those. |
@@ -1987,7 +1987,7 @@ Genomics file formats — sequences, reads, intervals, annotations, and variants
 | `_commit.py` | 534 | The metadata-only Delta commit: register worker-written files, move no data. |
 | `_partition_replace.py` | 148 | Replacing several Delta partitions in one commit. |
 | `_predicate.py` | 188 | Rendering an expression for delta-rs: as partition filters, or as SQL. |
-| `_snapshot.py` | 644 | One cached read of a Delta table's `_delta_log`, shared by every metadata question. |
+| `_snapshot.py` | 645 | One cached read of a Delta table's `_delta_log`, shared by every metadata question. |
 | `maintenance.py` | 172 | Delta table maintenance: OPTIMIZE, ZORDER, VACUUM, and log checkpointing. |
 | `sink.py` | 523 | Writing a Delta Lake table: workers write final data files, the driver commits metadata. |
 | `source.py` | 522 | Reading a Delta Lake table: log-driven file skipping, time travel, and CDF. |
@@ -2856,7 +2856,7 @@ Per-expression output-type inference — a column's Arrow type before the engine
 | `smoothed.py` | 432 | Best-effort read/write of a single learned scalar, exponentially smoothed across runs. |
 | `source_stats_store.py` | 299 | Persisted source statistics — remember what Batcher wrote, for the next read. |
 | `store.py` | 122 | The pluggable persistence abstraction behind the MetadataHub. |
-| `udf_stats.py` | 162 | Measured per-UDF execution cost — Core measures it, and two subsystems spend it. |
+| `udf_stats.py` | 192 | Measured per-UDF execution cost — Core measures it, and two subsystems spend it. |
 | `views.py` | 163 | The bounded derived views over the feedback history. |
 
 ### `batcher/metadata/backends/` — 1 · contract
@@ -3010,7 +3010,7 @@ The interconnect a node sits on — RDMA NICs, PCIe links, and NVLink.
 | `p2p.py` | 431 | Device-to-device reach: which pairs exchange on the fabric, and at what rate. |
 | `pcie.py` | 289 | A device's PCIe link, its NUMA home, and how far two devices sit apart on the bus. |
 | `rails.py` | 292 | Which NIC each accelerator leaves the node through, and whether the rails are balanced. |
-| `rdma.py` | 375 | InfiniBand and RoCE NICs — the wire a cross-node shuffle actually runs on. |
+| `rdma.py` | 378 | InfiniBand and RoCE NICs — the wire a cross-node shuffle actually runs on. |
 
 ### `batcher/_internal/hardware/faults/` — 0 · utility
 

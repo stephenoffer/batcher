@@ -48,6 +48,9 @@ class _Node:
 
 @pytest.fixture
 def fleet(monkeypatch):
+    # Without Ray, `shard_node_affinity` declines with `[]`, which fails some of these tests
+    # and lets the rest pass vacuously (`[] == []`, `all([])`). They run in the Ray lane.
+    pytest.importorskip("ray.util.scheduling_strategies", reason="the strategies are Ray's")
     from batcher.dist.gpu.resources import reset_shard_affinity
 
     reads = []

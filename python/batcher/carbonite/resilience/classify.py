@@ -251,9 +251,12 @@ _MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "throttled",
         (
+            # A status code only with its reason text, as `io.base._transient` matches it: a
+            # bare "429" or "503" is also inside a pid, a hex actor id, a memory address or a
+            # row count, and it made a deterministic bug read as a throttle.
             "too many requests",
-            "429",
-            "503",
+            "429 client error",
+            "503 server error",
             "service unavailable",
             "temporarily unavailable",
             "slow_down",
@@ -309,7 +312,7 @@ _MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "unreachable",
             "name or service not known",
             "bad gateway",
-            "502",
+            "502 server error",
         ),
     ),
     (
@@ -422,6 +425,27 @@ def _chain(exc: BaseException):
         cur = cur.__cause__ or cur.__context__
 
 
+def _diagnosis(exc: BaseException) -> str:
+    """`exc`'s message without the parts that say where it was raised rather than what failed.
+
+    Ray formats a task error's message as the worker's whole traceback under a header naming
+    the worker's pid, its address and the actor's id and repr, and every frame adds a file
+    path, a line number and a line of source. None of that is diagnosis, and all of it was
+    scanned: a frame whose source mentions a timeout, or a path, pid or id that happens to
+    contain a marker, made a deterministic bug read as a transient and replayed it. The
+    unindented lines are the exception lines, the original's and every chained cause's, which
+    is what the scan is for.
+    """
+    text = str(exc)
+    if not any(k.__name__ == "RayTaskError" for k in type(exc).__mro__):
+        return text
+    return "\n".join(
+        line
+        for line in text.splitlines()
+        if not line[:1].isspace() and not ("(pid=" in line and ", ip=" in line)
+    )
+
+
 def failure_class(exc: BaseException) -> str:
     """The category name for a failure.
 
@@ -447,7 +471,7 @@ def failure_class(exc: BaseException) -> str:
         # wrapper class with the worker-side traceback — including the original exception's
         # name — formatted into the message. Matching the class name alone would see only
         # `RayTaskError` and classify every remote failure as unknown.
-        text = f"{name} {cur}".lower()
+        text = f"{name} {_diagnosis(cur)}".lower()
         for category, markers in _MARKERS:
             if any(marker in text for marker in markers):
                 return category

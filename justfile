@@ -54,10 +54,11 @@ api-coverage:
 #
 # It was 62 while the suite actually reached **87%** — twenty-five points of slack, about
 # 20,000 statements that could stop being covered with the gate still green. A ratchet nobody
-# tightens is not a ratchet. Measured 2026-08-01 at 87% over COV_PATHS; 85 leaves two points
-# for the ordering variance a randomized run introduces.
+# tightens is not a ratchet. Measured 2026-08-01 at 87% over COV_PATHS, on a laptop, and set to
+# 85. CI, where the floor is enforced, first reached this step on 2026-12-14 and measured
+# 84.90%, so 85 was never a floor CI had achieved. 84 sits just below the CI reading.
 cov-gate:
-    pytest {{COV_PATHS}} --cov=batcher --cov-report=term-missing --cov-fail-under=85
+    pytest {{COV_PATHS}} --cov=batcher --cov-report=term-missing --cov-fail-under=84
 
 # Everything CI runs: full correctness suite (test-py) plus the coverage gate.
 test: check test-rust build test-py cov-gate

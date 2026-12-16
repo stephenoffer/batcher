@@ -428,11 +428,28 @@ def test_medae_propagates_nan_like_mae() -> None:
     assert math.isnan(_agg(ds, bt.medae("y", "p")))  # was 0.5
 
 
+def _pinball_d2(y: list[float], p: list[float], alpha: float) -> float:
+    """D² against the best constant, found by trying every observed value.
+
+    The mean pinball loss is convex and piecewise linear in the constant, so its minimum sits
+    on an observed value. scikit-learn is no oracle here: up to 1.8 it took a linearly
+    interpolated quantile, which can miss that minimum, and 1.9 switched.
+    """
+
+    def loss(pred: list[float]) -> float:
+        pairs = zip(y, pred, strict=True)
+        return sum(alpha * (t - q) if t >= q else (1 - alpha) * (q - t) for t, q in pairs) / len(y)
+
+    return 1 - loss(p) / min(loss([c] * len(y)) for c in y)
+
+
 def test_d2_scores_use_the_paired_rows_for_the_baseline() -> None:
     ds = bt.from_pydict({"y": [1.0, 2.0, 3.0, 5.0, 100.0], "p": [1.5, 2.0, 3.0, 4.0, None]})
     y, p = [1.0, 2.0, 3.0, 5.0], [1.5, 2.0, 3.0, 4.0]
     _same(M.d2_absolute_error_score(ds, "y", "p"), sk.d2_absolute_error_score(y, p))  # was 0.985
-    _same(M.d2_pinball_score(ds, "y", "p", alpha=0.3), sk.d2_pinball_score(y, p, alpha=0.3))
+    # At alpha=0.3 an interpolated baseline (1.9) is not the best constant (2), so a score
+    # taken against it is 0.6615 where the definition gives 0.6579.
+    _same(M.d2_pinball_score(ds, "y", "p", alpha=0.3), _pinball_d2(y, p, alpha=0.3))
     _same(M.d2_tweedie_score(ds, "y", "p", power=1.0), sk.d2_tweedie_score(y, p, power=1), rel=1e-9)
     constant = _pair([1.0, 1.0], [1.0, 2.0])
     assert M.d2_absolute_error_score(constant, "y", "p") == sk.d2_absolute_error_score(

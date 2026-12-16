@@ -12,9 +12,9 @@ import pickle
 
 import pyarrow as pa
 import pytest
-from tests._harness import assert_same
 
 import batcher as bt
+from _harness import assert_same
 from batcher._internal.errors import FormatError
 from batcher.io.formats.structured.parquet.dataset import ParquetDatasetSource
 

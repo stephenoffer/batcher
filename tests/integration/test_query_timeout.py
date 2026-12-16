@@ -131,8 +131,12 @@ class TestWrite:
 
 class TestIteration:
     def test_iter_batches_is_cancelled(self) -> None:
+        # Two workers, as the collect test pins: the uncancelled stage then takes 20 s on any
+        # machine. Left to the core count it took 3 s on twelve cores, so the stage ran to
+        # completion inside the bound and only a four-core runner showed that nothing
+        # stopped it.
         def drain():
-            for _ in _slow_pipeline().iter_batches():
+            for _ in _slow_pipeline(num_workers=2).iter_batches():
                 pass
 
         _assert_times_out(drain, stage="iter_batches")

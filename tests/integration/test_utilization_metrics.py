@@ -10,6 +10,9 @@ the bus.
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
 
 pytest.importorskip("batcher._native", reason="native engine not built")
@@ -66,7 +69,33 @@ def test_a_collect_reports_what_it_cost_the_machine(metrics):
     assert snap["cpu"]["time_ms_total"] > 0.0
     assert snap["cpu"]["execution_ms_total"] > 0.0
     assert snap["cpu"]["cores_busy"] > 0.0
-    assert snap["memory"]["minor_faults_total"] > 0
+
+
+#: `_run_a_query` and a snapshot, in an interpreter that has run nothing before it.
+_FRESH_QUERY = """
+import batcher as bt
+from batcher import col
+from batcher.observe import metrics_snapshot, reset_metrics, start_metrics
+
+start_metrics()
+reset_metrics()
+rows = 200_000
+ds = bt.from_pydict({"a": list(range(rows)), "b": [float(i % 7) for i in range(rows)]})
+ds.filter(col("a") > 1).group_by(k=col("a") % 1000).agg(s=col("b").sum()).collect()
+print(metrics_snapshot()["memory"]["minor_faults_total"])
+"""
+
+
+def test_a_collect_reports_the_page_faults_it_took():
+    # In a fresh interpreter, because a warm one may legitimately take none: the engine's
+    # allocator, mimalloc, recycles freed pages rather than returning them, so late in a long
+    # run a small query can be served entirely from pages the process already holds. The
+    # counter read 0 there on Linux CI. A fresh process has to fault on first touch.
+    run = subprocess.run(
+        [sys.executable, "-c", _FRESH_QUERY], capture_output=True, text=True, timeout=300
+    )
+    assert run.returncode == 0, run.stderr
+    assert float(run.stdout.split()[-1]) > 0
 
 
 def test_the_per_operator_counters_carry_more_than_time_and_rows(metrics):

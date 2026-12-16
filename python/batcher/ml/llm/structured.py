@@ -28,6 +28,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from batcher._internal.errors import PlanError
+from batcher.metadata.udf_stats import carry_udf_identity
 from batcher.ml.llm.columns import _loads_lenient
 from batcher.ml.llm.extract_schema import FieldSpec, coerce_row, json_schema, resolve_schema
 
@@ -251,6 +252,7 @@ def llm_extract_udf(
                 diagnostics_column=diagnostics_column,
             )
 
+    carry_udf_identity(_LlmExtract, engine_factory)  # see `generate.llm_udf`
     return _LlmExtract
 
 
@@ -344,6 +346,7 @@ def llm_classify_udf(
                 image_column=image_column,
             )
 
+    carry_udf_identity(_LlmClassify, engine_factory)  # see `generate.llm_udf`
     return _LlmClassify
 
 

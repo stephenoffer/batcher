@@ -30,6 +30,10 @@ _KNOWN_ABSENT = frozenset(
         "Intel-GAUDI",
         "MXC500",
         "MXC550",
+        # Mobilint NPUs, labelled since Ray 2.61. No row: nothing in the table's sources gives
+        # their memory or bandwidth, and a guessed figure is what `_KNOWN_ABSENT` exists to avoid.
+        "MOBILINT_ARIES",
+        "MOBILINT_REGULUS",
         "aws-neuron-core",
         # Apple Silicon. Ray labels these, and the table carries no row for any of them: the
         # spec fields are datacenter-part facts (discrete VRAM, its bandwidth, an SM count),

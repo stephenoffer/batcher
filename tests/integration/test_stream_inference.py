@@ -159,16 +159,40 @@ def _one_row(i: int):
     return pa.RecordBatch.from_pydict({"id": [i], "x": [i]})
 
 
+def _preempted() -> None:
+    """End this actor's process the way a reclaimed node does: without raising anything.
+
+    Ray reports that as `ActorDiedError`, which recovery replays. Raising instead is not a
+    preemption but a stage failing on its own, and the scheduler deliberately does not replay
+    that (`_recoverable`): it would re-run the morsel, side effects and all, onto a fresh
+    actor `recovery_max_attempts` times before failing the same way.
+    """
+    import os
+
+    os._exit(1)
+
+
 @ray.remote
 class _DyingConsumer:
-    """A consumer stand-in that always fails its fetch — simulates a preempted GPU node.
+    """A consumer stand-in that dies on its first fetch — simulates a preempted GPU node.
 
     The recovery loop must replace it with a spawned consumer and re-dispatch the morsel
     (which is still on the producer's Flight server), losing no data.
     """
 
     def run_split(self, addr, ticket):
-        raise RuntimeError("simulated consumer preemption")
+        _preempted()
+
+    def gpu_stats(self):
+        return None
+
+
+@ray.remote
+class _FailingConsumer:
+    """A consumer whose call raises: a deterministic stage bug, which no replay can fix."""
+
+    def run_split(self, addr, ticket):
+        raise RuntimeError("a deterministic stage bug")
 
     def gpu_stats(self):
         return None
@@ -186,7 +210,7 @@ class _DyingProducer:
         return "dead"
 
     def open(self, partition):
-        raise RuntimeError("simulated producer preemption")
+        _preempted()
 
     def publish_next(self, ticket):
         return False
@@ -265,6 +289,40 @@ def test_streamed_recovers_from_consumer_preemption():
         assert _collect_ys(results) == [i * 2 + 1 for i in range(rows)]
     finally:
         for actor in alive:
+            with contextlib.suppress(Exception):
+                ray.kill(actor)
+        ctx.__exit__(None, None, None)
+
+
+def test_a_consumer_that_raises_fails_with_its_own_error_and_is_not_replayed():
+    """The other half of the preemption tests: a raise is a bug, not a lost node."""
+    from batcher.dist.flight_worker import new_plan_id
+    from batcher.dist.streaming.pipeline import run_streamed
+    from batcher.dist.streaming.producers import ProducerActor
+
+    rows, credits = 40, 2
+    ctx, cpu_stage, _gpu_stage, partitions = _stage_setup(rows, credits)
+    producer = ProducerActor.remote(cpu_stage.sub_plan, credits)
+    failing = _FailingConsumer.remote()
+    spawned = []
+
+    def spawn_consumer():
+        spawned.append(None)
+        return _FailingConsumer.remote()
+
+    try:
+        with pytest.raises(RuntimeError, match="a deterministic stage bug"):
+            run_streamed(
+                [[producer], [failing]],
+                partitions,
+                new_plan_id(),
+                credits,
+                spawn=[lambda: ProducerActor.remote(cpu_stage.sub_plan, credits), spawn_consumer],
+                alive={producer, failing},
+            )
+        assert spawned == [], "a deterministic failure was replayed onto a fresh consumer"
+    finally:
+        for actor in (producer, failing):
             with contextlib.suppress(Exception):
                 ray.kill(actor)
         ctx.__exit__(None, None, None)
@@ -407,13 +465,13 @@ def test_a_relay_stage_recovers_from_preemption():
 
 @ray.remote
 class _DyingRelay:
-    """A middle stage that always fails its fetch — a preempted relay node."""
+    """A middle stage that dies on its first fetch — a preempted relay node."""
 
     def addr(self):
         return "dead"
 
     def consume(self, up_addr, up_ticket, plan_id, stage_id, morsel):
-        raise RuntimeError("simulated relay preemption")
+        _preempted()
 
     def release(self, ticket):
         return None

@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import sys
+from collections.abc import Iterator
 
 import pyarrow as pa
 import pytest
@@ -36,11 +37,30 @@ SECRET = "SUPER-SECRET-VALUE"
 HELPER = "/usr/local/bin/fetch-any-secret"
 
 
+def _restart_forkserver() -> None:
+    """Make the next UDF child start from the environment as it is now.
+
+    A forkserver child inherits the environment the *server* had when it started, which is
+    once per process, not the engine's current one. In a whole-suite run an earlier test
+    started it before `engine_credentials` set anything, so no child ever held the
+    credential: the isolation test passed with nothing to scrub, and the opt-out test failed.
+    `_stop` is the hook CPython's own tests use; the server restarts on its next use.
+    """
+    import multiprocessing.forkserver
+
+    shutdown_pool()
+    multiprocessing.forkserver._forkserver._stop()
+
+
 @pytest.fixture
-def engine_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+def engine_credentials(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Put a credential and the secret-fetching helper in the engine's environment."""
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SECRET)
     monkeypatch.setenv("BATCHER_SECRET_COMMAND", HELPER)
+    _restart_forkserver()
+    yield
+    # Not left holding the credential for whichever test starts a child next.
+    _restart_forkserver()
 
 
 @pytest.fixture
