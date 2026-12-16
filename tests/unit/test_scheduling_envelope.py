@@ -683,12 +683,16 @@ def test_fractional_gpu_round_trips_through_options_and_bundle():
 def test_clamp_workers_packs_fractional_cpu(monkeypatch):
     ray = pytest.importorskip("ray")
     from batcher.dist.executors import ray_runtime
-    from batcher.dist.executors.ray_runtime import scaling
+    from batcher.dist.executors.ray_runtime import capacity, scaling
 
     monkeypatch.setattr(ray, "is_initialized", lambda: True)
     # clamp_workers reads cluster_topology from its own module (scaling), so patch it there —
     # patching only the ray_runtime re-export would not reach the in-module lookup.
     monkeypatch.setattr(scaling, "cluster_topology", lambda: {"nodes": 1, "cpus": 8.0, "gpus": 0.0})
+    # The per-node bound reads the live census, which a Ray cluster an earlier test started
+    # answers with the real machine (4 cores on CI: 8 workers, not 16). Unreadable is the
+    # state this test models, and it is what `placeable_workers` returns with no cluster.
+    monkeypatch.setattr(capacity, "placeable_workers", lambda *a, **k: None)
     # 0.5 CPU/task → 16 tasks fit on 8 cores; 1.0 reproduces today's count; 2.0 → 4.
     assert ray_runtime.clamp_workers(16, 0.5) == 16
     assert ray_runtime.clamp_workers(20, 0.5) == 16  # over-subscribed → clamp to 16

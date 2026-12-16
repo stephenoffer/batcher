@@ -17,6 +17,10 @@ from batcher.carbonite.policies import (
 )
 from batcher.config import Config, FlowControlConfig
 
+#: A ceiling no opening window in this file reaches, for the tests about where a window
+#: *starts*. The derived ceiling depends on the RAM of the machine running the suite.
+_ROOMY = 1024
+
 # --- the window is the pipe, doubled ------------------------------------------------
 
 
@@ -64,7 +68,9 @@ def test_an_informed_start_skips_the_search_it_would_have_run() -> None:
     """
     cfg = Config(flow_control=FlowControlConfig(default_credits=16))
     blind = AIMDFlowControl(cfg)
-    informed = AIMDFlowControl(cfg, bdp_window=40)
+    # An explicit ceiling, because the derived one is a share of this machine's RAM: 33
+    # credits on a 16 GiB CI runner, which clamps the 40 this test is about.
+    informed = AIMDFlowControl(cfg, bdp_window=40, ceiling=_ROOMY)
     assert blind.window == 16 and blind.stats()["slow_start"] == 1
     assert informed.window == 40 and informed.stats()["slow_start"] == 0
 
@@ -136,8 +142,8 @@ def test_a_learned_window_past_runs_disagreed_about_keeps_its_ramp() -> None:
     to escape on, which is strictly worse than never having learned.
     """
     cfg = Config(flow_control=FlowControlConfig(default_credits=16))
-    firm = AIMDFlowControl(cfg, initial_window=48)
-    loose = AIMDFlowControl(cfg, initial_window=48, initial_window_stable=False)
+    firm = AIMDFlowControl(cfg, initial_window=48, ceiling=_ROOMY)
+    loose = AIMDFlowControl(cfg, initial_window=48, initial_window_stable=False, ceiling=_ROOMY)
     assert firm.window == loose.window == 48, "both still start from the best guess"
     assert firm.stats()["slow_start"] == 0
     assert loose.stats()["slow_start"] == 1, "an unfirm estimate must keep the search"

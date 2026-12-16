@@ -16,8 +16,11 @@ stall is learned, and that a zero is not.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
+from batcher.config import active_config, config_context
 from batcher.dist.executors.ray_runtime import readiness
 
 pytestmark = pytest.mark.unit
@@ -28,6 +31,21 @@ def _clean():
     readiness._reset_capacity_ceiling()
     yield
     readiness._reset_capacity_ceiling()
+
+
+@pytest.fixture
+def _wait_enabled():
+    """Turn the autoscale wait on explicitly, because left on "auto" it depends on the host.
+
+    The default resolves to a bounded wait only where an autoscaler is detected, and to `0`
+    everywhere else. `await_autoscale` returns before reading any ceiling when the wait is
+    off, so on CI or a laptop the "still waits" test always failed and the "short-circuits"
+    test passed without its ceiling ever being consulted.
+    """
+    cfg = active_config()
+    distributed = dataclasses.replace(cfg.distributed, autoscale_wait_s=1.0)
+    with config_context(cfg.replace(distributed=distributed)):
+        yield
 
 
 def _gpu_ceiling() -> float:
@@ -82,7 +100,7 @@ def test_the_two_ceilings_are_independent():
     assert readiness._reachable_ceiling == float("inf")
 
 
-def test_a_learned_device_ceiling_short_circuits_the_wait(monkeypatch):
+def test_a_learned_device_ceiling_short_circuits_the_wait(monkeypatch, _wait_enabled):
     """The behaviour the whole entry exists for: no poll loop on a proven-unreachable target."""
     entered = []
     monkeypatch.setattr(
@@ -105,7 +123,7 @@ def test_a_learned_device_ceiling_short_circuits_the_wait(monkeypatch):
     assert entered == [], "a proven-unreachable device target must not re-enter the poll loop"
 
 
-def test_an_unlearned_device_target_still_waits(monkeypatch):
+def test_an_unlearned_device_target_still_waits(monkeypatch, _wait_enabled):
     """The ceiling must short-circuit only what it has actually proven unreachable."""
     entered = []
     monkeypatch.setattr(
