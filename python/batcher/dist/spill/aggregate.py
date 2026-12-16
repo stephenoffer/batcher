@@ -23,6 +23,7 @@ and `staging` decides which of an operator's inputs must be spilled before it ru
 from __future__ import annotations
 
 import json
+import re
 
 import pyarrow as pa
 
@@ -535,6 +536,25 @@ _SUB_BUCKETS = GRACE_SUB_BUCKETS
 _split_salt = split_salt
 
 
+def _sub_bucket_tag(path: str, depth: int) -> str:
+    """The file-name prefix for the sub-buckets an over-large bucket at `path` splits into.
+
+    The bucket's own file name plus the depth. Split on both separators: on Windows the
+    path is `C:\\...\\bucket_0.arrow`, and taking the text after the last `/` kept the whole
+    path, which the spill store refuses as a bucket name -- so a spilling aggregate failed
+    there on its first re-split.
+
+    Args:
+        path: The over-large bucket's path or object URI.
+        depth: The recursion depth of the split.
+
+    Returns:
+        A plain token, safe as a spill bucket name.
+    """
+    name = re.split(r"[\\/]", path)[-1]
+    return f"{name}_d{depth}"
+
+
 def _reduce_agg_bucket(store, handle, gk, aj, nat, key_idx, n_keys, out, depth):
     """Reduce one spilled aggregate bucket, recursing into it if it is too large.
 
@@ -555,7 +575,7 @@ def _reduce_agg_bucket(store, handle, gk, aj, nat, key_idx, n_keys, out, depth):
             handle,
             key_idx,
             _split_salt(depth),
-            f"{handle.path.rsplit('/', 1)[-1]}_d{depth}",
+            _sub_bucket_tag(handle.path, depth),
             n_sub=_SUB_BUCKETS,
         )
         for sb in range(_SUB_BUCKETS):

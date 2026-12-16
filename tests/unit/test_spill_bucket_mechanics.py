@@ -321,3 +321,27 @@ class TestTheOrderedPathsRespectTheBucketEnvelope:
         seen, budget = self._buckets_read(descending=False, hot=True)
         over = [b for b in seen if b > budget]
         assert len(over) <= 1, f"{len(over)} buckets over the envelope; only the hot key may be"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"C:\Users\RUNNER~1\AppData\Local\Temp\batcher_spill_7332-e04kt7hg\bucket_0.arrow_d0_0",
+        "/tmp/batcher_spill_x/bucket_0.arrow",
+        "s3://bucket/spill/query/bucket_3.arrow_d1_2",
+    ],
+)
+def test_a_re_split_bucket_names_its_sub_buckets_with_a_name_the_store_accepts(tmp_path, path):
+    # The Release workflow's Windows smoke test spilled an aggregate deep enough to re-split a
+    # bucket, and the sub-bucket tag kept the whole `C:\...` path: the store refused it.
+    from batcher.dist.spill.aggregate import _sub_bucket_tag
+
+    tag = _sub_bucket_tag(path, 2)
+    store = TieredSpillStore(local_dir=str(tmp_path))
+    try:
+        writer = store.writer(f"{tag}_5")
+        writer.write(pa.record_batch({"k": [1]}))
+        writer.close()
+    finally:
+        store.cleanup()
+    assert tag.endswith("_d2") and "\\" not in tag and "/" not in tag
