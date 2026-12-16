@@ -1,5 +1,98 @@
 # Batcher CPU benchmark results
 
+## DATE kernels, DECIMAL casts, and where TPC-DS's losses actually are (2026-12-16)
+
+Same node type and harness as the entry below (one m6id.16xlarge, 45 cores granted, DuckDB
+2.0.1), at `3e8beea5`.
+
+**Every engine measured here and in the entry below was built for plain SSE2, not the
+`x86-64-v2` floor the wheels ship with.** The Anyscale kit's upload skipped dot-directories,
+so `.cargo/config.toml` never reached the job: `floor` and `rint` ran as libm calls per
+element (24% of a cast-and-floor sum's CPU) and POPCNT was off. `692f6cb0` fixes the upload.
+A same-node A/B of the two builds (`isa-ab`, DuckDB as control) says it barely mattered:
+TPC-H sf100 0.991 (DuckDB 0.996), the operator mix 0.998 (DuckDB 0.988), every answer correct.
+The case it was found on, `op-expr-cast-chain`, is 23% faster; q10 at sf100 8%. So the SSE2
+figures stand as the engine's, within about 1%.
+
+### Three date kernels
+
+`898c337b` truncates a DATE to day/week/month/quarter/year by day arithmetic, takes the ISO
+weekday by the integer path day-of-week already used, and renders `strftime` with its format
+parsed once and each day's text reused. The operator cases, against the 2026-12-15 board:
+
+| Case | Batcher before | Batcher now | DuckDB now | vs DuckDB, before -> now |
+|---|---:|---:|---:|---:|
+| `op-dt-strftime` | 45.5 ms | **15.9 ms** | 15.7 ms | 2.91x -> **1.01x** |
+| `op-dt-truncate-month` | 24.1 ms | **11.7 ms** | 8.1 ms | 3.33x -> 1.46x |
+| `op-dt-weekday` | 10.6 ms | **6.3 ms** | 3.2 ms | 2.65x -> 1.98x |
+| `op-dt-days-between` (unchanged code) | 12.6 ms | 12.4 ms | 7.9 ms | 1.71x -> 1.57x |
+| `op-expr-date-arith` (unchanged code) | 10.7 ms | 10.6 ms | 6.5 ms | 1.67x -> 1.63x |
+
+Every case passed its correctness check. The two untouched cases moving by under 2% is the
+node-to-node noise to read the others against.
+
+### TPC-DS sf10, and the time explain() does not see
+
+Run without `--isolate`, as the pre-merge baseline of 2026-12-09 was: **1.303x DuckDB** against
+1.317 then, 25 of 99 won, Batcher's per-query time 0.997x its pre-merge time. q78 fails its check
+as before (the DuckDB 2.0 rounding change in the entry below). The worst ratios are q5 5.64x,
+q37 5.41x, q82 5.05x, q49 3.84x, q59 3.77x and q97 3.16x.
+
+`explain(analyze=True)` puts 98-100% of q5, q37, q82 and q59 "elsewhere" -- planning,
+optimization, admission, the FFI crossing and result assembly -- with under 2 ms in the
+operators. A cProfile of q5's warm run (`qprofile.py --cprofile`, new in `c62b5b1f`) says that
+reading is wrong about where the time goes: optimization is **8 ms** (the plan cache hits) and
+`execute_plan_metered`, the engine call, is **299 ms** over the two plans q5 runs (the shared
+subplan, then the query). The engine's time is real; the operator spans do not record it. A
+`perf` profile of q5 puts 15% of its CPU in casting Decimal128 to Float64 (`__floattidf`
+8.4%, `cast_from_decimal` 6.8%) and 13% in kernel memory-management locks (`osq_lock`,
+`native_queued_spin_lock_slowpath`, TLB shootdowns).
+
+`3e8beea5` stops `run_staged_held` deep-copying the plan IR on every run. Under cProfile that
+copy was a third of q5's Python time; measured, q5 went 312.9 -> 309.8 ms, so the profiler's
+own overhead had inflated it. It stays, because it is correct and free, but it is not a win.
+
+The same view on the small operator cases: a two-cast `SUM` over sf1 `lineitem` runs 6.2 ms
+wall with 0.15 ms in operators and 0.9 ms planning, so about 5 ms is fixed engine-side cost
+per query. That, not the kernels, is what the operator board's small losses are made of.
+
+### DECIMAL to DOUBLE without the software i128 conversion
+
+`52b67cfd` converts a Decimal128 that fits an `i64` with one instruction instead of Arrow's
+`__floattidf`, bit-identically. On the TPC-DS queries the `--only` filter selected (19, every
+check passing), Batcher ran 0.959x its time in `v2-board` while DuckDB ran 0.976x, so about 2%
+net, concentrated where decimals are summed: q77 45.7 -> 38.2 ms, q56 33.8 -> 29.2, q40
+22.7 -> 19.8, q66 33.4 -> 29.2, q80 90.2 -> 81.6. **q5 did not move (317 ms)**, so its decimal
+casts are not the expression casts this path serves, and its engine time is still unexplained.
+
+### The board with the shipped ISA floor
+
+`692f6cb0` (the date kernels, the lazy IR copy, and the `x86-64-v2` build), one job
+(`v2-board`), against DuckDB 2.0.1, below 1.0 a win:
+
+| Suite | vs DuckDB | 2026-12-15 board | vs Polars | Wins vs DuckDB |
+|---|---:|---:|---:|---:|
+| Operator mix | **0.778** | 0.817 | 0.156 | 49 of 101 |
+| H2O join, 1e7 | **0.717** | 0.739 | 0.370 | 5 of 5 |
+| ClickBench | **0.535** | 0.538 | | 27 of 43 |
+| H2O groupby, 1e7 | 1.043 | 1.024 | 0.443 | 5 of 10 |
+| TPC-DS sf10 | 1.272 | 1.303 earlier today, same method | | 26 of 99 |
+
+TPC-DS ran without `--isolate`, so it compares with this morning's 1.303 and the pre-merge
+1.317, not the 12-15 board's isolated 1.206. Every check passed except q78 (DuckDB 2.0's
+rounding). The H2O groupby move is within the node-to-node noise the control columns show.
+
+### Found and not fixed
+
+- **`op-cube` (4.43x) scans its input once per grouping set.** `api/multi_group.py` shares one
+  finest aggregate across the levels only when the input contains a join or an aggregate,
+  on the reasoning that a cheap input is cheaper to re-read than to summarize. Over a bare
+  6M-row scan that is eight full group-bys where one and seven re-aggregations of ~42 groups
+  would do. Relaxing it is only a win if plan-level reuse then materializes the shared
+  aggregate, which needs measuring.
+- **Ray Data's one recorded win** (compute-bound GPU inference at 4M rows, 0.76x) is
+  unchanged: it needs the staged route's unexplained ~9 s profiled on the 17-node GPU fleet.
+
 ## After the merge with main: TPC-H sf100 at 1.073x DuckDB with a third parquet-rs patch, and the board against DuckDB 2.0.1 (2026-12-15)
 
 Every run here is an Anyscale job from `benchmarks/cluster/anyscale/` on one m6id.16xlarge
