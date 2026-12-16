@@ -18,6 +18,8 @@ publish happen in the same call, so a morsel is never resident on the driver at 
 
 from __future__ import annotations
 
+import threading
+
 from batcher.plan.logical import LogicalPlan
 
 __all__ = ["RelayActor"]
@@ -58,6 +60,8 @@ try:
             # and sizing only the last one's pool from measurement is how the middle model
             # becomes the bottleneck nobody is looking at.
             self._util = _sustained_utilization()
+            # One stage call at a time; see `consume`.
+            self._compute = threading.Lock()
 
         def addr(self) -> str:
             """This relay's Flight address, for the stage above to fetch from."""
@@ -104,9 +108,12 @@ try:
             rows = process_client().fetch(up_addr, str(up_ticket), token=self._token)
             if not rows:
                 return 0
-            self._util.begin_call()
-            out = core.execute_with_udfs(self._plan, [InMemorySource(rows)])
-            self._util.end_call()
+            # Fetched outside the lock, so the next morsel's fetch overlaps this one's stage
+            # (`driver._overlap_options`); the stage itself runs one call at a time.
+            with self._compute:
+                self._util.begin_call()
+                out = core.execute_with_udfs(self._plan, [InMemorySource(rows)])
+                self._util.end_call()
             published = 0
             for batch in coalesce(out, self._target_rows):
                 if batch.num_rows == 0:

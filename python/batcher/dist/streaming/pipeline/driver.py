@@ -77,7 +77,6 @@ def stream_distributed_pipeline(
     if not partitions:
         return _empty(plan)
 
-    credits = max(1, active_config().flow_control.default_credits)
     # Release the session-warm inference pools first. They belong to the *non-overlapped* map
     # path (`_resident_pool_for`), which this pipeline does not use — it gives every stage its
     # own pool — so across a streamed run they are a whole-cluster reservation serving nothing.
@@ -91,6 +90,7 @@ def stream_distributed_pipeline(
     # `release_inference_pools`, and cheaper than a query that never returns.
     release_inference_pools()
     bounds = _pool_bounds(stages, workers, len(partitions))
+    credits = producer_credits(workers, bounds[0][1])
     # Every stage's pool is resident at the same time — that is what "overlapped" means — so
     # the grant Carbonite sized for ONE fleet of `workers` actors has to be divided across
     # all of them. Re-wrapping the actor classes under the divided envelope is what makes
@@ -225,10 +225,49 @@ def producer_fanout(stage, workers: int) -> int:
     Returns:
         The actor and partition count for stage 0, at least 1.
     """
-    from batcher.dist.executors.map import _explicit_pool_ceiling
+    from batcher.dist.executors.map import _cluster_cores, _explicit_pool_ceiling
 
     explicit = _explicit_pool_ceiling(getattr(stage, "concurrency", None))
-    return max(1, explicit) if explicit else workers
+    if explicit:
+        return max(1, explicit)
+    if runs_python(stage):
+        return max(workers, int(_cluster_cores()))
+    return workers
+
+
+def runs_python(stage) -> bool:
+    """Whether a host stage calls a `map_batches` function, so its work holds the GIL.
+
+    A Python function decides how much of its time it spends in the interpreter, and that is
+    the time threads cannot share. Ray Data runs such a stage as one process per core. This
+    stage ran as one producer per `workers` with that many cores' worth of threads apiece, and
+    measured on four eight-core GPU nodes with a PIL decode as the stage, that was 4 producers
+    of 8 threads, 20% cluster CPU, and **79.5 s against Ray Data's 22.2 s** on the same
+    function, rows and model. One producer per core gives each call an interpreter of its own.
+
+    A host stage that is only engine work (a scan, a projection, a native decode) keeps the
+    fleet's width: the engine releases the GIL, so its threads share nothing, and more
+    processes would only cost each one's memory.
+    """
+    from batcher.plan.logical import MapBatches
+    from batcher.plan.visitor import walk
+
+    return any(isinstance(n, MapBatches) and n.num_gpus <= 0 for n in walk(stage.sub_plan))
+
+
+def producer_credits(workers: int, producers: int) -> int:
+    """Published morsels each producer may hold: the fleet's window, shared by its producers.
+
+    `default_credits` is a per-producer window sized for a pool of `workers` producers, and a
+    morsel is one model call's input, which for decoded images is tens of megabytes. Opening
+    more producers than `workers` (`runs_python`) must not multiply what is resident, so the
+    producers past `workers` share the window those would have held, down to two each: one
+    morsel being fetched and one ready behind it.
+    """
+    credits = max(1, active_config().flow_control.default_credits)
+    if producers <= workers:
+        return credits
+    return max(min(2, credits), credits * workers // producers)
 
 
 def _pool_bounds(stages, workers: int, num_partitions: int) -> list[tuple[int, int]]:
@@ -378,6 +417,23 @@ def _producer_factory(
     return spawn
 
 
+def _overlap_options() -> dict:
+    """`max_concurrency` for a stage above the first, so its fetch overlaps its compute.
+
+    Such an actor's call fetches its morsel over Flight and then runs the stage on it, and a
+    Ray actor runs one call at a time, so the driver's submit-ahead only queued the next call
+    behind the current one: the device sat idle through every fetch. Ray Data does not pay
+    that, because Ray pulls a task's inputs to the node while the task before it runs. Running
+    `depth` calls at once lets the next morsel's fetch proceed during this one's forward pass;
+    the actor's own compute lock keeps the forwards themselves one at a time, so the device
+    holds one batch, not `depth`. Depth 1 asks for nothing, which is the old behavior.
+    """
+    from batcher.dist.streaming.pipeline.schedule import _consumer_depth
+
+    depth = _consumer_depth()
+    return {"max_concurrency": depth} if depth > 1 else {}
+
+
 def _producer_cpu_width(producers: int) -> int:
     """Threads each stage-0 producer runs its sub-plan with: its share of the fleet's cores.
 
@@ -443,7 +499,7 @@ def _actor_factory(
     """
 
     def spawn():
-        opts = {**(resources or {}), **_shipping_options()}
+        opts = {**(resources or {}), **_shipping_options(), **_overlap_options()}
         bound = cls.options(**opts) if opts else cls
         # A terminal consumer returns its rows to the driver, so it runs no Flight server and
         # takes no credit window; a relay republishes and takes both.

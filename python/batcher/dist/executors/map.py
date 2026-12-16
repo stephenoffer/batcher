@@ -23,6 +23,7 @@ import contextlib
 import contextvars
 import logging
 import os
+import threading
 import time
 from collections import deque
 
@@ -2685,6 +2686,10 @@ class _MapActor:
         # and submit-depth levers trigger on. The measurement held its own fix shut.
         self._util = _sustained_utilization()
         self._released = False
+        # One forward at a time. A streaming consumer runs with `max_concurrency > 1` so the
+        # next morsel's Flight fetch overlaps this one's compute (`_overlap_options`); the
+        # compute itself stays serial, so the device holds one batch however many are queued.
+        self._compute = threading.Lock()
 
     def release(self) -> None:
         """Close every class-UDF model this actor built, once (`core.udf.release_prebuilt`).
@@ -2799,10 +2804,11 @@ class _MapActor:
         rows = process_client().fetch(addr, str(ticket), token=self._shuffle_token)
         if not rows:
             return None
-        self._util.begin_call()
-        out = core.execute_with_udfs(self._plan, [InMemorySource(rows)])
-        self._util.end_call()
-        self._sample_gpu_vram(sample_gpu_vram_fraction)
+        with self._compute:
+            self._util.begin_call()
+            out = core.execute_with_udfs(self._plan, [InMemorySource(rows)])
+            self._util.end_call()
+            self._sample_gpu_vram(sample_gpu_vram_fraction)
         if not out or sum(b.num_rows for b in out) == 0:
             return None
         return out
