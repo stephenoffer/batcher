@@ -180,4 +180,14 @@ def _common_root(files: list[str]) -> str:
     if common:
         return common
     first = dirs[0]
-    return first if all(d == first for d in dirs) else os.path.commonprefix(dirs).rstrip("/")
+    if all(d == first for d in dirs):
+        return first
+    # By component, not `os.path.commonprefix`, which compares characters: it gave
+    # `s3://bkt/a` for `s3://bkt/ab` and `s3://bkt/ac`, a directory neither file is in.
+    shared = []
+    for parts in zip(*(d.split("/") for d in dirs), strict=False):
+        if len(set(parts)) > 1:
+            break
+        shared.append(parts[0])
+    # `s3:` and the empty slot before the bucket are all two buckets have in common.
+    return first if _scheme(first) and len(shared) < 3 else "/".join(shared)
