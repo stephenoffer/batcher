@@ -89,8 +89,27 @@ The same commit on 8 x m5d.4xlarge (`pm-dist8`) ran `test_distributed`, `_datase
 `_skewed_sort` and `test_flight_shuffle`: **296 passed, 74 skipped**, in 3 min 4 s. The
 2026-10-06 cluster run recorded 69 skips in `test_distributed_function_vocabulary` alone.
 
+### Distributed TPC-H sf1000
+
+The same job then ran sf1000 from `s3://ray-benchmark-data/tpch/parquet` with `--scan --isolate`,
+`BENCH_BATCHER_DISTRIBUTED=1`, and Daft as the rival. Batcher answered all 22 correctly: **641.9 s**
+best-of total, 969.0 s on first runs. The pre-merge branch ran the identical command on the same
+cluster shape on 2026-12-09 (`dist8-tpch`): 641.4 s and 934.7 s, also 22 of 22. So the merge left
+the distributed path where it was. Per query the two runs agree within a few seconds except q10
+(32.6 -> 59.1 s, with a best-of slower than its own 48.2 s first run, so a noisy reading) against
+q15 (46.4 -> 30.8 s), q20 (57.8 -> 49.8 s) and q12 (22.2 -> 17.3 s). The 391 s of 2026-10-07
+read a zstd mirror of the data, not these files, so it does not compare.
+
+Daft failed every query in both runs: q22 on `SUBSTRING(expr FROM ...)`, which its SQL frontend
+does not parse, and the other 21 with a `RayTaskError` in `RemoteFlotillaRunner`. The pre-merge
+run had the image's own pyarrow, so pyarrow 24 on the nodes is not the cause.
+
 ### Found and not fixed
 
+- **TPC-DS q5 (5.50x) plans 208 operators, and its optimizer does not settle.** At sf0.01 the
+  PUSHDOWN phase stops at its 30-iteration cap ("did not reach a fixpoint", a non-confluent rule),
+  the pushed scan predicates repeat the same conjunct (`ss_store_sk = 1 AND ss_store_sk = 1 ...`),
+  and each ROLLUP level appears to aggregate its own copy of the channel union. Not yet traced.
 - **q10's aggregate is not pushed below the join.** `pre_aggregation_through_join` would group
   `lineitem` by `l_orderkey` first, but it requires the other side to be *provably* unique on the
   join key, and `customer JOIN orders JOIN nation` carries no exact statistics. Its cost gates also
