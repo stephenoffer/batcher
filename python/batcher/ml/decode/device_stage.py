@@ -216,6 +216,8 @@ def _make_stage(fn: object, columns: tuple[ImageColumn, ...], fmt: str) -> type:
     """A load-once class that decodes `columns`, then calls `fn` with a `fmt` batch."""
 
     class _DecodesImages:
+        # The model's own autocast opt-out, carried to the class the engine now calls.
+        batcher_autocast = getattr(fn, "batcher_autocast", True)
         # Calls the engine may keep in flight (`core.udf.stream`). Each decodes outside the
         # forward lock, so this many batches decode while one forward runs: the decode runs
         # ahead of the model instead of in series with it.
@@ -245,8 +247,6 @@ def _make_stage(fn: object, columns: tuple[ImageColumn, ...], fmt: str) -> type:
             if callable(close):
                 close()
 
-    if getattr(fn, "batcher_autocast", True) is False:
-        _DecodesImages.batcher_autocast = False  # type: ignore[attr-defined]
     name = getattr(fn, "__name__", type(fn).__name__)
     _DecodesImages.__name__ = _DecodesImages.__qualname__ = f"{name}WithImageDecode"
     return _DecodesImages

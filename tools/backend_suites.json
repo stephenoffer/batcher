@@ -157,6 +157,7 @@
     "tests/unit/test_stream_pipeline_actor_options.py",
     "tests/unit/test_stream_schedule_algebra.py",
     "tests/unit/test_streamed_morsel_bounds.py",
+    "tests/unit/test_streamed_producer_width.py",
     "tests/unit/test_task_event_reporting.py",
     "tests/unit/test_topology_drain_exclusion.py",
     "tests/unit/test_udf_plumbing_edges.py",

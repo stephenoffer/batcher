@@ -15,6 +15,8 @@ import dataclasses
 import pyarrow as pa
 import pytest
 
+pytest.importorskip("ray")  # `batcher.dist.streaming` imports Ray at module level
+
 import batcher as bt
 from batcher.config import active_config, config_context
 from batcher.dist.executors import map as dist_map
