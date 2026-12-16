@@ -386,7 +386,12 @@ def d2_pinball_score(ds: Dataset, y_true: str, y_pred: str, *, alpha: float = 0.
     import batcher as bt
 
     paired = _paired(ds, y_true, y_pred)
-    baseline = paired.agg(q=col(y_true).quantile(alpha)).collect().column("q")[0].as_py()
+    # The element at rank ceil(alpha * n) - 1, which always minimizes the pinball loss. A
+    # linearly interpolated quantile need not: over [1, 2, 3, 5] at alpha=0.3 it is 1.9, whose
+    # loss exceeds that of 2, and the inflated baseline inflates the score. scikit-learn 1.9
+    # made the same change; any minimizer gives the same baseline loss, so the scores agree.
+    quantile = col(y_true).quantile_disc(alpha)
+    baseline = paired.agg(q=quantile).collect().column("q")[0].as_py()
     if baseline is None:
         return float("nan")
     baselined = paired.with_columns(__bt_base=bt.lit(float(baseline)))
