@@ -71,6 +71,11 @@ SHAPES: dict[str, dict] = {
     },
 }
 
+# Installed on every node, on top of the image. Distributed workers receive only Batcher's
+# `python/` (as `py_modules`), so anything the package needs at a newer version than the
+# image ships has to be here, not in `jobmain.py`'s head-only install. uv.lock's version.
+NODE_REQUIREMENTS = ["pyarrow==24.0.0"]
+
 # Directories the job never reads; leaving them out keeps the upload small.
 EXCLUDE_TOP = {"docs", "paper", "packaging", "examples"}
 
@@ -124,6 +129,7 @@ def main() -> None:
         "image_uri": GPU_IMAGE if args.shape.startswith("gpu") else CPU_IMAGE,
         "compute_config": {"cloud": CLOUD, **shape},
         "working_dir": str(work),
+        "requirements": NODE_REQUIREMENTS,
         "entrypoint": "python benchmarks/cluster/anyscale/jobmain.py",
         "env_vars": env,
         "max_retries": 0,

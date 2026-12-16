@@ -5,17 +5,18 @@ benchmark command lines in ``BT_PLAN`` (one ``benchmarks/run.py`` argument strin
 This script then:
 
 1. Obtains the Linux engine. The release ``.so`` is keyed by a hash of every input to the Rust
-   build (``crates/``, ``Cargo.toml``, ``Cargo.lock``, ``rust-toolchain.toml``) and cached in
-   the cloud's artifact storage, so a job whose Rust is unchanged downloads a ~150 MB file
-   instead of spending minutes compiling. A miss builds it with a fresh ``rustup`` and uploads
-   it for the next job.
+   build (``crates/``, ``third_party/``, ``Cargo.toml``, ``Cargo.lock``,
+   ``rust-toolchain.toml``) and cached in the cloud's artifact storage, so a job whose Rust is
+   unchanged downloads a ~150 MB file instead of spending minutes compiling. A miss builds it
+   with a fresh ``rustup`` and uploads it for the next job.
 2. Installs the competitor engines and Batcher's pure-Python dependencies, and puts the
    working tree's ``python/`` first on ``PYTHONPATH``. Batcher ships that package directory,
-   ``.so`` included, to Ray workers on its own (``worker_runtime_env``), so a distributed run
-   needs nothing installed on the workers.
-3. Runs each plan line with ``--json-out``, streaming its output to the job log, and prints
-   each JSON record between ``BT-JSON-BEGIN``/``BT-JSON-END`` markers. Results are read back
-   with ``anyscale job logs``; a copy goes to ``$ANYSCALE_ARTIFACT_STORAGE/batcher-bench/``.
+   ``.so`` included, to Ray workers on its own (``worker_runtime_env``); what the workers need
+   beyond the image, ``submit.py`` installs on every node (``NODE_REQUIREMENTS``).
+3. Runs each plan line, a ``bench`` line with ``--json-out`` and only once the head's load has
+   settled, streaming its output to the job log, and prints each JSON record between
+   ``BT-JSON-BEGIN``/``BT-JSON-END`` markers. Results are read back with
+   ``anyscale job logs``; a copy goes to ``$ANYSCALE_ARTIFACT_STORAGE/batcher-bench/``.
 
 It deliberately does not ``pip install -e .``: that runs maturin, which recompiles the engine
 on every job even when the cached build is identical.
@@ -36,10 +37,10 @@ ROOT = Path(__file__).resolve().parents[3]
 LOCAL = Path("/mnt/local_storage") if Path("/mnt/local_storage").is_dir() else Path("/tmp")
 NATIVE = ROOT / "python" / "batcher" / "_native.abi3.so"
 PIP_DEPS = [
-    # The SQL translator walks sqlglot's AST, which changes shape between minor releases: it
-    # needs `exp.Negative` (30.20+) and `exp.SortArray` (gone from 30.24). Pinned to the newest
-    # release with both; move it together with any change to that translator.
-    "sqlglot==30.23.0",
+    # The SQL translator walks sqlglot's AST, which changes shape between minor releases, so
+    # this is uv.lock's version (pyproject bounds it to >=30.30,<31; 30.40 breaks
+    # `cardinality()`). Move it together with the lock.
+    "sqlglot==30.39.0",
     "psutil>=5.9",
     "typing_extensions>=4.7",
     "duckdb>=1.0",
@@ -61,6 +62,18 @@ fs.copy_files(src, dst, use_threads=True, chunk_size=64 << 20)
 print(f"staged {src} -> {dst} in {time.time() - t0:.0f}s", flush=True)
 """
 
+# Run before every `bench` step: wait (at most 15 minutes) for the head's load to fall below
+# the harness's own threshold, with a margin, because the harness refuses to time on a box
+# whose 1-minute load is still raised by the previous step (a build, a test run, a stage).
+_QUIET = """
+import time
+from envinfo import QUIET_LOAD_PER_CORE, load_per_core
+t0 = time.time()
+while (load := load_per_core() or 0.0) > 0.75 * QUIET_LOAD_PER_CORE and time.time() - t0 < 900:
+    time.sleep(15)
+print(f"load {load:.2f} per core after waiting {time.time() - t0:.0f}s", flush=True)
+"""
+
 
 def log(msg: str) -> None:
     """Print one timestamped line, flushed, so the job log interleaves correctly."""
@@ -77,8 +90,13 @@ def engine_key() -> str:
     """A hash of every file the Rust build reads, so the cache key moves only with the engine."""
     h = hashlib.sha256()
     files = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "rust-toolchain.toml"]
+    # `third_party/` too: the vendored, patched crates there are compiled into the engine, and
+    # a key blind to them would hand a job the engine built before a patch changed.
     files += sorted(
-        p for p in (ROOT / "crates").rglob("*") if p.is_file() and "target" not in p.parts
+        p
+        for top in ("crates", "third_party")
+        for p in (ROOT / top).rglob("*")
+        if p.is_file() and "target" not in p.parts
     )
     for p in files:
         h.update(str(p.relative_to(ROOT)).encode())
@@ -179,6 +197,7 @@ def run_plan(run_name: str) -> int:
         json_path = outdir / f"step{i:02d}.json"
         log_path = outdir / f"step{i:02d}.log"
         if kind == "bench":
+            subprocess.run([sys.executable, "-c", _QUIET], cwd=ROOT, env=env, check=False)
             cmd = [
                 sys.executable,
                 "benchmarks/run.py",
