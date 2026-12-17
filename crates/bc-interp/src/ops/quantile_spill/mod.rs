@@ -351,7 +351,8 @@ pub(crate) fn bounded_group_quantile(
                     if nn == 0 {
                         out.append_null();
                     } else {
-                        out.append_value(v_lo + (v_hi - v_lo) * (pos - lo as f64));
+                        let frac = pos - lo as f64;
+                        out.append_value(bc_runtime::agg::lerp_quantile(v_lo, v_hi, frac));
                     }
                     g += 1;
                     within = 0;
@@ -833,6 +834,36 @@ mod tests {
             bounded_group_distinct(&[batch], &gk(), &vexpr(), &dir, SpillCodec::None).unwrap();
         let cc = cc.as_any().downcast_ref::<Int64Array>().unwrap();
         assert_eq!(cc.value(0), 2, "-0.0 and 0.0 are one distinct value");
+    }
+
+    /// The spilled quantile interpolates the way the in-memory one does. Its own
+    /// `lo + (hi - lo) * frac` overflowed: the median of {-1.7e308, 1.7e308} came back `inf`,
+    /// because the two values' difference is past `f64::MAX`, where the answer is 0; and a
+    /// quantile landing exactly on `inf` came back NaN (`inf - inf`) where the answer is `inf`.
+    #[test]
+    fn spilled_quantile_interpolates_without_overflow() {
+        let quantile = |vs: Vec<f64>, q: f64| -> f64 {
+            let schema = Schema::new(vec![
+                Field::new("k", DataType::Float64, true),
+                Field::new("v", DataType::Float64, true),
+            ]);
+            let ks = Float64Array::from(vec![1.0; vs.len()]);
+            let batch = RecordBatch::try_new(
+                Arc::new(schema),
+                vec![Arc::new(ks), Arc::new(Float64Array::from(vs))],
+            )
+            .unwrap();
+            let tag = q.to_bits();
+            let dir = std::env::temp_dir().join(format!("bc_q_lerp_{}_{tag}", std::process::id()));
+            let (_gc, qc) =
+                bounded_group_quantile(&[batch], &gk(), &vexpr(), q, &dir, SpillCodec::None)
+                    .unwrap();
+            qc.as_any().downcast_ref::<Float64Array>().unwrap().value(0)
+        };
+        assert_eq!(quantile(vec![1.7e308, -1.7e308], 0.5), 0.0);
+        assert_eq!(quantile(vec![f64::INFINITY, 1.0], 1.0), f64::INFINITY);
+        // A NaN neighbour still makes the answer NaN, as it does in memory.
+        assert!(quantile(vec![1.0, 2.0, f64::NAN, 4.0], 0.75).is_nan());
     }
 
     /// All NaN bit-patterns are one group (matching `canon_f64`/DuckDB). A single NaN

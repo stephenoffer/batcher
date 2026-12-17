@@ -137,6 +137,7 @@ mod masked;
 pub use int_sum::widen_bare as widen_int_sum_states;
 pub use masked::partial_masked;
 pub(crate) mod median;
+pub use median::lerp_quantile;
 mod ordered_list;
 mod sketch;
 pub mod spill;

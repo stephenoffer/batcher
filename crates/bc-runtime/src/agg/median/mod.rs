@@ -427,16 +427,24 @@ fn interpolate(lo_val: f64, hi_val: f64, frac: f64, interpolation: QuantileInter
             lo_val / 2.0 + hi_val / 2.0
         };
     }
-    // A convex combination, not `lo + (hi - lo) * frac`. The difference of two large
-    // opposite-signed doubles overflows to infinity, so `quantile_cont(x, 0.25)` over
-    // {-1.7e308, 1.7e308} returned **inf** where the answer is -8.5e307 — which is what DuckDB
-    // returns. This form scales each endpoint by a weight in [0, 1] and never forms their
-    // difference, so a finite input cannot produce an infinite quantile.
-    //
-    // At `frac == 0` the position is exactly an element, which is the answer as-is: the
-    // combination would compute `lo * 1 + lo * 0`, and `inf * 0` is NaN, so `quantile_cont`
-    // over {1, inf} at 1.0 returned NaN where DuckDB returns inf. In between it agrees with
-    // the subtractive form wherever that form does not overflow.
+    lerp_quantile(lo_val, hi_val, frac)
+}
+
+/// The linear quantile `frac` of the way from the element at its rank (`lo_val`) to the next
+/// (`hi_val`). Public because the out-of-core quantile in `bc-interp` must compute exactly
+/// this: it once kept its own subtractive copy, and answered `inf` where this answers 0.
+///
+/// A convex combination, not `lo + (hi - lo) * frac`. The difference of two large
+/// opposite-signed doubles overflows to infinity, so `quantile_cont(x, 0.25)` over
+/// {-1.7e308, 1.7e308} returned **inf** where the answer is -8.5e307 — which is what DuckDB
+/// returns. This form scales each endpoint by a weight in [0, 1] and never forms their
+/// difference, so a finite input cannot produce an infinite quantile.
+///
+/// At `frac == 0` the position is exactly an element, which is the answer as-is: the
+/// combination would compute `lo * 1 + lo * 0`, and `inf * 0` is NaN, so `quantile_cont`
+/// over {1, inf} at 1.0 returned NaN where DuckDB returns inf. In between it agrees with
+/// the subtractive form wherever that form does not overflow.
+pub fn lerp_quantile(lo_val: f64, hi_val: f64, frac: f64) -> f64 {
     if frac == 0.0 {
         return lo_val;
     }
