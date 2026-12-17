@@ -21,7 +21,7 @@ mod hash;
 mod runs;
 mod short_key;
 
-pub(crate) use assign::{assign_groups, dense_budget};
+pub(crate) use assign::{assign_groups, dense_budget, group_columns};
 pub use combine::concat_disjoint;
 pub(super) use combine::{
     combine_radix, combine_radix_parts, merge_state, radix_parallel_default, radix_partitions,

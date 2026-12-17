@@ -13,11 +13,12 @@
 //! Every kernel called here is the one [`crate::execute`] calls. Folding changes when the kernel
 //! runs, never what it computes.
 
-use arrow::array::RecordBatch;
+use arrow::array::{BooleanArray, RecordBatch};
+use arrow::compute::filter_record_batch;
 use bc_runtime::agg;
 use rayon::prelude::*;
 
-use super::{Ctx, Morsels};
+use super::{Ctx, MaskedMorsels, Morsels};
 use crate::ops;
 use crate::InterpError;
 
@@ -443,6 +444,7 @@ pub(crate) fn fold_partial(
     aggregates: &[bc_ir::AggregateItem],
     jit: &std::sync::OnceLock<ops::AggJit>,
 ) -> Result<(Option<agg::Partial>, u64), InterpError> {
+    let input: MaskedMorsels<'_> = Box::new(input.map(|b| b.map(|b| (b, None))));
     let (mut partials, rows_in) = fold_partials(input, group_keys, aggregates, jit)?;
     let merged = match partials.len() {
         0 => None,
@@ -464,7 +466,7 @@ pub(crate) fn fold_partial(
 /// `O(groups)`; the returned partials are in fold order either way, and combine to what
 /// [`fold_partial`] returns.
 pub(crate) fn fold_partials(
-    input: Morsels<'_>,
+    input: MaskedMorsels<'_>,
     group_keys: &[bc_ir::ProjectionItem],
     aggregates: &[bc_ir::AggregateItem],
     jit: &std::sync::OnceLock<ops::AggJit>,
@@ -501,13 +503,24 @@ pub(crate) fn fold_partials(
     let mut chunk: Vec<RecordBatch> = Vec::new();
     let mut chunk_rows = 0usize;
 
-    for morsel in input {
-        let morsel = morsel?;
-        if morsel.num_rows() == 0 {
+    for item in input {
+        let (morsel, keep) = item?;
+        let rows = keep
+            .as_ref()
+            .map_or(morsel.num_rows(), BooleanArray::true_count);
+        if rows == 0 {
             continue;
         }
-        rows_in += morsel.num_rows() as u64;
+        rows_in += rows as u64;
         let jit = jit.get_or_init(|| ops::compile_agg(group_keys, aggregates, &morsel));
+        // A morsel a filter left ungathered (`pipeline::masked_stream`) is aggregated through its
+        // mask where that is a partial over some groups; a chunk, and a global aggregate, gather.
+        let (morsel, keep) = match keep {
+            Some(keep) if unit == Unit::Chunk || group_keys.is_empty() => {
+                (filter_record_batch(&morsel, &keep)?, None)
+            }
+            other => (morsel, other),
+        };
         if unit == Unit::Chunk {
             chunk_rows += morsel.num_rows();
             chunk.push(morsel);
@@ -525,7 +538,18 @@ pub(crate) fn fold_partials(
                 chunk_rows = 0;
             }
         } else {
-            let partial = ops::eval_partial_jit(&morsel, group_keys, aggregates, jit)?;
+            let partial = match &keep {
+                // Over the whole morsel, so an error may be a rejected row's: retry gathered,
+                // which raises exactly what the gathered evaluation raises.
+                Some(keep) => {
+                    ops::eval_partial_jit_masked(&morsel, group_keys, aggregates, jit, keep)
+                        .or_else(|_| {
+                            let kept = filter_record_batch(&morsel, keep)?;
+                            ops::eval_partial_jit(&kept, group_keys, aggregates, jit)
+                        })?
+                }
+                None => ops::eval_partial_jit(&morsel, group_keys, aggregates, jit)?,
+            };
             // Asked once, of the first morsel, and never again. The projection inverts the
             // coupon-collector curve by bisection, which is far too much arithmetic to repeat
             // per morsel — and repeating it answers nothing new, because the reduction a key
@@ -534,8 +558,8 @@ pub(crate) fn fold_partials(
             // own measurement below can send the fold back to the morsel.
             if !asked {
                 asked = true;
-                first = Some((morsel.num_rows(), kept_rows(&partial)));
-                if chunk_would_reduce(&partial, morsel.num_rows()) {
+                first = Some((rows, kept_rows(&partial)));
+                if chunk_would_reduce(&partial, rows) {
                     unit = Unit::Chunk;
                 }
             }
@@ -756,6 +780,138 @@ mod fold_unit_tests {
                 interpolation: None,
             }],
         }
+    }
+
+    /// Every row of `batches`, each formatted and the rows sorted: a relation, compared as one.
+    fn rows_of(batches: &[RecordBatch]) -> Vec<String> {
+        use arrow::util::display::array_value_to_string;
+        let mut rows: Vec<String> = batches
+            .iter()
+            .flat_map(|b| {
+                (0..b.num_rows()).map(move |i| {
+                    (0..b.num_columns())
+                        .map(|c| array_value_to_string(b.column(c), i).unwrap())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+            })
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+
+    /// A filter keeping most of a morsel leaves its rows ungathered, and the aggregate over it
+    /// reads the filter's mask (`agg::partial_masked`); a morsel it keeps less of is gathered as
+    /// before. Sharded across cores or streamed on one, the answer is the sequential oracle's:
+    /// with groups only rejected rows reach (absent from the answer), a nullable key, a morsel
+    /// the filter halves and one it empties.
+    #[test]
+    fn an_aggregate_over_a_filter_keeping_most_rows_reads_its_mask() {
+        use arrow::array::Float64Array;
+        let morsel = bc_arrow::DEFAULT_MORSEL_ROWS;
+        let rows = 12 * morsel;
+        // `d < 19` keeps 95% of a morsel, half of morsel 3 and none of morsel 5.
+        let d = |i: usize| -> i64 {
+            match i / morsel {
+                3 => 19 * (i % 2) as i64,
+                5 => 19,
+                _ => (i % 20) as i64,
+            }
+        };
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("r", DataType::Int64, false),
+            Field::new("d", DataType::Int64, false),
+            Field::new("v", DataType::Float64, false),
+        ]));
+        let batches: Vec<RecordBatch> = (0..rows)
+            .step_by(morsel)
+            .map(|start| {
+                let at = start..start + morsel;
+                let k: ArrayRef = Arc::new(Int64Array::from_iter(
+                    at.clone().map(|i| (i % 97 != 0).then_some((i % 40) as i64)),
+                ));
+                // A rejected row's `r` is a value no kept row has: its groups must not appear.
+                let r: ArrayRef = Arc::new(Int64Array::from_iter_values(at.clone().map(|i| {
+                    if d(i) < 19 {
+                        (i % 7) as i64
+                    } else {
+                        1000 + (i % 5) as i64
+                    }
+                })));
+                let dd: ArrayRef = Arc::new(Int64Array::from_iter_values(at.clone().map(d)));
+                // Whole numbers, so a sum is exact in any order the shards combine.
+                let v: ArrayRef =
+                    Arc::new(Float64Array::from_iter_values(at.map(|i| (i % 13) as f64)));
+                RecordBatch::try_new(schema.clone(), vec![k, r, dd, v]).unwrap()
+            })
+            .collect();
+        let sources = vec![batches];
+        let col = |n: &str| bc_expr::Expr::Col { name: n.into() };
+        let agg = |alias: &str, func, input: Option<bc_expr::Expr>| AggregateItem {
+            alias: alias.into(),
+            func,
+            input,
+            input2: None,
+            order_by: Vec::new(),
+            param: None,
+            interpolation: None,
+        };
+        let filtered = RelOp::Filter {
+            input: Box::new(RelOp::Scan { source_id: 0 }),
+            predicate: bc_expr::Expr::Binary {
+                op: bc_expr::BinaryOp::Lt,
+                left: Box::new(col("d")),
+                right: Box::new(bc_expr::Expr::Lit {
+                    value: bc_expr::Literal::Int(19),
+                }),
+            },
+        };
+        let plan = RelOp::Aggregate {
+            input: Box::new(filtered.clone()),
+            group_keys: ["k", "r"]
+                .iter()
+                .map(|n| ProjectionItem {
+                    alias: (*n).into(),
+                    expr: col(n),
+                })
+                .collect(),
+            aggregates: vec![
+                agg("s", AggFunc::Sum, Some(col("v"))),
+                agg("n", AggFunc::CountStar, None),
+                agg("lo", AggFunc::Min, Some(col("v"))),
+                agg("hi", AggFunc::Max, Some(col("v"))),
+                agg("m", AggFunc::Mean, Some(col("v"))),
+            ],
+        };
+
+        let cache =
+            super::super::builds::prebuild_joins(&plan, &sources, None, 0, 1, None).unwrap();
+        let ctx = Ctx::new(&sources, &cache, None, 0);
+        let kept: Vec<Option<usize>> = super::super::pipeline::masked_stream(&filtered, ctx)
+            .unwrap()
+            .map(|m| m.unwrap().1.map(|mask| mask.true_count()))
+            .collect();
+        assert_eq!(
+            kept.iter().flatten().count(),
+            10,
+            "the 95% morsels stay ungathered"
+        );
+        assert_eq!((kept[3], kept[5]), (None, None), "the others are gathered");
+
+        let oracle = rows_of(&crate::execute(&plan, &sources).unwrap());
+        assert!(
+            !oracle
+                .iter()
+                .any(|row| row.split('|').nth(1).unwrap().starts_with("100")),
+            "the oracle has no group only rejected rows reach"
+        );
+        let streamed = crate::execute_streaming(&plan, &sources, 0).unwrap();
+        assert_eq!(rows_of(&streamed), oracle);
+        let sharded =
+            super::super::parallel::execute_streaming_parallel(&plan, &sources, 4, 0, None)
+                .unwrap();
+        assert_eq!(rows_of(&sharded), oracle);
     }
 
     /// Whatever unit the fold picks, the answer is the sequential oracle's.

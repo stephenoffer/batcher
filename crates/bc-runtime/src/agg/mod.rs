@@ -131,9 +131,11 @@ mod distinct_on;
 mod fused;
 mod group;
 mod int_sum;
+mod masked;
 /// Widen every bare `Int64` `SUM` state to its 128-bit form: what a partial must carry
 /// wherever it is pooled with others under one schema (see `int_sum`). `None` when none.
 pub use int_sum::widen_bare as widen_int_sum_states;
+pub use masked::partial_masked;
 pub(crate) mod median;
 mod ordered_list;
 mod sketch;
@@ -536,43 +538,58 @@ pub fn partial(
     // need no such step — `assign_groups` routes a dictionary key through arrow's
     // `RowConverter`, which encodes it natively. Identity (no realloc) when no input is a
     // dictionary, so the common case pays only one `data_type()` check per call.
+    with_prepared_calls(calls, |calls| {
+        // Global aggregate (no GROUP BY): every row is one group, so each aggregate's partial
+        // state is the whole-column reduction — computable with arrow's SIMD kernels and, for
+        // those, WITHOUT the `vec![0u32; num_rows]` group-id buffer the grouped path allocates
+        // (and zeroes) per morsel but never reads on the single-group fast paths. That
+        // allocation dominated a global `SUM`/`MIN`/`MAX`/`COUNT` (measured ~2 ms at 6 M rows).
+        if group_keys.is_empty() {
+            return accum::global_partial(calls, num_rows);
+        }
+        let (group_ids, num_groups, group_columns) = assign_groups(group_keys, num_rows)?;
+        Ok(Partial {
+            group_columns,
+            states: accumulate_states(calls, &group_ids, num_groups)?,
+        })
+    })
+}
+
+/// `f` over `calls` with every input prepared for the typed accumulators: dictionary inputs
+/// decoded, narrow ones normalized, and a `Mean`'s widened (see [`partial`]).
+fn with_prepared_calls<R>(
+    calls: &[AggCall],
+    f: impl FnOnce(&[AggCall]) -> Result<R, RuntimeError>,
+) -> Result<R, RuntimeError> {
     let decoded = inputs::decode_dict_call_inputs(calls)?;
     let calls = decoded.as_deref().unwrap_or(calls);
     let normalized = inputs::normalize_call_inputs(calls)?;
     let calls = normalized.as_deref().unwrap_or(calls);
     let widened = inputs::widen_mean_inputs(calls)?;
-    let calls = widened.as_deref().unwrap_or(calls);
-    // Global aggregate (no GROUP BY): every row is one group, so each aggregate's partial
-    // state is the whole-column reduction — computable with arrow's SIMD kernels and, for
-    // those, WITHOUT the `vec![0u32; num_rows]` group-id buffer the grouped path allocates
-    // (and zeroes) per morsel but never reads on the single-group fast paths. That
-    // allocation dominated a global `SUM`/`MIN`/`MAX`/`COUNT` (measured ~2 ms at 6 M rows).
-    if group_keys.is_empty() {
-        return accum::global_partial(calls, num_rows);
-    }
+    f(widened.as_deref().unwrap_or(calls))
+}
 
-    let (group_ids, num_groups, group_columns) = assign_groups(group_keys, num_rows)?;
-
+/// Every call's state over rows grouped by `group_ids`, each `num_groups` long.
+fn accumulate_states(
+    calls: &[AggCall],
+    group_ids: &[u32],
+    num_groups: usize,
+) -> Result<Vec<Vec<ArrayRef>>, RuntimeError> {
     // Fused fast path: the simple scalar aggregates (sum/count/min/max/mean) read
     // `group_ids` *once* in a single fused scan instead of once per aggregate. It
     // fills `slots[idx]` for the calls it fused (positions match `calls`) and leaves
     // the rest `None` for the per-call loop below — so the result is identical, just
     // with fewer passes over `group_ids`. A no-op when <2 calls are fusable.
     let mut slots: Vec<Option<Vec<ArrayRef>>> = vec![None; calls.len()];
-    fused::run_fused(calls, &group_ids, num_groups, &mut slots)?;
-
-    let mut states = Vec::with_capacity(calls.len());
-    for (idx, call) in calls.iter().enumerate() {
-        let state = match slots[idx].take() {
-            Some(fused_state) => fused_state, // already computed in the fused scan
-            None => accum::accumulate_call(call, &group_ids, num_groups)?,
-        };
-        states.push(state);
-    }
-    Ok(Partial {
-        group_columns,
-        states,
-    })
+    fused::run_fused(calls, group_ids, num_groups, &mut slots)?;
+    calls
+        .iter()
+        .zip(slots)
+        .map(|(call, slot)| match slot {
+            Some(fused_state) => Ok(fused_state), // already computed in the fused scan
+            None => accum::accumulate_call(call, group_ids, num_groups),
+        })
+        .collect()
 }
 
 /// The partial-row count above which `combine` regroups in parallel (hash-radix), resolving

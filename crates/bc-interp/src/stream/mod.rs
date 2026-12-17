@@ -211,6 +211,13 @@ impl<'a> Ctx<'a> {
 /// composition (`map`, `chain`, short-circuit) this executor is made of — for free, and lazily.
 pub(crate) type Morsels<'a> = Box<dyn Iterator<Item = Result<RecordBatch, InterpError>> + 'a>;
 
+/// Morsels each paired with the keep mask of a filter left unapplied to it, or `None` where the
+/// morsel holds only the rows it means (`pipeline::masked_stream`).
+pub(crate) type MaskedMorsels<'a> = Box<
+    dyn Iterator<Item = Result<(RecordBatch, Option<arrow::array::BooleanArray>), InterpError>>
+        + 'a,
+>;
+
 /// Execute `plan` by streaming morsels through its linear runs.
 ///
 /// Returns the same rows, in the same order, as [`crate::execute`] — the sequential oracle.

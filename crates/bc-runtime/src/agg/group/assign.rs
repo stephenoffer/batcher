@@ -39,7 +39,7 @@ use crate::keys::canon_f64;
 /// again here — and the second gather produced a column equal, element for element, to the
 /// one it read. The arrays returned may be slices where `take` would have returned fresh
 /// buffers; that is invisible to every consumer, which reads them through `Array`.
-pub(super) fn group_columns(
+pub(crate) fn group_columns(
     keys: &[ArrayRef],
     reps: Vec<u32>,
     num_rows: usize,

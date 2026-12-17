@@ -3,13 +3,13 @@
 //! Each is an `Iterator` over morsels that pulls exactly one morsel from its child, transforms
 //! it, and yields — so a chain of them holds one morsel per stage and nothing else.
 
-use arrow::array::{BooleanArray, RecordBatch};
+use arrow::array::{Array, BooleanArray, RecordBatch};
 use arrow::compute::filter_record_batch;
 use bc_expr::{ConjunctOrder, Expr};
 use bc_ir::RelOp;
 
 use super::builds::node_key;
-use super::{build_with, Ctx, Morsels};
+use super::{build_with, Ctx, MaskedMorsels, Morsels};
 use crate::{ops, InterpError};
 
 /// Rows per morsel handed out by a scan.
@@ -42,26 +42,83 @@ pub(super) fn filter_stream<'a>(
     id: Option<u32>,
     ctx: Ctx<'a>,
 ) -> Result<Morsels<'a>, InterpError> {
-    // Innermost last while collecting, so `run` reads outermost first; reversed below.
-    let mut run: Vec<(Option<u32>, &Expr)> = vec![(id, predicate)];
-    let mut base = input;
-    while let RelOp::Filter { input, predicate } = base {
-        if !plain(base, ctx) {
-            break;
+    let run = FilterRun::new(input, predicate, id, ctx);
+    let child = build_with(run.base, ctx)?;
+    Ok(Box::new(
+        child.map(move |b| Ok(run.apply(b?, ctx, false)?.0)),
+    ))
+}
+
+/// The share of a morsel's rows a filter must keep for [`masked_stream`] to leave them ungathered.
+///
+/// An aggregate over an ungathered morsel groups and accumulates the rejected rows too, into a
+/// group it then drops (`agg::partial_masked`), so the trade is that waste against the copy the
+/// gather makes. Above nine in ten rows kept the waste is at most a ninth of the work, and the
+/// copy is of nearly every row: TPC-H q1's date filter keeps 98.6% of `lineitem`.
+const UNGATHERED_MIN: f64 = 0.9;
+
+/// The morsels of `input` for an aggregate over it, each with the keep mask of the run of filters
+/// at `input`'s top when the run kept at least [`UNGATHERED_MIN`] of its rows: the rows are then
+/// left ungathered, and the aggregate reads the mask instead (`agg::partial_masked`). `None` where
+/// the rows were gathered, or `input` is not such a run.
+pub(crate) fn masked_stream<'a>(
+    input: &'a RelOp,
+    ctx: Ctx<'a>,
+) -> Result<MaskedMorsels<'a>, InterpError> {
+    if let RelOp::Filter {
+        input: below,
+        predicate,
+    } = input
+    {
+        if plain(input, ctx) {
+            let run = FilterRun::new(below, predicate, ctx.id(input), ctx);
+            let child = build_with(run.base, ctx)?;
+            return Ok(Box::new(child.map(move |b| run.apply(b?, ctx, true))));
         }
-        run.push((ctx.id(base), predicate));
-        base = input;
     }
-    run.reverse();
-    let orders: Vec<Option<ConjunctOrder>> =
-        run.iter().map(|(_, p)| ConjunctOrder::new(p)).collect();
-    let child = build_with(base, ctx)?;
-    Ok(Box::new(child.map(move |b| {
-        let mut cur = b?;
+    Ok(Box::new(
+        build_with(input, ctx)?.map(|b| b.map(|b| (b, None))),
+    ))
+}
+
+/// A run of filters stacked directly on one another, outermost last, over `base`.
+struct FilterRun<'a> {
+    base: &'a RelOp,
+    run: Vec<(Option<u32>, &'a Expr)>,
+    orders: Vec<Option<ConjunctOrder>>,
+}
+
+impl<'a> FilterRun<'a> {
+    /// The filter `predicate` (operator `id`) over `input`, with every plain filter beneath it.
+    fn new(input: &'a RelOp, predicate: &'a Expr, id: Option<u32>, ctx: Ctx<'a>) -> Self {
+        // Innermost last while collecting, so `run` reads outermost first; reversed below.
+        let mut run: Vec<(Option<u32>, &Expr)> = vec![(id, predicate)];
+        let mut base = input;
+        while let RelOp::Filter { input, predicate } = base {
+            if !plain(base, ctx) {
+                break;
+            }
+            run.push((ctx.id(base), predicate));
+            base = input;
+        }
+        run.reverse();
+        let orders = run.iter().map(|(_, p)| ConjunctOrder::new(p)).collect();
+        Self { base, run, orders }
+    }
+
+    /// `cur` through every filter of the run, gathered after the last; or, when `ungathered` and
+    /// the run keeps at least [`UNGATHERED_MIN`] of `cur`'s rows, `cur` with the run's keep mask
+    /// unapplied. Every filter is metered with the rows it kept either way.
+    fn apply(
+        &self,
+        mut cur: RecordBatch,
+        ctx: Ctx<'a>,
+        ungathered: bool,
+    ) -> Result<(RecordBatch, Option<BooleanArray>), InterpError> {
         // The keep mask of the filters run so far over `cur`, not yet applied to it.
         let mut pending: Option<BooleanArray> = None;
-        for (k, (&(id, predicate), order)) in run.iter().zip(&orders).enumerate() {
-            let last = k + 1 == run.len();
+        for (k, (&(id, predicate), order)) in self.run.iter().zip(&self.orders).enumerate() {
+            let last = k + 1 == self.run.len();
             let rows_in = pending
                 .as_ref()
                 .map_or(cur.num_rows(), BooleanArray::true_count) as u64;
@@ -75,7 +132,7 @@ pub(super) fn filter_stream<'a>(
                     }
                     within
                 }
-                None if !last => Some(ops::truthy(&ops::filter_mask_jit(
+                None if !last || ungathered => Some(ops::truthy(&ops::filter_mask_jit(
                     &cur,
                     predicate,
                     &None,
@@ -84,10 +141,13 @@ pub(super) fn filter_stream<'a>(
                 None => None,
             };
             match mask {
-                Some(mask) if !last => {
+                Some(mask) if !last || (ungathered && keeps_most(&mask)) => {
                     let kept = mask.true_count() as u64;
                     if let (Some(m), Some(id)) = (ctx.meter, id) {
                         m.morsel_ungathered(id, rows_in, kept, &cur, t.elapsed().as_nanos() as u64);
+                    }
+                    if last {
+                        return Ok((cur, Some(mask)));
                     }
                     pending = Some(mask);
                 }
@@ -101,8 +161,13 @@ pub(super) fn filter_stream<'a>(
                 }
             }
         }
-        Ok(cur)
-    })))
+        Ok((cur, None))
+    }
+}
+
+/// Whether a null-free `mask` keeps at least [`UNGATHERED_MIN`] of its rows.
+fn keeps_most(mask: &BooleanArray) -> bool {
+    mask.null_count() == 0 && mask.true_count() as f64 >= UNGATHERED_MIN * mask.len() as f64
 }
 
 /// Whether `node` is built as nothing more than its own operator: no runtime join filter is

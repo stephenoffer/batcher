@@ -44,6 +44,7 @@ use bc_runtime::agg;
 use rayon::prelude::*;
 
 use super::parallel::{effective_shard_count, shard};
+use super::pipeline::masked_stream;
 use super::{build_with, combine_and_finalize, fold_partials, prebuild_joins_for_chunks, Ctx};
 use crate::error::InterpError;
 use crate::ops;
@@ -468,15 +469,22 @@ impl Run<'_> {
             self.opts.check_cancelled()?;
             self.opts.check_memory()?;
             let views = self.shard_views(srcs);
-            let folded = self.pool.install(|| {
-                views
-                    .par_iter()
-                    .map(|view| {
-                        let ctx = Ctx::new(view, &cache, meter, self.budget);
-                        Ok(fold_partials(build_with(input, ctx)?, group_keys, aggregates, &jit)?.0)
-                    })
-                    .collect::<Result<Vec<_>, InterpError>>()
-            })?;
+            let folded =
+                self.pool.install(|| {
+                    views
+                        .par_iter()
+                        .map(|view| {
+                            let ctx = Ctx::new(view, &cache, meter, self.budget);
+                            Ok(fold_partials(
+                                masked_stream(input, ctx)?,
+                                group_keys,
+                                aggregates,
+                                &jit,
+                            )?
+                            .0)
+                        })
+                        .collect::<Result<Vec<_>, InterpError>>()
+                })?;
             let folded: Vec<agg::Partial> = folded.into_iter().flatten().collect();
             if !folded.is_empty() {
                 // One partial per chunk: the shards' states merged while they are small, so what
@@ -672,8 +680,12 @@ impl Run<'_> {
                     .par_iter()
                     .map(|lazy| {
                         let ctx = Ctx::new(srcs, &cache, meter, self.budget).with_lazy(lazy);
-                        let (partials, n) =
-                            fold_partials(build_with(input, ctx)?, group_keys, aggregates, &jit)?;
+                        let (partials, n) = fold_partials(
+                            masked_stream(input, ctx)?,
+                            group_keys,
+                            aggregates,
+                            &jit,
+                        )?;
                         rows_in.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                         Ok(partials)
                     })

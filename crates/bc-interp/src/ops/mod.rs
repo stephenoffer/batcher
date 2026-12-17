@@ -373,7 +373,8 @@ pub(crate) fn compile_agg(
 /// JIT are bit-for-bit identical) structural rather than a promise: there is one way to
 /// build the `Partial`, and the two callers cannot drift apart on grouping, on the
 /// arg_min/arg_max ordering key, or on the row count.
-fn eval_partial_with(
+/// The group-key columns and the aggregate calls a partial over `batch` reads.
+fn eval_partial_inputs(
     batch: &RecordBatch,
     group_keys: &[ProjectionItem],
     aggregates: &[AggregateItem],
@@ -381,7 +382,7 @@ fn eval_partial_with(
     mut eval_input: impl FnMut(usize, &bc_expr::Expr) -> Result<ArrayRef, InterpError>,
     mut eval_input2: impl FnMut(usize, &bc_expr::Expr) -> Result<ArrayRef, InterpError>,
     input_alias: &[Option<usize>],
-) -> Result<agg::Partial, InterpError> {
+) -> Result<(Vec<ArrayRef>, Vec<AggCall>), InterpError> {
     let group_arrays: Vec<ArrayRef> = group_keys
         .iter()
         .enumerate()
@@ -416,7 +417,7 @@ fn eval_partial_with(
         };
         calls.push(AggCall::with_key(map_agg_func(item), values, key));
     }
-    Ok(agg::partial(&group_arrays, &calls, batch.num_rows())?)
+    Ok((group_arrays, calls))
 }
 
 /// An ordered `list_agg`'s `ORDER BY` keys for `batch`, row-encoded into one sortable column.
@@ -458,7 +459,7 @@ pub(crate) fn eval_partial(
     group_keys: &[ProjectionItem],
     aggregates: &[AggregateItem],
 ) -> Result<agg::Partial, InterpError> {
-    eval_partial_with(
+    let (keys, calls) = eval_partial_inputs(
         batch,
         group_keys,
         aggregates,
@@ -466,7 +467,8 @@ pub(crate) fn eval_partial(
         |_, e| e.eval(batch).map_err(Into::into),
         |_, e| e.eval(batch).map_err(Into::into),
         &input_aliases(aggregates),
-    )
+    )?;
+    Ok(agg::partial(&keys, &calls, batch.num_rows())?)
 }
 
 /// Partial aggregation using the per-operator compiled expressions ([`compile_agg`]).
@@ -478,7 +480,18 @@ pub(crate) fn eval_partial_jit(
     aggregates: &[AggregateItem],
     jit: &AggJit,
 ) -> Result<agg::Partial, InterpError> {
-    eval_partial_with(
+    let (keys, calls) = eval_partial_inputs_jit(batch, group_keys, aggregates, jit)?;
+    Ok(agg::partial(&keys, &calls, batch.num_rows())?)
+}
+
+/// [`eval_partial_inputs`] through the operator's compiled expressions.
+fn eval_partial_inputs_jit(
+    batch: &RecordBatch,
+    group_keys: &[ProjectionItem],
+    aggregates: &[AggregateItem],
+    jit: &AggJit,
+) -> Result<(Vec<ArrayRef>, Vec<AggCall>), InterpError> {
+    eval_partial_inputs(
         batch,
         group_keys,
         aggregates,
@@ -487,6 +500,21 @@ pub(crate) fn eval_partial_jit(
         |i, e| eval_jit(&jit.input2[i], e, batch),
         &jit.input_alias,
     )
+}
+
+/// [`eval_partial_jit`] over only the rows `keep` selects, without gathering them out first
+/// (`agg::partial_masked`). Every group key and aggregate input is evaluated over the whole
+/// batch, so an error here may come from a rejected row: a caller retries over the gathered rows,
+/// which raises exactly what the gathered evaluation raises.
+pub(crate) fn eval_partial_jit_masked(
+    batch: &RecordBatch,
+    group_keys: &[ProjectionItem],
+    aggregates: &[AggregateItem],
+    jit: &AggJit,
+    keep: &BooleanArray,
+) -> Result<agg::Partial, InterpError> {
+    let (keys, calls) = eval_partial_inputs_jit(batch, group_keys, aggregates, jit)?;
+    Ok(agg::partial_masked(&keys, &calls, batch.num_rows(), keep)?)
 }
 
 /// Assemble the output batch from finalized group + aggregate columns.

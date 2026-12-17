@@ -111,11 +111,11 @@ pub fn execute_streaming_parallel_or_hand_off(
 /// memory on every morsel (`bc_resource::headroom`), and gives way with
 /// `MemoryBudgetExceeded` when it falls below its floor -- the same handoff a breaker over
 /// budget makes, so the caller re-runs on the materializing executor, which spills.
-fn with_cancellation<'a>(
-    it: Box<dyn Iterator<Item = Result<RecordBatch, InterpError>> + 'a>,
+fn with_cancellation<'a, T: 'a>(
+    it: Box<dyn Iterator<Item = Result<T, InterpError>> + 'a>,
     cancel: Option<&CancelToken>,
     budget: usize,
-) -> Box<dyn Iterator<Item = Result<RecordBatch, InterpError>> + 'a> {
+) -> Box<dyn Iterator<Item = Result<T, InterpError>> + 'a> {
     let token = cancel.cloned();
     if token.is_none() && budget == 0 {
         return it; // nothing to poll: the iterator is handed back untouched
@@ -678,7 +678,11 @@ fn run_with_cache(
                 .map(|sh| {
                     let ctx = sh.ctx(cache, meter, budget, mats);
                     fold_partials(
-                        with_cancellation(build_with(input, ctx)?, cancel, budget),
+                        with_cancellation(
+                            super::pipeline::masked_stream(input, ctx)?,
+                            cancel,
+                            budget,
+                        ),
                         group_keys,
                         aggregates,
                         &jit,
