@@ -166,10 +166,11 @@ def _measure_contention() -> dict[str, float]:
     Keys: ``load_per_core`` (1-minute run-queue length over [`available_cpu_count`]; ``1.0``
     means there is exactly as much runnable work as this process has cores, ``>1.0`` more),
     ``host_load_per_core`` (the same run queue over the *host's* core count),
-    ``throttled_ratio`` (share of CFS periods the cgroup quota throttled us), and the PSI
-    stall shares ``cpu_stall``, ``memory_stall``, and ``io_stall`` when the kernel publishes
-    them. Omits any key the platform cannot report, rather than substituting a zero that
-    would read as "no contention".
+    ``throttled_ratio`` (share of recent CFS periods a cgroup quota throttled us), the PSI
+    stall shares ``cpu_stall``, ``memory_stall``, and ``io_stall`` of this process's own
+    cgroup, and ``cpu_stall_parent`` and its siblings for the enclosing cgroup, when the
+    kernel publishes them (see [`cgroup_pressure`]). Omits any key the platform cannot report,
+    rather than substituting a zero that would read as "no contention".
 
     **The two load figures answer different questions and only one is an oversubscription
     ratio.** `os.getloadavg()` counts runnable tasks across the whole host; Linux publishes no

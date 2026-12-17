@@ -149,6 +149,10 @@ def test_with_no_cgroup_mount_every_probe_reports_unavailable(monkeypatch):
     assert cgroup.cfs_quota_count() is None
     assert cgroup.cgroup_throttled_ratio() is None
     assert cgroup.cgroup_pressure() == {}
+    # And with no `/proc` either, which is macOS: the mount root was returned unfiltered there.
+    _fake_cgroup_tree(monkeypatch, {})
+    hardware.reset_hardware_probes()
+    assert cgroup.cgroup_v2_dirs() == ()
 
 
 def test_a_two_level_hierarchy_is_listed_root_then_leaf_then_parent(monkeypatch):
@@ -165,6 +169,56 @@ def test_a_two_level_hierarchy_is_listed_root_then_leaf_then_parent(monkeypatch)
         },
     )
     assert cgroup.cgroup_v2_dirs() == ("/sys/fs/cgroup", _LEAF, _PARENT)
+
+
+def _psi(percent: float) -> str:
+    """A PSI file body whose ``some avg10`` is `percent`."""
+    return f"some avg10={percent:.2f} avg60=1.00 avg300=0.00 total=1\n"
+
+
+def test_pressure_is_read_at_the_leaf_and_the_parent_kept_apart(monkeypatch):
+    # The worker's own stall is the one it can act on; the parent slice folds in every
+    # sibling's. Reversing the root-leaf-parent order visited the parent first, so an 80%
+    # stall on this worker read as the 3% of the slice around it.
+    _fake_cgroup_tree(
+        monkeypatch,
+        {**_TWO_LEVEL, f"{_LEAF}/cpu.pressure": _psi(80), f"{_PARENT}/cpu.pressure": _psi(3)},
+    )
+    out = cgroup.cgroup_pressure()
+    assert out["cpu_stall"] == pytest.approx(0.80)
+    assert out["cpu_stall_parent"] == pytest.approx(0.03)
+
+
+def test_a_slice_without_psi_does_not_borrow_the_hosts(monkeypatch):
+    # Without a namespace the mount root is the whole host. When this process's own slice
+    # publishes no PSI the host's stall is not ours: it is kept as the parent's, never local.
+    _fake_cgroup_tree(
+        monkeypatch,
+        {
+            **_TWO_LEVEL,
+            f"{_LEAF}/cpu.max": "max 100000",
+            f"{_PARENT}/cpu.max": "max 100000",
+            "/sys/fs/cgroup/cpu.pressure": _psi(50),
+        },
+    )
+    out = cgroup.cgroup_pressure()
+    assert "cpu_stall" not in out
+    assert out["cpu_stall_parent"] == pytest.approx(0.5)
+
+
+def test_a_namespaced_pod_reads_its_mount_root_as_its_own(monkeypatch):
+    # The missing leaf: under a cgroup namespace /proc/self/cgroup names a host path that
+    # resolves to nothing, and the pod's own cgroup is the mount root, so the root is local.
+    _fake_cgroup_tree(
+        monkeypatch,
+        {
+            "/proc/self/cgroup": "0::/kubepods/burstable/pod-1/ctr-2\n",
+            "/sys/fs/cgroup/cpu.pressure": _psi(40),
+        },
+    )
+    out = cgroup.cgroup_pressure()
+    assert out["cpu_stall"] == pytest.approx(0.4)
+    assert "cpu_stall_parent" not in out
 
 
 def test_cpu_contention_reports_load_relative_to_the_usable_cores(monkeypatch):
@@ -665,7 +719,65 @@ def test_a_v2_reading_still_wins_over_the_v1_fallback(monkeypatch):
         "/sys/fs/cgroup/cpu/cpu.stat": "nr_periods 100\nnr_throttled 90\n",  # v1: must not win
     }
     _fake_cgroup_tree(monkeypatch, files)
+    # The pod's 50%, the worse of the two v2 levels. This asserted the root's 10% until H1:
+    # that was the first level to answer, not the one throttling the process.
+    assert cgroup.cgroup_throttled_ratio() == pytest.approx(0.5)
+
+
+def _cpu_stat(periods: int, throttled: int) -> str:
+    """A cgroup ``cpu.stat`` body carrying the two CFS bandwidth counters."""
+    return f"nr_periods {periods}\nnr_throttled {throttled}\nthrottled_usec 1\n"
+
+
+def test_throttling_reports_the_most_throttled_level(monkeypatch):
+    # CFS stops a whole subtree when any level runs out of quota, so the level that binds is
+    # the worst one. Taking the first level that answered returned the root's 1% for a worker
+    # throttled in 70% of its own periods.
+    _fake_cgroup_tree(
+        monkeypatch,
+        {
+            "/proc/self/cgroup": "0::/workers\n",
+            "/sys/fs/cgroup/cpu.stat": _cpu_stat(1000, 10),
+            "/sys/fs/cgroup/workers/cpu.stat": _cpu_stat(1000, 700),
+        },
+    )
+    assert cgroup.cgroup_throttled_ratio() == pytest.approx(0.7)
+
+
+def test_throttling_is_measured_over_the_recent_window(monkeypatch):
+    files = {"/proc/self/cgroup": "0::/\n", "/sys/fs/cgroup/cpu.stat": _cpu_stat(1000, 500)}
+    _fake_cgroup_tree(monkeypatch, files)
+    # With nothing to difference against yet, the lifetime share is the only evidence.
+    assert cgroup.cgroup_throttled_ratio() == pytest.approx(0.5)
+    # 100 more periods and none throttled: the quota stopped binding. A lifetime average
+    # would go on reporting a half for as long as the cgroup lives.
+    files["/sys/fs/cgroup/cpu.stat"] = _cpu_stat(1100, 500)
+    cgroup.cgroup_throttled_ratio.cache_clear()
+    assert cgroup.cgroup_throttled_ratio() == 0.0
+    # Three periods are too few to be a window, so the last complete one stands rather than
+    # a reading quantized to thirds.
+    files["/sys/fs/cgroup/cpu.stat"] = _cpu_stat(1103, 503)
+    cgroup.cgroup_throttled_ratio.cache_clear()
+    assert cgroup.cgroup_throttled_ratio() == 0.0
+    # Once the window fills it is measured from the end of the last one: 20 periods, 15 throttled.
+    files["/sys/fs/cgroup/cpu.stat"] = _cpu_stat(1120, 515)
+    cgroup.cgroup_throttled_ratio.cache_clear()
+    assert cgroup.cgroup_throttled_ratio() == pytest.approx(0.75)
+    # The hook every test here resets through forgets the window too, or one test's baseline
+    # would be differenced against the next test's fake.
+    hardware.reset_hardware_probes()
+    assert cgroup.cgroup_throttled_ratio() == pytest.approx(515 / 1120)
+
+
+def test_a_throttle_counter_reset_rebaselines_instead_of_going_negative(monkeypatch):
+    files = {"/proc/self/cgroup": "0::/\n", "/sys/fs/cgroup/cpu.stat": _cpu_stat(1000, 100)}
+    _fake_cgroup_tree(monkeypatch, files)
     assert cgroup.cgroup_throttled_ratio() == pytest.approx(0.1)
+    # The cgroup was recreated and both counters restarted below the baseline. A delta would
+    # be negative; the new counters are all recent, so their own share is the reading.
+    files["/sys/fs/cgroup/cpu.stat"] = _cpu_stat(50, 40)
+    cgroup.cgroup_throttled_ratio.cache_clear()
+    assert cgroup.cgroup_throttled_ratio() == pytest.approx(0.8)
 
 
 def test_a_heterogeneous_slurm_allocation_still_bounds_the_fan_out(monkeypatch):

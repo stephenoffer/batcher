@@ -26,6 +26,7 @@ __all__ = [
     "read_cgroup_bytes",
     "read_cgroup_stat",
     "read_psi",
+    "reset_throttle_windows",
 ]
 
 
@@ -39,12 +40,16 @@ __all__ = [
 #: cost**, which is a real tax on the sub-second-small-query mandate.
 #:
 #: A short TTL is not a precision trade here, because none of these values is instantaneous
-#: to begin with: PSI reports a **10-second** rolling average, and `cpu.stat`'s counters are
-#: monotonic over the process lifetime. Re-reading a 10-second average more than four times
-#: a second cannot observe anything a quarter-second-old sample missed. 250 ms still
-#: oversamples the underlying window by 40x, so every consumer sees the same verdict it did
-#: before while the file reads collapse to a handful per second.
+#: to begin with: PSI reports a **10-second** rolling average, and the throttling share is
+#: measured over at least a second of CFS periods. Re-reading a 10-second average more than
+#: four times a second cannot observe anything a quarter-second-old sample missed. 250 ms
+#: still oversamples the underlying window by 40x, so every consumer sees the same verdict it
+#: did before while the file reads collapse to a handful per second.
 _CONTENTION_TTL_S = 0.25
+
+#: Where the unified (v2) hierarchy is mounted: the host's root cgroup, or under a cgroup
+#: namespace the container's own.
+_V2_MOUNT = "/sys/fs/cgroup"
 
 
 def _ttl_cached(fn):
@@ -139,7 +144,9 @@ def cgroup_v2_dirs() -> tuple[str, ...]:
                     sub = line.rstrip().split("::", 1)[1]
                     break
     except OSError:
-        return tuple(dirs)
+        # No `/proc` (macOS, a chroot): only the mount root can apply, and only if it exists.
+        # This returned it unfiltered, so a host with neither listed a cgroup that is not there.
+        pass
     parts = [p for p in sub.split("/") if p]
     # Under a namespace the reported path is the host's, and the mount shows the container's
     # cgroup at its root -- but not necessarily the process's own: an Anyscale node reports
@@ -232,26 +239,46 @@ def read_cgroup_stat(base: str, name: str) -> dict[str, int]:
         return {}
 
 
+#: Fewest CFS periods that make a throttling window: one second at the kernel's default 100 ms
+#: period. A shorter window quantizes the share into halves and thirds, and the fan-out's
+#: oversubscription figure, which reads it on every terminal op, would swing on that noise.
+_MIN_THROTTLE_WINDOW_PERIODS = 10
+
+#: Per cgroup directory: ``nr_periods`` and ``nr_throttled`` where the current window began,
+#: and the throttled share measured over the last complete window.
+_THROTTLE_WINDOWS: dict[str, tuple[int, int, float]] = {}
+
+
+def reset_throttle_windows() -> None:
+    """Forget every throttling window, so the next reading starts again from the counters."""
+    _THROTTLE_WINDOWS.clear()
+
+
 @_ttl_cached
 def cgroup_throttled_ratio() -> float | None:
-    """Share of CFS periods in which this cgroup was throttled, or `None` if unreadable.
+    """Share of recent CFS periods in which a quota throttled this process, or `None` if unknown.
 
-    ``cpu.stat``'s ``nr_throttled``/``nr_periods`` are monotonic process-lifetime counters, so
-    this is a lifetime average rather than a live reading — enough to answer "is the quota
-    binding at all", which is the question that distinguishes a throttled container from an
-    under-parallelized query.
+    The question this answers is whether a quota is binding *now*, which is what separates a
+    throttled container from an under-parallelized query. ``cpu.stat``'s counters run for the
+    cgroup's whole life, so their plain ratio answered whether a quota had *ever* bound: a
+    long-lived worker throttled during an earlier job kept reporting it for every query after.
+    Each level is therefore measured over a window of at least `_MIN_THROTTLE_WINDOW_PERIODS`
+    periods since the previous complete one. The first reading of a level, and a reading after
+    its counters restart below the baseline because the cgroup was recreated, use the counters
+    as they stand, since those are the only evidence and in the second case all recent.
 
-    Sampled at most every `_CONTENTION_TTL_S`; see that constant for why a lifetime average
-    loses nothing to a quarter-second-old reading.
+    CFS throttles a whole subtree when any level of it runs out of quota, so the result is the
+    **worst** level's share. Taking the first level that answered read the mount root's 1% for
+    a worker throttled in 70% of its own periods.
+
+    Sampled at most every `_CONTENTION_TTL_S`, far shorter than the shortest window.
 
     Returns:
-        Throttled period fraction in [0, 1], or `None` when the counters are unavailable.
+        Throttled period fraction in [0, 1], or `None` when no level has a quota to report on.
     """
-    for base in cgroup_v2_dirs():
-        stat = read_cgroup_stat(base, "cpu.stat")
-        periods = stat.get("nr_periods", 0)
-        if periods > 0:
-            return stat.get("nr_throttled", 0) / periods
+    v2 = [s for base in cgroup_v2_dirs() if (s := _recent_throttled_share(base)) is not None]
+    if v2:
+        return max(v2)
     # cgroup v1 keeps the identical counters under a per-controller mount point, so the v2
     # walk above never finds them: `cgroup_v2_dirs()` yields `/sys/fs/cgroup` and the v2 leaf
     # path, while v1's file is at `/sys/fs/cgroup/cpu/cpu.stat`. Without this branch throttling
@@ -259,11 +286,24 @@ def cgroup_throttled_ratio() -> float | None:
     # Kubernetes, EKS, and plain Docker deployments run — so a container being throttled to a
     # third of its quota reported *no* contention, and the fan-out and CPU-share loops both
     # read the resulting idle cores as "this workload does not want them".
-    stat = read_cgroup_stat("/sys/fs/cgroup/cpu", "cpu.stat")
-    periods = stat.get("nr_periods", 0)
-    if periods > 0:
-        return stat.get("nr_throttled", 0) / periods
-    return None
+    return _recent_throttled_share("/sys/fs/cgroup/cpu")
+
+
+def _recent_throttled_share(base: str) -> float | None:
+    """`base`'s throttled share over its most recent window, or `None` with no quota there."""
+    stat = read_cgroup_stat(base, "cpu.stat")
+    periods, throttled = stat.get("nr_periods", 0), stat.get("nr_throttled", 0)
+    if periods <= 0:
+        return None  # no CFS quota has ever applied at this level
+    window = _THROTTLE_WINDOWS.get(base)
+    if window is None or periods < window[0] or throttled < window[1]:
+        share = throttled / periods  # first reading, or counters that restarted
+    elif periods - window[0] >= _MIN_THROTTLE_WINDOW_PERIODS:
+        share = (throttled - window[1]) / (periods - window[0])
+    else:
+        return window[2]  # this window has not filled yet: the last complete one stands
+    _THROTTLE_WINDOWS[base] = (periods, throttled, share)
+    return share
 
 
 def cgroup_pressure() -> dict[str, float]:
@@ -277,9 +317,16 @@ def cgroup_pressure() -> dict[str, float]:
     the process tells those apart, which is why an over-parallelized plan and a co-tenant
     stealing the box look identical without it.
 
-    Reads the ``some`` line's 10-second average from the leaf-most cgroup that reports one, as
-    a fraction in [0, 1]. Keys are ``cpu_stall``, ``memory_stall``, and ``io_stall``. A
-    resource whose file is absent (PSI off, cgroup v1, not Linux) is omitted rather than
+    Reads the ``some`` line's 10-second average as a fraction in [0, 1], per resource, from two
+    places that are kept apart. ``cpu_stall``, ``memory_stall`` and ``io_stall`` come from this
+    process's own leaf cgroup, or from the mount root when the process has no slice of its own
+    (a cgroup namespace maps the pod's cgroup there). ``cpu_stall_parent`` and its siblings come
+    from the nearest enclosing cgroup that reports one: they fold in every sibling's stalls,
+    which this process neither caused nor can act on, so they are evidence of a contended
+    neighbourhood and never stand in for the local figure. Reading the parent first is how an
+    80% stall on a worker read as the 3% of the slice around it.
+
+    A resource whose file is absent (PSI off, cgroup v1, not Linux) is omitted rather than
     reported as zero, which would read as "no pressure" when it means "no measurement".
 
     Sampled at most every `_CONTENTION_TTL_S`; see that constant for why a 10-second rolling
@@ -295,19 +342,19 @@ def cgroup_pressure() -> dict[str, float]:
 @_ttl_cached
 def _cgroup_pressure_sampled() -> dict[str, float]:
     """The TTL-sampled PSI read behind `cgroup_pressure` — never handed out directly."""
+    dirs = cgroup_v2_dirs()
+    # Leaf to root, explicitly: `cgroup_v2_dirs` lists the mount root first and then this
+    # process's own path leaf-first, and reversing it visits the outermost ancestor first.
+    chain = tuple(d for d in dirs if d != _V2_MOUNT) + tuple(d for d in dirs if d == _V2_MOUNT)
     out: dict[str, float] = {}
-    # Leaf-most first: pressure on our own slice is what binds us, and a parent's figure folds
-    # in every sibling's stalls, which we neither cause nor can act on.
-    for base in reversed(cgroup_v2_dirs()):
-        for resource in ("cpu", "memory", "io"):
-            key = f"{resource}_stall"
-            if key in out:
-                continue
-            share = _psi_some_avg10(os.path.join(base, f"{resource}.pressure"))
-            if share is not None:
-                out[key] = share
-        if len(out) == 3:
-            break
+    for resource in ("cpu", "memory", "io"):
+        name = f"{resource}.pressure"
+        if chain and (local := _psi_some_avg10(os.path.join(chain[0], name))) is not None:
+            out[f"{resource}_stall"] = local
+        for base in chain[1:]:
+            if (parent := _psi_some_avg10(os.path.join(base, name))) is not None:
+                out[f"{resource}_stall_parent"] = parent
+                break
     return out
 
 

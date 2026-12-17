@@ -2969,13 +2969,13 @@ Effective hardware detection — what this process's machine really is and reall
 | module | lines | what it is |
 |---|---|---|
 | `cache.py` | 151 | The CPU cache hierarchy this process runs on — the sizes every blocking decision needs. |
-| `cgroup.py` | 390 | cgroup file-format mechanics — the container limits that override what the host reports. |
-| `cpu.py` | 369 | The CPU budget this process really has, and how much of it something else is taking. |
+| `cgroup.py` | 437 | cgroup file-format mechanics — the container limits that override what the host reports. |
+| `cpu.py` | 370 | The CPU budget this process really has, and how much of it something else is taking. |
 | `isa.py` | 215 | CPU identity and instruction-set features — what this silicon can actually execute. |
 | `memory.py` | 212 | The memory ceiling and page geometry this process runs under. |
 | `mig.py` | 162 | Multi-Instance GPU profiles — which partitionings a device model actually offers. |
 | `nvml.py` | 536 | Live device telemetry through NVML — what a GPU is *doing*, not what it is. |
-| `probes.py` | 110 | The one hook that clears every memoized hardware reading. |
+| `probes.py` | 114 | The one hook that clears every memoized hardware reading. |
 | `profile.py` | 386 | The machine's identity — one record of what this hardware is, and a key that names it. |
 | `storage.py` | 286 | The block device behind a directory — what spilling to it will actually cost. |
 | `sysfs.py` | 237 | Reading a kernel pseudo-file, where "absent" means "unknown" rather than "error". |

@@ -81,6 +81,10 @@ def reset_hardware_probes() -> None:
             if clear is not None:
                 clear()
     profile._reset_profile()
+    # The throttling share is a delta against the counters at the start of a window, so the
+    # baselines are a reading too: left in place, one test's window is differenced against the
+    # next test's fake counters.
+    cgroup.reset_throttle_windows()
     # `cpu.cpu_contention` samples on a 50 ms window into a module-level slot rather than an
     # `lru_cache`, so it is not in `_MEMOIZED` and was reset by nothing here. That is the same
     # kind of reading as the TTL-sampled cgroup probes listed above, and it is reset for the
