@@ -38,6 +38,7 @@ mod chunked;
 mod errors;
 mod flight;
 mod hardware;
+mod imported;
 mod normalize;
 mod pool;
 mod process;
@@ -72,7 +73,7 @@ use process::shared_memory_pool;
 fn execute_plan(
     py: Python<'_>,
     plan_json: &str,
-    sources: Vec<Vec<PyArrowType<RecordBatch>>>,
+    sources: Vec<imported::SourceArg>,
     engine_config: &str,
     query_id: Option<&str>,
 ) -> PyResult<Vec<PyArrowType<RecordBatch>>> {
@@ -133,7 +134,7 @@ fn execute_plan(
 fn execute_plan_metered(
     py: Python<'_>,
     plan_json: &str,
-    sources: Vec<Vec<PyArrowType<RecordBatch>>>,
+    sources: Vec<imported::SourceArg>,
     engine_config: &str,
     query_id: Option<&str>,
 ) -> PyResult<(Vec<PyArrowType<RecordBatch>>, String)> {
@@ -227,7 +228,7 @@ fn wants_materializing(e: &bc_interp::InterpError) -> bool {
 
 fn prepare_exec(
     plan_json: &str,
-    sources: Vec<Vec<PyArrowType<RecordBatch>>>,
+    sources: Vec<imported::SourceArg>,
     engine_config: &str,
     query_id: Option<&str>,
 ) -> PyResult<ExecSetup> {
@@ -253,7 +254,7 @@ fn prepare_exec(
     let budget = stream_budget(&cfg);
     let sources: Vec<Vec<RecordBatch>> = sources
         .into_iter()
-        .map(|relation| relation.into_iter().map(|b| b.0).collect())
+        .map(imported::SourceArg::into_batches)
         .collect();
     // Use the streaming executor when configured — except for a plan it cannot spread across
     // cores whose input is small enough that the faster materializing executor is safe.
@@ -417,7 +418,7 @@ pub(crate) fn to_pyerr<E: std::fmt::Display>(e: E) -> PyErr {
 fn execute_plan_aggregated(
     py: Python<'_>,
     plan_json: &str,
-    sources: Vec<Vec<PyArrowType<RecordBatch>>>,
+    sources: Vec<imported::SourceArg>,
     group_keys_json: &str,
     aggregates_json: &str,
     engine_config: &str,
@@ -746,6 +747,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(resolve_cast_dtype, m)?)?;
     m.add_class::<flight::ShuffleClient>()?;
     m.add_class::<pool::MemoryPool>()?;
+    m.add_class::<imported::ImportedRelation>()?;
     m.add_class::<writers::ParquetEncoder>()?;
     m.add_function(wrap_pyfunction!(pool::engine_pool_stats, m)?)?;
     // What the engine process itself detected about its CPU, and what its allocator is

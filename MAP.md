@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1650 Python modules across 236 packages and 350 Rust files across 14 crates.
+Covering 1651 Python modules across 236 packages and 351 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -351,14 +351,14 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 |---|---|---|
 | `autoconfig.py` | 205 | Zero-config resolution: sense the machine once, and pin it for the query's scope. |
 | `chunked.py` | 508 | Run a scan-heavy plan with its largest input streamed into the engine, not read up front. |
-| `chunked_sideways.py` | 651 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
+| `chunked_sideways.py` | 661 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
 | `fast_path.py` | 256 | The small-query fast path: Kyber and the engine, and nothing else. |
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 97 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
 | `run.py` | 679 | The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 | `sizing.py` | 394 | What the conductor needs to know about a plan's size before it runs it. |
-| `stages.py` | 592 | The three ways the conductor can execute an admitted plan, plus the source read. |
+| `stages.py` | 601 | The three ways the conductor can execute an admitted plan, plus the source read. |
 | `topn_seeding.py` | 148 | Run a top-N from a bound: remembered from the last run, or proved by the source's footers. |
 
 ### `batcher/api/security/` — 5 · conductor
@@ -1781,7 +1781,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 |---|---|---|
 | `base.py` | 87 | The execution-strategy seam: one `Executor` Protocol, one `ExecutionContext`. |
 | `energy.py` | 328 | Measuring what a stage drew — Core's half of the energy loop. |
-| `executor.py` | 476 | The Core local executor. |
+| `executor.py` | 478 | The Core local executor. |
 | `gpu_transform.py` | 312 | GPU-accelerated relational transform kernels (the compute core of a GPU backend). |
 | `mergeable.py` | 190 | The one running fold over the mergeable aggregate algebra. |
 | `runtime.py` | 521 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
@@ -2334,7 +2334,8 @@ Source connectors — the façade over the source implementation modules.
 | module | lines | what it is |
 |---|---|---|
 | `base.py` | 208 | The `Source` protocol — the contract every connector satisfies. |
-| `inmemory.py` | 704 | `InMemorySource` — a relation already materialized as Arrow record batches. |
+| `imported.py` | 97 | An in-memory source's batches, with their import into the engine made once and reused. |
+| `inmemory.py` | 709 | `InMemorySource` — a relation already materialized as Arrow record batches. |
 | `inmemory_aggregates.py` | 285 | Exact aggregate answers over an immutable in-memory Arrow relation. |
 | `inmemory_stats.py` | 522 | Lazy EXACT column statistics over an immutable in-memory Arrow relation. |
 | `iterator.py` | 213 | `IteratorSource` — a streaming relation backed by a re-iterable batch factory. |
@@ -3232,12 +3233,13 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg.rs` | 76 | The distributed aggregate's map and reduce steps: `partial_aggregate`, `combine` and `combine_finalize`, the mergeable folds the shuffle composes across… |
 | `bloom.rs` | 197 | Bloom-filter FFI for the distributed runtime join reduction. |
 | `chunked/late.rs` | 441 | Late materialization for the Parquet driving scan: the plan's own `Filter`, and the runtime join filters the executor places on the scan, as… |
-| `chunked/mod.rs` | 703 | The FFI entry point for streaming one source into the engine chunk by chunk. |
+| `chunked/mod.rs` | 708 | The FFI entry point for streaming one source into the engine chunk by chunk. |
 | `chunked/resident.rs` | 128 | The plan's other Parquet scans, read by the engine before it runs instead of by the control plane. |
 | `errors.rs` | 141 | Classified engine exceptions at the PyO3 boundary. |
 | `flight.rs` | 728 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 342 | What the engine's own process knows about its hardware and its allocator. |
-| `lib.rs` | 758 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
+| `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
+| `lib.rs` | 760 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize.rs` | 787 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
 | `pool.rs` | 176 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
 | `process.rs` | 112 | Process-wide singletons the FFI layer shares across calls. |

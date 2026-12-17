@@ -29,6 +29,7 @@ from batcher._internal.mathx import safe_div
 from batcher._internal.native import engine
 from batcher.config import active_config
 from batcher.core.runtime import current_query_id
+from batcher.io.source.imported import engine_sources
 from batcher.plan.feedback import FeedbackSink, OperatorFeedback, cpu_utilization
 from batcher.plan.ids import OpId
 from batcher.plan.physical import PhysicalOp, PhysicalPlan
@@ -301,6 +302,7 @@ class LocalExecutor:
         # every non-terminal-op caller — and the engine then registers nothing and polls
         # nothing, so an uncancellable path costs exactly what it did before.
         query_id = current_query_id() or None
+        sources = engine_sources(sources)
         if self._feedback is None:
             return _native.execute_plan(plan.to_json(), sources, engine_cfg, query_id)
 
@@ -456,7 +458,7 @@ def execute_local_metered(
     cfg = active_config()
     out, metrics_json = _native.execute_plan_metered(
         plan.to_json(),
-        sources,
+        engine_sources(sources),
         # The routing hint travels with the budgets, exactly as `LocalExecutor.execute`
         # ships it. Dropping it here silently disarmed the whole optimization on the
         # ordinary path: `collect()` reaches the engine through *this* entry point, so

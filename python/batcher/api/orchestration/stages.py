@@ -496,11 +496,20 @@ def _shared_reads(sources: list[Source], opt: PhysicalPlan, ids: list[int]) -> l
     binding pushed is superset-safe: the engine keeps its `Filter`, so a binding handed rows its
     predicate would have pruned still computes the same answer. Only bindings with no pushed row
     cap and no pushed ordering share, since those change *which* rows a read returns.
+
+    An in-memory source's bindings never share: its read decodes nothing, and each binding's own
+    projection is memoized with its import into the engine (`io.source.imported`), where the
+    narrowed copies of a shared read were new lists the engine had to import on every query
+    (8 ms of TPC-H sf10 q17's 55).
     """
     groups: dict[int, list[int]] = {}
     alone: list[list[int]] = []
     for i in ids:
-        if opt.source_limits.get(i) is not None or opt.source_orderings.get(i):
+        if (
+            isinstance(sources[i], InMemorySource)
+            or opt.source_limits.get(i) is not None
+            or opt.source_orderings.get(i)
+        ):
             alone.append([i])
         else:
             groups.setdefault(id(sources[i]), []).append(i)

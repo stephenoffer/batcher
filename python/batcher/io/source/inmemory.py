@@ -15,6 +15,7 @@ import pyarrow as pa
 
 from batcher._internal.errors import PlanError
 from batcher.config import active_config
+from batcher.io.source.imported import ImportedBatches
 from batcher.io.splits import Split, WholeSourceSplit
 from batcher.plan.source_stats import SourceStatistics
 
@@ -228,7 +229,7 @@ class InMemorySource:
         self._targets.update(_unimportable_targets(src_schema))
         self._schema = _widen_schema(src_schema, self._targets) if self._targets else src_schema
         self._cache: dict[tuple[int, str], pa.Array] = {}
-        self._read_cache: dict[tuple[str, ...] | None, list[pa.RecordBatch]] = {}
+        self._read_cache: dict[tuple[str, ...] | None, ImportedBatches] = {}
         self._stats: object | None = None
         self._ndv_cache: dict[str, int | None] = {}
         self._mean_cache: dict[str, float | None] = {}
@@ -617,11 +618,15 @@ class InMemorySource:
         key = None if projection is None else tuple(projection)
         hit = self._read_cache.get(key)
         if hit is None:
-            hit = [self._project(i, b, projection) for i, b in enumerate(self._batches)]
+            hit = ImportedBatches(
+                [self._project(i, b, projection) for i, b in enumerate(self._batches)]
+            )
             if len(self._read_cache) >= _READ_CACHE_PROJECTIONS:
                 self._read_cache.pop(next(iter(self._read_cache)))
             self._read_cache[key] = hit
-        return list(hit)
+        # A copy the caller may change, sharing the memo's import into the engine: a query after
+        # the first then crosses the FFI with one object instead of every array (`imported`).
+        return hit.copy_shared()
 
     def iter_batches(self, projection: list[str] | None = None) -> Iterator[pa.RecordBatch]:
         """Yield the resident batches one at a time.

@@ -41,7 +41,7 @@ pub(crate) fn plan_chunkable(plan_json: &str, driving: usize) -> PyResult<bool> 
 pub(crate) fn execute_plan_chunked(
     py: Python<'_>,
     plan_json: &str,
-    sources: Vec<Vec<PyArrowType<RecordBatch>>>,
+    sources: Vec<crate::imported::SourceArg>,
     driving: usize,
     chunks: Bound<'_, PyAny>,
     engine_config: &str,
@@ -59,7 +59,7 @@ pub(crate) fn execute_plan_chunked(
 pub(crate) fn execute_plan_chunked_metered(
     py: Python<'_>,
     plan_json: &str,
-    sources: Vec<Vec<PyArrowType<RecordBatch>>>,
+    sources: Vec<crate::imported::SourceArg>,
     driving: usize,
     chunks: Bound<'_, PyAny>,
     engine_config: &str,
@@ -76,7 +76,7 @@ type ChunkedOut = (Vec<PyArrowType<RecordBatch>>, Option<String>);
 fn chunked_call(
     py: Python<'_>,
     (plan_json, engine_config, query_id, memory_budget): (&str, &str, Option<&str>, usize),
-    sources: Vec<Vec<PyArrowType<RecordBatch>>>,
+    sources: Vec<crate::imported::SourceArg>,
     driving: usize,
     chunks: Bound<'_, PyAny>,
     metered: bool,
@@ -515,7 +515,7 @@ fn fetch_located(
 pub(crate) fn execute_plan_parquet(
     py: Python<'_>,
     plan_json: &str,
-    sources: Vec<Vec<PyArrowType<RecordBatch>>>,
+    sources: Vec<crate::imported::SourceArg>,
     driving: usize,
     uris: Vec<String>,
     columns: Option<Vec<String>>,
@@ -623,7 +623,12 @@ pub(crate) fn partial_aggregate_parquet(
         sources,
         opts,
         ..
-    } = prepare_exec(map_json, vec![carrier], engine_config, None)?;
+    } = prepare_exec(
+        map_json,
+        vec![crate::imported::SourceArg::Batches(carrier)],
+        engine_config,
+        None,
+    )?;
     // As `execute_plan_parquet`: every usable core, since each worker mostly decodes.
     let workers = if opts.parallelism > 0 {
         opts.parallelism
