@@ -37,11 +37,22 @@ from batcher.dist.executors.ray_runtime.metering import drain_worker_metrics
 from batcher.dist.fleet import acquire_fleet, borrows_session_fleet, release_fleet
 from batcher.dist.fleet.plan_id import next_result_stage, next_stage_base
 from batcher.dist.flight_aggregate import _shuffle_credits
-from batcher.dist.flight_broadcast import broadcast_eligible, execute_broadcast_join_flight
+from batcher.dist.flight_broadcast import (
+    _join_output_schema,
+    _project_join_side,
+    broadcast_eligible,
+    execute_broadcast_join_flight,
+)
 from batcher.dist.flight_worker import current_plan_id
 from batcher.dist.shuffle_replication import replicate_shuffle_output, retire_replicas
-from batcher.dist.skew import join_skew_key, resolve_hot_keys, salting_preserves_result
+from batcher.dist.skew import (
+    detect_hot_keys_flight,
+    join_skew_key,
+    resolve_hot_keys,
+    salting_preserves_result,
+)
 from batcher.io.source import Source
+from batcher.plan.execution import join_attempts
 from batcher.plan.ir_specs import agg_spec_json, task_scan_ir
 from batcher.plan.logical import Aggregate, Join, LogicalPlan
 
@@ -97,20 +108,57 @@ def execute_join_flight(
     # `combine_partials` is not passed on: it distinguishes a reducer that may finalize its
     # bucket from one that may not, and a broadcast join co-partitions nothing, so its
     # aggregate is *always* a partial the driver closes. The flag has no counterpart here.
+    #
+    # Each strategy runs as an attempt of one series, so a declined broadcast is recorded with
+    # its own cost beside the shuffle that then answered (`plan.execution`).
+    attempts = join_attempts(join)
     if broadcast_eligible(join):
-        out = execute_broadcast_join_flight(
+        with attempts.attempt("broadcast") as attempt:
+            out = execute_broadcast_join_flight(
+                above,
+                join,
+                sources,
+                workers,
+                fused_agg=fused_agg,
+                materialize=materialize,
+                hub=hub,
+                metrics_out=metrics_out,
+            )
+            if out is None:
+                attempt.decline("its measured check declined (build side, budget or probe size)")
+        if out is not None:
+            return out
+    with attempts.attempt("hash"):
+        return _co_partition_join(
             above,
             join,
             sources,
             workers,
+            _fault_inject,
             fused_agg=fused_agg,
+            combine_partials=combine_partials,
             materialize=materialize,
+            _fault_inject_map=_fault_inject_map,
             hub=hub,
             metrics_out=metrics_out,
         )
-        if out is not None:
-            return out
 
+
+def _co_partition_join(
+    above: list[LogicalPlan],
+    join: Join,
+    sources: list[Source],
+    workers: int,
+    _fault_inject: set[int] | None,
+    *,
+    fused_agg: Aggregate | None,
+    combine_partials: bool,
+    materialize: bool,
+    _fault_inject_map: set[int] | None,
+    hub,
+    metrics_out,
+):
+    """The co-partition shuffle: the path every join type takes when no broadcast answers."""
     nat = engine()
     _ensure_ray(workers)
     cfg_json = engine_config_json()  # driver config → shipped to worker actors
@@ -253,7 +301,7 @@ def execute_join_flight(
                 frac,
                 n_buckets,
                 cfg_salt,
-                lambda: _detect_hot_keys_flight(
+                lambda: detect_hot_keys_flight(
                     actors,
                     (left_ir, join.left_keys[0], lparts),
                     (right_ir, join.right_keys[0], rparts),
@@ -354,54 +402,6 @@ def execute_join_flight(
     return table if not above else _apply_above(above, table)
 
 
-def _detect_hot_keys_flight(actors, left, right, fraction: float) -> tuple[list[str], float]:
-    """Detect the join key's hot values across BOTH sides, on the workers.
-
-    Each side's splits are scanned in place by the actor that owns them (Misra-Gries per
-    split), and the local counts are summed here; a value is hot when it clears `fraction`
-    of *that side's* total rows. Both sides are examined because either one can be the
-    skewed one, and a hot key on the build side overloads a reducer exactly as a hot probe
-    key does.
-
-    The Flight counterpart of the disk path's `_detect_hot_keys`, differing only in that
-    the splits are descriptors read by an actor rather than files read by a task — the data
-    is never pulled to the driver either way.
-
-    Args:
-        actors: The worker fleet.
-        left: `(sub_ir, key_name, partitions)` for the probe side.
-        right: `(sub_ir, key_name, partitions)` for the build side.
-        fraction: The share of a side's rows a value must hold to count as hot.
-
-    Returns:
-        `(hot_values, max_share)` — the values sorted, and the largest one's measured share
-        of its side, which is what sizes the salt fan-out (see `skew.resolve_hot_keys`).
-        `([], 0.0)` when neither side is skewed.
-    """
-    import ray
-
-    hot: set[str] = set()
-    peak = 0.0
-    for sub_ir, key_name, parts in (left, right):
-        refs = [
-            actors[i % len(actors)].heavy_hitters.remote(sub_ir, key_name, parts[i], fraction)
-            for i in range(len(parts))
-        ]
-        counts: dict[str, int] = {}
-        total = 0
-        for pairs, n in ray.get(refs):
-            total += n
-            for v, c in pairs:
-                counts[v] = counts.get(v, 0) + c
-        if not total:
-            continue
-        for v, c in counts.items():
-            if c >= fraction * total:
-                hot.add(v)
-                peak = max(peak, c / total)
-    return sorted(hot), peak
-
-
 def _side_bytes(source: Source, projection: list[str] | None) -> int:
     """A join side's projected input bytes from its declared row count, or `0` if unknown."""
     from batcher.plan.source_stats import declared
@@ -421,38 +421,6 @@ def _empty_fused(fused_agg: Aggregate) -> pa.Table:
     """The empty result table for a fused post-join aggregate (group keys + aggregates)."""
     keys = [k.alias for k in fused_agg.group_keys]
     return empty_result_table(fused_agg, keys + [s.alias for s in fused_agg.aggregates])
-
-
-def _project_join_side(side: LogicalPlan, needed: set[str]) -> LogicalPlan:
-    """Wrap a join side in a `Project` selecting only `needed` columns, so its scan reads
-    and shuffles just those — `source_pushdown` then maps them through any rename/filter
-    to the actual scan columns. A no-op when nothing can be pruned (needed ⊇ available),
-    so a `SELECT *`-style join whose output Kyber did not prune is unchanged.
-    """
-    from batcher.plan.expr_ir import Col
-    from batcher.plan.logical import Project, Projection
-
-    avail = side.available_columns()
-    keep = [c for c in avail if c in needed]  # preserve the side's column order
-    if not keep or len(keep) == len(avail):
-        return side
-    return Project(side, tuple(Projection(alias=c, expr=Col(c)) for c in keep))
-
-
-def _join_output_schema(join: Join, lschema: pa.RecordBatch, rschema: pa.RecordBatch) -> pa.Schema:
-    """The join's output schema, for a result whose every bucket came back empty.
-
-    Built from `join.output` against the two sides' probe schemas, so a
-    `FlightMaterializedSource` over zero buckets still advertises the columns the next
-    stage's plan is typed against (an empty relation must still have a schema).
-    """
-    sides = {"left": lschema.schema, "right": rschema.schema}
-    fields = []
-    for o in join.output:
-        side = sides[o.side]
-        field = side.field(side.get_field_index(o.name))
-        fields.append(field.with_name(o.alias))
-    return pa.schema(fields)
 
 
 def _join_reduce_with_recovery(

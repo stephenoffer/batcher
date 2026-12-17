@@ -1,8 +1,8 @@
 """Internal cache keys must not fail on a FIPS-enforcing host.
 
-`hashlib.sha1()` *raises* when OpenSSL is in FIPS mode. Both call sites here are cache
-keys — a plan's identity and a join shape's — not security claims, and both are on paths
-every query takes, so a bare `sha1()` does not merely disable a cache there: it fails the
+`hashlib.sha1()` *raises* when OpenSSL is in FIPS mode. Every call site here is an identity
+key — a plan's, a join shape's, a stage's — not a security claim, and each is on a path
+queries take, so a bare `sha1()` does not merely disable a cache there: it fails the
 query. `usedforsecurity=False` declares the non-security use, which is what makes OpenSSL
 allow it, and it changes no byte of the digest.
 """
@@ -16,6 +16,7 @@ import pytest
 import batcher as bt
 from batcher.dist.skew import join_skew_key
 from batcher.kyber.signature import plan_signature
+from batcher.plan.execution import stage_id_of
 
 
 def _join_plan():
@@ -47,6 +48,11 @@ def test_a_join_shape_key_survives_a_fips_host(fips_hashlib):
 def test_a_plan_signature_survives_a_fips_host(fips_hashlib):
     """Taken several times per plan, so a raise here fails every query, not just a cache."""
     assert len(plan_signature(_join_plan())) == 16
+
+
+def test_a_stage_id_survives_a_fips_host(fips_hashlib):
+    """Taken for every distributed join, so a raise here fails the join it would name."""
+    assert stage_id_of("join", _join_plan().to_ir()).startswith("join-")
 
 
 def test_declaring_the_non_security_use_does_not_change_the_digest():

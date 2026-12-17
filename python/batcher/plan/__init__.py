@@ -13,6 +13,7 @@ Contents:
   - `schema`   : `SchemaRef` over `pyarrow.Schema` (the single source of truth for types)
   - `resource` : `ResourceBounds`, `FeasibilityVerdict`  (Kyber ↔ Carbonite)
   - `feedback` : `OperatorFeedback`                       (Core → Kyber)
+  - `execution`: `AttemptSeries`, `ExecutionAttempt`      (which way each stage ran)
   - `ids`      : stable identifiers (`OpId`)
 """
 

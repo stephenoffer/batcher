@@ -29,6 +29,7 @@ from batcher._internal.native import engine
 from batcher.config import active_config
 from batcher.metadata import MetadataHub
 from batcher.metadata.backends import InProcessBackend, make_backend
+from batcher.plan.execution import execution_scope
 
 __all__ = [
     "bounded_iteration",
@@ -373,7 +374,11 @@ def query_scope(budget_s: float | None = None) -> Iterator[str]:
     previous = _install_interrupt_handler(query_id)
     timer = _arm_timeout(state) if budget_s is None else None
     try:
-        yield query_id
+        # The id every attempt and feedback row of this query reports under: the event log's
+        # when it minted one, else this one. The native token above stays separate either way
+        # -- it must never be live twice, and the event log's id is not minted to that rule.
+        with execution_scope(query_id):
+            yield query_id
     except QueryCancelledError as exc:
         # A cancel the user asked for with Ctrl-C should read as Ctrl-C. One asked for by
         # `cancel_query` from another thread should not — nobody pressed anything. One the

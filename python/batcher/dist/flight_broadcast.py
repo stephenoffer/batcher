@@ -367,7 +367,6 @@ def execute_broadcast_join_flight(
     import ray
 
     from batcher.dist.executor import _apply_above, _ensure_ray, _relabel_single_source
-    from batcher.dist.flight_join import _project_join_side
 
     nat = engine()
     _ensure_ray(workers)
@@ -630,8 +629,38 @@ def _empty_output_schema(nat, join, probe_ir, probe_source, build_side, cfg_json
     0-row sub-plan probe `flight_join` uses; `_join_output_schema` then reads both against
     `join.output`, which is the one place that mapping is written down.
     """
-    from batcher.dist.flight_join import _join_output_schema
-
     empty = pa.RecordBatch.from_pylist([], schema=probe_source.schema())
     out = nat.execute_plan(probe_ir, [[empty]], cfg_json)
     return _join_output_schema(join, out[0] if out else empty, build_side[0])
+
+
+def _project_join_side(side: LogicalPlan, needed: set[str]) -> LogicalPlan:
+    """Wrap a join side in a `Project` selecting only `needed` columns, so its scan reads
+    and shuffles just those — `source_pushdown` then maps them through any rename/filter
+    to the actual scan columns. A no-op when nothing can be pruned (needed ⊇ available),
+    so a `SELECT *`-style join whose output Kyber did not prune is unchanged.
+    """
+    from batcher.plan.expr_ir import Col
+    from batcher.plan.logical import Project, Projection
+
+    avail = side.available_columns()
+    keep = [c for c in avail if c in needed]  # preserve the side's column order
+    if not keep or len(keep) == len(avail):
+        return side
+    return Project(side, tuple(Projection(alias=c, expr=Col(c)) for c in keep))
+
+
+def _join_output_schema(join: Join, lschema: pa.RecordBatch, rschema: pa.RecordBatch) -> pa.Schema:
+    """The join's output schema, for a result whose every bucket came back empty.
+
+    Built from `join.output` against the two sides' probe schemas, so a
+    `FlightMaterializedSource` over zero buckets still advertises the columns the next
+    stage's plan is typed against (an empty relation must still have a schema).
+    """
+    sides = {"left": lschema.schema, "right": rschema.schema}
+    fields = []
+    for o in join.output:
+        side = sides[o.side]
+        field = side.field(side.get_field_index(o.name))
+        fields.append(field.with_name(o.alias))
+    return pa.schema(fields)

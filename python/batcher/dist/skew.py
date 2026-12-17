@@ -20,6 +20,7 @@ from batcher.plan.logical import Join
 
 __all__ = [
     "DEFAULT_LEARNED_SALT",
+    "detect_hot_keys_flight",
     "hot_keys_from_column_stats",
     "join_skew_key",
     "persist_hot_keys",
@@ -444,3 +445,51 @@ def sample_heavy_hitters(
                 break
     flush()
     return list(counts.items()), seen
+
+
+def detect_hot_keys_flight(actors, left, right, fraction: float) -> tuple[list[str], float]:
+    """Detect the join key's hot values across BOTH sides, on the workers.
+
+    Each side's splits are scanned in place by the actor that owns them (Misra-Gries per
+    split), and the local counts are summed here; a value is hot when it clears `fraction`
+    of *that side's* total rows. Both sides are examined because either one can be the
+    skewed one, and a hot key on the build side overloads a reducer exactly as a hot probe
+    key does.
+
+    The Flight counterpart of the disk path's `_detect_hot_keys`, differing only in that
+    the splits are descriptors read by an actor rather than files read by a task — the data
+    is never pulled to the driver either way.
+
+    Args:
+        actors: The worker fleet.
+        left: `(sub_ir, key_name, partitions)` for the probe side.
+        right: `(sub_ir, key_name, partitions)` for the build side.
+        fraction: The share of a side's rows a value must hold to count as hot.
+
+    Returns:
+        `(hot_values, max_share)` — the values sorted, and the largest one's measured share
+        of its side, which is what sizes the salt fan-out (see `skew.resolve_hot_keys`).
+        `([], 0.0)` when neither side is skewed.
+    """
+    import ray
+
+    hot: set[str] = set()
+    peak = 0.0
+    for sub_ir, key_name, parts in (left, right):
+        refs = [
+            actors[i % len(actors)].heavy_hitters.remote(sub_ir, key_name, parts[i], fraction)
+            for i in range(len(parts))
+        ]
+        counts: dict[str, int] = {}
+        total = 0
+        for pairs, n in ray.get(refs):
+            total += n
+            for v, c in pairs:
+                counts[v] = counts.get(v, 0) + c
+        if not total:
+            continue
+        for v, c in counts.items():
+            if c >= fraction * total:
+                hot.add(v)
+                peak = max(peak, c / total)
+    return sorted(hot), peak

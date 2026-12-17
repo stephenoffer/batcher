@@ -2822,7 +2822,7 @@ def _distributed_asof(
     # its own is typically a bare scan, which requires every column it has: what narrows the
     # read is the operator above it, whose `output` list Kyber has already pruned. The
     # equi-join paths reach the same answer either by asking the join (the disk shuffle) or
-    # by pre-projecting each side (`flight_join._project_join_side`); this one did neither,
+    # by pre-projecting each side (`flight_broadcast._project_join_side`); this one did neither,
     # so an ASOF over a wide table read every column of it on every worker.
     left_proj, left_pred = source_pushdown(asof, left_sid)
     right_proj, right_pred = source_pushdown(asof, right_sid)

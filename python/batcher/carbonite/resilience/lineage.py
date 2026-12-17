@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from batcher.plan.execution import advance_placement_epoch
+
 __all__ = ["ShuffleLineage", "SourcePlacement"]
 
 
@@ -117,3 +119,6 @@ class SourcePlacement:
                 del self._on_host[previous]
         self._hosts[src] = host
         self._on_host.setdefault(host, set()).add(src)
+        # The query's work just moved, so every attempt that ends from here on reports the
+        # next placement epoch -- its measurements include a recovery the plan never chose.
+        advance_placement_epoch()

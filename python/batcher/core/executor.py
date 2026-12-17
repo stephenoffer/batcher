@@ -30,6 +30,7 @@ from batcher._internal.native import engine
 from batcher.config import active_config
 from batcher.core.runtime import current_query_id
 from batcher.io.source.imported import engine_sources
+from batcher.plan.execution import current_attempt_id, reported_query_id
 from batcher.plan.feedback import FeedbackSink, OperatorFeedback, cpu_utilization
 from batcher.plan.ids import OpId
 from batcher.plan.physical import PhysicalOp, PhysicalPlan
@@ -255,6 +256,8 @@ def _record_one(
             # behalf attributes the throttling to the node that suffered it.
             cpu_throttled_ratio=_num(op, "cpu_throttled_ratio") or local_throttled,
             cpu_thermal_events=int(_num(op, "cpu_thermal_events")) or local_thermal,
+            query_id=reported_query_id(),
+            attempt_id=current_attempt_id(),
         )
     )
 

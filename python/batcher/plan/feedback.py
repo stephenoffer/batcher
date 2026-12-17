@@ -245,6 +245,13 @@ class OperatorFeedback:
     # "measured on an unknown machine", which is not evidence about this one, so a
     # hardware-scoped consumer excludes it rather than adopting it.
     hw_fingerprint: str = field(default_factory=fingerprint)
+    # Which execution measured this row (`plan.execution`): the query it belonged to, and the
+    # attempt that was running when it was recorded. A broadcast join that declined and a
+    # shuffle that then answered both leave rows behind, and the attempt is what tells the
+    # abandoned work's measurements from the winner's. `""` for a row recorded outside any
+    # execution, and for every row stored before these fields existed.
+    query_id: str = ""
+    attempt_id: str = ""
 
 
 @runtime_checkable

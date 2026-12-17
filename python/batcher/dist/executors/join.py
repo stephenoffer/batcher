@@ -31,6 +31,7 @@ from batcher.dist.executors.ray_runtime import (
 from batcher.dist.skew import join_skew_key, resolve_hot_keys, salting_preserves_result
 from batcher.io.source import Source
 from batcher.plan.distribution import BROADCAST_SAFE_JOINS
+from batcher.plan.execution import join_attempts
 from batcher.plan.ir_specs import binary_task_ir
 from batcher.plan.logical import Aggregate, Join, LogicalPlan
 from batcher.plan.types import retained_bytes, total_retained_bytes
@@ -163,9 +164,20 @@ def _distributed_join(
     `group_by` or a sort stayed partitioned. A small dimension table is the common case, so
     the shape most likely to be broadcast would be the one shape that always round-trips
     the driver."""
+    # Each strategy runs as an attempt of one series, so a broadcast that declines is
+    # recorded with its own cost beside the shuffle that then answered (`plan.execution`).
+    attempts = join_attempts(join)
     if join.strategy == "broadcast" and join.join_type in _BROADCAST_SAFE:
-        return _broadcast_join(above, join, sources, workers, hub=hub, materialize=materialize)
-    return _shuffle_join(above, join, sources, workers, materialize=materialize, hub=hub)
+        with attempts.attempt("broadcast") as attempt:
+            result = _broadcast_join(
+                above, join, sources, workers, hub=hub, materialize=materialize
+            )
+            if result is None:
+                attempt.decline("the build side was empty or over the broadcast budget")
+        if result is not None:
+            return result
+    with attempts.attempt("hash"):
+        return _shuffle_join(above, join, sources, workers, materialize=materialize, hub=hub)
 
 
 def _shuffle_join(
@@ -427,15 +439,15 @@ def _broadcast_join(
     hub=None,
     materialize: bool = True,
 ):
-    """Broadcast the small (right/build) side of an equi-join, falling back to the
-    shuffle join when it will not fit.
+    """Broadcast the small (right/build) side of an equi-join, or `None` when it will not fit.
 
-    The shuffle fallback also covers the empty build side, so left/anti semantics over an
-    empty right stay correct without a hand-built empty schema. `materialize` is passed to
-    both paths, so which one ran is not something the caller has to know to keep its result
-    off the driver.
+    `None` sends the caller to the shuffle join, which also covers the empty build side, so
+    left/anti semantics over an empty right stay correct without a hand-built empty schema.
+    The caller makes that fallback rather than this function, so the declined broadcast is
+    recorded as an attempt of its own. `materialize` reaches both paths, so which one ran is
+    not something the caller has to know to keep its result off the driver.
     """
-    result = broadcast_probe_join(
+    return broadcast_probe_join(
         above,
         join,
         join.left,
@@ -446,9 +458,6 @@ def _broadcast_join(
         hub=hub,
         materialize=materialize,
     )
-    if result is None:
-        return _shuffle_join(above, join, sources, workers, materialize=materialize, hub=hub)
-    return result
 
 
 def _schema_carrying(batches: list[pa.RecordBatch], plan: LogicalPlan) -> list[pa.RecordBatch]:

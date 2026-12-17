@@ -29,7 +29,7 @@ every path below derives from it rather than being told separately).
 
 The engine already knew this in two of its four join paths: the out-of-core join asks the join
 node (`map_projection(join, sid)`), and the Flight join pre-projects each side
-(`flight_join._project_join_side`). The disk shuffle, both ASOF paths, and every sort/window
+(`flight_broadcast._project_join_side`). The disk shuffle, both ASOF paths, and every sort/window
 stage did neither.
 
 Asserted as *parity with single-node* rather than against a hand-written column list, so the
