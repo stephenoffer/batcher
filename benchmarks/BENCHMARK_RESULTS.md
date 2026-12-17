@@ -84,6 +84,37 @@ The DuckDB columns are the reason to read Batcher against its own base: the pref
 new arm and this job's base ran the same Batcher code 0.9% apart over the 22 queries, while
 DuckDB's q6 read 711 ms in one and 604 ms in the other. That is most of 1.012 against 1.032.
 
+### The sf100 gap is cores kept busy, not CPU spent
+
+`cpu-both` timed every query at sf100 on both engines in one process (`qprofile.py`, best of 3,
+CPU from `process_time`). Batcher spends **0.900x DuckDB's CPU** (geomean) and takes **1.050x
+its wall time**: it keeps ~37 cores busy against DuckDB's ~44. q17 is the shape of it, 0.92x
+the CPU and 1.17x the time at 35.8 cores against 45.5. The exceptions, which do lose on work,
+are q16 (1.44x the CPU), q1 (1.28x), q2 (1.16x) and q10 (1.14x).
+
+DuckDB exceeds the 45 cores Batcher sizes for: the node's `workers` cgroup grants 45 CPU-seconds
+per **one-second** period (`cpu.max` `45000000 1000000`), the container 60, the affinity mask 64,
+so a phase shorter than the period can run on every CPU until the budget is spent. DuckDB
+averaged 50.7 busy on q6. Batcher sizes its Parquet decode at the quota's 45 and its
+operator pipelines at 30, physical cores plus a third of the SMT siblings.
+
+A per-query width chosen by Kyber's UCB bandit (default, or every CPU the affinity mask and a
+scheduler's grant allow, with the quota ignored and Carbonite's contention cut, an admission
+limit or an explicit width always winning) was measured twice on one node against the same
+code without it, and **not kept**:
+
+| | sf100 scan | sf10 scan | sf10 in memory | sf1 in memory |
+|---|---:|---:|---:|---:|
+| Bandit comparing first warm samples (`ab-width`) | **0.979** | 0.994 | 0.993 | 1.030 |
+| Bandit discarding them, as the route bandit does (`ab-width2`) | 0.996 | 0.991 | 1.002 | 0.999 |
+
+The first gave sf100 0.997x DuckDB and cost sf1 3%, five queries 1.10-1.15x; discarding each
+arm's first sample removed the sf1 loss and the sf100 gain with it, leaving nothing outside the
+noise. A sweep that seemed to promise more (`par-sweep-all`: sf10 8% faster at 64 threads, 20 of 22
+queries) ran each query's widths in a fixed order in one process, after one cold run, so its
+64-thread runs were always the last and warmest; the interleaved A/Bs are the measurement to
+trust.
+
 ### A pickled in-memory read lost its type on Ray workers
 
 `0951943e`. `09a750f6` pickled an `ImportedBatches` as a plain list, and `InMemorySource`
