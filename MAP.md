@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1649 Python modules across 236 packages and 350 Rust files across 14 crates.
+Covering 1650 Python modules across 236 packages and 350 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -577,8 +577,9 @@ Decode media columns into tensors — natively wherever the engine has the codec
 | module | lines | what it is |
 |---|---|---|
 | `accelerated.py` | 474 | Decoding on the device, so the bus carries compressed bytes instead of pixels. |
-| `device_stage.py` | 586 | Decode a GPU stage's images on the stage's own device. |
+| `device_stage.py` | 567 | Decode a GPU stage's images on the stage's own device. |
 | `media.py` | 170 | Image and audio decode — the two media kinds the data plane handles natively. |
+| `placement.py` | 193 | Where a GPU stage decodes an image column, on the host or the device, chosen on measured speed. |
 | `stage.py` | 140 | Shared scaffolding every decode stage is built on. |
 | `transfer.py` | 189 | Moving bytes in and out of a dataset — the ends of a multimodal pipeline. |
 | `video.py` | 283 | Video decode — sampling a fixed number of resized frames per clip. |
@@ -2883,7 +2884,7 @@ Configuration: one frozen, typed `Config` object.
 | `accelerator.py` | 345 | Accelerator and energy tunables — the facts about a GPU fleet only its operator knows. |
 | `config.py` | 3451 | The single frozen `Config` and its typed sections. |
 | `deadline.py` | 257 | The wall-clock deadline this process will be killed at, so it drains before that. |
-| `env.py` | 283 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
+| `env.py` | 284 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
 | `fault_tolerance.py` | 133 | Tunables for surviving an unstable fleet — quarantine and retry budgets. |
 | `logs.py` | 258 | One-line switches for logging, verbosity, and the progress bar. |
 | `option_types.py` | 110 | `Literal` aliases for the closed option vocabularies on the public signatures. |

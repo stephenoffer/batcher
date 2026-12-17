@@ -10,6 +10,7 @@ nvJPEG itself; that is the recorded GPU run in `benchmarks/BENCHMARK_RESULTS.md`
 from __future__ import annotations
 
 import io
+from typing import ClassVar
 
 import numpy as np
 import pyarrow as pa
@@ -19,9 +20,14 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torchvision")
 
 from batcher import col  # noqa: E402
-from batcher.ml.decode import accelerated, device_stage  # noqa: E402
+from batcher.ml.decode import (  # noqa: E402
+    accelerated,
+    device_stage,
+    placement,
+)
 from batcher.ml.decode.accelerated import DecodeBackend  # noqa: E402
-from batcher.ml.decode.device_stage import BatchDecoder, DecodeSplit, ImageColumn  # noqa: E402
+from batcher.ml.decode.device_stage import BatchDecoder, ImageColumn  # noqa: E402
+from batcher.ml.decode.placement import DecodeSplit  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -217,37 +223,44 @@ def test_a_split_batch_is_the_all_device_batch_with_host_rows_from_the_engine():
     assert halves.column("bytes").is_valid().equals(engine.is_valid())
 
 
-class TestTheSplitClimbsTheStagesThroughput:
-    @staticmethod
-    def _run(split: DecodeSplit, throughput, batches: int = 600) -> list[float]:
-        """Feed `split` completions at the rate `throughput(share)` gives; return its shares."""
-        now, shares = 0.0, []
-        for _ in range(batches):
-            now += 100 / throughput(split.share)
-            split.observe_batch(100, now=now)
-            shares.append(split.share)
-        return shares
+def _feed(split: DecodeSplit, rows_per_s, batches: int = 1_200) -> list[float]:
+    """Feed `split` completions at `rows_per_s[share]`; return the share of every batch."""
+    now, shares = 0.0, []
+    for _ in range(batches):
+        now += 100 / rows_per_s[split.share]
+        shares.append(split.share)
+        split.observe_batch(100, now=now)
+    return shares
 
-    def test_it_settles_where_the_stage_is_fastest(self):
-        shares = self._run(DecodeSplit(), lambda s: 1000 * (1.2 - (s - 0.6) ** 2))
-        assert sum(shares[-200:]) / 200 == pytest.approx(0.6, abs=0.1)
 
-    def test_a_device_that_only_slows_the_model_is_left_nearly_idle(self):
-        # Every row the device decodes is model time lost: throughput falls with the share.
-        shares = self._run(DecodeSplit(), lambda s: 1000 * (1.0 - 0.5 * s))
-        assert sum(shares[-200:]) / 200 <= DecodeSplit._MIN_STEP + 0.01
+class TestAutoChoosesTheFasterStrategy:
+    _run = staticmethod(_feed)
 
-    def test_a_host_that_cannot_keep_up_hands_the_device_everything(self):
-        shares = self._run(DecodeSplit(), lambda s: 200 + 800 * s)
-        assert sum(shares[-200:]) / 200 >= 1 - DecodeSplit._MIN_STEP - 0.01
+    def test_a_faster_device_is_chosen(self):
+        shares = self._run(DecodeSplit(), {0.0: 1_000.0, 1.0: 1_500.0})
+        assert sum(s == 1.0 for s in shares[-600:]) / 600 >= 0.9
 
-    def test_the_share_moves_only_at_the_end_of_a_window(self):
+    def test_a_faster_host_is_chosen(self):
+        shares = self._run(DecodeSplit(), {0.0: 1_500.0, 1.0: 1_000.0})
+        assert sum(s == 0.0 for s in shares[-600:]) / 600 >= 0.9
+
+    def test_the_slower_strategy_is_still_remeasured(self):
+        shares = self._run(DecodeSplit(), {0.0: 1_500.0, 1.0: 1_000.0})
+        late = shares[200:]
+        assert sum(s == 1.0 for s in late) > 0, "the other strategy was never re-measured"
+
+    def test_a_change_in_the_workload_is_followed(self):
         split = DecodeSplit()
-        for k in range(DecodeSplit._WINDOW):
+        self._run(split, {0.0: 1_500.0, 1.0: 1_000.0})
+        assert split.share == 0.0 or split._rates[0.0] > split._rates[1.0]
+        shares = self._run(split, {0.0: 500.0, 1.0: 1_000.0})
+        assert sum(s == 1.0 for s in shares[-400:]) / 400 >= 0.9
+
+    def test_completions_just_after_a_switch_are_not_counted(self):
+        split = DecodeSplit()
+        for k in range(DecodeSplit._SETTLE):
             split.observe_batch(100, now=float(k))
-        assert split.share == 0.0
-        split.observe_batch(100, now=float(DecodeSplit._WINDOW))
-        assert split.share > 0.0
+        assert split._times == [], "warm-up completions opened a window"
 
 
 def test_the_stage_decodes_ahead_of_one_forward_at_a_time():
@@ -273,13 +286,16 @@ def test_the_stage_decodes_ahead_of_one_forward_at_a_time():
     assert cls.batcher_pipeline_depth > 1
     stage = cls()
     stage._decoder = BatchDecoder((_column(expr),), _CPU, DecodeSplit())
+    counted: list[int] = []
+    observe = stage._decoder.observe_batch
+    stage._decoder.observe_batch = lambda rows: (counted.append(rows), observe(rows))
     threads = [threading.Thread(target=stage, args=(_batch(),)) for _ in range(4)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(30)
     assert active["peak_forward"] == 1
-    assert len(stage._decoder._splits["bytes"]._times) == 4, "each completed batch was counted"
+    assert counted == [len(_ROWS)] * 4, "each completed batch was reported to the split"
 
 
 def _grey_jpeg(width: int = 64, height: int = 48) -> bytes:
@@ -357,7 +373,7 @@ def test_the_nvimgcodec_path_hands_unreadable_rows_to_the_engine(stand_in_nvimgc
     assert diff[[2, 3, 4]].max() == 0, "every row the device did not read is the engine's"
 
 
-def test_a_gpu_request_pins_every_jpeg_to_the_device_and_auto_climbs():
+def test_a_gpu_request_pins_every_jpeg_to_the_device_and_auto_chooses():
     gpu = DecodeSplit.for_device("gpu")
     assert (gpu.share, gpu.adaptive) == (1.0, False)
     for k in range(40):
@@ -365,3 +381,77 @@ def test_a_gpu_request_pins_every_jpeg_to_the_device_and_auto_climbs():
     assert gpu.share == 1.0, "an explicit request is not searched away"
     auto = DecodeSplit.for_device("auto")
     assert (auto.share, auto.adaptive) == (0.0, True)
+
+
+def test_a_host_share_never_touches_the_device_decoder(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the device path ran on a host share")
+
+    monkeypatch.setattr(device_stage.BatchDecoder, "_decode_on_device", refuse)
+    expr = col("bytes").image.to_tensor(32, 24)
+    got = BatchDecoder((_column(expr),), _CPU, DecodeSplit(0.0)).present(_batch(), "pyarrow")
+    assert got.column("bytes").equals(_engine(_ROWS, col("b").image.to_tensor(32, 24)))
+
+
+def test_every_placement_hands_the_model_the_stage_device(monkeypatch):
+    """``"auto"`` changes where a column decodes, never what a ``torch`` model is handed."""
+    import dataclasses
+
+    moved: list[object] = []
+    to = torch.Tensor.to
+
+    def spy(self, *args, **kwargs):
+        moved.append(args[0] if args else kwargs.get("device"))
+        return to(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", spy)
+    expr = col("bytes").image.to_tensor(32, 24, device="auto")
+    column = ImageColumn("bytes", dataclasses.replace(expr, input=col("bytes")))
+    on_host = BatchDecoder((column,), _CPU, DecodeSplit(0.0)).present(_batch(), "torch")
+    assert moved == ["cpu"], "the host-decoded column did not go to the stage's device"
+    want = _values(_engine(_ROWS, col("b").image.to_tensor(32, 24)))
+    assert (on_host["bytes"].numpy() == want.reshape(on_host["bytes"].shape)).all()
+    on_device = BatchDecoder((column,), _CPU, DecodeSplit(1.0)).present(_batch(), "torch")
+    assert on_device["bytes"].shape == on_host["bytes"].shape
+
+
+class TestAutoRemembersAcrossQueries:
+    """A query too short to measure both strategies still converges over a few of them."""
+
+    _RATES: ClassVar[dict[float, float]] = {0.0: 1_000.0, 1.0: 1_500.0}  # the device is faster
+    _ONE_WINDOW = DecodeSplit._SETTLE + DecodeSplit._WINDOW + 1
+
+    @pytest.fixture
+    def store(self, monkeypatch):
+        saved: dict[str, dict] = {}
+        monkeypatch.setattr(placement, "_recall", lambda key: dict(saved.get(key, {})))
+        monkeypatch.setattr(placement, "_remember", lambda key, state: saved.update({key: state}))
+        return saved
+
+    def test_each_query_starts_where_the_last_left_off(self, store):
+        first = DecodeSplit(key="stage")
+        assert first.share == 0.0
+        _feed(first, self._RATES, self._ONE_WINDOW)
+        assert set(store["stage"]) == {"host", "committed"}, "the host measurement was not kept"
+        second = DecodeSplit(key="stage")
+        assert second.share == 1.0, "a new query re-measured what the last one already had"
+        _feed(second, self._RATES, self._ONE_WINDOW)
+        assert DecodeSplit(key="stage").share == 1.0, "the faster strategy was not where it began"
+        assert DecodeSplit(key="other").share == 0.0, "a different key read this one's memory"
+
+    def test_a_due_remeasurement_is_not_lost_at_the_query_boundary(self, store):
+        store["stage"] = {"host": 1_000.0, "device": 1_500.0, "committed": DecodeSplit._REPROBE}
+        assert DecodeSplit(key="stage").share == 0.0
+
+    def test_a_requested_share_holds_and_writes_nothing(self, store):
+        store["stage"] = {"host": 1_500.0, "device": 1_000.0, "committed": 0}
+        split = DecodeSplit(1.0, key="stage")
+        _feed(split, self._RATES, self._ONE_WINDOW)
+        assert split.share == 1.0
+        assert store["stage"]["committed"] == 0
+
+
+def test_the_learned_placement_round_trips_through_the_store():
+    key = "test_the_learned_placement_round_trips"
+    placement._remember(key, {"host": 12.5, "committed": 3})
+    assert placement._recall(key) == {"host": 12.5, "committed": 3}

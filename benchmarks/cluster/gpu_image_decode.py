@@ -13,8 +13,8 @@ same shards with the same model class at the same precision:
   224)`` beneath the model stage, decoded by the engine on the host, streamed per chunk.
 - ``batcher-gpu``: the same with ``device="gpu"``, so each GPU stage decodes every JPEG on its
   own device.
-- ``batcher-auto``: the same with ``device="auto"``, so each GPU stage splits the decode
-  between its device and its host cores, climbed on its throughput.
+- ``batcher-auto``: the same with ``device="auto"``, so each GPU stage decodes on its device
+  or its host cores, whichever it measures faster, and remembers the answer for the next run.
 - ``daft``: Daft as its docs write it. ``decode_image`` and ``resize`` in its native kernels,
   then the model as a GPU UDF with one actor per device. It runs last on purpose: Daft's Ray
   runner keeps its actors, devices included, for the life of the process.
@@ -507,7 +507,8 @@ def main() -> int:
     require_release_build()  # a dev-profile engine is 8-60x slower; refuse to time one
     print(machine_fingerprint())
     cfg = _cfg()
-    init_batcher_ray()
+    # A diagnostic pin on "auto" (`BATCHER_IMAGE_DECODE_PIN`) has to reach the workers.
+    init_batcher_ray(forward=("BATCHER_IMAGE_DECODE_PIN",))
     import pyarrow.parquet as pq
     import ray
 

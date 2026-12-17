@@ -123,6 +123,7 @@ ENV_KNOBS: Final[dict[str, str]] = {
     "BATCHER_STREAM_MAX_PREFETCH_DEPTH": "cap on the streaming prefetch depth",
     "BATCHER_GPU_PIPELINE_DEPTH": "in-flight batches per GPU pipeline stage",
     "BATCHER_GPU_SOLO_PIPELINE_DEPTH": "pipeline depth when a stage owns the device alone",
+    "BATCHER_IMAGE_DECODE_PIN": "hold device='auto' decodes to 'host' or 'device' (diagnostic)",
     # --- optimizer diagnostics --------------------------------------------------------
     "BATCHER_VERIFY_EXPR_MATCHES": "cross-check the expression dispatch index (debug only)",
 }
