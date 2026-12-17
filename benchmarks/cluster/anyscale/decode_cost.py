@@ -12,7 +12,13 @@ from __future__ import annotations
 
 import argparse
 import glob
+import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from envinfo import require_release_build
 
 
 def main() -> None:
@@ -22,6 +28,8 @@ def main() -> None:
     p.add_argument("--columns", required=True, help="comma-separated column positions")
     p.add_argument("--repeat", type=int, default=2)
     args = p.parse_args()
+    if args.reader == "batcher":
+        require_release_build()
     import pyarrow.parquet as pq
 
     files = sorted(glob.glob(args.glob))
