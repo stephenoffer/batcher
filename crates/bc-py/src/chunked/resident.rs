@@ -16,7 +16,6 @@
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
-use rayon::prelude::*;
 
 use crate::normalize::normalize_batch;
 
@@ -68,42 +67,50 @@ pub(crate) fn read_into(
         })
         .collect();
     // Every scan's surviving row groups, as one flat list of tasks in (scan, file, row group)
-    // order, so a small scan's row groups do not wait behind a large one's.
+    // order, so a small scan's row groups do not wait behind a large one's, each weighed by the
+    // bytes its decode handles.
     let mut tasks: Vec<(usize, usize, usize)> = Vec::new();
+    let mut weights: Vec<u64> = Vec::new();
     let mut prefiltered: Vec<(usize, u64)> = Vec::new();
-    for (k, (id, uris, _, predicate, _)) in reads.iter().enumerate() {
+    for (k, (id, uris, columns, predicate, _)) in reads.iter().enumerate() {
         let groups = bc_io::parquet_row_groups_surviving(uris, predicate.as_deref())
             .map_err(|e| source(e.to_string()))?;
         if !prepared[k].0.is_empty() || prepared[k].1.is_some() {
             prefiltered.push((*id, groups.iter().map(|&(_, _, n)| n as u64).sum()));
         }
+        let per_row = bytes_per_row(uris, columns.as_deref()).map_err(|e| source(e.to_string()))?;
+        weights.extend(
+            groups
+                .iter()
+                .map(|&(_, _, rows)| (rows as f64 * per_row) as u64),
+        );
         tasks.extend(groups.into_iter().map(|(file, rg, _)| (k, file, rg)));
     }
-    let decoded: Vec<Vec<RecordBatch>> = bc_interp::install_on_pool(workers, || {
-        tasks
-            .par_iter()
-            .map(|&(k, file, rg)| {
-                let (_, uris, columns, predicate, batch_size) = &reads[k];
-                let (filters, late) = &prepared[k];
-                bc_io::read_parquet_row_group_late(
-                    &uris[file],
-                    rg,
-                    columns.as_deref(),
-                    (*batch_size).max(1),
-                    predicate.as_deref(),
-                    late.as_ref(),
-                    false,
-                )
-                .map_err(|e| source(e.to_string()))?
-                .iter()
-                .map(|b| {
-                    let b = normalize_batch(b).map_err(|e| source(e.to_string()))?;
-                    super::late::apply_filters(filters, b).map_err(|e| source(e.to_string()))
-                })
-                .filter(|b| !matches!(b, Ok(b) if b.num_rows() == 0))
-                .collect::<Result<Vec<_>, _>>()
-            })
-            .collect::<Result<Vec<_>, _>>()
+    let read = |&(k, file, rg): &(usize, usize, usize)| {
+        let (_, uris, columns, predicate, batch_size) = &reads[k];
+        let (filters, late) = &prepared[k];
+        bc_io::read_parquet_row_group_late(
+            &uris[file],
+            rg,
+            columns.as_deref(),
+            (*batch_size).max(1),
+            predicate.as_deref(),
+            late.as_ref(),
+            false,
+        )
+        .map_err(|e| source(e.to_string()))?
+        .iter()
+        .map(|b| {
+            let b = normalize_batch(b).map_err(|e| source(e.to_string()))?;
+            super::late::apply_filters(filters, b).map_err(|e| source(e.to_string()))
+        })
+        .filter(|b| !matches!(b, Ok(b) if b.num_rows() == 0))
+        .collect::<Result<Vec<_>, _>>()
+    };
+    // The heaviest row groups first (`bc_interp::map_largest_first`), so the last to finish is
+    // a light one rather than a wide dimension's, left decoding alone while every worker waits.
+    let decoded = bc_interp::install_on_pool(workers, || {
+        bc_interp::map_largest_first(&tasks, &weights, read)
     })??;
     let mut normalized: Vec<Vec<RecordBatch>> = vec![Vec::new(); reads.len()];
     for (&(k, _, _), batches) in tasks.iter().zip(decoded) {
@@ -115,6 +122,22 @@ pub(crate) fn read_into(
         }
     }
     Ok(prefiltered)
+}
+
+/// The uncompressed bytes a row of `uris` decodes over `columns` (every column for `None`):
+/// what weighs one scan's row groups against another's, a wide dimension's against a narrow
+/// fact's, where within one scan the row count does.
+fn bytes_per_row(uris: &[String], columns: Option<&[String]>) -> Result<f64, bc_io::IoError> {
+    let bytes: u64 = bc_io::parquet_column_bytes(uris)?
+        .iter()
+        .filter(|(name, _)| columns.is_none_or(|cols| cols.contains(name)))
+        .map(|(_, b)| b)
+        .sum();
+    let rows: usize = bc_io::parquet_row_groups(uris)?
+        .iter()
+        .map(|&(_, _, n)| n)
+        .sum();
+    Ok(bytes as f64 / rows.max(1) as f64)
 }
 
 /// How many times `plan` scans source `id`.

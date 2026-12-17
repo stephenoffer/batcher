@@ -30,10 +30,12 @@
 mod drive;
 mod orient;
 mod partial;
+mod schedule;
 mod top_n;
 
 pub use drive::{execute_chunked, execute_chunked_metered};
 pub use partial::partial_aggregate_units;
+pub use schedule::map_largest_first;
 pub(crate) mod units;
 
 use arrow::array::RecordBatch;

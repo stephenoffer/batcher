@@ -178,10 +178,7 @@ where
 {
     let src = arr.values();
     let idx = indices.values();
-    // `vec![default; n]` is an `alloc_zeroed` for every native this dispatches (all of them
-    // are zero-valued at `Default`), which at this size is zero pages rather than a write pass
-    // — the same reasoning `take_bytes_parallel`'s value buffer records.
-    let mut out: Vec<T::Native> = vec![T::Native::default(); idx.len()];
+    let mut out: Vec<T::Native> = filled(T::Native::default(), idx.len());
     out.par_chunks_mut(TAKE_CHUNK_ROWS)
         .zip(idx.par_chunks(TAKE_CHUNK_ROWS))
         .for_each(|(dst, rows)| {
@@ -238,9 +235,7 @@ fn take_fixed_size_binary_parallel(
     // logical offset; arrow 60 deprecated `value_offset(i)`, which computed the same thing.
     let base = arr.offset() * width;
     let idx = indices.values();
-    // `alloc_zeroed`, which at this size is zero pages rather than a write pass — the same
-    // reasoning the byte fills record.
-    let mut out = vec![0u8; idx.len() * width];
+    let mut out = filled(0u8, idx.len() * width);
     out.par_chunks_mut(TAKE_CHUNK_ROWS * width)
         .zip(idx.par_chunks(TAKE_CHUNK_ROWS))
         .for_each(|(dst, rows)| {
@@ -258,4 +253,74 @@ fn take_fixed_size_binary_parallel(
         .nulls()
         .map(|src| NullBuffer::from_iter(idx.iter().map(|&i| src.is_valid(i as usize))));
     FixedSizeBinaryArray::new(width as i32, out.into(), nulls)
+}
+
+/// `n` copies of `value`, written across cores: the buffer a parallel fill then overwrites.
+///
+/// `vec![value; n]` asks the allocator for zeroed memory, which costs nothing only when the
+/// pages come fresh from the kernel. The engine's allocator keeps freed memory for reuse
+/// (`bc_py`'s purge delay), so a large buffer is usually a recycled one, and zeroing it is a
+/// `memset` on the allocating thread while every core waits for the fill. On TPC-H q10 at sf100
+/// that was a stretch of the query on one core, zeroing the 1 GB `c_comment` column of its
+/// 15M-row build side before its concatenation could start. Below `PAR_FILL_MIN` elements the
+/// plain `vec!` stays.
+pub(super) fn filled<T: Copy + Send + Sync>(value: T, n: usize) -> Vec<T> {
+    if n < PAR_FILL_MIN {
+        return vec![value; n];
+    }
+    let mut out: Vec<T> = Vec::with_capacity(n);
+    out.spare_capacity_mut()[..n]
+        .par_chunks_mut(PAR_FILL_MIN)
+        .for_each(|chunk| chunk.fill(std::mem::MaybeUninit::new(value)));
+    // SAFETY: the first `n` elements of the capacity were each written just above.
+    unsafe { out.set_len(n) };
+    out
+}
+
+/// Elements below which [`filled`] writes on one thread: a few hundred kilobytes, where
+/// handing the work to the pool costs more than the write.
+const PAR_FILL_MIN: usize = 1 << 16;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{Array, ArrayRef, StringArray, UInt32Array};
+
+    use super::{filled, PAR_FILL_MIN};
+
+    /// Both branches give exactly `n` copies: the serial one under the threshold, the
+    /// parallel one over it, at a length that is not a multiple of its chunk.
+    #[test]
+    fn a_fill_holds_n_copies_either_side_of_the_threshold() {
+        assert_eq!(filled(9u8, 10), vec![9u8; 10]);
+        let n = PAR_FILL_MIN * 3 + 5;
+        let big = filled(7u32, n);
+        assert_eq!(big.len(), n);
+        assert!(big.iter().all(|&v| v == 7));
+    }
+
+    /// A string concatenation and a string take large enough for the parallel fill give what
+    /// arrow's own kernels give.
+    #[test]
+    fn a_large_string_concat_and_take_match_arrow() {
+        let rows = PAR_FILL_MIN * 2 + 3;
+        let parts: Vec<ArrayRef> = (0..3)
+            .map(|p| {
+                Arc::new(StringArray::from_iter_values(
+                    (0..rows).map(|i| format!("{p}-{i}-{}", "x".repeat(i % 7))),
+                )) as ArrayRef
+            })
+            .collect();
+        let refs: Vec<&dyn Array> = parts.iter().map(AsRef::as_ref).collect();
+        let ours = super::super::concat_columns(&refs).unwrap();
+        assert_eq!(
+            ours.as_ref(),
+            arrow::compute::concat(&refs).unwrap().as_ref()
+        );
+        let idx = UInt32Array::from_iter_values((0..rows as u32).rev().step_by(2));
+        let ours = super::super::take_column(&ours, &idx).unwrap();
+        let theirs = arrow::compute::take(&arrow::compute::concat(&refs).unwrap(), &idx, None);
+        assert_eq!(ours.as_ref(), theirs.unwrap().as_ref());
+    }
 }

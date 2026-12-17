@@ -50,7 +50,7 @@ mod fixed;
 mod spans;
 
 use concat_fixed::{concat_fixed, PAR_CONCAT_MIN_ROWS};
-use fixed::{take_chunked, take_fixed_width_parallel};
+use fixed::{filled, take_chunked, take_fixed_width_parallel};
 use spans::{SpanAppender, SpanCopier};
 
 use crate::error::RuntimeError;
@@ -233,7 +233,7 @@ fn concat_bytes<T: ByteArrayType>(arrays: &[&dyn Array]) -> Option<GenericByteAr
     // the last sequential section rather than the bottleneck. Element 0 is the leading zero
     // every Arrow offset buffer carries, so each input's entries are the *ends* and sit one
     // slot to the right.
-    let mut offsets: Vec<T::Offset> = vec![T::Offset::usize_as(0); total_rows + 1];
+    let mut offsets: Vec<T::Offset> = filled(T::Offset::usize_as(0), total_rows + 1);
     let mut orest = &mut offsets[1..];
     let mut odsts: Vec<&mut [T::Offset]> = Vec::with_capacity(arrs.len());
     for a in &arrs {
@@ -252,9 +252,8 @@ fn concat_bytes<T: ByteArrayType>(arrays: &[&dyn Array]) -> Option<GenericByteAr
         });
 
     // Values: the destination range of every input is known from the spans, so carve the output
-    // into disjoint slices and let each input copy into its own across cores. `vec![0; n]` is an
-    // `alloc_zeroed`, which for a buffer this size is zero pages rather than a write pass.
-    let mut values = vec![0u8; total_bytes];
+    // into disjoint slices and let each input copy into its own across cores (see `filled`).
+    let mut values = filled(0u8, total_bytes);
     let mut rest = values.as_mut_slice();
     let mut dsts: Vec<&mut [u8]> = Vec::with_capacity(arrs.len());
     for (start, end) in &spans {
@@ -486,7 +485,7 @@ fn gather_bytes_of<T: ByteArrayType>(
     T::Offset::from_usize(running)?;
 
     // Phase 3: carve the output into the ranges phase 2 reserved and fill each in parallel.
-    let mut values = vec![0u8; running];
+    let mut values = filled(0u8, running);
     let mut rest = values.as_mut_slice();
     let mut dsts: Vec<&mut [u8]> = Vec::with_capacity(chunk_totals.len());
     for &t in &chunk_totals {
@@ -494,7 +493,7 @@ fn gather_bytes_of<T: ByteArrayType>(
         dsts.push(head);
         rest = tail;
     }
-    let mut offsets: Vec<T::Offset> = vec![T::Offset::usize_as(0); n + 1];
+    let mut offsets: Vec<T::Offset> = filled(T::Offset::usize_as(0), n + 1);
     offsets[1..]
         .par_chunks_mut(TAKE_CHUNK_ROWS)
         .zip(spans.par_chunks(TAKE_CHUNK_ROWS))
@@ -720,9 +719,8 @@ fn take_bytes_parallel<T: ByteArrayType>(
     T::Offset::from_usize(total_bytes)?;
 
     // Phase 3: carve the output into the disjoint ranges phase 2 reserved, then fill each in
-    // parallel. `vec![0; n]` is an `alloc_zeroed`, which at this size is zero pages rather
-    // than a write pass.
-    let mut values = vec![0u8; total_bytes];
+    // parallel (see `filled`).
+    let mut values = filled(0u8, total_bytes);
     let mut rest = values.as_mut_slice();
     let mut dsts: Vec<&mut [u8]> = Vec::with_capacity(chunk_totals.len());
     for &t in &chunk_totals {
@@ -733,7 +731,7 @@ fn take_bytes_parallel<T: ByteArrayType>(
     // Offsets are carved the same way: chunk `c` owns output rows `[c*CHUNK, ...)`, and its
     // running offsets start from `bases[c]`. Element 0 is the leading zero every Arrow offset
     // buffer carries, so the per-row entries are the *ends* and land one slot to the right.
-    let mut offsets: Vec<T::Offset> = vec![T::Offset::usize_as(0); n + 1];
+    let mut offsets: Vec<T::Offset> = filled(T::Offset::usize_as(0), n + 1);
     offsets[1..]
         .par_chunks_mut(TAKE_CHUNK_ROWS)
         .zip(spans.par_chunks(TAKE_CHUNK_ROWS))
