@@ -1,0 +1,84 @@
+"""Who calls a hot leaf function: fold `perf script` call stacks by their first engine frame.
+
+A flat profile says `memmove` is 20% of a query; it cannot say whether the copy is the Parquet
+decoder filling a buffer, a filter compacting its survivors, or a concatenation, and each wants
+a different fix. Recorded with frame pointers (`perf record -g` against an engine built with
+`-C force-frame-pointers=yes`), every sample carries its stack, and this script attributes each
+sample of the named leaves to the nearest frame of the caller's own code.
+
+    perf script -i q1.data | python benchmarks/cluster/anyscale/perf_callers.py \
+        --leaf memmove --leaf snap..decompress --skip libc --depth 2
+
+`--inclusive` instead prints the share of all samples under each function anywhere on the
+stack, the view in which a decode, a filter and an aggregate each own what they call.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from collections import Counter
+
+_FRAME = re.compile(r"^\s+[0-9a-f]+\s+(.+?)\s+\((.*)\)\s*$")
+_HASH = re.compile(r"::h[0-9a-f]{16}$|17h[0-9a-f]{16}E$")
+
+
+def _symbol(raw: str) -> str:
+    """A frame's symbol with its offset and hash dropped, demangled names shortened."""
+    name = raw.split("+0x")[0]
+    name = _HASH.sub("", name)
+    return name[:140]
+
+
+def _samples(lines) -> list[list[tuple[str, str]]]:
+    """Each sample's stack, leaf first, as `(symbol, dso)` pairs."""
+    out: list[list[tuple[str, str]]] = []
+    stack: list[tuple[str, str]] = []
+    for line in lines:
+        if not line.strip():
+            if stack:
+                out.append(stack)
+            stack = []
+            continue
+        m = _FRAME.match(line)
+        if m:
+            stack.append((_symbol(m.group(1)), m.group(2).rsplit("/", 1)[-1]))
+    if stack:
+        out.append(stack)
+    return out
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--leaf", action="append", default=[], help="regex for the leaf symbol")
+    p.add_argument("--skip", action="append", default=[], help="dso substrings to look past")
+    p.add_argument("--depth", type=int, default=1, help="caller frames to report per sample")
+    p.add_argument("--top", type=int, default=25)
+    p.add_argument("--inclusive", action="store_true", help="share under each function")
+    args = p.parse_args()
+    samples = _samples(sys.stdin)
+    total = len(samples) or 1
+    if args.inclusive:
+        under: Counter[str] = Counter()
+        for stack in samples:
+            under.update({sym for sym, _ in stack})
+        for sym, n in under.most_common(args.top):
+            print(f"{100 * n / total:6.2f}%  {sym}")
+        return
+    for leaf in args.leaf:
+        pattern = re.compile(leaf)
+        hits = [s for s in samples if s and pattern.search(s[0][0])]
+        callers: Counter[str] = Counter()
+        for stack in hits:
+            frames = [sym for sym, dso in stack[1:] if not any(skip in dso for skip in args.skip)][
+                : args.depth
+            ]
+            callers[" <- ".join(frames) or "(unknown)"] += 1
+        print(f"== {leaf}: {100 * len(hits) / total:.2f}% of samples")
+        for chain, n in callers.most_common(args.top):
+            print(f"  {100 * n / total:6.2f}%  {chain}")
+
+
+if __name__ == "__main__":
+    main()
