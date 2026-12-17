@@ -115,6 +115,20 @@ queries) ran each query's widths in a fixed order in one process, after one cold
 64-thread runs were always the last and warmest; the interleaved A/Bs are the measurement to
 trust.
 
+### Where the idle cores are, and one guess that did not pan out
+
+`busy_timeline.py` (`6148aed7`) samples a warm query's CPU every 2 ms. At sf100, q10 spends
+~150 ms of its 1.8 s on one core and ~225 ms more at 1-20, and q17 ~150 ms on one core; q1,
+q5 and q19 stay near 45 throughout and drain over their last ~150 ms. Folding `perf` samples
+from the near-serial buckets (`perf_callers.py --serial 25:2`) put q10's in a string
+concatenation zeroing its output on the allocating thread (`mi_heap_malloc_zero`, `memset`)
+before filling it across cores, at five `vec![0; n]` sites in `bc_runtime::gather` whose
+comments assume fresh zero pages, which an allocator retaining freed memory does not give.
+Zeroing those buffers across cores instead measured neutral on one node (`ab-fill`: sf100
+0.998, sf10 1.004 reading Parquet, 1.008 in memory; q10 did not move), so it is not kept and
+q10's one-core stretch is still unexplained. q17's serial buckets are Python and unsymbolized
+frames, most likely Cranelift-compiled code, which carries no symbols.
+
 ### A pickled in-memory read lost its type on Ray workers
 
 `0951943e`. `09a750f6` pickled an `ImportedBatches` as a plain list, and `InMemorySource`
