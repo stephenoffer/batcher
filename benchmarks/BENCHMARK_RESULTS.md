@@ -40,6 +40,23 @@ in one of two modes, ~825 ms or ~950 ms, in both arms: `ab-serial4`'s base ran 9
 `ab-conf`'s base drew the fast mode three times and its new arm once. What picks q20's mode is not
 yet known, and the fast one is 13% quicker.
 
+### The TPC-H board on `f3634ad6`
+
+One job (`tpch-board`) on the committed code, against DuckDB 2.0.1, best of the runs (two at
+sf100, one elsewhere), every answer checked against DuckDB:
+
+| Scale | vs DuckDB | Wins | Worst |
+|---|---:|---:|---|
+| sf1 in memory | **0.754** | 18 of 22 | q15 1.75x, q6 1.70x |
+| sf10 in memory | **0.962** | 10 of 22 | q15 1.73x, q6 1.48x, q5 1.45x |
+| sf10 reading Parquet | **0.931** | 14 of 22 | q1 1.34x, q5 1.19x |
+| sf100 reading Parquet | 1.006 | 9 of 22 | q1 1.39x, q16 1.39x, q2 1.29x |
+
+sf100 is at parity within the noise, not a win. DuckDB's own times move that much between runs:
+its q6 took 715 ms in one sf100 run and 605 ms in the other. q15 does run its `revenue` view once
+(`api.subplan_reuse` logs the reuse), so its in-memory loss, 40 against 23 ms at sf10, is not the
+view computed twice.
+
 ### One-byte RLE values read as bytes
 
 `926cda26`. The vendored parquet's short-run loop read each run's value through a copy of runtime
@@ -81,6 +98,10 @@ clock. One attempt to fix that failed (below); the finding stands.
   three runs against 814-828 ms in two of the base's, q11 152 -> 191 ms. Reverted. It prefiltered
   only while racing, so the read the verdict timed is not the one that runs after it; whether
   that is why it lost was not measured.
+- **Evaluating the late filter's stage masks with the JIT**, through the same `filter_mask_jit`
+  the `Filter` operator uses, compiled once per stage (`ab-stagejit`, three sf100 runs per arm):
+  1.005 of the base time at sf100 and 0.987 at sf10 in one run, q6 unmoved though `perf` put 15%
+  of its CPU in the interpreted masks. Reverted; whether the JIT took q6's stages was not checked.
 
 ## Prefiltering a Parquet read: TPC-H sf100 from 1.063x to 1.012x DuckDB (2026-12-16)
 
