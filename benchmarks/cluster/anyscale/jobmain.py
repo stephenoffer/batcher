@@ -219,8 +219,17 @@ def run_plan(run_name: str) -> int:
         log(f"=== step {i}: {shlex.join(cmd)}")
         t0 = time.time()
         with log_path.open("w") as lf:
+            # `errors="replace"`: a step that prints a byte sequence cut mid-character (a
+            # `cut -c` over a box-drawn plan, say) must not take the job runner down with a
+            # `UnicodeDecodeError` before the remaining steps run.
             proc = subprocess.Popen(
-                cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+                cmd,
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
             )
             assert proc.stdout is not None
             for out in proc.stdout:

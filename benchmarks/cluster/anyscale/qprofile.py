@@ -22,6 +22,15 @@ Run it as a job step (see `submit.py`):
 `--source DIR` scans the suite's Parquet under DIR, as `run.py --scan --source DIR` does,
 instead of profiling in-memory tables.
 
+`--phases` splits each query's wall time at the engine boundary, the median over `--repeat`
+runs: the Python control plane, the FFI crossing and setup (argument import, input
+normalization, result export), and the engine's own execution stopwatch (`query.wall_ns`).
+It is the view for a small query whose `explain(analyze=True)` puts its time "elsewhere".
+
+`--engine duckdb` runs the same queries on DuckDB over the same `--source` Parquet, bound
+the way `run.py --scan` binds it (`engines.duckdb.DuckDBEngine.sql_runner_scan`), so `perf`
+can attribute the other engine's time on the same box. Only wall and CPU time are reported.
+
 `--cprofile N` also profiles one warm run of each query with `cProfile` and prints its `N`
 costliest functions by cumulative time, with the time `explain()` alone takes. That is the view
 for a query whose `explain(analyze=True)` puts its time "elsewhere": planning, optimization and
@@ -106,7 +115,12 @@ def main() -> None:
     p.add_argument("--config", action="append", default=[], help="section.field=value")
     p.add_argument("--source", default=None, help="scan Parquet under this base (run.py --scan)")
     p.add_argument("--cprofile", type=int, default=0, help="print the N costliest functions")
+    p.add_argument("--engine", choices=("batcher", "duckdb"), default="batcher")
+    p.add_argument("--phases", action="store_true", help="split wall time at the engine call")
     args = p.parse_args()
+    if args.engine == "duckdb":
+        _profile_duckdb(args)
+        return
     require_release_build()
     _apply_config(args.config)
 
@@ -146,11 +160,87 @@ def main() -> None:
                 flush=True,
             )
         _set_parallelism(0)
+        if args.phases:
+            _phases(name, build, args.repeat)
+            continue
         out = build()
         if isinstance(out, bt.Dataset):
             print(out.explain(analyze=True), flush=True)
         if args.cprofile:
             _cprofile(name, build, args.cprofile)
+
+
+def _phases(name: str, build: Callable[[], object], repeat: int) -> None:
+    """Print where a query's wall time goes: Python, the FFI crossing, or the engine itself."""
+    import json
+    import statistics
+    import types
+
+    real = sys.modules["batcher._native"]
+    calls: list[tuple[float, float, int]] = []
+
+    def metered(plan_json: str, sources: list, *rest: object, **kw: object) -> tuple:
+        t0 = time.perf_counter()
+        out, metrics = real.execute_plan_metered(plan_json, sources, *rest, **kw)
+        wall = time.perf_counter() - t0
+        engine_ns = (json.loads(metrics).get("query") or {}).get("wall_ns") or 0
+        calls.append((wall, engine_ns / 1e9, sum(len(batches) for batches in sources)))
+        return out, metrics
+
+    # `_internal.native.engine` resolves the module through `sys.modules` on every call, so a
+    # stand-in there wraps the engine for exactly this measurement and nothing else.
+    proxy = types.ModuleType("batcher._native")
+    proxy.__dict__.update(real.__dict__)
+    proxy.execute_plan_metered = metered
+    runs = []
+    sys.modules["batcher._native"] = proxy
+    try:
+        for _ in range(repeat):
+            calls.clear()
+            t0 = time.perf_counter()
+            _run(build)
+            total = time.perf_counter() - t0
+            runs.append(
+                (
+                    total,
+                    sum(c[0] for c in calls),
+                    sum(c[1] for c in calls),
+                    sum(c[2] for c in calls),
+                    len(calls),
+                )
+            )
+    finally:
+        sys.modules["batcher._native"] = real
+
+    def med(i: int) -> float:
+        return statistics.median(r[i] for r in runs) * 1000
+
+    print(
+        f"PHASES {name} total_ms={med(0):.2f} python_ms={med(0) - med(1):.2f} "
+        f"ffi_and_setup_ms={med(1) - med(2):.2f} engine_exec_ms={med(2):.2f} "
+        f"engine_calls={runs[0][4]} source_batches={runs[0][3]}",
+        flush=True,
+    )
+
+
+def _profile_duckdb(args: argparse.Namespace) -> None:
+    """Time the named queries on DuckDB over `--source`, as `run.py --scan` binds them."""
+    from engines.duckdb import DuckDBEngine
+
+    if args.source is None or args.frame is not None:
+        raise SystemExit("--engine duckdb needs --source and named queries")
+    uris = src.table_uris(args.benchmark, args.scale, args.source)
+    run = DuckDBEngine().sql_runner_scan(uris, src.scan_rename(args.benchmark, uris))
+    queries = importlib.import_module(_SUITES[args.benchmark]).QUERIES
+    for name in [n for arg in args.query for n in arg.split(",")]:
+        build = lambda sql=queries[name]: run(sql)  # noqa: E731
+        _run(build)
+        wall, cpu = _timed(build, args.repeat)
+        print(
+            f"PROFILE {name} engine=duckdb wall_ms={wall:.1f} cpu_ms={cpu:.1f} "
+            f"cores_busy={cpu / wall:.1f}",
+            flush=True,
+        )
 
 
 def _cprofile(name: str, build: Callable[[], object], top: int) -> None:
@@ -166,6 +256,9 @@ def _cprofile(name: str, build: Callable[[], object], top: int) -> None:
     prof.disable()
     text = io.StringIO()
     pstats.Stats(prof, stream=text).sort_stats("cumulative").print_stats(top)
+    # The same run by own time: a control plane spread over thousands of small calls shows
+    # nothing by cumulative time below the entry point, and everything this way.
+    pstats.Stats(prof, stream=text).sort_stats("tottime").print_stats(top)
     print(f"CPROFILE {name}\n{text.getvalue()}", flush=True)
 
 
