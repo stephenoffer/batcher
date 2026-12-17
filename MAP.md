@@ -1787,7 +1787,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 | `runtime.py` | 521 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
 | `scan_only.py` | 162 | A bare scan needs no engine — the reader has already produced the plan's output. |
 | `stats.py` | 256 | Column-statistics measurement — Core's lane. |
-| `streaming_runner.py` | 423 | How one micro-batch gets run — the seam between the loop and where the work happens. |
+| `streaming_runner.py` | 424 | How one micro-batch gets run — the seam between the loop and where the work happens. |
 
 ### `batcher/core/gpu_plan/` — 3 · subsystem
 
@@ -1845,7 +1845,7 @@ The streaming-query engine — the micro-batch loop behind a unified `ds.write`.
 
 | module | lines | what it is |
 |---|---|---|
-| `engine.py` | 679 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
+| `engine.py` | 692 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
 | `processors.py` | 577 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
 | `state_policy.py` | 98 | How much of a streaming query's state to persist on any one micro-batch. |
 

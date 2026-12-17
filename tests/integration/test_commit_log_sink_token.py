@@ -4,11 +4,20 @@ Every `StreamSink` returns a token — a `part-batch` path, a Delta `(app_id, ba
 marker, a `foreach_batch:{id}` receipt — and the commit log has always had a `sink_token`
 column. Nothing carried the value between them, so the column was NULL for every row ever
 written, and there was no reader for it either: a write-only column is not a record.
+
+Then it carried the wrong one. The token travelled through "the last thing the runner
+wrote", so a drain, which writes nothing, and a flush, whose write the runner did not
+remember, both committed the *previous* epoch's token. Each commit now names the receipt of
+its own write, or none. Every case runs against both checkpoint backends: the SQLite logs a
+local path gets and the filesystem logs any other location gets.
 """
 
 from __future__ import annotations
 
+import uuid
+
 import pyarrow as pa
+import pytest
 
 from batcher.core.streaming_query import StreamingQueryEngine
 from batcher.core.streaming_runner import LocalRunner
@@ -66,12 +75,38 @@ class _Passthrough:
         return [batch]
 
 
-def _run(location: str, batches, sink):
+class _FlushesOnce(_Passthrough):
+    """Passes rows through, then owes one more batch when the stream ends."""
+
+    def finalize(self):
+        return [pa.record_batch({"a": [99]})]
+
+
+@pytest.fixture(params=["sqlite", "filesystem"])
+def location(request, tmp_path) -> str:
+    """A checkpoint location on each backend: a local path, or a `memory://` filesystem."""
+    if request.param == "sqlite":
+        return str(tmp_path / "ckpt")
+    return f"memory://bt-sink-token-{uuid.uuid4().hex}"
+
+
+def _tokens(location: str) -> list[str | None]:
+    """The sink token of every committed batch, in batch order."""
+    store = CheckpointStore(location)
+    try:
+        last = store.commits.last_committed()
+        assert last is not None
+        return [store.commits.sink_token(b) for b in range(last + 1)]
+    finally:
+        store.close()
+
+
+def _run(location: str, batches, sink, processor=None):
     engine = StreamingQueryEngine(
         name="token-test",
         source=_Source(batches),
         sink=sink,
-        processor=_Passthrough(),
+        processor=processor or _Passthrough(),
         trigger=Trigger.available_now(),
         output_mode="append",
         checkpoint=CheckpointStore(location),
@@ -81,18 +116,30 @@ def _run(location: str, batches, sink):
     return engine
 
 
-def test_the_commit_log_records_the_token_the_sink_returned(tmp_path):
-    location = str(tmp_path / "ckpt")
+def test_the_commit_log_records_the_token_the_sink_returned(location):
     sink = _TokenSink()
     _run(location, [pa.record_batch({"a": [1, 2]}), pa.record_batch({"a": [3]})], sink)
+    # Two epochs wrote; the third batch is the drain marker, which wrote nothing.
+    assert sink.calls == [0, 1]
+    assert _tokens(location) == ["part-batch00000.parquet", "part-batch00001.parquet", None]
 
-    store = CheckpointStore(location)
-    try:
-        for batch_id in sink.calls:
-            assert store.commits.is_committed(batch_id)
-            assert store.commits.sink_token(batch_id) == f"part-batch{batch_id:05d}.parquet"
-    finally:
-        store.close()
+
+def test_each_run_commits_its_own_tokens_across_a_restart(location):
+    first, second = pa.record_batch({"a": [1]}), pa.record_batch({"a": [2]})
+    _run(location, [first], _TokenSink())
+    # The restart resumes after the drain marker and reads only the new batch.
+    sink = _TokenSink()
+    _run(location, [first, second], sink)
+    assert sink.calls == [2]
+    assert _tokens(location) == ["part-batch00000.parquet", None, "part-batch00002.parquet", None]
+
+
+def test_a_flush_commits_the_token_of_its_own_write(location):
+    sink = _TokenSink()
+    _run(location, [pa.record_batch({"a": [1]})], sink, _FlushesOnce())
+    # Epoch 0 published, batch 1 is the drain marker, batch 2 is the end-of-stream flush.
+    assert sink.calls == [0, 2]
+    assert _tokens(location) == ["part-batch00000.parquet", None, "part-batch00002.parquet"]
 
 
 def test_a_batch_that_wrote_nothing_records_no_token(tmp_path):

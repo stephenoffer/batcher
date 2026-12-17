@@ -263,8 +263,9 @@ class LocalRunner:
         )
         return finalize() if finalize is not None else []
 
-    def emit_final(self, batch_id: int, rows: pa.RecordBatch) -> None:
-        self._sink.write_batch(batch_id, pa.Table.from_batches([rows]))
+    def emit_final(self, batch_id: int, rows: pa.RecordBatch) -> str | None:
+        """Write an end-of-stream flush; return the sink's receipt for it."""
+        return self._sink.write_batch(batch_id, pa.Table.from_batches([rows]))
 
     def snapshot_state(self) -> pa.RecordBatch | None:
         snap = getattr(self._processor, "snapshot_state", None)
