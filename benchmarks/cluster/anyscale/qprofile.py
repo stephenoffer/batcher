@@ -171,54 +171,57 @@ def main() -> None:
 
 
 def _phases(name: str, build: Callable[[], object], repeat: int) -> None:
-    """Print where a query's wall time goes: Python, the FFI crossing, or the engine itself."""
-    import json
+    """Print where a query's wall time goes: Python, or each native entry point it calls.
+
+    Every public function of the engine module is timed by name, so a control-plane read
+    (`read_parquet*`) shows apart from the engine's own execution (`execute_plan*`, whose
+    Parquet form reads its scans itself), and Python is what is left of the wall time.
+    """
     import statistics
     import types
+    from collections import defaultdict
 
     real = sys.modules["batcher._native"]
-    calls: list[tuple[float, float, int]] = []
+    spent: dict[str, float] = defaultdict(float)
+    counts: dict[str, int] = defaultdict(int)
 
-    def metered(plan_json: str, sources: list, *rest: object, **kw: object) -> tuple:
-        t0 = time.perf_counter()
-        out, metrics = real.execute_plan_metered(plan_json, sources, *rest, **kw)
-        wall = time.perf_counter() - t0
-        engine_ns = (json.loads(metrics).get("query") or {}).get("wall_ns") or 0
-        calls.append((wall, engine_ns / 1e9, sum(len(batches) for batches in sources)))
-        return out, metrics
+    def timed(fn_name: str, fn: Callable[..., object]) -> Callable[..., object]:
+        def call(*args: object, **kw: object) -> object:
+            t0 = time.perf_counter()
+            try:
+                return fn(*args, **kw)
+            finally:
+                spent[fn_name] += time.perf_counter() - t0
+                counts[fn_name] += 1
+
+        return call
 
     # `_internal.native.engine` resolves the module through `sys.modules` on every call, so a
     # stand-in there wraps the engine for exactly this measurement and nothing else.
     proxy = types.ModuleType("batcher._native")
     proxy.__dict__.update(real.__dict__)
-    proxy.execute_plan_metered = metered
-    runs = []
+    for attr, fn in real.__dict__.items():
+        if callable(fn) and not isinstance(fn, type) and not attr.startswith("_"):
+            proxy.__dict__[attr] = timed(attr, fn)
+    runs: list[tuple[float, dict[str, float]]] = []
     sys.modules["batcher._native"] = proxy
     try:
         for _ in range(repeat):
-            calls.clear()
+            spent.clear()
+            counts.clear()
             t0 = time.perf_counter()
             _run(build)
-            total = time.perf_counter() - t0
-            runs.append(
-                (
-                    total,
-                    sum(c[0] for c in calls),
-                    sum(c[1] for c in calls),
-                    sum(c[2] for c in calls),
-                    len(calls),
-                )
-            )
+            runs.append((time.perf_counter() - t0, dict(spent)))
     finally:
         sys.modules["batcher._native"] = real
 
-    def med(i: int) -> float:
-        return statistics.median(r[i] for r in runs) * 1000
-
+    total = statistics.median(r[0] for r in runs) * 1000
+    names = sorted({n for _, by in runs for n in by}, key=lambda n: -runs[-1][1].get(n, 0.0))
+    native = {n: statistics.median(by.get(n, 0.0) for _, by in runs) * 1000 for n in names}
+    calls = " ".join(f"{n}={ms:.1f}ms/{counts[n]}" for n, ms in native.items() if ms >= 0.05)
     print(
-        f"PHASES {name} total_ms={med(0):.2f} python_ms={med(0) - med(1):.2f} "
-        f"ffi_and_setup_ms={med(1) - med(2):.2f} engine_exec_ms={med(2):.2f} "
-        f"engine_calls={runs[0][4]} source_batches={runs[0][3]}",
+        f"PHASES {name} total_ms={total:.2f} python_ms={total - sum(native.values()):.2f} "
+        f"native: {calls}",
         flush=True,
     )
 
