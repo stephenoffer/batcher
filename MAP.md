@@ -453,7 +453,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
 | `preview.py` | 198 | Render a small result as a readable table for `Dataset.show`. |
 | `profile.py` | 572 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
-| `routing.py` | 476 | The `distributed="auto"` routing decision for terminal operations. |
+| `routing.py` | 462 | The `distributed="auto"` routing decision for terminal operations. |
 
 ### `batcher/api/terminal/gpu_backend/` — 5 · conductor
 

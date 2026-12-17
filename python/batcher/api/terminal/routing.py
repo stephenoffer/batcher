@@ -39,16 +39,19 @@ def check_placement_pins(
 ) -> None:
     """Refuse a terminal call whose explicit placement arguments cannot all hold.
 
-    Each argument is a pin, and a pin is never silently dropped. ``num_workers=4`` with
-    ``distributed=False`` used to run in this process with the worker count ignored, which
-    reads as a four-worker result that never was, and ``spill=True`` with ``adaptive=True``
-    used to run unspilled, because the staged loop never forces a spill. Both pairs are now
-    refused here, before anything is dispatched. ``"auto"`` is not a pin, so a cluster
-    argument beside ``distributed="auto"`` stands and applies if the query reaches the cluster.
+    Each argument is a pin, and a pin is never silently dropped. ``spill=True`` with
+    ``adaptive=True`` used to run unspilled, because the staged loop never forces a spill, so
+    that pair is refused here, before anything is dispatched. ``"auto"`` is not a pin, so a
+    cluster argument beside ``distributed="auto"`` stands and applies if the query reaches the
+    cluster, and ``spill=True`` beside ``adaptive="auto"`` stands too.
 
     A pin that does nothing where existing calls pass it is warned about instead, so those
-    calls get a deprecation notice before they start to raise: `num_partitions` anywhere but
-    a forced single-node spill, and ``spill=True`` on a cluster run, which never receives it.
+    calls get a deprecation notice before they start to raise: `num_workers` or `transport`
+    with ``distributed=False``, which runs the query in this process and so reads as a
+    cluster result that never was; `num_partitions` anywhere but a forced single-node spill;
+    and ``spill=True`` on a cluster run, which never receives it. The first two are a notice
+    rather than a refusal because ``distributed=flag, num_workers=n`` is a common way to
+    toggle one call between the two routes.
 
     Args:
         func: The terminal's name, for the message.
@@ -75,7 +78,11 @@ def check_placement_pins(
         num_partitions = require_int(num_partitions, func=func, arg="num_partitions", minimum=1)
     local = distributed != "auto" and not distributed
     staged = adaptive != "auto" and bool(adaptive)
-    negotiate(_pins(local, num_workers, transport, staged, spill), func=func)
+    negotiate(_pins(staged, spill), func=func)
+    if local and num_workers is not None:
+        _no_effect(func, f"num_workers={num_workers}", "sets the cluster worker count")
+    if local and transport != "auto":
+        _no_effect(func, f"transport={transport!r}", "picks the cluster shuffle transport")
     if spill and distributed is True:
         _no_effect(func, "spill=True", "forces the single-node out-of-core path")
     if num_partitions is not None and (distributed is True or not spill):
@@ -83,31 +90,10 @@ def check_placement_pins(
         _no_effect(func, f"num_partitions={num_partitions}", what)
 
 
-def _pins(
-    local: bool, num_workers: int | None, transport: str, staged: bool, spill: bool
-) -> list[Constraint]:
-    """The placement arguments as constraints on cluster workers and forced spills."""
-    workers, spills = "cluster workers", "forced spills"
+def _pins(staged: bool, spill: bool) -> list[Constraint]:
+    """The spill arguments as constraints on forced spills."""
+    spills = "forced spills"
     pins = []
-    if local:
-        why = "it runs the query in this process"
-        pins.append(
-            Constraint(
-                workers, "hard_cap", high=0, unit=workers, source="distributed=False", reason=why
-            )
-        )
-    if num_workers is not None:
-        source = f"num_workers={num_workers}"
-        pins.append(
-            Constraint(workers, "pin", num_workers, num_workers, unit=workers, source=source)
-        )
-    if transport != "auto":
-        why = "a transport carries data between cluster workers"
-        pins.append(
-            Constraint(
-                workers, "pin", 1, unit=workers, source=f"transport={transport!r}", reason=why
-            )
-        )
     if staged:
         why = "the staged loop spills a stage only under measured memory pressure"
         pins.append(

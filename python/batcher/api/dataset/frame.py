@@ -5982,13 +5982,14 @@ class Dataset:
         Args:
             distributed: ``"auto"`` uses Ray on a cluster; ``True``/``False`` force it.
             num_workers: Cluster worker fan-out; ``None`` sizes it from the data volume.
+                With ``distributed=False`` it has no effect and warns.
             spill: Force out-of-core spilling on a single-node run (it is automatic under
                 pressure). A cluster run does not receive it, and warns.
             num_partitions: The bucket count of a forced single-node spill
                 (``spill=True``). Anywhere else it has no effect and warns.
             adaptive: Enable intra-query re-optimization (``"auto"``/``True``/``False``).
             transport: The cluster shuffle transport, ``"flight"`` or ``"disk"``;
-                ``"auto"`` selects one.
+                ``"auto"`` selects one. With ``distributed=False`` it has no effect and warns.
             backend: ``"cpu"``, ``"gpu"``, or ``"auto"`` to let Kyber's cost policy decide.
             max_rows: Raise if the result has more than this many rows; ``None`` sets no
                 budget.
@@ -5999,8 +6000,7 @@ class Dataset:
         Raises:
             PlanError: If the dataset is unbounded, `max_rows` is negative, an argument is
                 outside what it accepts, or two arguments contradict each other, such as
-                `num_workers` or `transport` with ``distributed=False``, or ``spill=True``
-                with ``adaptive=True``. Raised before anything runs.
+                ``spill=True`` with ``adaptive=True``. Raised before anything runs.
             ResourceError: If the result has more than `max_rows` rows.
 
         Examples:
@@ -6016,10 +6016,10 @@ class Dataset:
                 Traceback (most recent call last):
                     ...
                 ResourceError: collect(): the result has more than max_rows=2 rows; ...
-                >>> ds.collect(distributed=False, num_workers=4)
+                >>> ds.collect(adaptive=True, spill=True)
                 Traceback (most recent call last):
                     ...
-                PlanError: collect(): num_workers=4 needs 4 cluster workers, but ...
+                PlanError: collect(): spill=True needs at least 1 forced spill, but ...
         """
         check_placement_pins(
             "collect", distributed, num_workers, spill, num_partitions, adaptive, transport

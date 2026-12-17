@@ -107,32 +107,13 @@ def _ds() -> bt.Dataset:
 
 
 class TestCollectPins:
-    @pytest.mark.parametrize(
-        ("kwargs", "expected"),
-        [
-            (
-                {"distributed": False, "num_workers": 4},
-                "num_workers=4 needs 4 cluster workers, but distributed=False allows 0 "
-                "cluster workers (it runs the query in this process)",
-            ),
-            (
-                {"distributed": False, "transport": "flight"},
-                "transport='flight' needs at least 1 cluster worker (a transport carries data "
-                "between cluster workers), but distributed=False allows 0 cluster workers",
-            ),
-            (
-                {"distributed": False, "adaptive": True, "spill": True},
-                "spill=True needs at least 1 forced spill, but adaptive=True allows 0 forced "
-                "spills (the staged loop spills a stage only under measured memory pressure)",
-            ),
-        ],
-    )
-    def test_a_conflicting_pin_is_refused_before_dispatch(
-        self, dispatched: list[dict], kwargs: dict, expected: str
-    ) -> None:
+    def test_a_conflicting_pin_is_refused_before_dispatch(self, dispatched: list[dict]) -> None:
         with pytest.raises(PlanError) as err:
-            _ds().collect(**kwargs)
-        assert expected in str(err.value)
+            _ds().collect(distributed=False, adaptive=True, spill=True)
+        assert (
+            "spill=True needs at least 1 forced spill, but adaptive=True allows 0 forced "
+            "spills (the staged loop spills a stage only under measured memory pressure)"
+        ) in str(err.value)
         assert dispatched == []
 
     @pytest.mark.parametrize(
@@ -157,8 +138,13 @@ class TestCollectPins:
     def test_a_cluster_pin_beside_a_route_that_allows_it_goes_through(
         self, dispatched: list[dict], distributed: bool | str
     ) -> None:
-        """`"auto"` is negotiable, so a worker count beside it waits for the cluster route."""
-        _ds().collect(distributed=distributed, num_workers=4, transport="flight")
+        """`"auto"` is negotiable, so a worker count beside it waits for the cluster route.
+
+        The control for the warnings below: here the arguments can act, so nothing warns.
+        """
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            _ds().collect(distributed=distributed, num_workers=4, transport="flight")
         assert [(c["distributed"], c["num_workers"], c["transport"]) for c in dispatched] == [
             (distributed, 4, "flight")
         ]
@@ -172,6 +158,12 @@ class TestCollectPins:
     @pytest.mark.parametrize(
         ("kwargs", "ignored"),
         [
+            ({"distributed": False, "num_workers": 4}, ["num_workers=4"]),
+            ({"distributed": False, "transport": "flight"}, ["transport='flight'"]),
+            (
+                {"distributed": False, "num_workers": 4, "transport": "disk"},
+                ["num_workers=4", "transport='disk'"],
+            ),
             ({"num_partitions": 4}, ["num_partitions=4"]),
             ({"distributed": True, "num_partitions": 4}, ["num_partitions=4"]),
             ({"distributed": True, "spill": True}, ["spill=True"]),
