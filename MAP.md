@@ -579,7 +579,7 @@ Decode media columns into tensors — natively wherever the engine has the codec
 | `accelerated.py` | 474 | Decoding on the device, so the bus carries compressed bytes instead of pixels. |
 | `device_stage.py` | 567 | Decode a GPU stage's images on the stage's own device. |
 | `media.py` | 170 | Image and audio decode — the two media kinds the data plane handles natively. |
-| `placement.py` | 193 | Where a GPU stage decodes an image column, on the host or the device, chosen on measured speed. |
+| `placement.py` | 186 | Where a GPU stage decodes an image column, on the host or the device, chosen on measured speed. |
 | `stage.py` | 140 | Shared scaffolding every decode stage is built on. |
 | `transfer.py` | 189 | Moving bytes in and out of a dataset — the ends of a multimodal pipeline. |
 | `video.py` | 283 | Video decode — sampling a fixed number of resized frames per clip. |
@@ -1285,7 +1285,7 @@ Learned strategy + parameter tuning — self-tuning physical decisions from meas
 
 | module | lines | what it is |
 |---|---|---|
-| `bandit.py` | 487 | A deterministic UCB-style bandit over a fixed arm set — and the join-strategy choice on it. |
+| `bandit.py` | 506 | A deterministic UCB-style bandit over a fixed arm set — and the join-strategy choice on it. |
 | `crossover.py` | 244 | An OLS two-line crossover — where one algorithm overtakes another, learned from timings. |
 | `priors.py` | 152 | Per-signature learned scalars — the priors that seed sizing and pre-aggregation. |
 | `topn_bound.py` | 333 | Learned top-N bounds: remember the k-th best value a top-N returned, and use it on the |

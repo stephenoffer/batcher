@@ -177,6 +177,17 @@ def test_discounting_lets_a_changed_arm_be_re_examined():
     assert state["n"] > 0.0
 
 
+def test_an_observation_ages_every_arm_but_moves_only_its_own():
+    """`fold_observation`, the step `record_arm` stores and the image-decode chooser shares."""
+    from batcher.kyber.learned_tuning.bandit import _ARM_DISCOUNT, fold_observation
+
+    other = {"n": 10.0, "mean": 5.0, "m2": 2.0}
+    stats = fold_observation({"other": other}, "ran", 3.0)
+    assert stats["other"] == {"n": 10.0 * _ARM_DISCOUNT, "mean": 5.0, "m2": 2.0 * _ARM_DISCOUNT}
+    assert stats["ran"] == {"n": 1.0, "mean": 3.0, "m2": 0.0}
+    assert other == {"n": 10.0, "mean": 5.0, "m2": 2.0}, "the input was modified"
+
+
 def test_a_consistent_arm_is_not_explored_as_hard_as_an_erratic_one():
     """UCB-V: the radius uses the arm's *own* spread, not the pooled one.
 

@@ -13,10 +13,11 @@ strategies, on the stage's own throughput.
 
 A choice learned inside one stage would die with it, and a stage lives for one query: the
 streamed pipeline kills its actors when the query ends. A query of a few dozen batches per GPU
-cannot both measure two strategies and profit from the answer. So each measurement is
-remembered across queries, under this machine's hardware class (`metadata.hardware_scope`):
+cannot both measure two strategies and profit from the answer. So every observation is shared
+across stages and queries, under this machine's hardware class (`metadata.hardware_scope`):
 in Ray's cluster key-value store when the stage runs on a cluster, so every node of the class
-shares it, and in the learned-parameter store otherwise. Losing it costs only a re-measurement.
+learns from every other, and in the learned-parameter store otherwise. Losing it costs only a
+re-measurement.
 """
 
 from __future__ import annotations
@@ -33,42 +34,48 @@ __all__ = ["DecodeSplit"]
 
 _HOST, _DEVICE = 0.0, 1.0
 _NAMES = {_HOST: "host", _DEVICE: "device"}
+_SHARES = {name: share for share, name in _NAMES.items()}
 #: `BATCHER_IMAGE_DECODE_PIN` values, holding ``"auto"`` to one strategy for a measurement.
 _PINS = {"host": _HOST, "device": _DEVICE}
 #: The learned-parameter namespace, qualified by hardware class before use.
-_LEARN_NS = "ml.image_decode"
+_LEARN_NS = "ml.image_decode_v2"
 
 
 class DecodeSplit:
     """The share of a column's JPEGs the device decodes: fixed when given, chosen when not.
 
-    The chosen form tries each strategy it has no measurement of, the host first, then holds
-    the faster by rows a second over each window of completed batches. Every `_REPROBE`
-    committed windows it re-measures the slower, so a change in the workload is followed.
-    Completions just after a switch are not counted: those batches were already decoding the
-    old way. Each measurement is saved under `key` and read back by the next split built with
-    it, so a new query starts where the last one left off.
+    The chosen form is a two-armed bandit, Kyber's (`kyber.learned_tuning.bandit`): each window
+    of completed batches is one observation of the placement it ran, as seconds a row, and the
+    next placement is `ucb1_best_arm` over every observation shared under `key`. It tries the
+    host, then the device, and then mostly holds the faster, going back to the other as its
+    evidence ages or while the two are too close to tell apart. Completions just after a switch
+    are not counted: those batches were already decoding the old way.
+
+    A bandit rather than "hold the faster mean". One window is noisy: on four-core A10G nodes,
+    single host windows read anywhere from 680 to 880 rows a second, a wider spread than the gap
+    between the placements, and one run read every device window about 25% low. Simulated with
+    that spread and four such early windows, a chooser holding the faster of two running means
+    held the faster placement in 55% of windows and the bandit in 74%; with no biased windows,
+    92% and 87%.
+
+    Observations are folded into the latest shared state, never written back from a stage's
+    own copy: that let a stale copy of one placement's statistics overwrite a fresher one.
 
     Args:
         share: The fixed share, or ``None`` to choose between the host and the device.
         key: The memory a chosen split reads and writes; ``None`` keeps it to itself.
     """
 
-    # Batches a measurement spans, completions discounted after a switch (the batches already
-    # in flight), and committed windows between re-measurements of the slower strategy. A
-    # window of 8 batches against 4 in flight read noise as a difference: on 8-core A10G nodes
-    # "auto" swung between 14.9 and 17.5 s run to run where either fixed strategy held within 2%.
+    # Batches an observation spans, and completions discounted after a switch (the batches
+    # already in flight). A window of 8 batches against 4 in flight was mostly noise.
     _WINDOW = 24
     _SETTLE = 4
-    _REPROBE = 16
 
     def __init__(self, share: float | None = None, *, key: str | None = None) -> None:
         self.adaptive = share is None
         self._key = key if self.adaptive else None
-        state = _recall(self._key) if self._key else {}
-        self._rates = {s: float(state[n]) for s, n in _NAMES.items() if n in state}
-        self._committed = int(state.get("committed", 0))
-        self.share = self._start() if share is None else share
+        self._stats: dict[str, Any] = _recall(self._key) if self._key else {}
+        self.share = self._chosen() if share is None else share
         self._times: list[float] = []
         self._rows = 0
         self._skip = self._SETTLE  # the first completions carry the cold start
@@ -92,6 +99,8 @@ class DecodeSplit:
 
     def observe_batch(self, rows: int, now: float | None = None) -> None:
         """Count one completed batch; at the end of a window, choose the next strategy."""
+        from batcher.kyber.learned_tuning.bandit import fold_observation
+
         if not self.adaptive:
             return
         now = time.perf_counter() if now is None else now
@@ -104,41 +113,25 @@ class DecodeSplit:
             self._times.append(now)
             if len(self._times) <= self._WINDOW:
                 return
-            self._rates[self.share] = self._rows / max(now - self._times[0], 1e-9)
+            seconds, rows_seen = now - self._times[0], self._rows
             self._times, self._rows = [], 0
-            self._choose()
-            state = {_NAMES[s]: r for s, r in self._rates.items()}
-            state["committed"] = self._committed
+            if seconds <= 0 or rows_seen <= 0:
+                return
+            # The latest shared state, so another stage's observations count in this choice.
+            latest = _recall(self._key) if self._key else self._stats
+            self._stats = fold_observation(latest, _NAMES[self.share], seconds / rows_seen)
+            chosen = self._chosen()
+            if chosen != self.share:
+                self.share, self._skip = chosen, self._SETTLE
         if self._key:
-            _remember(self._key, state)
+            _remember(self._key, self._stats)
 
-    def _start(self) -> float:
-        """Where a new split begins: an unmeasured strategy, a re-measurement that is due, or
-        the faster."""
-        for share in (_HOST, _DEVICE):
-            if share not in self._rates:
-                return share
-        best = max(self._rates, key=self._rates.__getitem__)
-        if self._committed >= self._REPROBE:
-            self._committed = 0
-            return _DEVICE - best
-        return best
+    def _chosen(self) -> float:
+        """The placement the bandit picks from what is known, the host when nothing is."""
+        from batcher.kyber.learned_tuning.bandit import ucb1_best_arm
 
-    def _choose(self) -> None:
-        other = _DEVICE - self.share
-        if other not in self._rates or self._committed >= self._REPROBE:
-            self._committed = 0
-            self._switch(other)
-            return
-        best = max(self._rates, key=self._rates.__getitem__)
-        if best == self.share:
-            self._committed += 1
-        else:
-            self._switch(best)
-
-    def _switch(self, share: float) -> None:
-        self.share = share
-        self._skip = self._SETTLE
+        arm = ucb1_best_arm(self._stats, tuple(_SHARES))
+        return _HOST if arm is None else _SHARES[arm]
 
 
 def _recall(key: str) -> dict[str, Any]:

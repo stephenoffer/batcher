@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "JOIN_ARMS",
+    "fold_observation",
     "learned_adaptive_route",
     "learned_arm",
     "learned_join_strategy",
@@ -145,12 +146,7 @@ def record_arm(
         return
     try:
         stored = hub.get_keyed_param(scoped(namespace), key) or {}
-        # Every arm's evidence decays on every observation, not just the arm that ran. Decaying
-        # only the observed arm would make the discount a function of how often an arm happens
-        # to be chosen, so a rarely-picked arm would keep its ancient mean at full strength —
-        # exactly the arm whose evidence is most likely to be stale.
-        stats = {a: _decayed(v) for a, v in stored.items() if isinstance(v, dict)}
-        stats[arm] = _welford_update(stats.get(arm), reward_ms)
+        stats = fold_observation(stored, arm, reward_ms)
         if invalidates_plans:
             decides = None if arms is None else (lambda s, a=arms: _chosen_arm(s, a))
             plan_cache.record_write(hub, scoped(namespace), key, stats, decides=decides)
@@ -159,6 +155,29 @@ def record_arm(
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("kyber", "record a bandit arm observation", exc)
         return
+
+
+def fold_observation(arm_stats: dict, arm: str, reward: float) -> dict:
+    """`arm_stats` after one measured `reward` (a latency) for `arm`, ready for `ucb1_best_arm`.
+
+    Every arm's evidence decays on every observation, not just the arm that ran. Decaying only
+    the observed arm would make the discount a function of how often an arm happens to be
+    chosen, so a rarely-picked arm would keep its ancient mean at full strength, and that is
+    exactly the arm whose evidence is most likely to be stale.
+
+    Pure, so a bandit kept somewhere other than the hub folds its evidence the same way.
+
+    Args:
+        arm_stats: Per-arm discounted Welford states, as `record_arm` stores them.
+        arm: The arm the reward was measured on.
+        reward: A finite, positive latency.
+
+    Returns:
+        New per-arm statistics; `arm_stats` is not modified.
+    """
+    stats = {a: _decayed(v) for a, v in arm_stats.items() if isinstance(v, dict)}
+    stats[arm] = _welford_update(stats.get(arm), reward)
+    return stats
 
 
 def _valid_reward(reward_ms: float) -> bool:

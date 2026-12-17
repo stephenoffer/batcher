@@ -1,50 +1,60 @@
 # Batcher CPU benchmark results
 
-## Image decode placement: `device="auto"` chooses host or device, remembers it, and is the default (2026-12-16, latest)
+## Image decode placement: `device="auto"` learns host or device per kind of machine, and is the default (2026-12-16, latest)
 
 `.image.to_tensor(w, h, device=...)`, `.image.to_tensor_f32(..., device=...)` and
 `bt.read.images(..., device=...)` say where the decode runs (`ba6032e9`). ``"cpu"`` decodes in the
 engine on the host. ``"gpu"`` decodes every JPEG on the device of the GPU `map_batches` stage that
 reads the column. ``"auto"``, now the default, decodes in that stage on its device or its host
-cores, whichever it measures faster (`ml/decode/placement.py`, `d3160ae1`). Same harness, corpus
-and model as the entry below (`benchmarks/cluster/gpu_image_decode.py`, one warm run, then the
-best of four), with nvImageCodec installed on every node as the device decoder.
+cores, whichever it measures faster (`ml/decode/placement.py`). Same harness, corpus and model
+as the entry below (`benchmarks/cluster/gpu_image_decode.py`, one warm run, then the best of
+four), with nvImageCodec installed on every node as the device decoder.
+
+Each job ran the four arms, then the `"auto"` arm twice more on the same cluster. `"auto"`
+settled is the best run of those later rounds, against the same job's Ray Data time.
 
 `gpu4`, four A10Gs with 8 cores each:
 
 | Arm | Best | img/s | GPU busy | CPU busy | vs Ray Data |
 |---|---:|---:|---:|---:|---:|
-| ray | 21.80 s | 3,475 | 38% | 77% | 1.00x |
-| batcher, `device="cpu"` | 12.18 s | 6,218 | 51% | 62% | 1.79x |
-| batcher, `device="gpu"` | 14.46 s | 5,237 | 53% | 37% | 1.51x |
-| batcher, `device="auto"` | **12.04 s** | **6,293** | 76% | 51% | **1.81x** |
+| ray | 21.83 s | 3,470 | 39% | 78% | 1.00x |
+| batcher, `device="cpu"` | 12.12 s | 6,250 | 49% | 65% | 1.80x |
+| batcher, `device="gpu"` | 14.51 s | 5,222 | 52% | 38% | 1.50x |
+| batcher, `device="auto"`, learning | 12.18 s | 6,218 | 71% | 64% | 1.79x |
+| batcher, `device="auto"`, settled | **12.01 s** | **6,310** | 49% | 61% | **1.82x** |
 
 `gpu4small`, four A10Gs with 4 cores each, half the corpus:
 
 | Arm | Best | img/s | GPU busy | CPU busy | vs Ray Data |
 |---|---:|---:|---:|---:|---:|
-| ray | 21.08 s | 1,797 | 22% | 85% | 1.00x |
-| batcher, `device="cpu"` | 12.22 s | 3,099 | 25% | 66% | 1.72x |
-| batcher, `device="gpu"` | **11.38 s** | **3,329** | 34% | 48% | **1.85x** |
-| batcher, `device="auto"` | 11.88 s | 3,189 | 44% | 64% | 1.77x |
+| ray | 21.10 s | 1,795 | 21% | 84% | 1.00x |
+| batcher, `device="cpu"` | 12.08 s | 3,135 | 25% | 67% | 1.75x |
+| batcher, `device="gpu"` | **11.29 s** | **3,354** | 31% | 48% | **1.87x** |
+| batcher, `device="auto"`, learning | 11.86 s | 3,194 | 43% | 62% | 1.78x |
+| batcher, `device="auto"`, settled | 11.33 s | 3,344 | 24% | 65% | 1.86x |
 
-Every arm agrees with the PIL-decoded predictions on 99.51% to 99.52% of images.
+The later rounds' other bests were 12.07 s on `gpu4` and 11.47 s on `gpu4small`. Every arm
+agrees with the PIL-decoded predictions on 99.51% to 99.52% of images.
 
 **The better fixed placement flips with the cores a GPU has.** With eight, the host decodes about
 as fast as the model consumes, and a device decode only takes model time. With four, the host
-cannot keep up and the device decode wins. **`"auto"` is ahead of `"cpu"` on both shapes, level
-with the better placement on the first, and 4.4% behind `"gpu"` on the second.** There it mostly
-held the host: its CPU busy, 64%, is the host arm's, not the device arm's 48%. Why its
-measurement preferred the host there is not established.
+cannot keep up and the device decode wins. **Settled, `"auto"` is within 1% of the better
+placement on both shapes** (0.9% ahead of `"cpu"` on the first, 0.4% behind `"gpu"` on the
+second). The statistics it had saved by then agree with the whole-run times: 0.64 ms a row on
+the host against 0.75 on the device with eight cores, and 1.32 against 1.15 to 1.19 with four. Learning
+costs the first rounds of queries on a new kind of machine, and on `gpu4small` most of the
+first round of four, which still held the host.
 
-Its runs in order were 18.7 s warm, then 13.88, 12.80, 12.04 and 12.25 s on `gpu4`, and 17.5 s
-warm, then 11.90, 11.96, 11.88 and 12.62 s on `gpu4small`. A stage lives for one query, and a
-query of 37 to 74 batches per GPU cannot both measure two placements and profit from the answer.
-So each measurement is saved in Ray's cluster key-value store under the stage's identity and the
-machine's hardware class. The warm run measures the host, the next measures the device, and every
-later run starts on the faster.
+**How it decides.** Each window of 24 completed batches is one observation, as seconds a row, of
+the placement it ran. The two placements are the arms of Kyber's discounted UCB bandit
+(`kyber/learned_tuning/bandit.py`, `fold_observation` and `ucb1_best_arm`), so the stage mostly
+holds the faster and goes back to the other as its evidence ages or while the two are too close
+to tell apart. A stage lives for one query, and a query of 37 to 74 batches per GPU cannot both
+measure two placements and profit from the answer, so every observation is folded into Ray's
+cluster key-value store under the stage's identity and the machine's hardware class, and the
+next query starts from it.
 
-Three earlier forms of `"auto"` lost, and each loss fixed something:
+Five earlier forms of `"auto"` lost, and each loss fixed something:
 
 - **A share of each batch climbed between the two** ran 1.49x and 1.60x Ray Data. It paid the
   device decode's model time and the host path's upload at once.
@@ -52,19 +62,33 @@ Three earlier forms of `"auto"` lost, and each loss fixed something:
   queries ended before it had measured both.
 - **That choice with device-decoded pixels handed to the model in host memory** was slower than
   `"gpu"` even when pinned to the device: 16.56 s against 14.45 s on `gpu4`, and 12.27 s against
-  11.21 s on `gpu4small`. That is about 28 ms a batch more than `"gpu"`, whose only difference
-  was handing the model device memory. Under `batch_format="torch"`, every image column now
-  reaches the model in device memory whichever side decoded it, so `"auto"` on the device runs
-  the code `"gpu"` runs. Pinned to the host (`BATCHER_IMAGE_DECODE_PIN=host`), with its host
-  decodes run one at a time, the stage ran 12.04 s and 12.11 s, level with `"cpu"`.
+  11.21 s on `gpu4small`, about 28 ms a batch more than `"gpu"`, whose only difference was
+  handing the model device memory. Under `batch_format="torch"`, every image column now reaches
+  the model in device memory whichever side decoded it, so `"auto"` on the device runs the code
+  `"gpu"` runs. Pinned to the host (`BATCHER_IMAGE_DECODE_PIN=host`), with its host decodes run
+  one at a time, the stage ran 12.04 s and 12.11 s, level with `"cpu"`.
+- **The choice remembered across queries, as each placement's last window** ran 12.04 s on
+  `gpu4`, the best of any arm, and 11.88 s on `gpu4small`, 4.4% behind `"gpu"`. Its saved state
+  showed why: single windows of the host read anywhere from 680 to 880 rows a second, a wider
+  spread than the gap between the placements. Every stage also wrote back its whole state, so a
+  stale copy of one placement's rate overwrote a fresher one: a device measurement of 951 was
+  replaced by a 700 from the previous round.
+- **A running mean over eight windows, merged rather than overwritten**, was worse on `gpu4`:
+  12.71 s. Its early windows misled it on both shapes. On `gpu4` they put the device ahead,
+  1,440 rows a second against the host's 1,365. On `gpu4small` the device read 734, against
+  about 950 in later device windows. A mean of eight held each early verdict for several
+  queries. Simulated with the measured spread and four device windows 25% low, holding the
+  faster mean kept the faster placement in 55% of windows on the four-core shape and the bandit
+  in 74%; with no biased windows, 92% and 87%. Why those early windows misread is not
+  established.
 
 **`device="gpu"` runs at the device's own limit.** nvImageCodec decodes 3,544 photographs a
-second on one A10G, yet the device arm ran slower than the host. The ceilings explain it. A
-256-image batch takes ~72 ms of nvImageCodec and ~124 ms of fp16 ResNet-50 on one device, and an
-A10G has no hardware JPEG engine, so both run on the same SMs. That is ~196 ms a batch, or about
-5,224 images a second across four devices, against 5,237 measured. On a part with hardware JPEG
-engines (A100, H100, L4) the decode leaves the SMs. That is unmeasured here: this cloud gave no
-g6 capacity.
+second on one A10G, yet the device arm ran slower than the host on `gpu4`. The ceilings explain
+it. A 256-image batch takes ~72 ms of nvImageCodec and ~124 ms of fp16 ResNet-50 on one device,
+and an A10G has no hardware JPEG engine, so both run on the same SMs. That is ~196 ms a batch, or
+about 5,224 images a second across four devices, against 5,222 measured. On a part with hardware
+JPEG engines (A100, H100, L4) the decode leaves the SMs. That is unmeasured here: this cloud gave
+no g6 capacity.
 
 ## GPU image inference against Ray Data and Daft: 1.83x Ray Data, and where an image should be decoded (2026-12-16, later)
 

@@ -491,6 +491,8 @@ def bench(cfg: dict, n: int) -> dict:
                     print(f"  [{arm}] actors: {census.stop()}")
                 best = min(best, dt)
                 print(f"  [{arm}] run {i}: {dt:.2f}s ({n / dt:.0f} img/s)")
+                if arm == "batcher-auto":
+                    print(f"  [{arm}] learned after run {i}: {_learned_placement()}")
             out[arm] = {"s": best, "sig": sig, "load": load}
         except Exception as exc:
             out[arm] = {"error": f"{type(exc).__name__}: {exc}"}
@@ -501,6 +503,17 @@ def bench(cfg: dict, n: int) -> dict:
             if arm.startswith("batcher"):
                 _release_batcher()
     return out
+
+
+def _learned_placement() -> str:
+    """What ``device="auto"`` has saved on this cluster: rows a second per placement, per class."""
+    from ray.experimental import internal_kv
+
+    entries = []
+    for key in internal_kv._internal_kv_list("ml.image_decode"):
+        scope = key.decode().split("/", 1)[0]
+        entries.append(f"{scope} {internal_kv._internal_kv_get(key).decode()}")
+    return "; ".join(entries) or "nothing"
 
 
 def main() -> int:

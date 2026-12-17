@@ -224,12 +224,16 @@ def test_a_split_batch_is_the_all_device_batch_with_host_rows_from_the_engine():
 
 
 def _feed(split: DecodeSplit, rows_per_s, batches: int = 1_200) -> list[float]:
-    """Feed `split` completions at `rows_per_s[share]`; return the share of every batch."""
-    now, shares = 0.0, []
+    """Feed `split` completions at `rows_per_s[share]`; return the share of every batch.
+
+    The clock carries on from the split's previous feed, as `time.perf_counter` would.
+    """
+    now, shares = getattr(split, "_test_clock", 0.0), []
     for _ in range(batches):
         now += 100 / rows_per_s[split.share]
         shares.append(split.share)
         split.observe_batch(100, now=now)
+    split._test_clock = now
     return shares
 
 
@@ -250,17 +254,22 @@ class TestAutoChoosesTheFasterStrategy:
         assert sum(s == 1.0 for s in late) > 0, "the other strategy was never re-measured"
 
     def test_a_change_in_the_workload_is_followed(self):
+        """Within the bandit's evidence horizon, ~40 observations (`_ARM_DISCOUNT`)."""
         split = DecodeSplit()
-        self._run(split, {0.0: 1_500.0, 1.0: 1_000.0})
-        assert split.share == 0.0 or split._rates[0.0] > split._rates[1.0]
-        shares = self._run(split, {0.0: 500.0, 1.0: 1_000.0})
-        assert sum(s == 1.0 for s in shares[-400:]) / 400 >= 0.9
+        shares = self._run(split, {0.0: 1_500.0, 1.0: 1_000.0})
+        assert sum(s == 0.0 for s in shares[-400:]) / 400 >= 0.85
+        shares = self._run(split, {0.0: 500.0, 1.0: 1_000.0}, batches=2_400)
+        assert sum(s == 1.0 for s in shares[-800:]) / 800 >= 0.85
 
     def test_completions_just_after_a_switch_are_not_counted(self):
         split = DecodeSplit()
         for k in range(DecodeSplit._SETTLE):
             split.observe_batch(100, now=float(k))
         assert split._times == [], "warm-up completions opened a window"
+        _feed(split, {0.0: 1_000.0}, DecodeSplit._WINDOW + 1)
+        assert split.share == 1.0, "the unmeasured device was not tried next"
+        _feed(split, {1.0: 1_000.0}, DecodeSplit._SETTLE)
+        assert split._times == [], "completions decoded the old way opened the new window"
 
 
 def test_the_stage_decodes_ahead_of_one_forward_at_a_time():
@@ -428,30 +437,63 @@ class TestAutoRemembersAcrossQueries:
         monkeypatch.setattr(placement, "_remember", lambda key, state: saved.update({key: state}))
         return saved
 
+    @staticmethod
+    def _observed(**seconds_a_row: tuple[float, int]) -> dict:
+        """Bandit statistics holding `n` identical observations of each named placement."""
+        from batcher.kyber.learned_tuning.bandit import fold_observation
+
+        stats: dict = {}
+        for arm, (latency, n) in seconds_a_row.items():
+            for _ in range(n):
+                stats = fold_observation(stats, arm, latency)
+        return stats
+
     def test_each_query_starts_where_the_last_left_off(self, store):
         first = DecodeSplit(key="stage")
         assert first.share == 0.0
         _feed(first, self._RATES, self._ONE_WINDOW)
-        assert set(store["stage"]) == {"host", "committed"}, "the host measurement was not kept"
+        assert set(store["stage"]) == {"host"}, "the host observation was not kept"
         second = DecodeSplit(key="stage")
         assert second.share == 1.0, "a new query re-measured what the last one already had"
         _feed(second, self._RATES, self._ONE_WINDOW)
         assert DecodeSplit(key="stage").share == 1.0, "the faster strategy was not where it began"
         assert DecodeSplit(key="other").share == 0.0, "a different key read this one's memory"
 
-    def test_a_due_remeasurement_is_not_lost_at_the_query_boundary(self, store):
-        store["stage"] = {"host": 1_000.0, "device": 1_500.0, "committed": DecodeSplit._REPROBE}
-        assert DecodeSplit(key="stage").share == 0.0
-
     def test_a_requested_share_holds_and_writes_nothing(self, store):
-        store["stage"] = {"host": 1_500.0, "device": 1_000.0, "committed": 0}
+        store["stage"] = before = self._observed(host=(1e-3, 3), device=(2e-3, 3))
         split = DecodeSplit(1.0, key="stage")
         _feed(split, self._RATES, self._ONE_WINDOW)
         assert split.share == 1.0
-        assert store["stage"]["committed"] == 0
+        assert store["stage"] == before
+
+    def test_a_stale_copy_never_overwrites_a_fresher_observation(self, store):
+        """Two stages of one query: the second must not write back what the first loaded."""
+        store["stage"] = self._observed(host=(1e-3, 1))
+        first, second = DecodeSplit(key="stage"), DecodeSplit(key="stage")
+        assert first.share == second.share == 1.0, "the unmeasured device is tried next"
+        _feed(second, {1.0: 1_500.0}, self._ONE_WINDOW)
+        first.share = 0.0  # as after a switch: it measures the host
+        _feed(first, {0.0: 1_000.0}, self._ONE_WINDOW)
+        assert "device" in store["stage"], "the device observation was lost"
+
+    def test_another_stages_observation_counts_in_the_next_choice(self, store):
+        store["stage"] = self._observed(host=(1 / 1_000, 8), device=(1 / 900, 8))
+        split = DecodeSplit(key="stage")
+        assert split.share == 0.0
+        store["stage"] = self._observed(host=(1 / 1_000, 8), device=(1 / 2_000, 8))
+        _feed(split, {0.0: 1_000.0, 1.0: 2_000.0}, self._ONE_WINDOW)
+        assert split.share == 1.0, "the choice ignored what the shared store already knew"
+
+    def test_one_noisy_window_does_not_decide(self, store):
+        store["stage"] = self._observed(host=(1 / 800, 8), device=(1 / 900, 8))
+        split = DecodeSplit(key="stage")
+        assert split.share == 1.0
+        _feed(split, {1.0: 600.0}, self._ONE_WINDOW)  # one slow window on the device
+        assert split.share == 1.0, "a single window outweighed sixteen"
 
 
 def test_the_learned_placement_round_trips_through_the_store():
     key = "test_the_learned_placement_round_trips"
-    placement._remember(key, {"host": 12.5, "committed": 3})
-    assert placement._recall(key) == {"host": 12.5, "committed": 3}
+    state = {"host": {"rate": 12.5, "n": 2}, "committed": 3}
+    placement._remember(key, state)
+    assert placement._recall(key) == state
