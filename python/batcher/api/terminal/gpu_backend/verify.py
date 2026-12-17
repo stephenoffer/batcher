@@ -47,6 +47,10 @@ if TYPE_CHECKING:
     from batcher.plan.logical import LogicalPlan
 
 __all__ = [
+    "ACCEPTED",
+    "FAILED",
+    "REPLACED",
+    "UNCHECKED",
     "DeviceDivergence",
     "compare_results",
     "declared_schema",
@@ -54,6 +58,18 @@ __all__ = [
     "schema_contract_violation",
     "shadow_verify",
 ]
+
+# What a device result's verification found, which decides what credit the device earns
+# for it (`route.try_gpu_collect`): only an answer nothing replaced or failed to check is
+# learned from as the device's.
+#: The CPU engine agreed, and the device result is returned.
+ACCEPTED = "accepted"
+#: The CPU engine disagreed, and its answer replaced the device's.
+REPLACED = "replaced"
+#: The CPU engine raised, so the device result is returned without a check.
+FAILED = "failed"
+#: Nothing asked for the check; the device result held only the schema contract.
+UNCHECKED = "unchecked"
 
 #: Relative tolerance for a floating-point value difference. A device sums in a different
 #: order from the CPU engine, so the last bits of a `SUM` over millions of rows legitimately
@@ -271,8 +287,8 @@ def compare_results(gpu: pa.Table, cpu: pa.Table) -> str | None:
     return _schema_mismatch(gpu.schema, cpu.schema, "CPU") or _values_mismatch(gpu, cpu)
 
 
-def shadow_verify(plan, sources, columns, gpu_result: pa.Table) -> pa.Table:
-    """Re-run `plan` on the CPU engine and return whichever result is trustworthy.
+def shadow_verify(plan, sources, columns, gpu_result: pa.Table) -> tuple[pa.Table, str]:
+    """Re-run `plan` on the CPU engine and return whichever result is trustworthy, and which.
 
     On agreement the device result is returned unchanged, so a verified run differs from an
     unverified one only in cost. On disagreement the **CPU result** is returned — the mode is
@@ -287,7 +303,9 @@ def shadow_verify(plan, sources, columns, gpu_result: pa.Table) -> pa.Table:
         gpu_result: The table the device tier produced.
 
     Returns:
-        The device result when the two agree, else the CPU engine's result.
+        `(table, status)`: the device result and `ACCEPTED` when the two agree, the CPU
+        engine's result and `REPLACED` when they do not, and the device result and `FAILED`
+        when the CPU engine raised and nothing was checked.
     """
     from batcher import core
     from batcher.api import executors
@@ -301,13 +319,13 @@ def shadow_verify(plan, sources, columns, gpu_result: pa.Table) -> pa.Table:
         # The oracle itself failed. That is not a divergence and must not be reported as one,
         # but it does mean this run verified nothing — say so rather than implying a pass.
         note_gpu_failure("shadow-verify the GPU result (the CPU engine raised)", exc)
-        return gpu_result
+        return gpu_result, FAILED
 
     difference = compare_results(gpu_result, cpu_result)
     if difference is None:
-        return gpu_result
+        return gpu_result, ACCEPTED
     note_gpu_failure(
         "shadow-verify the GPU result; returning the CPU engine's",
         DeviceDivergence(difference),
     )
-    return cpu_result
+    return cpu_result, REPLACED

@@ -127,7 +127,12 @@ def try_gpu_collect(
     # path costs, not what checking it costs, or the learned GPU/CPU crossover moves the moment
     # an operator switches a diagnostic on.
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    from batcher.api.terminal.gpu_backend.verify import enforce_schema_contract
+    from batcher.api.terminal.gpu_backend.verify import (
+        FAILED,
+        REPLACED,
+        UNCHECKED,
+        enforce_schema_contract,
+    )
 
     # The engine declares this plan's column types without running it, so every device result
     # can be held against them for the price of a field-list walk. Unconditional, unlike
@@ -142,17 +147,28 @@ def try_gpu_collect(
     result = checked
     from batcher.config import active_config
 
+    status = UNCHECKED
     if active_config().distributed.gpu_shadow_verify:
         from batcher.api.terminal.gpu_backend.verify import shadow_verify
 
-        result = shadow_verify(plan, sources, columns or [], result)
+        result, status = shadow_verify(plan, sources, columns or [], result)
+    if status == REPLACED:
+        # The CPU engine answered. Counting a device run, or learning this time as the
+        # device's, would reward the path that produced the wrong answer, so the ledger records
+        # a decline instead -- which `gpu_require` refuses like any other.
+        _decline("shadow verify replaced the device result", force)
+        return result
     # Record this GPU run so Kyber can learn the GPU/CPU crossover (Core measures, Kyber
     # consumes). Keyed on the source's ACTUAL input rows — the same exact x the CPU side records
     # against — so the two fitted lines are directly comparable. Against the *raw* plan for
     # exactly that reason: the CPU recorder is handed the raw one, and an optimized plan can
     # match `_gpu_agg_spec` where the raw one does not (or the reverse), which would put the two
     # backends' timings on two different x-axes.
-    _record_gpu_timing(hub, raw_plan, sources, decision.est_rows, elapsed_ms)
+    #
+    # Not when the CPU engine could not run the check: the answer is still the device's, so it
+    # counts as a device run, but nothing showed the device path is right, so nothing learns.
+    if status != FAILED:
+        _record_gpu_timing(hub, raw_plan, sources, decision.est_rows, elapsed_ms)
     note_gpu_ran()
     return result
 

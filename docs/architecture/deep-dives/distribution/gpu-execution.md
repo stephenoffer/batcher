@@ -227,7 +227,7 @@ Real corpora contain rows that fail to decode. `core/udf/call.py::_resilient_cal
 
 ## Checking the device against the CPU engine
 
-The relational backend is a second statement of the engine's semantics in another language against another library, so it is checked against the CPU engine rather than trusted. Two oracles do it. The schema contract runs on every device result for the price of a field-list walk, holding column names and types to the engine's own static analysis. The shadow re-run, `distributed.gpu_shadow_verify=True`, re-executes on the CPU engine and compares values too. A difference is a defect: the CPU engine answers instead.
+The relational backend is a second statement of the engine's semantics in another language against another library, so it is checked against the CPU engine rather than trusted. Two oracles do it. The schema contract runs on every device result for the price of a field-list walk, holding column names and types to the engine's own static analysis. The shadow re-run, `distributed.gpu_shadow_verify=True`, re-executes on the CPU engine and compares values too. A difference is a defect: the CPU engine answers instead. That answer is recorded as a decline rather than a device run, and its time is never learned as the device's. A run the CPU engine failed to check still counts as a device run, but nothing learns from its time either.
 
 ```python
 print(bt.Config().distributed.gpu_shadow_verify)  # False
