@@ -182,7 +182,7 @@ Spark's `Once` forces everything into a single micro-batch and was deprecated fo
 
 - `"append"` (default) emits only rows that won't change again. For a plain pipeline that is every row. For a windowed aggregation it is a window's row once the watermark closes it.
 - `"complete"` emits the full result table after every micro-batch. Aggregations only, including the projections and HAVING filters above one ({doc}`emission`).
-- `"update"` emits only the result rows whose value changed this micro-batch.
+- `"update"` emits only the result rows whose value changed this micro-batch. A NULL counts as a value here, so an unchanged row holding one isn't sent again. Two cases send the whole result instead: a list, struct or map column in the output, and the first micro-batch after a restart.
 
 Those literals are the values of the {py:class}`OutputMode <batcher.OutputMode>` constants {py:obj}`bt.OutputMode.APPEND <batcher.OutputMode.APPEND>`, {py:obj}`bt.OutputMode.COMPLETE <batcher.OutputMode.COMPLETE>` and {py:obj}`bt.OutputMode.UPDATE <batcher.OutputMode.UPDATE>`. Pass a constant for a typo-proof spelling.
 
