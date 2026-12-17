@@ -628,15 +628,25 @@ def _walk(node: dict[str, Any], path: tuple = ()):
     outer side as well, or the largest scan be misjudged. Expressions are dicts too, but carry
     `e` rather than `op`, and are never mistaken for a relation.
     """
-    if "op" in node:
-        yield path, node
-    for key, value in node.items():
-        if isinstance(value, dict):
-            yield from _walk(value, (*path, key))
-        elif isinstance(value, list):
-            for i, item in enumerate(value):
-                if isinstance(item, dict):
-                    yield from _walk(item, (*path, key, i))
+    # An explicit stack, not `yield from` recursion: each node a recursive generator yields is
+    # passed up through every enclosing generator, so a plan's walk cost its node count times its
+    # depth, and every query walks its whole IR here, expressions included (`run_staged_held`).
+    stack = [(path, node)]
+    while stack:
+        here, current = stack.pop()
+        if "op" in current:
+            yield here, current
+        children = []
+        for key, value in current.items():
+            if isinstance(value, dict):
+                children.append(((*here, key), value))
+            elif isinstance(value, list):
+                children.extend(
+                    ((*here, key, i), item)
+                    for i, item in enumerate(value)
+                    if isinstance(item, dict)
+                )
+        stack.extend(reversed(children))
 
 
 def _at(node: Any, path: tuple) -> dict[str, Any]:
