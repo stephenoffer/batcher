@@ -1,7 +1,7 @@
 # Competitive architecture: where Batcher wins, where it loses, and what it must build
 
 **Status:** audit, 2026-07-14; partially re-audited 2026-07-29, 2026-08-01, 2026-08-15,
-2026-08-16 and 2026-08-25; the sf100 figures re-measured 2026-12-15. Every claim below was checked against code, not documentation. Where the docs and the code disagreed, the
+2026-08-16 and 2026-08-25; the sf100 figures re-measured 2026-12-16. Every claim below was checked against code, not documentation. Where the docs and the code disagreed, the
 code won and the doc is named as wrong.
 
 **What the 2026-08-25 pass changed — TPC-H sf10 is a win, and JOB is the largest move.**
@@ -28,8 +28,8 @@ same-day pair.
 * **TPC-H sf10 (60M-row `lineitem`) is no longer a loss.** 1.087x → **0.963x**, suite total
   2,938 → 2,323 ms, carried per query rather than by a geomean: q9 456 → 233 ms, q13 325 → 174,
   q5 189 → 122, q3 116 → 87, q4 117 → 96, q10 158 → 139. The `≥100M rows` row keeps its **L**
-  on the sf100 evidence — 1.073x DuckDB 2.0.1 at 600M rows as of 2026-12-15, from 1.75x on
-  2026-09-25 (the q3/q4/q5 OOM this sentence used to cite is retired; see `TPCH_FINDINGS.md`) —
+  on the sf100 evidence — 1.017x DuckDB 2.0.1 at 600M rows as of 2026-12-16, from 1.073x on
+  2026-12-15 and 1.75x on 2026-09-25 (the q3/q4/q5 OOM this sentence used to cite is retired; see `TPCH_FINDINGS.md`) —
   but the sentence locating the boundary *at sf10* is retired.
 
 * **JOB moves further than any other suite: 1.265x → 1.112x, and Batcher's total drops below
@@ -108,8 +108,8 @@ day and 1.51x a week before), ClickBench (0.62x, 30 of 43), JSON (0.25x), the op
 is confirmed:
 
 * **Single-node ≤10M rows (vs DuckDB): W** — confirmed, and by more than recorded.
-* **Single-node ≥100M rows (vs DuckDB): L** — still L on the sf100 evidence (600M rows, 1.073x
-  DuckDB 2.0.1's geomean on 2026-12-15, from 1.75x on 2026-09-25; the q3/q4/q5 OOM once cited
+* **Single-node ≥100M rows (vs DuckDB): L** — still L on the sf100 evidence (600M rows, 1.017x
+  DuckDB 2.0.1's geomean on 2026-12-16, from 1.073x on 2026-12-15 and 1.75x on 2026-09-25; the q3/q4/q5 OOM once cited
   here is retired), but **the sf10
   half of this row is retired**: TPC-H at sf10 (60M-row
   `lineitem`) is a **win** as of 2026-08-25, 0.963x against 1.087x on the same day's `HEAD`.
@@ -325,7 +325,7 @@ Legend: **W** Batcher wins architecturally · **=** parity · **L** Batcher lose
 |---|---|---|---|---|---|---|
 | Small-query latency | **= on a repeated shape** (2x faster), **L on a first-seen one** (2.8x slower — 8 ms of optimizer, twice; ceiling 8) | = | **W** | — | **W** | **W** |
 | Single-node ≤10M rows | **W** | **W** | **W** | — | **W** | — |
-| Single-node ≥100M rows | **L** — TPC-H sf100 is **1.073x** DuckDB 2.0.1's geomean (0.60x–1.62x per query, 7 of 22 won, both reading the same local Parquet; 64 vCPU, 2026-12-15; 1.75x on 2026-09-25, from 3.53x that morning), and the boundary is **above sf10** as of 2026-08-25: 60M-row TPC-H is **0.963x, a win** | **L** on 6 shapes | — | — | **W** | — |
+| Single-node ≥100M rows | **L** — TPC-H sf100 is **1.017x** DuckDB 2.0.1's geomean (0.60x–1.44x per query, 9 of 22 won, both reading the same local Parquet; 64 vCPU, 2026-12-16; 1.073x on 2026-12-15, 1.75x on 2026-09-25, from 3.53x that morning), and the boundary is **above sf10** as of 2026-08-25: 60M-row TPC-H is **0.963x, a win** | **L** on 6 shapes | — | — | **W** | — |
 | Distributed batch | **W** | **W** | = | — | **W** (50–450×) | L |
 | Optimizer breadth | = (722 rules, bushy DP join order) | **W** | **W** | — | **W** | L |
 | Range / inequality joins | **W below 1M** (2.6–3.0x at 10K–100K, 1.5x at 500K), **= at 1M**, **L above** (0.73x at 2M, 0.44x at 5M); **W against a right side under 32 rows at any left size** (6M x 6: 1.12x) — ceiling 7 | — | — | — | — | — |

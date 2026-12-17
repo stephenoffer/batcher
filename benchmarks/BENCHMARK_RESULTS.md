@@ -1,6 +1,95 @@
 # Batcher CPU benchmark results
 
-## Image decode placement: `device="auto"` learns host or device per kind of machine, and is the default (2026-12-16, latest)
+## Prefiltering a Parquet read: TPC-H sf100 from 1.063x to 1.012x DuckDB (2026-12-16, latest)
+
+One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-H over the public Ray Parquet
+(written by DuckDB 1.1.3 in 122,880-row groups) with `--scan --isolate`. Every A/B here ran
+both arms on one node in one job, the base built from the same tree with the change reversed,
+and every answer passed the harness's check against DuckDB.
+
+### The prefilter
+
+`379033df`. A read the late filter is not installed on, because its timing kept the plain
+decode or nothing was worth deferring, used to expand every dictionary-encoded string out of
+its dictionary for rows the `Filter` above then discarded. TPC-H q12 spent 12% of its CPU at
+sf100 in `extend_from_dictionary` expanding `l_shipmode`, behind a filter keeping 0.5% of
+`lineitem`. Installing the row filter does not rescue it: the survivors are scattered, every
+column read alternates thousands of short skip and read runs, and the filtered read loses its
+timing to the plain one. Such a read now decodes its small dictionary-encoded strings as keys,
+evaluates every stage over the whole batch, and casts only the survivors back.
+
+Job `ab-prefilter`, Batcher's time with the change against without:
+
+| Query (sf100) | Before | After | vs DuckDB, before -> after |
+|---|---:|---:|---:|
+| q19 | 1,649 ms | **1,392 ms** | 1.38x -> 1.18x |
+| q12 | 1,124 ms | **919 ms** | 1.22x -> **1.00x** |
+| q20 | 1,004 ms | **843 ms** | 1.02x -> **0.86x** |
+| q14 | 760 ms | **649 ms** | 0.84x -> 0.77x |
+| q3 | 1,202 ms | **1,066 ms** | 1.11x -> **0.96x** |
+
+Over all 22 queries Batcher ran 0.956x its base time at sf100 and 0.970x at sf10. Against
+DuckDB that is **1.063 -> 1.012 at sf100** and **0.963 -> 0.936 at sf10**. q22 ran 258 -> 284 ms,
+but no read in q22 reaches the prefilter (the `customer` columns it reads are all PLAIN, the
+`orders` read is `o_custkey` alone), which an instrumented build confirmed; a later job
+(`prof-losers`) measured it at 279 ms.
+
+### What did not work
+
+- **Counting the expansion in `worth_deferring`**, so q12 would install the row filter:
+  0.1% slower over the 22 queries on one node (`ab-late-expand`), q12 1,138 -> 1,134 ms.
+  Reverted; the row filter installs and then loses its timing on scattered survivors.
+- **A different Snappy decoder.** `snappy_decoders.py` (`71e9e8f1`) decompresses one sf10
+  `lineitem` file's columns in page-sized blocks: the pure-Rust `snap` the engine's reader
+  uses was 5-16% faster than Google's C++ library on every column (`snappy-x86b`). Snappy is
+  41% of q5's CPU and 53% of q17's at sf100 by `perf`, so that time is volume, not library.
+
+### Where the remaining sf100 losses are
+
+`qprofile.py --phases` now times every native call by name (`71e9e8f1`). At sf100 the
+control plane is 4-15 ms of a query except in two places: q13 spends 124 ms in Python between
+its two engine stages, and q2 spent ~155 of 418 ms reading `part` through the control plane
+because the plan binds it twice (`bd61f808`, measured below). The rest is engine
+time: Snappy and decode on q5 and q17, grouping on q13 and q16 (`assign_groups`,
+`combine_radix_parts`, q16's `distinct_pairs_to_list`), the 7-key aggregate on q10, and
+decode plus a 98.6%-keeping filter on q1.
+
+### A source bound twice behind one filter
+
+`bd61f808`. A row-group execution hands the engine its other Parquet scans, except where two
+bindings read one source object; those the control plane read once, exported to pyarrow and
+imported back. q2 binds `part` twice behind one `p_size = 15 AND p_type LIKE '%BRASS'`, so all
+20M rows crossed that way to be filtered twice by the engine. Bindings pushing the same filter
+(compared as a set of conjuncts) are now each read by the engine, filtered as they decode; an
+unfiltered shared source keeps the single read. Job `ab-shared`, one node, Python reversed for
+the base:
+
+| | sf100 | sf10 |
+|---|---:|---:|
+| Batcher, new / base | **0.993** | 1.000 |
+| vs DuckDB, new (base) | 1.017 (1.032) | **0.933** (0.934) |
+
+q17 1,284 -> 1,179 ms (its shared read was the other control-plane read at sf100) and q2
+361 -> 340 ms, against DuckDB's 252. q2 saved less than the 155 ms the phase split put on that
+read: the split's own wrappers inflate a 300 ms query. q18 moved 1,448 -> 1,541 ms, inside the
+1,448-1,567 ms it has spread across today's jobs on unchanged code.
+
+The DuckDB columns are the reason to read Batcher against its own base: the prefilter job's
+new arm and this job's base ran the same Batcher code 0.9% apart over the 22 queries, while
+DuckDB's q6 read 711 ms in one and 604 ms in the other. That is most of 1.012 against 1.032.
+
+### A pickled in-memory read lost its type on Ray workers
+
+`0951943e`. `09a750f6` pickled an `ImportedBatches` as a plain list, and `InMemorySource`
+pickles its read memo, so a source shipped to a Ray worker raised
+`AttributeError: 'list' object has no attribute 'copy_shared'` on every read there. CI runs no
+Ray. Running every Ray-using integration file (104) on a fresh local cluster found it in three
+(`test_sql_catalog_distributed`, `test_ml_preprocessors_distributed`, `test_graph_distributed`).
+With the fix: 1,324 passed. The two failures left are environmental: a threads-or-processes
+probe that measured under the sweep's own load (3 of 3 pass on a quiet machine), and a
+`socket.gaierror` on the laptop that fails at HEAD too.
+
+## Image decode placement: `device="auto"` learns host or device per kind of machine, and is the default (2026-12-16, later)
 
 `.image.to_tensor(w, h, device=...)`, `.image.to_tensor_f32(..., device=...)` and
 `bt.read.images(..., device=...)` say where the decode runs (`ba6032e9`). ``"cpu"`` decodes in the

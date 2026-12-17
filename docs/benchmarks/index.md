@@ -50,7 +50,7 @@ Three more suites stress what a scale-factor-1 board can't. All three ran agains
 | TPC-H sf10 (60M-row `lineitem`) | 0.963x, suite total down from 2,938 ms to 2,323 ms | 2026-08-25, 96 cores, 184 GiB |
 | TPC-DS sf1 (99) | 0.98x, all 99 correctness checks passing | 2026-09-11, 48 cores, 92 GiB |
 | Join Order Benchmark (113) | Total 8,131 ms against DuckDB's 8,885 ms | 2026-08-25, 96 cores, 184 GiB |
-| TPC-H sf100 (600M-row `lineitem`) | 1.073x against DuckDB 2.0.1, both reading the same Parquet files; 7 of 22 won | 2026-12-15, 64-core Anyscale node, 45 cores |
+| TPC-H sf100 (600M-row `lineitem`) | 1.017x against DuckDB 2.0.1, both reading the same Parquet files; 9 of 22 won | 2026-12-16, 64-core Anyscale node, 45 cores |
 
 Against the other engines the margins are wider. Each row below comes from its own sweep, so compare within a row:
 
