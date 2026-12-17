@@ -7,7 +7,7 @@ in memory on a 45-core node, that crossing and its setup took 2-9.5 ms of each q
 q6's 23.6, where `lineitem` arrives as 490 batches.
 
 `InMemorySource.read` returns an `ImportedBatches`. To every caller it is the list of batches
-it always was, and it pickles as a plain list. The executor alone asks it for
+it always was, and it pickles as itself without its import. The executor alone asks it for
 `engine_relation()`: the batches imported into the engine (`ImportedRelation`), built on first
 use and shared by every later read of the same projection, so a query after the first passes one
 object instead of re-importing every array. A list that no longer holds exactly the batches it
@@ -50,8 +50,13 @@ class ImportedBatches(list):
         self._import = shared if shared is not None else _Import(batches)
 
     def __reduce__(self) -> tuple[type, tuple[list[pa.RecordBatch]]]:
-        """Pickle as the plain list it is to every other caller (Ray, spill)."""
-        return (list, (list(self),))
+        """Pickle as itself, to be imported afresh wherever it is unpickled.
+
+        An import is a handle into one process's engine, so it never travels; the batches do,
+        and the copy builds its own on first use. Pickling as a plain list instead broke the
+        source's read memo on a Ray worker, which unpickled its entries as lists.
+        """
+        return (ImportedBatches, (list(self),))
 
     def copy_shared(self) -> ImportedBatches:
         """A copy a caller may change, still sharing this read's import.

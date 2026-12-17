@@ -2,8 +2,8 @@
 
 What must hold: the engine-side import is built on the first query and reused by later ones; a
 batch list that has changed since it was read is passed as batches, never as a stale import; the
-list is the same list to every other caller, pickling included; and the answer is identical
-either way.
+list is the same list to every other caller; a pickled read, or a pickled source's memo, comes
+back as itself with an import of its own; and the answer is identical either way.
 """
 
 from __future__ import annotations
@@ -82,12 +82,24 @@ def test_every_read_of_a_projection_shares_one_import(imports):
     assert imports == [10]
 
 
-def test_it_pickles_as_the_plain_list_it_is():
+def test_it_pickles_as_itself_with_an_import_of_its_own(imports):
     src = InMemorySource(_table().to_batches())
     read = src.read(["v"])
+    engine_sources([read])
     back = pickle.loads(pickle.dumps(read))
-    assert type(back) is list
+    assert type(back) is ImportedBatches
     assert [b.num_rows for b in back] == [b.num_rows for b in read]
+    assert engine_sources([back])[0] is not engine_sources([read])[0]
+    assert imports == [10, 10]
+
+
+def test_a_source_pickled_after_a_read_still_reads():
+    # How a source reaches a Ray worker: with the memo its reads filled, which a worker then
+    # reads from. A memo that unpickled as plain lists raised there on every read.
+    src = InMemorySource(_table().to_batches())
+    want = pa.Table.from_batches(src.read(["v"]))
+    back = pickle.loads(pickle.dumps(src))
+    assert pa.Table.from_batches(back.read(["v"])).equals(want)
 
 
 def test_a_plain_list_passes_through():
