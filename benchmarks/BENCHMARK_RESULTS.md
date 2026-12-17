@@ -40,6 +40,21 @@ in one of two modes, ~825 ms or ~950 ms, in both arms: `ab-serial4`'s base ran 9
 `ab-conf`'s base drew the fast mode three times and its new arm once. What picks q20's mode is not
 yet known, and the fast one is 13% quicker.
 
+### Grouping on a Parquet string's dictionary codes
+
+`2532eb03`. q1 groups by `l_returnflag, l_linestatus`, two one-character strings the files store
+dictionary-encoded, and reads them for nothing else; the reader expanded both row by row. A column
+the plan reads only as a bare group key of one aggregate directly over filters on its only scan is
+now handed over dictionary-encoded, and the aggregate groups on its codes and reports each group
+decoded (`bc_interp::dictionary_group_keys`, `bc_runtime`'s `group::codes`). Job `ab-dictkeys`,
+three sf100 runs per arm, medians: q1 1,521 -> **1,455 ms** at sf100 (0.957, every run of each arm
+agreeing) and 164 -> 157 ms at sf10 reading Parquet; the suite 0.995 of its base time at sf100,
+no other query moving 3%. The profile priced the expansion at about 13% of q1, and why the saving is
+a third of that is not known.
+
+q1 in memory at sf10 runs in one of two modes on unchanged code, 57 ms or 84 ms (`ab-masked`,
+`ab-dict2`, `tpch-board2` and this job's base): what picks the mode is not yet known.
+
 ### The TPC-H board on `0b6421cb`
 
 One job (`tpch-board2`) on the code with every change above, against DuckDB 2.0.1, every answer
