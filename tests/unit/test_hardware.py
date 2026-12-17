@@ -87,14 +87,12 @@ def test_available_cpu_count_takes_the_min_of_host_affinity_quota(monkeypatch):
 
 def test_cfs_quota_count_parses_cgroup_v2(monkeypatch):
     # cgroup v2 `cpu.max` = "<quota> <period>"; 200000/100000 = 2 whole cores (ceil).
-    import builtins
-
     # Namespaced pod: /proc/self/cgroup is "0::/", so the limit is read at the mount root.
     files = {
         "/proc/self/cgroup": "0::/\n",
         "/sys/fs/cgroup/cpu.max": "200000 100000",  # 2 cores
     }
-    monkeypatch.setattr(builtins, "open", _fake_open(files))
+    _fake_cgroup_tree(monkeypatch, files)
     assert cgroup.cfs_quota_count() == 2
 
     # An unlimited quota ("max") yields None (fall back to host/affinity). The quota is
@@ -134,6 +132,41 @@ def test_cfs_quota_takes_tightest_across_the_hierarchy(monkeypatch):
     assert cgroup.cfs_quota_count() == 6  # the parent slice's limit, missed by root+leaf only
 
 
+#: A delegated two-level hierarchy with no cgroup namespace: this process's own leaf scope
+#: inside a parent slice, both below the mount root, as a Ray worker under systemd sees it.
+_PARENT = "/sys/fs/cgroup/parent.slice"
+_LEAF = f"{_PARENT}/child.scope"
+_TWO_LEVEL = {"/proc/self/cgroup": "0::/parent.slice/child.scope\n"}
+
+
+def test_with_no_cgroup_mount_every_probe_reports_unavailable(monkeypatch):
+    # The absent mount: the process names a cgroup, but nothing is mounted at /sys/fs/cgroup
+    # (macOS, gVisor, a chroot). Every probe has to say "not measured" rather than crash or
+    # invent a limit -- and say it because of the fake, not because of what the test host
+    # happens to have mounted, which is how four tests here passed on Linux and failed on macOS.
+    _fake_cgroup_tree(monkeypatch, {"/proc/self/cgroup": "0::/user.slice/session-1.scope\n"})
+    assert cgroup.cgroup_v2_dirs() == ()
+    assert cgroup.cfs_quota_count() is None
+    assert cgroup.cgroup_throttled_ratio() is None
+    assert cgroup.cgroup_pressure() == {}
+
+
+def test_a_two_level_hierarchy_is_listed_root_then_leaf_then_parent(monkeypatch):
+    # The order `cgroup_v2_dirs` documents, pinned. Carbonite drops the head to get this
+    # process's own slice leaf-first, so a reorder misattributes its usage and PSI readings
+    # while every limit reader -- which takes a minimum over the tuple -- keeps passing.
+    _fake_cgroup_tree(
+        monkeypatch,
+        {
+            **_TWO_LEVEL,
+            "/sys/fs/cgroup/cpu.max": "max 100000",
+            f"{_PARENT}/cpu.max": "max 100000",
+            f"{_LEAF}/cpu.max": "max 100000",
+        },
+    )
+    assert cgroup.cgroup_v2_dirs() == ("/sys/fs/cgroup", _LEAF, _PARENT)
+
+
 def test_cpu_contention_reports_load_relative_to_the_usable_cores(monkeypatch):
     # The denominator must be the cores this process may actually use, not the host's. Inside
     # a quota-throttled container those differ, and dividing by the host count would report a
@@ -162,14 +195,12 @@ def test_cpu_contention_survives_a_platform_without_loadavg(monkeypatch):
 def test_psi_stall_shares_are_normalized_to_a_fraction(monkeypatch):
     # PSI reports avg10 as a percentage; every other contention signal in the codebase is a
     # fraction. Mixing the two units would make a 12% stall read as a 12x oversubscription.
-    import builtins
-
     files = {
         "/proc/self/cgroup": "0::/\n",
         "/sys/fs/cgroup/cpu.pressure": "some avg10=12.50 avg60=1.00 avg300=0.00 total=1\n",
         "/sys/fs/cgroup/io.pressure": "some avg10=100.00 avg60=1.00 avg300=0.00 total=1\n",
     }
-    monkeypatch.setattr(builtins, "open", _fake_open(files))
+    _fake_cgroup_tree(monkeypatch, files)
     out = cgroup.cgroup_pressure()
     assert out["cpu_stall"] == pytest.approx(0.125)
     assert out["io_stall"] == 1.0
@@ -192,7 +223,8 @@ def test_psi_is_sampled_not_re_read_on_every_call(monkeypatch):
         "/sys/fs/cgroup/io.pressure": "some avg10=100.00 avg60=1.00 avg300=0.00 total=1\n",
     }
     opened: list[str] = []
-    inner = _fake_open(files)
+    _fake_cgroup_tree(monkeypatch, files)
+    inner = builtins.open
 
     def counting_open(path, *a, **k):
         opened.append(str(path))
@@ -201,6 +233,9 @@ def test_psi_is_sampled_not_re_read_on_every_call(monkeypatch):
     monkeypatch.setattr(builtins, "open", counting_open)
 
     first = cgroup.cgroup_pressure()
+    # Without this the equality below holds vacuously on a host with no cgroup mount, where
+    # every reading is `{}` -- which is how this test passed on macOS while reading nothing.
+    assert first["cpu_stall"] == pytest.approx(0.125)
     after_first = len(opened)
     for _ in range(20):
         assert cgroup.cgroup_pressure() == first
@@ -243,13 +278,11 @@ def test_the_machine_fingerprint_is_hashed_once_per_process(monkeypatch):
 def test_a_sampled_pressure_dict_cannot_be_mutated_by_a_caller(monkeypatch):
     # The memo holds one dict; handing it out directly would let any caller's edit become
     # every later caller's reading.
-    import builtins
-
     files = {
         "/proc/self/cgroup": "0::/\n",
         "/sys/fs/cgroup/cpu.pressure": "some avg10=12.50 avg60=1.00 avg300=0.00 total=1\n",
     }
-    monkeypatch.setattr(builtins, "open", _fake_open(files))
+    _fake_cgroup_tree(monkeypatch, files)
     first = cgroup.cgroup_pressure()
     first["cpu_stall"] = 999.0
     assert cgroup.cgroup_pressure()["cpu_stall"] == pytest.approx(0.125)
@@ -616,26 +649,22 @@ def test_cgroup_v1_throttling_is_visible(monkeypatch):
     # never reaches. Throttling was therefore invisible on every v1 host — so a container
     # pinned at its quota reported NO contention, and both the fan-out and the CPU-share loop
     # read the resulting idle cores as "this workload does not want them".
-    import builtins
-
     files = {
         "/proc/self/cgroup": "1:cpu:/docker/abc\n",  # no `0::` line: this host is v1
         "/sys/fs/cgroup/cpu/cpu.stat": "nr_periods 1000\nnr_throttled 250\nthrottled_time 5\n",
     }
-    monkeypatch.setattr(builtins, "open", _fake_open(files))
+    _fake_cgroup_tree(monkeypatch, files)
     assert cgroup.cgroup_throttled_ratio() == 0.25
 
 
 def test_a_v2_reading_still_wins_over_the_v1_fallback(monkeypatch):
-    import builtins
-
     files = {
         "/proc/self/cgroup": "0::/pod\n",
         "/sys/fs/cgroup/cpu.stat": "nr_periods 100\nnr_throttled 10\n",
         "/sys/fs/cgroup/pod/cpu.stat": "nr_periods 100\nnr_throttled 50\n",
         "/sys/fs/cgroup/cpu/cpu.stat": "nr_periods 100\nnr_throttled 90\n",  # v1: must not win
     }
-    monkeypatch.setattr(builtins, "open", _fake_open(files))
+    _fake_cgroup_tree(monkeypatch, files)
     assert cgroup.cgroup_throttled_ratio() == pytest.approx(0.1)
 
 
