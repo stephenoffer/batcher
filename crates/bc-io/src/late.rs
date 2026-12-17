@@ -41,6 +41,18 @@
 //! `ClientIP` and three integers deferred — because the selective decode still decompresses
 //! every page holding a survivor, and a scattered selection leaves few pages without one. It
 //! won, by 1.9x, where the deferred columns dwarf the predicate's: `SELECT *` behind a `LIKE`.
+//!
+//! # Prefiltering a read that does not install it
+//!
+//! A read without the filter installed still has the stages, and one thing a straight decode
+//! does for every row is worth avoiding on its own: expanding each dictionary-encoded string
+//! out of its dictionary into a fresh string buffer. Such a read ([`LateFilter::prefilter_read`])
+//! decodes its small dictionary-encoded string columns as `Dictionary` (keys only), evaluates
+//! every stage over the whole batch ([`LateFilter::prefilter`]), and casts only the survivors
+//! back. Nothing is decoded twice and the selection never fragments, which is what loses the
+//! filtered read its trade. TPC-H q12 at sf100 is the shape: `l_shipmode IN (..)` and three
+//! date comparisons keep 0.5% of `lineitem`, scattered, so the filtered read lost to the plain
+//! one, and the plain one spent 12% of the query's CPU in `extend_from_dictionary`.
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -93,6 +105,8 @@ pub(crate) struct DictionaryRead {
     pub(crate) schema: arrow::datatypes::SchemaRef,
     /// The retyped columns, by name, with the type each is cast back to.
     restore: Vec<(String, DataType)>,
+    /// For a prefiltering read, the filter whose stages drop rows before the cast back.
+    prefilter: Option<Arc<LateFilter>>,
 }
 
 impl DictionaryRead {
@@ -109,8 +123,13 @@ impl DictionaryRead {
             .map(|m| (m, self))
     }
 
-    /// `batch` with every retyped column cast back to the file's type.
+    /// `batch` with every retyped column cast back to the file's type, after a prefiltering
+    /// read's stages have dropped their rows ([`LateFilter::prefilter`]).
     pub(crate) fn restore(&self, batch: RecordBatch) -> Result<RecordBatch, ArrowError> {
+        let batch = match &self.prefilter {
+            Some(late) => late.prefilter(batch)?,
+            None => batch,
+        };
         let schema = batch.schema();
         let mut fields: Vec<FieldRef> = schema.fields().iter().cloned().collect();
         let mut columns = batch.columns().to_vec();
@@ -181,6 +200,8 @@ pub struct LateFilter {
     started: AtomicU64,
     on: Side,
     off: Side,
+    /// What prefiltering reads have kept ([`LateFilter::prefilter`]).
+    pre: Side,
     state: AtomicU8,
 }
 
@@ -197,6 +218,7 @@ impl LateFilter {
             started: AtomicU64::new(0),
             on: Side::default(),
             off: Side::default(),
+            pre: Side::default(),
             state: AtomicU8::new(UNDECIDED),
         })
     }
@@ -317,6 +339,75 @@ impl LateFilter {
         })
     }
 
+    /// How a read of `rg` that does not install the filter should decode, if it should prefilter.
+    ///
+    /// Every string column no plain-reading stage needs, that [`dictionary_read`] accepts on
+    /// `rg`: one only dictionary-accepting stages read, or one no stage reads at all, whose
+    /// expansion for a rejected row is all the prefilter saves on it. `None` when no column
+    /// qualifies, which leaves nothing to save, and once prefiltering reads have kept over
+    /// [`CLEAR_LOSS`] of their rows, when evaluating the stages here only repeats the `Filter`.
+    pub(crate) fn prefilter_read(
+        self: &Arc<Self>,
+        schema: &Schema,
+        rg: &parquet::file::metadata::RowGroupMetaData,
+    ) -> Option<DictionaryRead> {
+        let rows = self.pre.rows.load(Ordering::Relaxed);
+        if rows >= CLEAR_LOSS_ROWS
+            && self.pre.kept.load(Ordering::Relaxed) as f64 > CLEAR_LOSS * rows as f64
+        {
+            return None;
+        }
+        let read = dictionary_read(schema, rg, |name| {
+            self.predicates
+                .iter()
+                .filter(|p| p.columns.iter().any(|c| c == name))
+                .all(|p| p.dictionary)
+        })?;
+        Some(DictionaryRead {
+            prefilter: Some(Arc::clone(self)),
+            ..read
+        })
+    }
+
+    /// `batch`, as a [`Self::prefilter_read`] decoded it, without the rows a stage rejects. Run by
+    /// [`DictionaryRead::restore`] ahead of its cast, so only survivors are cast back.
+    ///
+    /// Each stage sees its own columns, in the file's order, as the installed filter hands
+    /// them over, and over every row rather than the earlier stages' survivors: sound for the
+    /// same reason the stages are, since a caller splits only a conjunction that cannot raise.
+    /// A stage whose columns the read lacks, or whose mask does not fit, keeps every row, as
+    /// [`Self::row_filter`] does: the `Filter` above still removes whatever it removes.
+    pub(crate) fn prefilter(&self, batch: RecordBatch) -> Result<RecordBatch, ArrowError> {
+        let rows = batch.num_rows();
+        let schema = batch.schema();
+        let mut keep: Option<BooleanArray> = None;
+        for p in &self.predicates {
+            let mut indices: Vec<usize> = p
+                .columns
+                .iter()
+                .filter_map(|c| schema.index_of(c).ok())
+                .collect();
+            if indices.len() != p.columns.len() {
+                continue;
+            }
+            indices.sort_unstable();
+            let mask = (p.mask)(&batch.project(&indices)?);
+            if mask.len() != rows || mask.null_count() != 0 {
+                continue;
+            }
+            keep = Some(match keep {
+                Some(k) => arrow::compute::and(&k, &mask)?,
+                None => mask,
+            });
+        }
+        let kept = keep.as_ref().map_or(rows, BooleanArray::true_count);
+        self.pre.add(rows as u64, kept as u64, 0);
+        match keep {
+            Some(k) if kept < rows => arrow::compute::filter_record_batch(&batch, &k),
+            _ => Ok(batch),
+        }
+    }
+
     /// The parquet `RowFilter` running every stage, against the file's schema.
     pub(crate) fn row_filter(&self, descr: &SchemaDescriptor) -> RowFilter {
         let stages: Vec<Box<dyn ArrowPredicate>> = self
@@ -342,6 +433,23 @@ impl LateFilter {
             })
             .collect();
         RowFilter::new(stages)
+    }
+}
+
+/// The prefiltering read of row group `rg` for a read `given` a filter, when `late` (the filter,
+/// if worth deferring on `rg`, and whether it is installed) is not installed and the read does
+/// not locate rows. See [`LateFilter::prefilter_read`].
+pub(crate) fn prefiltering(
+    given: Option<&Arc<LateFilter>>,
+    late: Option<&(Arc<LateFilter>, bool)>,
+    locate: bool,
+    schema: &Schema,
+    rg: Option<&parquet::file::metadata::RowGroupMetaData>,
+) -> Option<DictionaryRead> {
+    let installed = late.is_some_and(|(_, on)| *on);
+    match (given, rg) {
+        (Some(l), Some(rg)) if !installed && !locate => l.prefilter_read(schema, rg),
+        _ => None,
     }
 }
 
@@ -389,6 +497,7 @@ pub(crate) fn dictionary_read(
     (!restore.is_empty()).then(|| DictionaryRead {
         schema: Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone())),
         restore,
+        prefilter: None,
     })
 }
 
@@ -645,8 +754,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Off, a row group comes back whole — a superset the caller's `Filter` reduces to the
-    /// same rows.
+    /// Off, with no small dictionary-encoded string to spare, a row group comes back whole — a
+    /// superset the caller's `Filter` reduces to the same rows.
     #[test]
     fn an_uninstalled_filter_returns_every_row() {
         let dir = std::env::temp_dir().join(format!("bcio_late_off_{}", std::process::id()));
@@ -661,6 +770,91 @@ mod tests {
             filter_record_batch(&got, &mask(&got)).unwrap(),
             oracle(&path, 1)
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `b % 7 == 3`, over a batch holding `b`.
+    fn b_mask(batch: &RecordBatch) -> BooleanArray {
+        let b = batch
+            .column_by_name("b")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        b.iter()
+            .map(|v| Some(v.is_some_and(|v| v % 7 == 3)))
+            .collect()
+    }
+
+    /// Off, the filter still prefilters a read with a small dictionary-encoded string to spare
+    /// the expansion of: whether a stage reads it as a `Dictionary` or no stage reads it, the
+    /// read keeps exactly the masked rows, each column in the file's own type. A column a plain
+    /// stage reads stays plain, which leaves nothing to spare and every row returned; and once
+    /// prefiltering has kept most of what it read, it stops.
+    #[test]
+    fn an_uninstalled_filter_prefilters_a_dictionary_read() {
+        let dir = std::env::temp_dir().join(format!("bcio_late_pre_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.parquet");
+        write_categorical(&path, 40_000, 10_000);
+        let uri = path.to_str().unwrap();
+        let builder =
+            ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(&path).unwrap()).unwrap();
+        let (file_schema, meta) = (builder.schema().clone(), builder.metadata().clone());
+        let all: Vec<RecordBatch> = builder.build().unwrap().map(Result::unwrap).collect();
+        let all = concat(&all);
+        let unseen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let by_b = filter_record_batch(&all, &b_mask(&all)).unwrap();
+        let by_m = filter_record_batch(&all, &mode_mask(unseen)(&all)).unwrap();
+
+        let saw = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cases: [(&str, Arc<MaskFn>, bool, &RecordBatch); 3] = [
+            ("b", Arc::new(b_mask), false, &by_b),
+            ("m", mode_mask(saw.clone()), true, &by_m),
+            ("m", mode_mask(Arc::default()), false, &all),
+        ];
+        for (column, mask, dictionary, want) in cases {
+            let late = Arc::new(
+                LateFilter::new(vec![RowPredicate {
+                    columns: vec![column.to_string()],
+                    mask,
+                    dictionary,
+                }])
+                .unwrap(),
+            );
+            late.state.store(OFF, Ordering::Relaxed);
+            let got: Vec<RecordBatch> = (0..4)
+                .flat_map(|rg| {
+                    crate::read_parquet_row_group_late(
+                        uri,
+                        rg,
+                        None,
+                        4096,
+                        None,
+                        Some(&late),
+                        false,
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let got = concat(&got);
+            let case = format!("stage on {column}, dictionary {dictionary}");
+            assert_eq!(got.schema(), all.schema(), "{case}");
+            assert_eq!(&got, want, "{case}");
+        }
+        assert!(
+            saw.load(Ordering::Relaxed),
+            "the dictionary stage saw a plain column"
+        );
+
+        let late = Arc::new(filter_of(&["b"]));
+        assert!(late
+            .prefilter_read(&file_schema, meta.row_group(0))
+            .is_some());
+        late.pre.add(CLEAR_LOSS_ROWS, CLEAR_LOSS_ROWS, 0);
+        assert!(late
+            .prefilter_read(&file_schema, meta.row_group(0))
+            .is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 

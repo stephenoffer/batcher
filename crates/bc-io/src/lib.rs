@@ -638,20 +638,22 @@ pub(crate) async fn read_parquet_inner(
         // replaces the native row filter rather than stacking on it: the caller's predicate is
         // the whole `Filter`, of which the native one is at most a translation.
         let group = arrow_meta.metadata().row_groups().get(rg);
+        let given = late;
         let late = late
             .filter(|l| group.is_some_and(|g| l.worth_deferring(g, columns)))
             .map(|l| (l.clone(), l.install()));
         let rg_rows = group.map_or(0, |g| u64::try_from(g.num_rows()).unwrap_or(0));
-        // An installed filter whose stages accept dictionaries reads their low-cardinality
-        // string columns as `Dictionary`, cast back before returning (`late::DictionaryRead`).
-        // A locating read keeps the plain decode: its metadata carries the row-number column,
-        // which a supplied schema would have to restate.
-        // The native row filter installs when no late filter is installed or still timing the
-        // unfiltered side, and reads its string columns as `Dictionary` the same way.
+        // Strings decode as `Dictionary`, cast back before returning (`late::DictionaryRead`): an
+        // installed filter's stage columns; else a prefiltering read's, which replaces the native
+        // row filter; else the native filter's, when no late filter is installed or timing. A
+        // locating read decodes plain: a supplied schema would restate its row-number column.
+        let prefilter =
+            late::prefiltering(given, late.as_ref(), locate, arrow_meta.schema(), group);
         let native = parsed.is_some()
             && row_filter_cols.is_some()
+            && prefilter.is_none()
             && late.as_ref().is_none_or(|(l, on)| !on && !l.deciding());
-        let dictionary = match (late.as_ref(), group) {
+        let dictionary = prefilter.or_else(|| match (late.as_ref(), group) {
             (Some((l, true)), Some(g)) if !locate => l.dictionary_read(arrow_meta.schema(), g),
             (_, Some(g)) if native && !locate => {
                 let cols = row_filter_cols.as_deref().unwrap_or_default();
@@ -660,7 +662,7 @@ pub(crate) async fn read_parquet_inner(
                 })
             }
             _ => None,
-        };
+        });
         let (amd, dictionary) = match dictionary.and_then(|d| d.reader_metadata(&amd)) {
             Some((m, d)) => (m, Some(d)),
             None => (amd, None),
