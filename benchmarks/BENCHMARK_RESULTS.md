@@ -1,6 +1,6 @@
 # Batcher CPU benchmark results
 
-## Busy cores and one-byte RLE values: TPC-H q10 17% and q17 10% faster at sf100 (2026-12-17, latest)
+## Busy cores, one-byte RLE values and masked aggregates: TPC-H q10 17%, q17 10% and q1 9% faster at sf100 (2026-12-17, latest)
 
 One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-H over the public Ray Parquet with
 `--scan --isolate`. Both arms ran on one node in one job, the base built from the same tree with
@@ -39,6 +39,32 @@ base run each time took 681-683 ms against a typical 722-730, and its medians ar
 in one of two modes, ~825 ms or ~950 ms, in both arms: `ab-serial4`'s base ran 931-957 ms, while
 `ab-conf`'s base drew the fast mode three times and its new arm once. What picks q20's mode is not
 yet known, and the fast one is 13% quicker.
+
+### Aggregating through a filter's mask
+
+`5b35a1e7`. A `Filter` under an aggregate copied every row it kept for the aggregate to read
+once, and when it keeps nearly everything that copy is most of its cost: q1's date filter keeps
+98.6% of `lineitem`, and `filter_record_batch` was 13.3% of the query's CPU at sf100. A run of
+filters directly under an aggregate now hands a morsel over ungathered with its keep mask when it
+keeps at least nine in ten rows, and the aggregate sends every rejected row to one extra group it
+drops (`agg::partial_masked`), giving exactly the partial the gathered rows give. Job `ab-masked`,
+three sf100 runs per arm, medians:
+
+| Query | Before | After |
+|---|---:|---:|
+| q1, sf100 | 1,701 ms | **1,540 ms** |
+| q13, sf100 | 1,869 ms | **1,745 ms** |
+| q1, sf10 in memory | | **0.80x** its base |
+| q1, sf1 in memory | | **0.88x** its base |
+
+Over the 22 queries, 0.996 of the base time at sf100 by medians, 0.981 at sf10 in memory, 1.009
+at sf10 reading Parquet and 1.002 at sf1, the last three one run per arm. q16 at sf100 ran 445-491
+ms against the base's 452-470, which this job does not resolve either way.
+
+The differential suites run for it turned up one failure that predates it:
+`test_an_exact_quantile_matches_duckdb_around_non_finite_values[values5-0.25]` answers
+-8.499999999999999e+307 where DuckDB answers -8.5e+307, and fails the same way on an engine built
+from `00f9a614` on an arm64 Mac. Whether it fails on x86 was not checked.
 
 ### The TPC-H board on `f3634ad6`
 
