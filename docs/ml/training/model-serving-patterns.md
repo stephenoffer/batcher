@@ -163,7 +163,7 @@ print([b.to_pydict() for b in pool.run(ds.iter_batches())])
 Results come back in input order, whichever worker produced them, so a downstream join on row
 position stays valid. Setting `target_latency_ms` retunes the batch size online toward that
 per-batch latency instead of maximizing throughput, which is the online-serving trade.
-`min_batch_rows` and `max_batch_rows` bound the adaptation.
+`min_batch_rows` and `max_batch_rows` bound every batch, whether the size is fixed or adapts.
 
 ## Batch and online, one model
 

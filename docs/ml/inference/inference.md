@@ -186,12 +186,12 @@ print([b.column("scaled").to_pylist() for b in pool.run(batches)])
 `run` re-chunks the input to `target_batch_rows`, coalescing small batches and splitting
 large ones. It dispatches across the workers concurrently and yields results in input
 order, so concurrency never reorders your rows. Set `target_latency_ms` to retune the
-batch size online toward a per-batch latency, bounded by `min_batch_rows` and
-`max_batch_rows`. Leave it unset for a fixed size. `objective="throughput"` hill-climbs
-the batch size for rows per second under a VRAM cap instead, which is what offline batch
-work wants.
+batch size online toward a per-batch latency. Leave it unset for a fixed size.
+`objective="throughput"` hill-climbs the batch size for rows per second under a VRAM cap
+instead, which is what offline batch work wants. Whichever you choose, `min_batch_rows` and
+`max_batch_rows` bound every batch the pool dispatches, the first one included.
 
-A batch that exhausts accelerator memory doesn't fail the job. The pool frees the cache, runs the two halves, and concatenates them, and only a single row that still runs out of memory raises. Two cases skip the split. A fragmented allocator is retried once at the same size after its cache is released, and a device whose memory another process holds re-raises at once, since shrinking this batch can't free it.
+A batch that exhausts accelerator memory doesn't fail the job. The pool frees the cache, runs the two halves, and concatenates them, and only a single row that still runs out of memory raises. Two cases skip the split. A fragmented allocator is retried once at the same size after its cache is released, and a device whose memory another process holds re-raises at once, since shrinking this batch can't free it. Either way, the failure also lowers the batch size for the rest of the run, though never below `min_batch_rows`, so it isn't repeated on every later batch.
 
 ## Overlapping stages with `run_pipeline`
 

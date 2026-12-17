@@ -23,6 +23,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from queue import Full, Queue
 from typing import TYPE_CHECKING, Any
 
+from batcher._internal.errors import PlanError
 from batcher._internal.mathx import clamp
 from batcher.config import active_config
 
@@ -320,10 +321,13 @@ class InferencePool:
         worker_factory: zero-arg callable returning a `Worker`; invoked exactly
             `num_workers` times.
         num_workers: pool size (clamped to >= 1).
-        target_batch_rows: rows per dispatched batch.
+        target_batch_rows: rows per dispatched batch, clamped into the row bounds. Under
+            the throughput objective a learned size replaces it as the starting point.
         target_latency_ms: if set, dynamically retune the batch size toward this
             per-batch latency.
-        min_batch_rows / max_batch_rows: bounds for the dynamic size.
+        min_batch_rows / max_batch_rows: bounds on every dispatched batch, from the first,
+            under every objective. A batch that runs out of device memory sets a lower
+            ceiling for the rest of the run, which never goes below `min_batch_rows`.
         max_inflight: cap on submitted-but-unyielded batches, which bounds resident
             memory to the pool rather than the dataset. Defaults to ``num_workers * 4``.
         prefetch: how many source batches to pull ahead on a background thread, so the
@@ -333,6 +337,9 @@ class InferencePool:
             (throughput objective) — the pool records its plateau under `learned_signature`
             in the `MetadataHub` so the next run of the same job starts near the tuned size
             instead of cold-climbing again. Both default to None (the pure hill-climb).
+
+    Raises:
+        PlanError: If `min_batch_rows` is below 1 or above `max_batch_rows`.
     """
 
     def __init__(
@@ -351,6 +358,11 @@ class InferencePool:
         learned_hub: Any = None,
         learned_signature: str | None = None,
     ) -> None:
+        if min_batch_rows < 1 or max_batch_rows < min_batch_rows:
+            raise PlanError(
+                f"InferencePool needs 1 <= min_batch_rows <= max_batch_rows, got "
+                f"min_batch_rows={min_batch_rows}, max_batch_rows={max_batch_rows}"
+            )
         self._factory = worker_factory
         self._num_workers = max(1, num_workers)
         # Bound the submitted-but-unyielded batches. Without a bound, `run` submits the
@@ -363,13 +375,19 @@ class InferencePool:
             max(1, max_inflight) if max_inflight is not None else self._num_workers * 4
         )
         self._prefetch = max(0, prefetch)
-        self._target_rows = max(1, target_batch_rows)
-        self._batcher = _DynamicBatcher(self._target_rows)
+        self._min_rows = min_batch_rows
+        self._max_rows = max_batch_rows
+        # The smallest size an out-of-memory has proved too big, less a margin, held for the
+        # rest of the run under every objective. A fixed size never lowered itself, so every
+        # later batch failed and was bisected; the latency PID's next update put back a size
+        # near the one that had just failed. Never below `min_batch_rows`, as under throughput.
+        self._oom_ceiling: int | None = None
+        target_rows = min(max(target_batch_rows, min_batch_rows), max_batch_rows)
         # Two adaptive objectives (see ml/autobatch). "latency" drives a PID toward
         # `target_latency_ms` (online serving); "throughput" hill-climbs batch size
         # toward max rows/sec under a VRAM cap (offline batch — the Ray Data bulk).
         self._latency_ctl = (
-            _LatencyController(target_latency_ms, min_batch_rows, max_batch_rows, self._target_rows)
+            _LatencyController(target_latency_ms, min_batch_rows, max_batch_rows, target_rows)
             if target_latency_ms is not None and objective == "latency"
             else None
         )
@@ -391,7 +409,7 @@ class InferencePool:
             self._throughput_ctl = ThroughputController(
                 min_rows=min_batch_rows,
                 max_rows=max_batch_rows,
-                initial=self._target_rows,
+                initial=target_rows,
                 hub=learned_hub,
                 signature=learned_signature,
             )
@@ -403,6 +421,11 @@ class InferencePool:
         # right cost, and without it an OOM's ceiling could be overwritten by a concurrent
         # `update` that had already read the pre-failure size.
         self._ctl_lock = threading.Lock()
+        # Built only now, from the controller's own starting size: built first, from the raw
+        # `target_batch_rows`, the first batches ignored the bounds and any learned seed,
+        # because a controller's size reaches the batcher only after a result comes back.
+        ctl = self._latency_ctl or self._throughput_ctl
+        self._batcher = _DynamicBatcher(ctl.current() if ctl is not None else target_rows)
 
     def _note_oom(self, rows: int) -> None:
         """Lower the batch-size target after a batch ran out of device memory.
@@ -414,31 +437,43 @@ class InferencePool:
         happened at all.
 
         Applied to the dispatch batcher too, so the *next* batch is actually built smaller
-        rather than merely being re-split by the retry after failing again.
+        rather than merely being re-split by the retry after failing again. The batcher is
+        retargeted under the lock, so a consumer's update cannot land after it with a size
+        read before the failure.
         """
-        target: int | None = None
         with self._ctl_lock:
             target = self._oom_target(rows)
-        if target is not None:
-            self._batcher.set_target(target)
+            if self._oom_ceiling is None or target < self._oom_ceiling:
+                self._oom_ceiling = target
+            self._batcher.set_target(self._bounded(target))
 
-    def _oom_target(self, rows: int) -> int | None:
-        """The post-OOM batch-size target from whichever controller is engaged."""
+    def _oom_target(self, rows: int) -> int:
+        """The post-OOM batch-size ceiling, called with the controller lock held."""
         if self._throughput_ctl is not None:
             return self._throughput_ctl.note_oom(rows=rows)
-        if self._latency_ctl is not None:
-            # The latency PID has no failure input, and adding one would mean giving it a
-            # second, incommensurable objective. Halving the batcher's target directly is the
-            # equivalent action: the PID keeps steering from latency and simply does so from a
-            # size that fits, converging back up if the OOM really was transient.
-            return max(1, rows // 2)
-        return None
+        # Neither a fixed size nor the latency PID has a failure input, and giving the PID one
+        # would hand it a second, incommensurable objective. Halving the size that failed is the
+        # equivalent action, and `_bounded` holds every later target under it: one batch that
+        # fits is no evidence that a size which already failed has become safe.
+        return max(self._min_rows, rows // 2)
+
+    def _bounded(self, target: int) -> int:
+        """`target` inside the row bounds and under any out-of-memory ceiling."""
+        high = self._max_rows if self._oom_ceiling is None else self._oom_ceiling
+        return max(self._min_rows, min(target, high))
 
     def _next_target(self, out: pa.RecordBatch, latency_ms: float) -> int | None:
-        """The next batch-size target from the active controller, or None if neither
-        is engaged (a fixed batch size)."""
+        """Move the batcher to the active controller's next size and return it.
+
+        None, with the batcher untouched, when no controller is engaged (a fixed size).
+        """
         with self._ctl_lock:
-            return self._observe(out, latency_ms)
+            target = self._observe(out, latency_ms)
+            if target is None:
+                return None
+            target = self._bounded(target)
+            self._batcher.set_target(target)
+            return target
 
     def _observe(self, out: pa.RecordBatch, latency_ms: float) -> int | None:
         """`_next_target`'s body, called with the controller lock already held."""
@@ -538,9 +573,7 @@ class InferencePool:
                     # whenever the head had already finished before we asked.
                     blocked_ms = 0.0 if done else (time.perf_counter() - blocked) * 1000.0
                     self._publish_batch(out.num_rows, latency_ms, blocked_ms, len(pending))
-                    target = self._next_target(out, latency_ms)
-                    if target is not None:
-                        self._batcher.set_target(target)
+                    self._next_target(out, latency_ms)
                     return out
 
                 def drain(block: bool) -> Iterator[pa.RecordBatch]:
