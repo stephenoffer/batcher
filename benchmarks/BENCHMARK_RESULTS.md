@@ -1,6 +1,6 @@
 # Batcher CPU benchmark results
 
-## Busy cores, one-byte RLE values and masked aggregates: TPC-H q10 17%, q17 10% and q1 9% faster at sf100 (2026-12-17, latest)
+## Busy cores, one-byte RLE values, masked aggregates and dictionary keys: TPC-H sf100 0.988x DuckDB by medians (2026-12-17, latest)
 
 One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-H over the public Ray Parquet with
 `--scan --isolate`. Both arms ran on one node in one job, the base built from the same tree with
@@ -39,6 +39,23 @@ base run each time took 681-683 ms against a typical 722-730, and its medians ar
 in one of two modes, ~825 ms or ~950 ms, in both arms: `ab-serial4`'s base ran 931-957 ms, while
 `ab-conf`'s base drew the fast mode three times and its new arm once. What picks q20's mode is not
 yet known, and the fast one is 13% quicker.
+
+### The TPC-H board on `9ac5daaf`
+
+One job (`tpch-board3`) on the committed code, uploaded from a clean worktree at that commit so no
+uncommitted file rode along, against DuckDB 2.0.1, every answer checked; sf100 three runs, the rest
+one:
+
+| Scale | vs DuckDB | Wins | Worst |
+|---|---:|---:|---|
+| sf1 in memory | **0.740** | 19 of 22 | q6 1.75x, q15 1.28x |
+| sf10 in memory | **0.959** | 10 of 22 | q15 1.81x, q6 1.53x, q5 1.48x |
+| sf10 reading Parquet | **0.916** | 16 of 22 | q1 1.21x, q5 1.17x |
+| sf100 reading Parquet | **0.994** | 10 of 22 | q16 1.44x, q2 1.29x, q5 1.18x |
+
+The sf100 row is best of three; by per-query medians it is **0.988**, and each run alone came to
+0.997, 0.991 and 0.993, so all three runs are under DuckDB, where the board on `0b6421cb` had one of
+three over. The margin is about 1%, which a node-to-node difference could erase.
 
 ### Grouping on a Parquet string's dictionary codes
 
