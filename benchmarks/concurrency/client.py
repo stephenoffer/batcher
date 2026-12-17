@@ -11,9 +11,10 @@ Two properties of this loop are load-bearing and easy to get wrong:
 
 **Every response is verified, not just the first.** A wrong answer that appears only at
 16-way concurrency is precisely the failure a throughput number hides, so each request
-checks its result against the oracle fingerprint taken before the run. Verification is a
-fixed-size comparison (`signature.result_signature`) rather than the full multiset gate,
-because it runs thousands of times.
+checks its result against this engine's answer that the correctness gate accepted before
+the run, with the gate's own comparator (`harness.AcceptedResult`): the same float
+tolerance and the same sort-order check, so a repeat is held to exactly the standard the
+first answer passed. The latency sample is taken before the check.
 
 **Open-loop latency is measured from the intended arrival, not the dispatch.** A closed
 loop only issues request k+1 after k returns, so when the engine slows down the client
@@ -33,22 +34,86 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pyarrow as pa
+
 from concurrency.stats import ClientStats, steady_state
 from envinfo import machine_fingerprint, require_release_build
-from signature import result_signature, signatures_match
+from harness import AcceptedResult
 
-if TYPE_CHECKING:
-    import pyarrow as pa
-
-__all__ = ["ClientConfig", "Request", "run_client"]
+__all__ = [
+    "ClientConfig",
+    "References",
+    "Request",
+    "build_requests",
+    "load_references",
+    "run_client",
+    "write_references",
+]
 
 #: One thing a client can ask for: a case name, the callable that runs it, and the
-#: fingerprint its answer must match.
-Request = tuple[str, Callable[[], "pa.Table"], list]
+#: accepted answer its result is checked against.
+Request = tuple[str, Callable[[], pa.Table], AcceptedResult]
+
+#: Case name mapped to the gate's reference answer and the column classes it was compared in.
+References = dict[str, tuple[pa.Table, dict[str, str]]]
+
+
+def build_requests(
+    benchmark: str, ctx, engine: str, cases: list[str], references: References
+) -> list[Request]:
+    """A request for each of `cases` that `engine` runs, checked as the gate checked it.
+
+    The driver's threads and every client process build their requests here, so the two
+    cannot drift apart in what they check: the query's ``ORDER BY`` keys, and the gate's
+    reference compared in the classes it reconciled across the lineup.
+
+    Args:
+        benchmark: The dataset the cases belong to.
+        ctx: The prepared data context the case callables run against.
+        engine: The engine to build requests for.
+        cases: The cases to cycle through, each with an entry in `references`.
+        references: The gate's reference answer per case.
+
+    Returns:
+        One request per case the engine can express.
+    """
+    from registry import REGISTRY
+
+    requests: list[Request] = []
+    for name in cases:
+        case = REGISTRY.select(dataset=benchmark, name=name)[0]
+        fn = case.build(ctx).get(engine)
+        if fn is not None:
+            table, classes = references[name]
+            requests.append((name, fn, AcceptedResult.of(table, case.ordered_by, classes)))
+    return requests
+
+
+def write_references(references: References, directory: str) -> str:
+    """Write `references` as Arrow IPC files in `directory`; return the payload naming them.
+
+    IPC carries every column type exactly. A dictionary column is unified first, because the
+    IPC *file* format refuses a dictionary that changes from one batch to the next.
+    """
+    payload = {}
+    for i, (name, (table, classes)) in enumerate(references.items()):
+        path = os.path.join(directory, f"{i}.arrow")
+        unified = table.unify_dictionaries()
+        with pa.OSFile(path, "wb") as sink, pa.ipc.new_file(sink, unified.schema) as writer:
+            writer.write_table(unified)
+        payload[name] = {"path": path, "classes": classes}
+    return json.dumps(payload)
+
+
+def load_references(payload: str) -> References:
+    """Read back the references `write_references` wrote."""
+    return {
+        name: (pa.ipc.open_file(entry["path"]).read_all(), entry["classes"])
+        for name, entry in json.loads(payload).items()
+    }
 
 
 @dataclass(frozen=True)
@@ -90,7 +155,7 @@ def run_client(config: ClientConfig, requests: list[Request], start_barrier: flo
 
     Args:
         config: This client's loop parameters.
-        requests: The cycle of case name, callable, and expected fingerprint.
+        requests: The cycle of case name, callable, and accepted answer.
         start_barrier: An absolute `time.perf_counter` value every client waits for, so
             all of them begin measuring at the same instant.
 
@@ -126,12 +191,12 @@ def run_client(config: ClientConfig, requests: list[Request], start_barrier: flo
             if issued_at >= deadline:
                 break
 
-        name, fn, expected = requests[index % len(requests)]
+        name, fn, accepted = requests[index % len(requests)]
         index += 1
         try:
             table = fn()
             elapsed_ms = (time.perf_counter() - issued_at) * 1000.0
-            ok, why = signatures_match(expected, result_signature(table))
+            ok, why = accepted.check(table)
             if not ok:
                 # A concurrency-only wrong answer. Record it and keep going: how *often*
                 # it happens is itself the finding.
@@ -178,7 +243,11 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--rate", type=float, default=None)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--start-in", type=float, default=1.0, help="seconds until the shared start")
-    p.add_argument("--signatures", required=True, help="JSON: case name -> expected fingerprint")
+    p.add_argument(
+        "--references",
+        required=True,
+        help="JSON from `write_references`: the gate's reference answer per case",
+    )
     return p.parse_args()
 
 
@@ -198,21 +267,14 @@ def main() -> int:
         import engines as engines_mod
         import suites  # noqa: F401  (import registers every benchmark)
         from context import Context
-        from registry import REGISTRY
 
         engines = engines_mod.resolve([args.engine])
         ctx = Context.build(args.benchmark, args.scale, engines, args.source)
-        signatures = json.loads(args.signatures)
-        wanted = args.cases.split(",")
-        requests: list[Request] = []
-        for name in wanted:
-            case = REGISTRY.select(dataset=args.benchmark, name=name)[0]
-            fn = case.build(ctx)[args.engine]
-            if fn is None:
-                continue
-            requests.append((name, fn, signatures[name]))
+        references = load_references(args.references)
+        wanted = [name for name in args.cases.split(",") if name in references]
+        requests = build_requests(args.benchmark, ctx, args.engine, wanted, references)
         if not requests:
-            raise RuntimeError(f"engine {args.engine!r} expresses none of {wanted}")
+            raise RuntimeError(f"engine {args.engine!r} expresses none of {args.cases}")
 
         config = ClientConfig(
             client_id=args.client_id,

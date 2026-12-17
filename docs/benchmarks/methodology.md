@@ -11,6 +11,7 @@ A fast wrong answer never gets a ratio. The harness in [`benchmarks/harness/`](h
 - **Results compare as a sorted row multiset.** Integers, strings, booleans and decimals compare exactly. Floats compare within a symmetric tolerance.
 - **Ordered results are checked for order.** Every case with an outermost `ORDER BY` is also checked for monotonicity per engine ([`benchmarks/harness/order.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/harness/order.py)).
 - **A disagreement withholds the ratio.** The case reports `FAILED` and the ratio prints as `n/c`.
+- **A result nothing checked is not a pass.** When only one engine produces a result, the case reports `UNVERIFIED` and carries no ratio. A ratio needs two results that were each checked and each matched.
 - **Known semantic differences are recorded, not excused.** [`benchmarks/harness/divergences.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/harness/divergences.py) names which engine is right for each one, with a citation. Such a case reports `DIVERGENT` and still carries no ratio.
 - **Self-comparisons are type-strict.** Scripts that compare Batcher against itself, single node against distributed or CPU against GPU, pass `strict_types=True`.
 

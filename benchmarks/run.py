@@ -48,6 +48,7 @@ from harness import (
     format_summary,
     format_unstable,
     print_table,
+    run_failures,
     run_isolated,
     summarize,
     write_run_record,
@@ -464,9 +465,17 @@ def main() -> int:
     # one. Failing the run on those would put standing pressure to change Batcher to match
     # a comparator's deviation, which is the outcome that module exists to prevent. The row
     # still never reads OK, still carries no ratio, and still prints its reason.
-    failed = [r for r in all_results if r.status in ("FAILED", "ERROR", "KILLED")]
+    failed = run_failures(all_results)
     divergent = [r for r in all_results if r.status == "DIVERGENT"]
     degenerate = [r for r in all_results if r.status == "DEGENERATE"]
+    unverified = [r for r in all_results if r.status == "UNVERIFIED"]
+    if unverified:
+        # A self-check is not a check. These rows carry no ratio and are out of every
+        # geomean; the ones whose check was lost to an engine error also fail the run below.
+        print(
+            f"{len(unverified)} query(ies) UNVERIFIED: only one engine produced a result, so "
+            "nothing checked it. Add an independent engine (duckdb) to verify them."
+        )
     if divergent:
         print(
             f"{len(divergent)} query(ies) DIVERGENT: a recorded semantic difference, not a "
@@ -481,9 +490,15 @@ def main() -> int:
             "carrying no information. Check the data actually loaded before reading these."
         )
     if failed:
-        print(f"{len(failed)} query(ies) FAILED correctness, errored, or died.")
+        print(
+            f"{len(failed)} query(ies) FAILED correctness, errored, died, or lost their only "
+            "check to an engine error."
+        )
         return 1
-    print("All correctness checks passed.")
+    if unverified:
+        print("Every check that ran passed; the UNVERIFIED rows above were not checked.")
+    else:
+        print("All correctness checks passed.")
     return 0
 
 

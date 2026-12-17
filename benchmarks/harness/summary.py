@@ -57,6 +57,7 @@ _EXCLUDED = {
     "KILLED": "the case took its process down",
     "DIVERGENT": "a recorded semantic difference — unlike work, so unlike times",
     "DEGENERATE": "every engine returned nothing; the timing is of no work",
+    "UNVERIFIED": "nothing checked the result: only one engine produced one",
 }
 
 
@@ -137,8 +138,10 @@ def summarize(results: list[CompareResult], engines: list[str]) -> list[Summary]
             if missing:
                 excluded[missing] = excluded.get(missing, 0) + 1
                 continue
-            if b.correct is False or c.correct is False:
-                excluded["FAILED"] = excluded.get("FAILED", 0) + 1
+            if b.correct is not True or c.correct is not True:
+                # A verified pair only: a result nothing checked carries `correct is None`.
+                key = "FAILED" if False in (b.correct, c.correct) else "UNVERIFIED"
+                excluded[key] = excluded.get(key, 0) + 1
                 continue
             ratio = b.ms / c.ms
             ratios.append(ratio)
@@ -311,7 +314,7 @@ def case_ratios(per_run: list[list[CompareResult]], engine: str) -> dict[str, li
             b, c = r.engines.get("batcher"), r.engines.get(engine)
             if b is None or c is None or not b.ms or not c.ms:
                 continue
-            if r.status in _EXCLUDED or b.correct is False or c.correct is False:
+            if r.status in _EXCLUDED or b.correct is not True or c.correct is not True:
                 continue
             out.setdefault(r.name, []).append(b.ms / c.ms)
     return out

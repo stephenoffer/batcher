@@ -17,7 +17,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING, Any
 
-from .compare import ENGINE_MARK, CompareResult, EngineResult
+from .compare import ENGINE_MARK, CompareResult, EngineResult, _lost_check
 
 if TYPE_CHECKING:  # `summary` imports this module for `cell_status`
     from .summary import Summary
@@ -52,8 +52,11 @@ def _fmt_ms(er: EngineResult) -> str:
 
 
 #: Printed in a ratio cell whose two timings exist but must not be divided, because at
-#: least one of them belongs to a result that failed the correctness gate.
+#: least one of them belongs to a result that failed, or never had, the correctness gate.
 NOT_COMPARABLE = "n/c"
+
+#: Row statuses whose ratios are withheld even where every engine on the row matched.
+_NO_RATIO = ("DIVERGENT", "DEGENERATE", "UNVERIFIED")
 
 
 def _ratio(b: EngineResult, other: EngineResult, status: str = "OK") -> str:
@@ -72,11 +75,17 @@ def _ratio(b: EngineResult, other: EngineResult, status: str = "OK") -> str:
     withheld. The check is per engine rather than per row because ``correct`` is set per
     engine: one comparator disagreeing, or one engine failing the sort-order check, must not
     void the ratios of the engines that agreed.
+
+    A ratio needs a *verified pair*: both results checked and both matched. Not merely
+    "neither failed", because a result nothing checked has ``correct is None``, and a record
+    parsed from an older run may not carry the field at all.
     """
-    if b.correct is False or other.correct is False or status in ("DIVERGENT", "DEGENERATE"):
+    if b.correct is False or other.correct is False or status in _NO_RATIO:
         return NOT_COMPARABLE
     if not b.ms or not other.ms:
         return "-"
+    if b.correct is not True or other.correct is not True:
+        return NOT_COMPARABLE
     return f"{b.ms / other.ms:.2f}x"
 
 
@@ -143,8 +152,32 @@ def print_table(results: list[CompareResult], engines: list[str]) -> None:
             f"{NOT_COMPARABLE} = not comparable: the timings are shown but the ratio is "
             "withheld. The row's status says why — FAILED is a defect, DIVERGENT a recorded\n"
             "      semantic difference, DEGENERATE an agreement between results carrying no "
-            "information (the engines agree; nothing was compared)."
+            "information (the engines agree; nothing was compared), UNVERIFIED a result\n"
+            "      nothing checked."
         )
+
+
+def run_failures(results: list[CompareResult]) -> list[CompareResult]:
+    """The cases that make a run exit non-zero.
+
+    A wrong answer, a case no engine answered, and a case that took its process down fail
+    the run. So does an ``UNVERIFIED`` case whose lineup had a check to make and lost it to an
+    engine that raised: the comparison was required and did not happen. A lineup with nothing
+    to check against, ``--engines batcher`` alone or a case every other engine marks ``n/a``,
+    stays ``UNVERIFIED`` without failing the run, because no check was ever on offer.
+
+    Args:
+        results: Every case's comparison result.
+
+    Returns:
+        The failing cases, in their original order.
+    """
+    return [
+        r
+        for r in results
+        if r.status in ("FAILED", "ERROR", "KILLED")
+        or (r.status == "UNVERIFIED" and any(_lost_check(er) for er in r.engines.values()))
+    ]
 
 
 def print_distribution(results: list[CompareResult], engines: list[str]) -> None:
