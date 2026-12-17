@@ -18,6 +18,7 @@ the envelope, returns `None` here and takes the path it would have taken anyway.
 from __future__ import annotations
 
 import copy
+import json
 import math
 import re
 import time
@@ -38,6 +39,7 @@ from batcher.api.orchestration.chunked_sideways import (
 )
 from batcher.api.orchestration.sizing import projected_input_bytes
 from batcher.api.orchestration.stages import read_scanned
+from batcher.io.predicate import conjuncts
 
 if TYPE_CHECKING:
     from batcher.io.source import Source
@@ -399,11 +401,19 @@ def _native_reads(
     `ids` reads the same source object: `read_scanned` reads such bindings once for all of them,
     which reading each here would undo. A pushed row cap or ordering keeps the resident read,
     which applies them.
+
+    Bindings of one source that push the same filter are the exception (`_filtered_alike`):
+    each is read here, filtered as it is decoded, so reading it twice costs what its filter
+    keeps. TPC-H q2 binds `part` twice behind `p_size = 15 AND
+    p_type LIKE '%BRASS'`; read once here it was all 20M rows decoded, exported and imported
+    back, ~155 of the query's 418 ms at sf100, before the engine filtered it twice.
     """
     shared = Counter(id(sources[i]) for i in ids)
     out: dict[int, tuple[pa.RecordBatch, Any]] = {}
     for i in sorted(ids):
-        if shared[id(sources[i])] > 1 or opt.source_limits.get(i) is not None:
+        if shared[id(sources[i])] > 1 and not _filtered_alike(sources, opt, ids, i):
+            continue
+        if opt.source_limits.get(i) is not None:
             continue
         if opt.source_orderings.get(i):
             continue
@@ -413,6 +423,27 @@ def _native_reads(
         if read is not None and carrier is not None:
             out[i] = (carrier, read)
     return out
+
+
+def _filtered_alike(sources: list[Source], opt: PhysicalPlan, ids: set[int], i: int) -> bool:
+    """Whether every binding in `ids` reading `sources[i]` pushes one filter, in any order.
+
+    The filter must be there: an unfiltered source read once per binding is decoded whole
+    each time, which is what `read_scanned`'s one read for all of them avoids.
+    """
+    terms = _filter_terms(opt.source_predicates.get(i))
+    return terms is not None and all(
+        _filter_terms(opt.source_predicates.get(j)) == terms
+        for j in ids
+        if sources[j] is sources[i]
+    )
+
+
+def _filter_terms(predicate: dict | None) -> list[str] | None:
+    """`predicate`'s conjuncts, each spelled canonically, sorted; `None` for no predicate."""
+    if predicate is None:
+        return None
+    return sorted(json.dumps(term, sort_keys=True) for term in conjuncts(predicate))
 
 
 def _shared(sources: list[Source], opt: PhysicalPlan, i: int) -> bool:

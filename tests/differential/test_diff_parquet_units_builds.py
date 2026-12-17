@@ -7,7 +7,7 @@ These tests write both sides as multi-file Parquet with small row groups, hold t
 DuckDB, and check that the native reads were really requested: build sides with NULL keys, a
 predicate pruning some of a build side's row groups, one no row group can satisfy, a dimension
 filtered on a string, several build sides at once, LEFT and anti joins, and a source bound
-twice, which keeps the control plane's shared read.
+twice, which keeps the control plane's shared read unless both bindings push one filter.
 """
 
 from __future__ import annotations
@@ -160,4 +160,18 @@ def test_a_source_bound_twice_keeps_the_shared_read(duck, tables, native_reads):
     got = _session(root).sql(query).collect()
     assert native_reads, "the query did not take the engine's row-group read"
     assert not any(len(r) > 1 for r in native_reads), "a shared source was read per binding"
+    assert_same_for_query(got, duck.sql(query), query)
+
+
+def test_a_source_bound_twice_behind_one_filter_is_read_per_binding(duck, tables, native_reads):
+    """Two bindings pushing the same projection and filter are each read by the engine."""
+    root, whole = tables
+    query = (
+        "SELECT count(*) AS n, sum(f_amt) AS s FROM fact JOIN orders a ON f_ok = a.o_ok "
+        "JOIN orders b ON f_ok = b.o_ok WHERE a.o_prio = 'LOW' AND b.o_prio = 'LOW'"
+    )
+    for name, table in whole.items():
+        duck.register(name, table)
+    got = _session(root).sql(query).collect()
+    assert any(len(r) > 1 for r in native_reads), "the bindings kept the shared read"
     assert_same_for_query(got, duck.sql(query), query)
