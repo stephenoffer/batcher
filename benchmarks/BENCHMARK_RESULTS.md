@@ -43,6 +43,12 @@ but no read in q22 reaches the prefilter (the `customer` columns it reads are al
   `lineitem` file's columns in page-sized blocks: the pure-Rust `snap` the engine's reader
   uses was 5-16% faster than Google's C++ library on every column (`snappy-x86b`). Snappy is
   41% of q5's CPU and 53% of q17's at sf100 by `perf`, so that time is volume, not library.
+- **Rewriting q16's `COUNT(DISTINCT)` as a distinct and a count at every scale.**
+  `count_distinct_to_distinct_count` fires only when the groups number fewer than the cores,
+  and q16's 27,840 do not. With that gate removed (`ab-cdistinct`, q16 alone, best of 5) the
+  rewrite lost everywhere: 11 -> 16.5 ms at sf1 and 37 -> 68 ms at sf10 in memory, 83 -> 97 ms
+  at sf10 and 455 -> 600 ms at sf100 reading Parquet. The gate stays. The same job shows where
+  q16 actually loses: in memory at sf10 it is 0.63x DuckDB, reading Parquet 1.17x.
 
 ### Where the remaining sf100 losses are
 
@@ -82,9 +88,11 @@ DuckDB's q6 read 711 ms in one and 604 ms in the other. That is most of 1.012 ag
 
 `0951943e`. `09a750f6` pickled an `ImportedBatches` as a plain list, and `InMemorySource`
 pickles its read memo, so a source shipped to a Ray worker raised
-`AttributeError: 'list' object has no attribute 'copy_shared'` on every read there. CI runs no
-Ray. Running every Ray-using integration file (104) on a fresh local cluster found it in three
-(`test_sql_catalog_distributed`, `test_ml_preprocessors_distributed`, `test_graph_distributed`).
+`AttributeError: 'list' object has no attribute 'copy_shared'` on every read there. CI's
+Distributed (Ray) lane failed on exactly these three after `f688d4a3` was pushed
+(`test_sql_catalog_distributed`, `test_ml_preprocessors_distributed`, `test_graph_distributed`);
+the fix's commit message says CI runs no Ray, which is wrong. Running every Ray-using integration
+file (104) on a fresh local cluster found the same three.
 With the fix: 1,324 passed. The two failures left are environmental: a threads-or-processes
 probe that measured under the sweep's own load (3 of 3 pass on a quiet machine), and a
 `socket.gaierror` on the laptop that fails at HEAD too.
