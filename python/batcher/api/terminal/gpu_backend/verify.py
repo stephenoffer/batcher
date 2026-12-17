@@ -38,6 +38,7 @@ no rows at all.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -235,12 +236,22 @@ def _values_mismatch(gpu: pa.Table, cpu: pa.Table) -> str | None:
 
 
 def _differs(a: Any, b: Any) -> bool:
-    """Whether two cell values disagree beyond floating-point accumulation order."""
+    """Whether two cell values disagree beyond floating-point accumulation order.
+
+    Non-finite floats are classified before any tolerance applies, because the tolerance is
+    scaled by the values: a NaN or an infinity made it NaN or infinite, every comparison
+    against it was false, and a device returning NaN where the engine returned 42 passed. So
+    any NaN matches any other NaN (a device need not keep a NaN's sign or payload) and nothing
+    else, an infinity matches only an infinity of the same sign, and two finite values agree
+    within `_FLOAT_RTOL` of the larger magnitude, or absolutely when both are below 1.
+    """
     if a is None or b is None:
         return a is not b
     if isinstance(a, float) and isinstance(b, float):
-        if a != a and b != b:  # NaN == NaN, for this purpose
-            return False
+        if math.isnan(a) or math.isnan(b):
+            return not (math.isnan(a) and math.isnan(b))
+        if math.isinf(a) or math.isinf(b):
+            return a != b
         scale = max(abs(a), abs(b), 1.0)
         return abs(a - b) > _FLOAT_RTOL * scale
     return a != b

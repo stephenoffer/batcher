@@ -108,6 +108,33 @@ def test_a_real_numeric_error_is_still_caught_under_the_tolerance():
     assert compare_results(gpu, cpu) is not None
 
 
+_NAN, _INF = float("nan"), float("inf")
+
+
+@pytest.mark.parametrize(
+    ("device", "engine"),
+    [(_NAN, 42.0), (42.0, _NAN), (_INF, 42.0), (42.0, -_INF), (_INF, -_INF), (_NAN, _INF)],
+)
+def test_a_non_finite_value_against_a_different_one_is_caught(device, engine):
+    """A NaN or an infinity made the tolerance NaN or infinite, so every such pair agreed.
+
+    The tolerance is scaled by the larger magnitude, and `x > nan` and `inf > inf` are both
+    false: a device returning NaN where the engine returned 42 passed shadow verification,
+    while 1 against 42 was caught.
+    """
+    gpu = _table(x=pa.array([device], pa.float64()))
+    cpu = _table(x=pa.array([engine], pa.float64()))
+    assert compare_results(gpu, cpu) is not None
+
+
+@pytest.mark.parametrize(("device", "engine"), [(_INF, _INF), (-_INF, -_INF), (-_NAN, _NAN)])
+def test_equal_infinities_and_any_two_nans_agree(device, engine):
+    """An infinity matches only its own sign; a NaN's sign or payload is not part of the answer."""
+    gpu = _table(x=pa.array([device], pa.float64()))
+    cpu = _table(x=pa.array([engine], pa.float64()))
+    assert compare_results(gpu, cpu) is None
+
+
 def test_nulls_and_nan_compare_as_themselves():
     nan = float("nan")
     both_nan = _table(x=pa.array([nan], pa.float64()))
