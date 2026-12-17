@@ -88,9 +88,24 @@ class TestTheRewrite:
         image = stage.input.items[-1]
         assert (image.alias, image.expr.to_ir()) == ("image", col("bytes").to_ir())
 
-    def test_the_default_device_keeps_the_engine_decode(self):
+    def test_the_default_device_is_chosen_by_the_stage(self):
         stage = _images(lambda c: c.image.to_tensor(16, 16)).map_batches(_Identity, num_gpus=1)
+        assert stage._plan.fn.__name__ == "_IdentityWithImageDecode"
+        assert col("bytes").image.to_tensor_f32(16, 16).device == "auto"
+
+    def test_device_cpu_keeps_the_engine_decode(self):
+        cpu = _images(lambda c: c.image.to_tensor(16, 16, device="cpu"))
+        stage = cpu.map_batches(_Identity, num_gpus=1)
         assert isinstance(stage._plan.input, Project)
+        assert stage._plan.fn is _Identity
+
+    def test_an_auto_decode_left_on_the_host_says_nothing(self):
+        import warnings
+
+        filtered = _images(lambda c: c.image.to_tensor(16, 16)).filter(col("id") >= 0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", PerformanceWarning)
+            stage = filtered.map_batches(_Identity, num_gpus=1)
         assert stage._plan.fn is _Identity
 
     def test_a_device_the_api_does_not_know_is_refused(self):
@@ -100,8 +115,9 @@ class TestTheRewrite:
             col("bytes").image.to_tensor_f32(16, 16, device="cuda:0")
 
     def test_the_request_stays_off_the_wire(self):
-        cpu = col("bytes").image.to_tensor(16, 16).to_ir()
-        assert col("bytes").image.to_tensor(16, 16, device="gpu").to_ir() == cpu
+        cpu = col("bytes").image.to_tensor(16, 16, device="cpu").to_ir()
+        for device in ("gpu", "auto"):
+            assert col("bytes").image.to_tensor(16, 16, device=device).to_ir() == cpu
 
     def test_a_cpu_stage_keeps_the_engine_decode(self):
         stage = _images().map_batches(_Identity)._plan
@@ -152,6 +168,13 @@ class TestReadImagesForwardsTheRequest:
         ds = bt.from_pydict({"bytes": [_ROWS[0]]})
         with pytest.raises(PlanError, match="fit='stretch'"):
             image_tensor_dataset(ds, size=(8, 8), fit="letterbox", device="gpu")
+
+    def test_auto_takes_the_host_for_a_fit_with_no_device_decode(self):
+        from batcher.ml.decode import image_tensor_dataset
+
+        ds = bt.from_pydict({"bytes": [_ROWS[0]]})
+        item = image_tensor_dataset(ds, size=(8, 8), fit="letterbox")._plan.items[-1]
+        assert item.expr.fn == "letterbox"
 
     def test_read_images_passes_device_through(self, tmp_path):
         (tmp_path / "a.png").write_bytes(_png(9))

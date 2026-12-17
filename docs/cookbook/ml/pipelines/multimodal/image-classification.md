@@ -105,9 +105,9 @@ Where an image is decoded is part of the expression that decodes it. `device` on
 
 | `device` | Where the decode runs |
 |---|---|
-| `"cpu"`, the default | In the engine on the host, one chunk at a time on its own thread while the model runs the previous batch. |
+| `"auto"`, the default | In the GPU stage that reads the column, on its device or on its host cores, whichever the stage measures faster on that kind of machine. The measurement is remembered, so the next run starts on the faster one. |
 | `"gpu"` | On the device of the GPU stage that reads the column. The stage receives the JPEG bytes and decodes every batch there. |
-| `"auto"` | Split between that stage's device and its host cores, at the share that gives the stage the most rows a second. |
+| `"cpu"` | In the engine on the host, one chunk at a time on its own thread while the model runs the previous batch. |
 
 ```python
 # docs: skip
@@ -130,20 +130,20 @@ class ResNet:
 
 
 photos = bt.read.parquet("s3://bucket/photos/")  # a binary "jpeg" column
-scored = photos.with_columns(image=col("jpeg").image.to_tensor(224, 224, device="gpu")).ml.infer(
+scored = photos.with_columns(image=col("jpeg").image.to_tensor(224, 224)).ml.infer(
     ResNet, output_columns=["label"], batch_format="torch", num_gpus=1, concurrency=4
 )
 ```
 
-`bt.read.images(path, size=(224, 224), device="gpu")` is the same request on a directory of image files.
+`bt.read.images(path, size=(224, 224))` is the same pipeline on a directory of image files. Pass `device="gpu"` to decode on the device whatever the stage measures, or `device="cpu"` to keep the decode in the engine.
 
-A stage takes a `"gpu"` or `"auto"` decode that sits in the projection directly beneath it, on a column it may read. Put the decode right below the model stage, as above; if a filter or another operator stands between them, the stage cannot take it, the engine decodes it on the host, and Batcher raises a `PerformanceWarning` saying so. Read without a GPU stage, for instance to look at a few decoded images, the column decodes on the host as with `"cpu"`.
+A stage takes an `"auto"` or `"gpu"` decode that sits in the projection directly beneath it, on a column it may read. Put the decode right below the model stage, as above. If a filter or another operator stands between them, the stage cannot take it and the engine decodes it on the host. For `"gpu"` Batcher raises a `PerformanceWarning` saying so; for `"auto"` the host is one of its two answers, so it says nothing. Read without a GPU stage, for instance to look at a few decoded images, the column decodes on the host as with `"cpu"`.
 
 The device decode needs a device JPEG decoder on the workers: NVIDIA's nvImageCodec (`pip install nvidia-nvimgcodec-cu12`) where it is installed, torchvision's nvJPEG path otherwise. A worker without either, a PNG, and a JPEG the device decoder cannot read all go to the engine, so the stage computes what the host decode would have. A device decode is not bit-identical to the host decoder: like any two JPEG decoders, they differ by a level or two on some pixels.
 
-Ask for `batch_format="torch"` with it. The image column then arrives as a tensor already on the device, so moving it there again is a no-op. Every other batch format receives host memory.
+Ask for `batch_format="torch"` with it. The image column then arrives as a tensor already on the device, whichever side decoded it, so moving it there again is a no-op. Every other batch format receives host memory.
 
-`"cpu"` is the default on measurement. On four A10G nodes with ResNet-50 over 76k photographs, the host decode ran 1.83x Ray Data's PIL pipeline with eight cores a GPU and 1.72x with four, against 1.45x and 1.52x with the decode on the device. An A10G has no hardware JPEG engine, so a decode on it takes time from the model. Parts that have them, such as the A100, H100 and L4, have not been measured.
+`"auto"` is the default because neither fixed placement wins everywhere. On four A10G nodes with ResNet-50 over 76k photographs, the host decode ran 1.79x Ray Data's PIL pipeline with eight cores a GPU, against 1.51x on the device. With four cores the order flipped: 1.72x on the host, 1.85x on the device. An A10G has no hardware JPEG engine, so a decode on it takes time from the model, and whether that pays depends on how many cores feed each GPU. `"auto"` ran 1.81x with eight cores and 1.77x with four. That is as fast as the better placement on the first shape and behind `"gpu"` on the second, where it mostly kept the host. The first two runs on a new kind of machine measure the two placements, and every later run starts on the faster one. Parts with hardware JPEG engines, such as the A100, H100 and L4, have not been measured.
 
 :::{warning}
 A GPU stage handed a bare function raises a `PerformanceWarning`, and that warning is nearly always a real 10× on the table. The weights belong in `__init__`, which runs once per worker, not in the call the engine makes on every batch.

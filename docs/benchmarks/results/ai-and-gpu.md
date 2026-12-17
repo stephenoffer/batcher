@@ -89,7 +89,9 @@ Three cluster runs measure the same pipelines on other engines.
 | 4x A10G, 8 cores each | **11.97 s** | 21.93 s | 34.55 s |
 | 4x A10G, 4 cores each, half the images | **12.16 s** | 20.89 s | not run |
 
-That is **1.83x Ray Data and 2.89x Daft** on the 8-core nodes and **1.72x Ray Data** on the 4-core ones. Batcher's decode runs in the engine on the host, one chunk at a time on its own thread, while the model runs the previous batch. Decoding on the GPU instead, `.image.to_tensor(..., device="gpu")`, was slower on these A10Gs, which have no hardware JPEG engine. Running Ray Data's own PIL function as a Batcher stage was 0.47x Ray Data, and that gap is open.
+That is **1.83x Ray Data and 2.89x Daft** on the 8-core nodes and **1.72x Ray Data** on the 4-core ones, with the decode in the engine on the host, one chunk at a time on its own thread, while the model runs the previous batch. Running Ray Data's own PIL function as a Batcher stage was 0.47x Ray Data, and that gap is open.
+
+Where the decode should run depends on the cores feeding each GPU. These A10Gs have no hardware JPEG engine, so a device decode takes time from the model. In a later run of the same harness, decoding on the device, `.image.to_tensor(..., device="gpu")`, ran 1.51x Ray Data on the 8-core nodes against 1.79x on the host, and 1.85x on the 4-core nodes against 1.72x. `device="auto"`, the default, decodes in the GPU stage wherever that stage measures faster and remembers the answer across runs. It ran **1.81x** on the 8-core nodes and **1.77x** on the 4-core ones, where it mostly kept the host and trailed the device decode.
 
 **Scoring an image corpus.** On six single-T4 nodes, every engine built the identical seeded network, scored the corpus through one actor per GPU, and returned a checksum that gated the timing ([`benchmarks/gpu_backend/vs_ray_daft_gpu_inference.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/gpu_backend/vs_ray_daft_gpu_inference.py), 2026-09-06):
 

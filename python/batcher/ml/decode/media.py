@@ -34,7 +34,7 @@ def image_tensor_dataset(
     fit: str = "stretch",
     source_column: str = "bytes",
     output_column: str = "image",
-    device: str = "cpu",
+    device: str = "auto",
 ) -> Dataset:
     """Decode an image-bytes column into a ``(H, W, 3)`` uint8 tensor column.
 
@@ -57,17 +57,17 @@ def image_tensor_dataset(
       which is where the missed detections live but also where most of the clutter is.
 
     `device` is `.image.to_tensor`'s: where the stretch decode runs. The other two fits
-    decode in the engine only.
+    decode in the engine only, which ``"auto"`` takes as its answer and ``"gpu"`` refuses.
     """
     from batcher.plan.expr_ir import col
 
     height, width = _require_size(size, "read.images(decode=True)")
     if fit not in _FIT_MODES:
         raise PlanError(f"read.images(fit=...) must be one of {list(_FIT_MODES)}, got {fit!r}")
-    if device != "cpu" and fit != "stretch":
+    if device == "gpu" and fit != "stretch":
         raise PlanError(
-            f"read.images(device={device!r}) decodes on a GPU stage only with fit='stretch'; "
-            f"fit={fit!r} has no device decode, so use device='cpu' or fit='stretch'"
+            f"read.images(device='gpu') decodes on a GPU stage only with fit='stretch'; "
+            f"fit={fit!r} has no device decode, so use device='auto' or fit='stretch'"
         )
     source = col(source_column)
     if fit == "letterbox":

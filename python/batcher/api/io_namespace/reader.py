@@ -994,7 +994,7 @@ class Reader:
         decode: bool = False,
         size: tuple[int, int] | None = None,
         fit: str = "stretch",
-        device: str = "cpu",
+        device: str = "auto",
         **opts: Any,
     ) -> Dataset:
         """List image file(s) as ``{uri, bytes, size, mime}`` + header-metadata rows.
@@ -1017,10 +1017,11 @@ class Reader:
                 remainder, the object-detection choice since stretching moves every
                 predicted box), or ``"center_crop"`` (keep the centre at native resolution
                 and discard the border).
-            device: Where the decode runs: ``"cpu"`` (the engine, on the host), ``"gpu"``
-                (on the device of the GPU `map_batches` stage that reads ``image``) or
-                ``"auto"`` (split between that stage's device and its host cores). See
-                `.image.to_tensor`. Only ``fit="stretch"`` has a device decode.
+            device: Where the decode runs: ``"auto"`` (the default: whichever of the GPU
+                `map_batches` stage's device and host cores it measures faster), ``"gpu"`` (on
+                that stage's device) or ``"cpu"`` (the engine, on the host). See
+                `.image.to_tensor`. Only ``fit="stretch"`` has a device decode; ``"auto"``
+                decodes any other fit on the host.
             opts: Format-specific reader options forwarded to the source.
 
         Returns:
@@ -1028,7 +1029,7 @@ class Reader:
 
         Raises:
             PlanError: If `fit` is not one of the three, `size` is missing or invalid, or a
-                `device` other than ``"cpu"`` is asked of a `fit` with no device decode.
+                ``device="gpu"`` is asked of a `fit` with no device decode.
 
         Examples:
             .. doctest::

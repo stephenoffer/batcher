@@ -24,9 +24,9 @@ device, whichever side decoded it, which is the point of decoding there; every o
 gets host memory.
 
 Only a decode that asks for it moves: ``to_tensor`` or ``to_tensor_f32`` with
-``device="gpu"`` or ``"auto"``, directly beneath the stage, on a column the stage may read and
-does not declare preserved. ``device="cpu"`` is the default because on the A10G nodes
-measured, streaming the decode on the host was faster.
+``device="gpu"`` or ``"auto"`` (the default), directly beneath the stage, on a column the stage
+may read and does not declare preserved. Only ``"gpu"`` warns when it cannot move: ``"auto"``
+left on the host is one of its own two answers.
 
 Turning the encoded bytes into per-row decoder inputs is a Python loop over the batch's rows.
 It builds views, one per row, and the decoding itself runs in the decoder; it is the same
@@ -126,7 +126,7 @@ def _eligible(node: MapBatches) -> bool:
 
 
 def _requested(plan) -> list[str]:
-    """The columns a device decode is asked for in the row-wise run of nodes below a stage.
+    """The columns ``device="gpu"`` asks for in the row-wise run of nodes below a stage.
 
     Walked down to the next `map_batches` or the scan, which is how far a decode could have
     reached this stage: past a `map_batches` it belongs to that stage, and past a scan there
@@ -140,7 +140,7 @@ def _requested(plan) -> list[str]:
             names.extend(
                 i.alias
                 for i in plan.items
-                if isinstance(i.expr, ImageFunc) and i.expr.device != "cpu"
+                if isinstance(i.expr, ImageFunc) and i.expr.device == "gpu"
             )
         plan = plan.input
     return names

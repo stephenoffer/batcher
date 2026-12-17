@@ -350,26 +350,27 @@ class _ImageNamespace:
             )
         return ImageFunc("convert", self._e, mode=mode, **_container("convert", format, quality))
 
-    def to_tensor(self, width: int, height: int, *, device: str = "cpu") -> ImageFunc:
+    def to_tensor(self, width: int, height: int, *, device: str = "auto") -> ImageFunc:
         """Decode and resize to ``(width, height)``, flattened to RGB8 pixels.
 
         The training-ingest path: it produces a fixed-size numeric column that feeds
         a model directly, with no per-row Python.
 
-        `device` chooses where the decode runs. ``"cpu"`` decodes in the engine on the host,
-        one chunk at a time on its own thread, overlapped with whatever reads the column.
-        ``"gpu"`` hands the decode to the `map_batches` stage with ``num_gpus > 0`` directly
-        above it: the stage receives the JPEG bytes and decodes every batch on its own device
-        (nvImageCodec where installed, else torchvision), so the host cores never see a pixel.
-        ``"auto"`` lets that stage split each batch between its device and its host cores at
-        the share that gives it the most rows a second. With no GPU stage reading the column,
-        the engine decodes it on the host whatever `device` says. A device decode can differ
-        from the host's by a level or two on some pixels, as any two JPEG decoders do.
+        `device` chooses where the decode runs. ``"auto"``, the default, hands the decode to
+        the `map_batches` stage with ``num_gpus > 0`` directly above it, which decodes each
+        batch on its own device or on its host cores, whichever it measures faster on that
+        kind of machine, and remembers the answer for the next run. ``"gpu"`` always decodes
+        on that stage's device (nvImageCodec where installed, else torchvision), so the host
+        cores never see a pixel. ``"cpu"`` always decodes in the engine on the host, one chunk
+        at a time on its own thread, overlapped with whatever reads the column. With no GPU
+        stage reading the column, the engine decodes it on the host whatever `device` says. A
+        device decode can differ from the host's by a level or two on some pixels, as any two
+        JPEG decoders do.
 
         Args:
             width: Target width in pixels.
             height: Target height in pixels.
-            device: ``"cpu"`` (the default), ``"gpu"``, or ``"auto"``.
+            device: ``"auto"`` (the default), ``"gpu"``, or ``"cpu"``.
 
         Returns:
             An expression evaluating to a ``FixedSizeList<u8>`` of ``height * width * 3``
@@ -403,7 +404,7 @@ class _ImageNamespace:
         mean: list[float] | None = None,
         std: list[float] | None = None,
         channels_first: bool = False,
-        device: str = "cpu",
+        device: str = "auto",
     ) -> ImageFunc:
         """Decode, resize, and normalize to a model-ready ``float32`` tensor.
 
@@ -423,8 +424,8 @@ class _ImageNamespace:
                 the mean shift; defaults to no scaling. Values must be non-zero.
             channels_first: Emit ``CHW`` (channel, height, width) instead of the default
                 ``HWC`` — the layout most torch models expect.
-            device: Where the decode runs, as for `to_tensor`: ``"cpu"`` (the default),
-                ``"gpu"`` or ``"auto"``. On a GPU stage the normalization runs on the device
+            device: Where the decode runs, as for `to_tensor`: ``"auto"`` (the default),
+                ``"gpu"`` or ``"cpu"``. On a GPU stage the normalization runs on the device
                 too, with the engine's arithmetic, so the same pixels give the same floats.
 
         Returns:

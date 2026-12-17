@@ -241,7 +241,10 @@ These are real, and none of the competitors have all of them:
    GPU and 1.72x with four**, and 2.89x Daft (`benchmarks/cluster/gpu_image_decode.py`,
    2026-12-16). That needed one change: a projection beneath a GPU stage used to force the
    materializing path, so the decode of a whole partition finished before the first forward
-   pass; it now streams per chunk (`core.udf.stream.EngineStep`). Ray Data's own PIL function run
+   pass; it now streams per chunk (`core.udf.stream.EngineStep`). Where the decode should run
+   is not fixed: on the same A10Gs a device decode ran 1.51x with eight cores a GPU and 1.85x
+   with four. `device="auto"`, the default, chooses per kind of machine and ran 1.81x and
+   1.77x, so it trails the device decode on the four-core shape. Ray Data's own PIL function run
    as a Batcher stage is **0.47x** Ray Data: a Python host stage on the staged route is still
    behind Ray Data's process-per-core tasks, and the cause is not established.
 3. **A learned cross-query loop.** Sketch-backed cardinality (HLL/KLL wired end to
