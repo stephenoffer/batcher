@@ -159,19 +159,11 @@ def _fixed_tensor_to_ragged(array: pa.Array) -> pa.Array:
     cast target for an extension type, and the row buffers have to be rewritten anyway.
     """
     from batcher.io.formats.ml.ragged import to_ragged_tensor_column
+    from batcher.io.formats.ml.tensor import tensor_rows
 
-    if isinstance(array, pa.ChunkedArray):
-        array = array.combine_chunks()
-    if array.null_count:
-        # `to_numpy_ndarray` refuses a column with nulls, so the null rows are carried
-        # through as `None` -- which `to_ragged_tensor_column` stores as a null row.
-        valid = array.is_valid().to_pylist()
-        dense = array.drop_null().to_numpy_ndarray()
-        rows: list[object] = []
-        it = iter(dense)
-        rows = [next(it) if ok else None for ok in valid]
-        return to_ragged_tensor_column(rows)
-    return to_ragged_tensor_column(list(array.to_numpy_ndarray()))
+    # A null row is carried through as `None`, which `to_ragged_tensor_column` stores as a
+    # null row.
+    return to_ragged_tensor_column(tensor_rows(array))
 
 
 def _promote(a: pa.DataType, b: pa.DataType, *, column: str) -> pa.DataType:

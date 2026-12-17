@@ -268,13 +268,11 @@ def _image_digests(batch: pa.RecordBatch, image_column: str | None) -> list[str 
         return None
     import hashlib
 
-    from batcher.io.formats.ml.tensor import is_tensor_column
+    from batcher.io.formats.ml.tensor import is_tensor_column, tensor_rows
 
     column = batch.column(image_column)
     if is_tensor_column(column):
-        if hasattr(column, "combine_chunks"):
-            column = column.combine_chunks()
-        cells = [row.tobytes() for row in column.to_numpy_ndarray()]
+        cells = [None if row is None else row.tobytes() for row in tensor_rows(column)]
     else:
         cells = column.to_pylist()
     return [None if c is None else hashlib.sha256(bytes(c)).hexdigest() for c in cells]
@@ -317,14 +315,15 @@ def _decode_image_inputs(column: pa.Array) -> list:
     import io as _io
 
     from batcher._internal.optional import require
-    from batcher.io.formats.ml.tensor import is_tensor_column
+    from batcher.io.formats.ml.tensor import is_tensor_column, tensor_rows
 
     Image = require("PIL", "Image", feature="Vision LLM input", provides="Pillow", extra="image")
 
     if is_tensor_column(column):
-        if hasattr(column, "combine_chunks"):
-            column = column.combine_chunks()
-        return [_bound_image(Image.fromarray(row)) for row in column.to_numpy_ndarray()]
+        return [
+            None if row is None else _bound_image(Image.fromarray(row))
+            for row in tensor_rows(column)
+        ]
     return [
         None if b is None else _bound_image(Image.open(_io.BytesIO(b))) for b in column.to_pylist()
     ]

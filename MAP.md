@@ -614,7 +614,7 @@ LLM batch inference — the Ray Data LLM competitor (offline text generation).
 | `generate.py` | 635 | LLM batch generation — the columnar half of offline text generation. |
 | `judge.py` | 384 | Model-graded evaluation — scoring generations with a judge model, as typed columns. |
 | `packing.py` | 251 | Sequence packing — concatenate tokenized documents into fixed-length training sequences. |
-| `requests.py` | 384 | Turning a `RecordBatch` into the per-row requests an engine receives. |
+| `requests.py` | 383 | Turning a `RecordBatch` into the per-row requests an engine receives. |
 | `sizing.py` | 402 | Sizing an LLM engine from the workload instead of from the model's maximum. |
 | `structured.py` | 390 | Typed columns out of an LLM — the AI-powered-ETL primitives. |
 | `tokens.py` | 355 | Real-tokenizer token counts, shared by the token-count column and LLM request batching. |
@@ -2019,7 +2019,7 @@ ML / array formats (NumPy, TFRecord, WebDataset, HDF5, Zarr) + training shards
 | `numpy.py` | 321 | NumPy ``.npy`` / ``.npz`` source and ``.npy`` sink — arrays as Arrow columns. |
 | `point_cloud.py` | 448 | Point-cloud sources — LiDAR / depth sensor frames as Arrow columns. |
 | `ragged.py` | 207 | Variable-shape tensor columns — arrays of differing shape in one Arrow column. |
-| `tensor.py` | 139 | Fixed-shape tensor columns — multi-dimensional arrays as one Arrow column. |
+| `tensor.py` | 161 | Fixed-shape tensor columns — multi-dimensional arrays as one Arrow column. |
 | `tfrecord.py` | 323 | TFRecord format — TensorFlow record stream ↔ Arrow via manual framing, read and write. |
 | `webdataset.py` | 332 | WebDataset format — `.tar` shard reader and writer via stdlib `tarfile` (core, no extra). |
 | `zarr.py` | 128 | Zarr format — chunked array read via `zarr`, chunk-parallel to Arrow. |
@@ -2325,7 +2325,7 @@ Predicate translation for source-side pushdown.
 | module | lines | what it is |
 |---|---|---|
 | `_casts.py` | 137 | Checked column casts: reshape a file's column to a declared type, or say why it cannot. |
-| `evolution.py` | 470 | Schema reconciliation for multi-file reads — column union, type promotion, drift. |
+| `evolution.py` | 462 | Schema reconciliation for multi-file reads — column union, type promotion, drift. |
 
 ### `batcher/io/source/` — 2 · neutral IO
 
@@ -3183,7 +3183,7 @@ Arrow ↔ framework conversion — NumPy, PyTorch, pandas, polars, JAX.
 
 | module | lines | what it is |
 |---|---|---|
-| `arrays.py` | 389 | Arrow columns as NumPy / PyTorch arrays — the primitives every framework bridge shares. |
+| `arrays.py` | 410 | Arrow columns as NumPy / PyTorch arrays — the primitives every framework bridge shares. |
 | `dask_frames.py` | 73 | Arrow partitions → a lazy ``dask.dataframe.DataFrame``. |
 | `diagnostics.py` | 263 | Why a Python value cannot become an Arrow column, and what to do about it. |
 | `formats.py` | 400 | `batch_format` conversion for `map_batches` — Arrow ↔ numpy / pandas / torch. |

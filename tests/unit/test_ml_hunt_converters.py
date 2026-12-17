@@ -10,9 +10,13 @@ surfaces a null row as NaN.
 
 from __future__ import annotations
 
+import hashlib
+
 import numpy as np
 import pyarrow as pa
+import pytest
 
+from batcher.io.formats.ml.tensor import tensor_rows
 from batcher.ml.converters import _column_to_numpy, to_numpy_batches
 
 
@@ -57,3 +61,73 @@ def test_fixed_size_list_no_nulls_preserves_integer_dtype() -> None:
     out = _column_to_numpy(arr)
     assert out.dtype.kind == "i"
     np.testing.assert_array_equal(out, np.array([[1, 2], [3, 4]]))
+
+
+# --- a null row of a fixed-shape-tensor column ---------------------------------------------
+#
+# A failed image decode is a null tensor row. `to_numpy_ndarray` does not mask it: PyArrow 24
+# returns the row's raw storage, so the model received an all-zero picture, and PyArrow 26
+# refuses the column. Every test below asserts the same values under both.
+
+
+def _tensor(rows: list, shape: list[int], dtype: pa.DataType) -> pa.Array:
+    storage = pa.array(rows, type=pa.list_(dtype, int(np.prod(shape))))
+    return pa.ExtensionArray.from_storage(pa.fixed_shape_tensor(dtype, shape), storage)
+
+
+def test_a_null_tensor_row_is_nan_not_its_storage() -> None:
+    arr = _tensor([[1, 2, 3, 4], None, [5, 6, 7, 8]], [2, 2], pa.uint8())
+    with pytest.warns(UserWarning, match="float64 with NaN"):
+        out = _column_to_numpy(arr)
+    assert out.shape == (3, 2, 2)
+    assert out.dtype == np.float64
+    assert np.isnan(out[1]).all()
+    np.testing.assert_array_equal(out[[0, 2]], [[[1, 2], [3, 4]], [[5, 6], [7, 8]]])
+
+
+def test_a_float_tensor_keeps_its_dtype_beside_a_null_row() -> None:
+    arr = _tensor([None, [0.5, 1.5]], [2], pa.float32())
+    with pytest.warns(UserWarning, match="become NaN"):
+        out = _column_to_numpy(arr)
+    assert out.dtype == np.float32
+    assert np.isnan(out[0]).all()
+    assert out[1].tolist() == [0.5, 1.5]
+
+
+def test_an_all_null_tensor_column_keeps_its_shape() -> None:
+    with pytest.warns(UserWarning):
+        out = _column_to_numpy(_tensor([None, None], [2, 3], pa.uint8()))
+    assert out.shape == (2, 2, 3)
+    assert np.isnan(out).all()
+
+
+def test_tensor_rows_puts_none_where_a_row_is_null() -> None:
+    first = _tensor([[1, 2], None], [2], pa.uint8())
+    rows = tensor_rows(pa.chunked_array([first, _tensor([[3, 4]], [2], pa.uint8())]))
+    assert rows[1] is None
+    assert [rows[0].tolist(), rows[2].tolist()] == [[1, 2], [3, 4]]
+
+
+def test_a_null_image_tensor_has_no_digest_and_no_image() -> None:
+    pytest.importorskip("PIL")
+    from batcher.ml.llm.requests import _decode_image_inputs, _image_digests
+
+    pixels = _tensor([[9] * 12, None], [2, 2, 3], pa.uint8())
+    digests = _image_digests(pa.record_batch({"img": pixels}), "img")
+    assert digests == [hashlib.sha256(bytes([9] * 12)).hexdigest(), None]
+    images = _decode_image_inputs(pixels)
+    assert images[1] is None
+    assert images[0].size == (2, 2)
+
+
+def test_an_undecodable_image_reaches_numpy_as_nan_not_black() -> None:
+    import batcher as bt
+    from batcher.plan.expr_ir.image import _PNG_1X1
+
+    ds = bt.from_pydict({"img": [_PNG_1X1, b"\xff\xd8\xff not a jpeg"]})
+    tensors = ds.select(t=bt.col("img").image.to_tensor(1, 1, device="cpu"))
+    assert tensors.to_arrow().column("t").null_count == 1  # the corrupt one decodes to null
+    with pytest.warns(UserWarning, match="float64 with NaN"):
+        [batch] = list(tensors.iter_batches(batch_format="numpy"))
+    assert np.isnan(batch["t"][1]).all()
+    assert not np.isnan(batch["t"][0]).any()

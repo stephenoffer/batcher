@@ -174,7 +174,7 @@ def _column_to_numpy(column: pa.Array) -> np.ndarray:
 
     arr = column.combine_chunks() if isinstance(column, pa.ChunkedArray) else column
     if is_tensor_column(arr):
-        return arr.to_numpy_ndarray()  # (n, *shape), shape from the tensor type
+        return _tensor_to_numpy(arr)
     if is_ragged_tensor_column(arr):
         # Rows of differing shape have no stacked form, so this is an object array of real
         # per-row `ndarray`s. Without it the caller received the raw `{data, shape}` dicts
@@ -194,6 +194,27 @@ def _column_to_numpy(column: pa.Array) -> np.ndarray:
     if matrix is not None:
         return matrix
     return _flat_to_numpy(arr)
+
+
+def _tensor_to_numpy(arr: pa.Array) -> np.ndarray:
+    """A fixed-shape-tensor column as one `(n, *shape)` array, a null row all NaN.
+
+    `to_numpy_ndarray` does not mask a null row: PyArrow 24 returns the row's raw storage, so
+    an image that failed to decode reached the model as an all-zero picture, and PyArrow 26
+    refuses the column. The valid rows are converted and scattered back into place, and a null
+    row becomes NaN the way a nullable column's nulls do everywhere else in this module: an
+    integer tensor widens to float64, and the widening is announced.
+    """
+    import numpy as np
+
+    if not arr.null_count:
+        return arr.to_numpy_ndarray()  # (n, *shape), shape from the tensor type
+    _warn_null_widening(arr.type.value_type)
+    dense = arr.drop_null().to_numpy_ndarray()
+    dtype = dense.dtype if dense.dtype.kind == "f" else np.float64
+    out = np.full((len(arr), *dense.shape[1:]), np.nan, dtype=dtype)
+    out[arr.is_valid().to_numpy(zero_copy_only=False)] = dense
+    return out
 
 
 def _flat_to_numpy(arr: pa.Array) -> np.ndarray:
