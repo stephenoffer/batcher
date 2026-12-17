@@ -40,6 +40,29 @@ in one of two modes, ~825 ms or ~950 ms, in both arms: `ab-serial4`'s base ran 9
 `ab-conf`'s base drew the fast mode three times and its new arm once. What picks q20's mode is not
 yet known, and the fast one is 13% quicker.
 
+### The TPC-H board on `0b6421cb`
+
+One job (`tpch-board2`) on the code with every change above, against DuckDB 2.0.1, every answer
+checked; sf100 three runs, the rest one:
+
+| Scale | vs DuckDB | Wins | Worst |
+|---|---:|---:|---|
+| sf1 in memory | **0.744** | 18 of 22 | q6 1.68x, q15 1.59x |
+| sf10 in memory | **0.961** | 10 of 22 | q15 1.77x, q6 1.50x |
+| sf10 reading Parquet | **0.927** | 14 of 22 | q5 1.27x, q1 1.22x |
+| sf100 reading Parquet | **0.997** | 11 of 22 | q16 1.36x, q2 1.29x, q1 1.23x |
+
+The sf100 row is best of three; by per-query medians it is 0.998 with 9 wins, and the three runs
+alone came to 0.999, 0.992 and 1.010. **Every scale is at or under DuckDB, and sf100 is parity
+within a run's spread, not a win.** Against the board on `f3634ad6` above, sf100 moved 1.006 ->
+0.997, q1 1.39x -> 1.23x.
+
+What q16 does in the time it spends near-serial (`idle-q16q2`): from about 100 to 160 ms of its
+441 ms only two cores are busy, and `perf` over those buckets is split between building a join's
+probe table (`BroadcastProbe::over_any_build`, 12% of them), merging the count-distinct state
+(`merge_state`, `distinct_pairs_to_list`, 19%), reading footers (`load_metadata_many` with a
+`readlink` per file, 4%) and `memmove` (17%) it does not attribute.
+
 ### Aggregating through a filter's mask
 
 `5b35a1e7`. A `Filter` under an aggregate copied every row it kept for the aggregate to read
