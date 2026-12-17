@@ -1,6 +1,46 @@
 # Batcher CPU benchmark results
 
-## Prefiltering a Parquet read: TPC-H sf100 from 1.063x to 1.012x DuckDB (2026-12-16, latest)
+## Keeping the cores busy through a resident read: TPC-H q10 17% faster at sf100 (2026-12-17, latest)
+
+One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-H over the public Ray Parquet with
+`--scan --isolate`. Both arms ran on one node in one job, the base built from the same tree with
+the change reversed, and every answer passed the harness's check against DuckDB.
+
+`d7bf7f8f`. q10 spent ~150 ms of its 1.8 s at sf100 with one engine thread running (the entry
+below). The samples from those stretches named two causes. A resident read handed its row groups
+to the pool in (scan, file, row group) order, so a `customer` row group's wide strings could start
+last and decode alone. And five `vec![0; n]` sites in `bc_runtime::gather` zeroed their output on
+the allocating thread before filling it across cores; the allocator retains freed memory, so the
+pages are recycled and the zeroing is a real `memset`. The read now starts the heaviest row
+groups first (`bc_interp::map_largest_first`, greedy list scheduling), each weighed by its rows
+times its scan's uncompressed bytes per row over the projected columns, and the buffers are filled
+across cores.
+
+Job `ab-conf`, three sf100 runs per arm, medians:
+
+| Query (sf100) | Before | After |
+|---|---:|---:|
+| q10 | 1,795 ms | **1,489 ms** |
+| q17 | 1,300 ms | **1,215 ms** |
+| q9 | 2,322 ms | **2,240 ms** |
+
+The earlier job agrees on all three: q10 0.802, q17 0.974 and q9 0.976 of the base, by medians.
+
+Over all 22 queries Batcher ran **0.993x its base time at sf100** by per-query medians (0.991 by
+best of three), 0.995 at sf10 reading Parquet, 1.000 at sf10 in memory and 1.007 at sf1, the last
+three one run per arm. An earlier job (`ab-serial4`), weighing each row group by its own footer
+bytes rather than its scan's average, gave 0.986. Against DuckDB the node measured 1.022 -> 1.012
+at sf100 by best of three; DuckDB's own medians moved between the arms, which leaves both at 1.018
+by medians, so new against base is the number to read. **TPC-H sf100 is at parity with DuckDB within
+the noise, not a win.**
+
+Two rows look worse and are not the change. q4 came out 1.06x by best of three in both jobs: one
+base run each time took 681-683 ms against a typical 722-730, and its medians are equal. q20 runs
+in one of two modes, ~825 ms or ~950 ms, in both arms: `ab-serial4`'s base ran 931-957 ms, while
+`ab-conf`'s base drew the fast mode three times and its new arm once. What picks q20's mode is not
+yet known, and the fast one is 13% quicker.
+
+## Prefiltering a Parquet read: TPC-H sf100 from 1.063x to 1.012x DuckDB (2026-12-16)
 
 One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-H over the public Ray Parquet
 (written by DuckDB 1.1.3 in 122,880-row groups) with `--scan --isolate`. Every A/B here ran
@@ -125,8 +165,9 @@ concatenation zeroing its output on the allocating thread (`mi_heap_malloc_zero`
 before filling it across cores, at five `vec![0; n]` sites in `bc_runtime::gather` whose
 comments assume fresh zero pages, which an allocator retaining freed memory does not give.
 Zeroing those buffers across cores instead measured neutral on one node (`ab-fill`: sf100
-0.998, sf10 1.004 reading Parquet, 1.008 in memory; q10 did not move), so it is not kept and
-q10's one-core stretch is still unexplained. q17's serial buckets are Python and unsymbolized
+0.998, sf10 1.004 reading Parquet, 1.008 in memory; q10 did not move). It was the smaller cause,
+~30% of the stretch's samples: ~50% were one thread decoding a straggling `customer` row group in
+the resident read. With both fixed q10 runs 17% faster (`d7bf7f8f`, the entry above). q17's serial buckets are Python and unsymbolized
 frames, most likely Cranelift-compiled code, which carries no symbols.
 
 ### A pickled in-memory read lost its type on Ray workers
