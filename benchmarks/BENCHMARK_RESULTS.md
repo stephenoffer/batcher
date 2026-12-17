@@ -1,6 +1,24 @@
 # Batcher CPU benchmark results
 
-## Busy cores, one-byte RLE values, masked aggregates and dictionary keys: TPC-H sf100 0.988x DuckDB by medians (2026-12-17, latest)
+## The review's first milestone on eight nodes: spill leases and a streaming restart that acknowledges only what it committed (2026-12-17, latest)
+
+Milestone 1 of the engineering review changed `dist/` and the distributed streaming runner. MM01 and MM02 hold a spilled bucket's memory reservation through the compute over it in the spilling aggregate, sort, window and join. ST03 and ST04 acknowledge a stream's input only after its commit, and replay the recorded epoch after a crash. `CLAUDE.md` asks for a recorded cluster run for either, and CI runs neither path. These are two `dist8` jobs: 8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, image `anyscale/ray:2.58.0-py311`, pyarrow 24.0.0, deltalake 1.6.0, and the engine built in release from the tree submitted.
+
+### The spill leases
+
+`review/m1` at `e537c658`, the MM01 and MM02 commit, ran `test_distributed_spilling`, `test_spill_leases`, `test_spilling`, `test_distributed` and `test_flight_shuffle`, plus the two streaming files below: **215 passed**, none skipped, in 2 min 33 s. `test_distributed_spilling` compares each spilling aggregate, join and sort at `num_workers=3` against a bare `collect()`. That baseline is not pinned to single-node, since `distributed` defaults to `'auto'`, which is the weakness `.claude/rules/testing.md` warns about; `test_spill_leases` asserts the reservation balance directly and does not lean on that comparison. The job's 46 failures were all in the two streaming files and all one import error, described under "Found and not fixed", so that job says nothing about streaming.
+
+### The streaming crash window
+
+`c08f09dd` plus the QA03 change, since committed unchanged as `df2651f9`, ran `test_distributed_continuous_streaming` and `test_streaming_file_restart`: **48 passed** in 48 s, with `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`. One of them, `test_a_crash_before_the_commit_loses_no_epoch_of_a_stateful_stream`, runs a stateful stream on two workers, kills it between publishing an epoch and committing it, and checks that only the committed files were acknowledged and that the restarted stream ends where an uninterrupted one does. Against the code before ST03 it acknowledged two files early and ended at 10 per bucket where 15 belonged.
+
+### Found and not fixed: `import pyarrow` breaks `sqlite3` on this image
+
+On `anyscale/ray:2.58.0-py311` with pyarrow 24.0.0 from pip, `import pyarrow` followed by `import sqlite3` fails with `libstdc++.so.6: version 'CXXABI_1.3.15' not found (required by /home/ray/anaconda3/lib/libicui18n.so.78)`. A diagnostic step on the same cluster, with `LD_LIBRARY_PATH` unset, imported `sqlite3` alone and after `batcher`, `duckdb` and `deltalake` without error; only after `pyarrow` did it fail. The likely mechanism, inferred and not traced, is that pyarrow's library loads the system `libstdc++` from `/lib/x86_64-linux-gnu` before the image's newer copy in `/home/ray/anaconda3/lib`, which ICU 78 needs.
+
+The test process imports pyarrow first, which is why the first job's streaming tests failed. A program on this image that imports pyarrow before anything imports `sqlite3` meets the same error, and the SQLite checkpoint log is such an import. `--env LD_LIBRARY_PATH=/home/ray/anaconda3/lib` on `benchmarks/cluster/anyscale/submit.py` works around it. The kit does not set it by default.
+
+## Busy cores, one-byte RLE values, masked aggregates and dictionary keys: TPC-H sf100 0.988x DuckDB by medians (2026-12-17)
 
 One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-H over the public Ray Parquet with
 `--scan --isolate`. Both arms ran on one node in one job, the base built from the same tree with

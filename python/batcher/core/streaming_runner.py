@@ -60,6 +60,14 @@ class MicroBatchRunner(Protocol):
         """Restore the source to a checkpointed position (recovery)."""
         ...
 
+    def replay(self, position: dict) -> None:
+        """Have the next `stage` re-read exactly the uncommitted epoch recorded at `position`."""
+        ...
+
+    def acknowledge(self) -> None:
+        """Tell the source the epoch it staged is committed, so it may forget that input."""
+        ...
+
 
 class LocalRunner:
     """Run the micro-batch on this thread — the single-node path, unchanged.
@@ -170,9 +178,9 @@ class LocalRunner:
             if batch is not None:
                 self._pass_yielded = True
                 return batch
-            # Exhausted: every batch the source yielded has already been published (each
-            # publish precedes the next stage), so the last file's rows are durable and
-            # its `confirm` — which would otherwise never come — is safe here.
+            # Exhausted: every batch the source yielded has already been published and
+            # committed (both precede the next stage), so a source that stages its position
+            # only at the end of a pass (an HTTP cursor) may make it durable here.
             _confirm(self._source)
             if not resumable:
                 return None
@@ -232,8 +240,15 @@ class LocalRunner:
         self._last_token = None
         if rows:
             self._last_token = self._sink.write_batch(batch_id, pa.Table.from_batches(rows))
-        _confirm(self._source)
         return staged.num_rows, emitted
+
+    def acknowledge(self) -> None:
+        """Let the source forget the input of the epoch just committed.
+
+        Not part of `publish`: a source acknowledged at publish could forget its input while
+        a crash before the commit still had to replay it, and that epoch was lost.
+        """
+        _confirm(self._source)
 
     def last_sink_token(self) -> str | None:
         """What the sink reported writing for the epoch just published, if anything.
@@ -256,6 +271,13 @@ class LocalRunner:
         # restored position — the old generator still holds the pre-crash cursor.
         self._iterator = None
 
+    def replay(self, position: dict) -> None:
+        """Pass the uncommitted epoch's position to a source that can serve it again."""
+        replay = getattr(self._source, "replay", None)
+        if replay is not None:
+            replay(position)
+        self._iterator = None
+
     # --- delegated to the processor (the engine discovers these by duck-typing) ---
     def finalize(self) -> list[pa.RecordBatch]:
         finalize: Callable[[], list[pa.RecordBatch]] | None = getattr(
@@ -263,8 +285,9 @@ class LocalRunner:
         )
         return finalize() if finalize is not None else []
 
-    def emit_final(self, batch_id: int, rows: pa.RecordBatch) -> None:
-        self._sink.write_batch(batch_id, pa.Table.from_batches([rows]))
+    def emit_final(self, batch_id: int, rows: pa.RecordBatch) -> str | None:
+        """Write an end-of-stream flush; return the sink's receipt for it."""
+        return self._sink.write_batch(batch_id, pa.Table.from_batches([rows]))
 
     def snapshot_state(self) -> pa.RecordBatch | None:
         snap = getattr(self._processor, "snapshot_state", None)
@@ -408,6 +431,13 @@ class DriverRunner:
     def seek(self, position: dict) -> None:  # noqa: ARG002 - protocol signature
         """Unreachable: a query on this runner has no checkpoint to recover from."""
         raise AssertionError("a driver-produced stream has no checkpointable position")
+
+    def replay(self, position: dict) -> None:  # noqa: ARG002 - protocol signature
+        """Unreachable, for the same reason as `seek`."""
+        raise AssertionError("a driver-produced stream has no checkpointable position")
+
+    def acknowledge(self) -> None:
+        """Nothing to do: the driver's sources keep no acknowledged position."""
 
 
 def _confirm(source: Source) -> None:

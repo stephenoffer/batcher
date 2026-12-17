@@ -26,6 +26,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 
 pytestmark = pytest.mark.differential
 
@@ -65,7 +66,7 @@ def test_the_divergence_from_duckdb_is_exactly_skewness_and_is_duckdbs_own_incon
     duckdb = pytest.importorskip("duckdb")
     con = duckdb.connect()
     con.register("t", pa.table({"x": pa.array(values, pa.float64())}))
-    duck_skew, duck_kurt = con.sql("SELECT skewness(x), kurtosis(x) FROM t").fetchone()
+    duck_skew, duck_kurt = one_row(con.sql("SELECT skewness(x), kurtosis(x) FROM t"))
 
     assert duck_skew is not None and math.isnan(duck_skew), (
         f"DuckDB's skewness is expected to be NaN here, got {duck_skew!r}"
@@ -87,7 +88,7 @@ def test_a_group_that_does_have_variance_still_matches_duckdb():
     values = [1.0, 2.0, 4.0, 8.0, 3.0, 5.0]
     con = duckdb.connect()
     con.register("t", pa.table({"x": pa.array(values, pa.float64())}))
-    duck_skew, duck_kurt = con.sql("SELECT skewness(x), kurtosis(x) FROM t").fetchone()
+    duck_skew, duck_kurt = one_row(con.sql("SELECT skewness(x), kurtosis(x) FROM t"))
     skew, kurt = _batcher(values)
     assert skew is not None and kurt is not None
     assert skew == pytest.approx(duck_skew, rel=1e-12)

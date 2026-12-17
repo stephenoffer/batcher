@@ -12,6 +12,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 
 pytestmark = pytest.mark.differential
 
@@ -34,10 +35,12 @@ def test_violation_count_matches_a_lag_query(duck, by, strict, decreasing):
         (strict, decreasing)
     ]
     duck.register("t", _TABLE)
-    expected = duck.sql(
-        f"SELECT count(*) FROM (SELECT ts, lag(ts) OVER ({partition} ORDER BY {order}) AS p "
-        f"FROM t) WHERE ts IS NOT NULL AND p IS NOT NULL AND NOT (ts {op} p)"
-    ).fetchone()[0]
+    expected = one_row(
+        duck.sql(
+            f"SELECT count(*) FROM (SELECT ts, lag(ts) OVER ({partition} ORDER BY {order}) AS p "
+            f"FROM t) WHERE ts IS NOT NULL AND p IS NOT NULL AND NOT (ts {op} p)"
+        )
+    )[0]
     order_by = ["device", "seq"] if by is None else "seq"
     report = (
         bt.from_arrow(_TABLE)

@@ -25,7 +25,7 @@ from batcher.dist.spill.buckets import (
     GRACE_SUB_BUCKETS,
     BucketWriters,
     over_envelope,
-    read_reserved_bucket,
+    reserved_bucket,
     resident_bytes,
     spill_scratch,
     split_salt,
@@ -157,9 +157,11 @@ class TestBucketWriters:
         writers = BucketWriters(store, "bucket")
         writers.add([[_batch(10), _batch(10, 10)]])
         handle = writers.close()[0]
-        read = read_reserved_bucket(store, handle)
-        assert sum(b.num_rows for b in read) == 20
-        assert read_reserved_bucket(store, None) is None
+        with reserved_bucket(store, handle) as read:
+            assert sum(b.num_rows for b in read) == 20
+        assert read == [], "the batches outlived the reservation that accounts for them"
+        with reserved_bucket(store, None) as nothing:
+            assert nothing is None
 
 
 class TestTheScratchLifecycle:
@@ -280,7 +282,7 @@ class TestTheOrderedPathsRespectTheBucketEnvelope:
             }
         )
         seen: list[int] = []
-        original = bucket_mod.read_reserved_bucket
+        original = bucket_mod.reserved_bucket
 
         def watched(store, handle):
             if handle is not None:
@@ -289,8 +291,8 @@ class TestTheOrderedPathsRespectTheBucketEnvelope:
 
         import batcher.dist.spill_breakers.sort as sort_mod
 
-        bucket_mod.read_reserved_bucket = watched
-        sort_mod.read_reserved_bucket = watched
+        bucket_mod.reserved_bucket = watched
+        sort_mod.reserved_bucket = watched
         base = Config()
         tiny = base.replace(memory=dataclasses.replace(base.memory, max_memory_bytes=1 << 20))
         try:
@@ -298,8 +300,8 @@ class TestTheOrderedPathsRespectTheBucketEnvelope:
                 budget = tiny.spill_budget_bytes()
                 bt.from_arrow(table).sort("k", descending=descending).collect()
         finally:
-            bucket_mod.read_reserved_bucket = original
-            sort_mod.read_reserved_bucket = original
+            bucket_mod.reserved_bucket = original
+            sort_mod.reserved_bucket = original
         return seen, budget
 
     @pytest.mark.parametrize("descending", [False, True])

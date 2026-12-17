@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher._internal.errors import PlanError
 from batcher.ml.metrics import evaluate
 
@@ -85,10 +86,12 @@ def test_weighted_mae_matches_a_duckdb_weighted_sum_with_nulls_left_out():
     import pyarrow as pa
 
     arrow = pa.table(table)  # noqa: F841 - read by DuckDB's replacement scan
-    want = duckdb.sql(
-        "SELECT sum(w * abs(y - p)) / sum(w) FROM arrow "
-        "WHERE y IS NOT NULL AND p IS NOT NULL AND w IS NOT NULL"
-    ).fetchone()[0]
+    want = one_row(
+        duckdb.sql(
+            "SELECT sum(w * abs(y - p)) / sum(w) FROM arrow "
+            "WHERE y IS NOT NULL AND p IS NOT NULL AND w IS NOT NULL"
+        )
+    )[0]
     assert got["mae"] == pytest.approx(want)
 
 

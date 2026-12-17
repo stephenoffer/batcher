@@ -25,6 +25,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from _harness import one_row
+
 pytestmark = pytest.mark.differential
 
 bt = pytest.importorskip("batcher")
@@ -311,11 +313,13 @@ def test_shortcuts_match_duckdb(duck, column):
     ds = bt.from_arrow(table)
     meta = ds.meta.col(column)
 
-    want = duck.sql(
-        f"SELECT min({column}) AS lo, max({column}) AS hi, "
-        f"count({column}) AS n, count(DISTINCT {column}) AS d, "
-        f"count(*) - count({column}) AS nulls FROM t"
-    ).fetchone()
+    want = one_row(
+        duck.sql(
+            f"SELECT min({column}) AS lo, max({column}) AS hi, "
+            f"count({column}) AS n, count(DISTINCT {column}) AS d, "
+            f"count(*) - count({column}) AS nulls FROM t"
+        )
+    )
     lo, hi, non_null, ndv, nulls = want
 
     assert _same(meta.bounds(), (lo, hi))
@@ -334,9 +338,9 @@ def test_numeric_shortcuts_match_duckdb(duck, column):
     duck.register("t", table)
     meta = bt.from_arrow(table).meta.col(column)
 
-    total, avg, lo, hi = duck.sql(
-        f"SELECT sum({column}), avg({column}), min({column}), max({column}) FROM t"
-    ).fetchone()
+    total, avg, lo, hi = one_row(
+        duck.sql(f"SELECT sum({column}), avg({column}), min({column}), max({column}) FROM t")
+    )
 
     assert _same(meta.sum(), total)
     assert _same(meta.mean(), avg)

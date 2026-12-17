@@ -18,7 +18,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -43,7 +43,7 @@ def _pairs(value):
 )
 def test_map_constructor_matches_duckdb(duck, sql):
     """The literal forms, including the empty map and the null map, which differ."""
-    want = _pairs(duck.sql(sql).fetchone()[0])
+    want = _pairs(one_row(duck.sql(sql))[0])
     got = _pairs(bt.sql(sql).collect().to_pydict()["m"][0])
     assert got == want
 
@@ -59,7 +59,7 @@ def test_map_constructor_matches_duckdb(duck, sql):
 def test_map_constructor_refuses_what_duckdb_refuses(duck, sql, fragment):
     """DuckDB raises on all three; so must Batcher, rather than guessing an answer."""
     with pytest.raises(duckdb.InvalidInputException):
-        duck.sql(sql).fetchone()
+        one_row(duck.sql(sql))
     # Engine-side refusals surface through the FFI as `RuntimeError`, which is the
     # convention the rest of this directory asserts on.
     with pytest.raises(RuntimeError) as got:

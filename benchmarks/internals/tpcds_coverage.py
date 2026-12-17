@@ -107,9 +107,9 @@ def official_tables(con) -> dict:
             "SELECT table_name FROM information_schema.tables ORDER BY table_name"
         ).fetchall()
     ]
-    # `.arrow()` yields a RecordBatchReader on current DuckDB; `read_all` pins it to a Table,
-    # which is what the translator accepts.
-    return {name: con.execute(f"SELECT * FROM {name} LIMIT 0").arrow().read_all() for name in names}
+    # `to_arrow_table` materializes a Table, which is what the translator accepts. It is the
+    # one Arrow fetch on an `execute()` result that DuckDB 1.5 and 2.0 both keep.
+    return {name: con.execute(f"SELECT * FROM {name} LIMIT 0").to_arrow_table() for name in names}
 
 
 def _classify(exc: BaseException) -> str:

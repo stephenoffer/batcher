@@ -23,7 +23,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -70,9 +70,9 @@ def test_rows_match_duckdb_and_memory(duck, path, sql_pred, expr):
 
 @pytest.mark.parametrize("sql_pred, expr", _PREDICATES, ids=_IDS)
 def test_every_terminal_agrees(duck, path, sql_pred, expr):
-    (expected,) = duck.sql(
-        f"SELECT count(*) FROM read_parquet('{path}', can_have_nan=true) WHERE {sql_pred}"
-    ).fetchone()
+    (expected,) = one_row(
+        duck.sql(f"SELECT count(*) FROM read_parquet('{path}', can_have_nan=true) WHERE {sql_pred}")
+    )
     ds = bt.read.parquet(path).filter(expr)
     assert ds.count() == expected
     assert ds.is_empty() is (expected == 0)

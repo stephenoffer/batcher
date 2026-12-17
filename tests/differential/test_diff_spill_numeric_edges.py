@@ -16,7 +16,9 @@ merge, where the hazard is the arithmetic rather than the grouping:
   `finalize` narrows it (`bc-runtime/src/agg/int_sum`), so where the partials were cut
   cannot decide whether the query raises;
 * **NaN and `-0.0` values** -- NaN must propagate through `sum`/`max`, and a group of zeros
-  must not come back as a different number.
+  must not come back as a different number;
+* **interpolation** -- an exact quantile between two huge opposite-signed values must not
+  overflow, and one that lands exactly on `inf` must not become NaN.
 
 Every scheduling is compared against DuckDB -- `fsum` (exactly rounded) is the reference for
 the float sums -- and the spilled ones against the in-memory result. A control shows the
@@ -26,12 +28,14 @@ spilled, and still returns the same answer.
 
 from __future__ import annotations
 
+import math
+
 import pyarrow as pa
 import pytest
 
 import batcher as bt
 from _engine_run import run_plan
-from _harness import assert_same, assert_tables_equal
+from _harness import assert_same, assert_tables_equal, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -138,7 +142,7 @@ def test_a_total_that_fits_is_exact_in_every_scheduling(duck, scheduling):
     m = _BIG
     table = pa.table({"g": pa.array([1] * 4000, pa.int64()), "i": [m, m, -m, -m] * 1000})
     duck.register("t", table)
-    (expected,) = duck.sql("SELECT CAST(sum(i) AS BIGINT) FROM t").fetchone()
+    (expected,) = one_row(duck.sql("SELECT CAST(sum(i) AS BIGINT) FROM t"))
     ds = bt.from_arrow(table).group_by("g").agg(s=bt.col("i").sum())
     out = _SCHEDULINGS[scheduling](ds)
     assert out.column("s").to_pylist() == [expected]
@@ -168,3 +172,44 @@ def test_control_the_aggregate_really_goes_out_of_core(tmp_path):
     assert report.get("spilled", {}).get("aggregate"), report
     reference = _query(bt.from_arrow(table)).collect()
     assert_tables_equal(report["table"], reference)
+
+
+@pytest.mark.parametrize(("q", "want"), [(0.5, [0.0, 1.0]), (1.0, [1.7e308, math.inf])])
+def test_an_out_of_core_quantile_interpolates_like_the_in_memory_one(tmp_path, duck, q, want):
+    """The engine's own out-of-core quantile kept a `lo + (hi - lo) * frac` the in-memory path
+    had already replaced. Between -1.7e308 and 1.7e308 that difference overflows, so the
+    median came back `inf` where the answer is 0; landing exactly on `inf` gave NaN
+    (`inf - inf`). Every answer here is exact in either form, so equality is the check.
+
+    Run through `run_plan` because `collect(spill=True)` never reaches this code: the bucket
+    spill finalizes each bucket in memory, and only an aggregate the engine itself cannot
+    admit goes to `bc-interp`'s bounded quantile.
+    """
+    big = [-1.7e308, 1.7e308] * 20_000
+    ones = [1.0] * 40_000 + [math.inf]
+    table = pa.table(
+        {
+            "k": pa.array([1] * len(big) + [2] * len(ones), pa.int64()),
+            "v": pa.array(big + ones, pa.float64()),
+        }
+    )
+    plan = {
+        "op": "aggregate",
+        "input": {"op": "scan", "source_id": 0},
+        "group_keys": [{"expr": {"e": "col", "name": "k"}, "alias": "k"}],
+        "aggregates": [
+            {"func": "quantile", "alias": "q", "input": {"e": "col", "name": "v"}, "param": q}
+        ],
+    }
+    report = run_plan(tmp_path, plan, [table], 100_000)
+    assert report.get("spilled", {}).get("aggregate"), report
+    spilled = report["table"].sort_by("k").column("q").to_pylist()
+    in_memory = (
+        bt.from_arrow(table).group_by("k").agg(q=bt.col("v").quantile(q)).sort("k").collect()
+    )
+    duck.register("x", table)
+    reference = [
+        r[0]
+        for r in duck.sql(f"SELECT quantile_cont(v, {q}) FROM x GROUP BY k ORDER BY k").fetchall()
+    ]
+    assert spilled == in_memory.column("q").to_pylist() == reference == want

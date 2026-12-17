@@ -29,6 +29,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher._internal.errors import SchemaError
 
 pytestmark = pytest.mark.integration
@@ -224,7 +225,7 @@ def test_a_quoted_newline_invents_no_rows_distributed(cluster_scratch):
     splits = CSVSource(str(path)).splits()
     assert sum(isinstance(s, CSVRangeSplit) for s in splits) > 1, "the file must be cut"
     local = _assert_same_answer(lambda: bt.read.csv(str(path)))
-    oracle = duckdb.sql(f"select count(*) from read_csv('{path}')").fetchone()[0]
+    oracle = one_row(duckdb.sql(f"select count(*) from read_csv('{path}')"))[0]
     assert len(local[1]) == oracle == 200
     assert all("1000" not in row.split(",")[0] for row in local[1])
 

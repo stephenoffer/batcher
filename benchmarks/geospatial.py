@@ -113,7 +113,7 @@ def ensure_places(con, rows: int) -> str:
 def load(con, rows: int):
     """The places table as Arrow, shared by both engines."""
     path = ensure_places(con, rows)
-    return con.execute(f"SELECT * FROM read_parquet('{path}')").arrow().read_all()
+    return con.execute(f"SELECT * FROM read_parquet('{path}')").to_arrow_table()
 
 
 # --------------------------------------------------------------------------- #

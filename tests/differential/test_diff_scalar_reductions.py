@@ -12,6 +12,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 
 
 @pytest.fixture
@@ -39,7 +40,7 @@ def numbers(duck):
 )
 def test_scalar_reduction_matches_duckdb(duck, numbers, column, method, sql):
     got = getattr(bt.from_arrow(numbers), method)(column)
-    want = duck.sql(f"SELECT {sql.format(c=column)} FROM numbers").fetchone()[0]
+    want = one_row(duck.sql(f"SELECT {sql.format(c=column)} FROM numbers"))[0]
     assert got == pytest.approx(want)
 
 

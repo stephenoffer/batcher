@@ -207,6 +207,9 @@ locked to one running driver (`CommitError` for a second), and a stateful restar
 different plan raises `PlanError` (`python/batcher/io/formats/streaming/checkpoint/identity.py`).
 Changing the checkpoint location resets the stream to the beginning. A `files_incremental`
 source keeps its own `state_dir` alongside the checkpoint; both must survive a restart.
+Its checkpointed position is exact to the row, so a restart re-reads nothing committed, but
+it requires immutable files (a changed one raises `IOError`) and a distributed run refuses a
+checkpoint stopped part-way through a file.
 
 ## Sinks
 

@@ -182,7 +182,7 @@ Spark's `Once` forces everything into a single micro-batch and was deprecated fo
 
 - `"append"` (default) emits only rows that won't change again. For a plain pipeline that is every row. For a windowed aggregation it is a window's row once the watermark closes it.
 - `"complete"` emits the full result table after every micro-batch. Aggregations only, including the projections and HAVING filters above one ({doc}`emission`).
-- `"update"` emits only the result rows whose value changed this micro-batch.
+- `"update"` emits only the result rows whose value changed this micro-batch. A NULL counts as a value here, so an unchanged row holding one isn't sent again. Two cases send the whole result instead: a list, struct or map column in the output, and the first micro-batch after a restart.
 
 Those literals are the values of the {py:class}`OutputMode <batcher.OutputMode>` constants {py:obj}`bt.OutputMode.APPEND <batcher.OutputMode.APPEND>`, {py:obj}`bt.OutputMode.COMPLETE <batcher.OutputMode.COMPLETE>` and {py:obj}`bt.OutputMode.UPDATE <batcher.OutputMode.UPDATE>`. Pass a constant for a typo-proof spelling.
 
@@ -310,7 +310,7 @@ Joining a stream to a static table needs none of that. Write it as an ordinary {
 
 ## Exactly-once and checkpointing
 
-Pass `checkpoint=<dir>` to a streaming write to record source offsets and sink commits per micro-batch, and a restart resumes from the last committed offset. A replayable source (Kafka offsets, Kinesis sequence numbers, a Delta version, the Auto Loader seen-file set) seeks forward and an idempotent sink dedups. Together they give exactly-once output, with no row lost or duplicated.
+Pass `checkpoint=<dir>` to a streaming write to record source offsets and sink commits per micro-batch, and a restart resumes from the last committed offset. A replayable source (Kafka offsets, Kinesis sequence numbers, a Delta version, the Auto Loader's file and row position) seeks forward and an idempotent sink dedups. Together they give exactly-once output, with no row lost or duplicated.
 
 Replay is not optional, so the sink's half matters. The engine records a micro-batch's source offset *before* it processes the batch, and a crash in between leaves a batch the next run **will** re-emit. A plain append would write those rows twice. The Delta sink commits each micro-batch with a transaction id, the query name plus the batch number, and checks the log for it first. A replayed batch finds its own transaction already recorded, writes no file and commits nothing. That turns at-least-once replay into end-to-end exactly-once, and it's why the log holds exactly one transaction per micro-batch however many times one was retried.
 
@@ -338,6 +338,26 @@ q = bt.read.kafka(topic="orders").write(
 # A crash and restart of the same query against the same checkpoint resumes
 # exactly where it left off.
 ```
+
+### Restarting an incremental file stream
+
+The incremental file source records its position to the row. A checkpoint holds the files finished since the last commit and the file the source is part-way through, with how many of that file's rows it has handed out. A file counts as finished in the micro-batch that carries its last rows. So a query stopped in its trigger wait, or killed at any point in a micro-batch, restarts without reading a finished file again, and reopens a part-read file past the rows it already committed. A micro-batch that was staged but never committed is read again from exactly the files and rows it recorded, even when a file that sorts earlier has arrived since. The sink may already hold that batch number, and it would skip different rows offered under it. The seen-file store learns about a file only after the micro-batch that finished it commits, so the store never runs ahead of the checkpoint. [`tests/integration/test_streaming_file_restart.py`](https://github.com/stephenoffer/batcher/blob/main/tests/integration/test_streaming_file_restart.py) stops and kills a query at each of those points and checks that every row lands once.
+
+Three limits remain:
+
+- **Files must not change once written.** The checkpoint records each file's size and modification time. A restart that would resume a file that has since changed or been removed raises {py:exc}`IOError <batcher.IOError>` instead of writing different rows under a batch number the sink already holds. Restore the file, or start from a new checkpoint.
+- **A distributed run reads whole files.** It raises {py:exc}`PlanError <batcher.PlanError>` on a checkpoint that stopped part-way through a file, which only a single-node run writes. Resume single-node until that file is finished.
+- **A checkpoint from an earlier release records only finished files.** Earlier releases marked a file finished only when the next batch was asked for. A stop or restart after the micro-batch that carried a file's last rows therefore read the whole file again under new batch numbers, and the sink kept both copies. A restart on such a checkpoint behaves that way once more and warns with the name of the first file it reads, which is the file whose rows may be in the destination twice. The checkpoints it writes from then on record the exact position.
+
+To reconcile a destination written that way, deduplicate it on an immutable event id carried in the rows and write the result to a new location. In miniature:
+
+```python
+landed = bt.from_pydict({"event_id": ["e1", "e2", "e1", "e2"], "amount": [5, 7, 5, 7]})
+print(landed.distinct("event_id").sort("event_id").to_pydict())
+# {'event_id': ['e1', 'e2'], 'amount': [5, 7]}
+```
+
+Without such an id, the duplicates are the rows of the named file in the `part-batch*` files written after that restart.
 
 ## Run the stream on a cluster
 

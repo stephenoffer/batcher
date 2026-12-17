@@ -37,6 +37,10 @@ _OPTIONAL_BACKENDS = ("ray", "torch", "tensorflow", "vllm", "cuda")
 
 
 def _backend_available(name: str) -> bool:
+    # CUDA is a driver, not a module: no `import cuda` ever succeeds, so probing it like the
+    # others recorded it absent on every host and skipped GPU failures on GPU hosts too.
+    if name == "cuda":
+        return shutil.which("nvidia-smi") is not None
     # `find_spec` rather than import (these are heavy) and tolerate a blocking meta-path
     # finder raising instead of returning None.
     try:
@@ -46,6 +50,9 @@ def _backend_available(name: str) -> bool:
 
 
 _MISSING_BACKENDS = frozenset(b for b in _OPTIONAL_BACKENDS if not _backend_available(b))
+
+#: Node ids of the failures `pytest_runtest_makereport` turned into skips this session.
+_CONVERTED_SKIPS: list[str] = []
 
 
 def _is_absent_backend_error(exc: BaseException | None) -> bool:
@@ -67,8 +74,10 @@ def _is_absent_backend_error(exc: BaseException | None) -> bool:
             if root in _MISSING_BACKENDS:
                 return True
         if type(exc).__name__ in {"BackendError", "MissingDependencyError"}:
+            # Whole words only: as a substring, "ray" matched every "array" and "ndarray",
+            # and "torch" matched a `torch_predictor` usage error, skipping real failures.
             msg = str(exc).lower()
-            if any(b in msg for b in _MISSING_BACKENDS):
+            if any(re.search(rf"\b{b}\b", msg) for b in _MISSING_BACKENDS):
                 return True
         exc = exc.__cause__ or exc.__context__
     return False
@@ -100,6 +109,17 @@ def pytest_runtest_makereport(item, call):
         absent = ", ".join(sorted(_MISSING_BACKENDS))
         reason = f"Skipped: optional backend not installed ({absent})"
         report.longrepr = (str(item.fspath), item.location[1] or 0, reason)
+        _CONVERTED_SKIPS.append(item.nodeid)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Say how many failures became skips, so a converted failure is never silent."""
+    if _CONVERTED_SKIPS:
+        terminalreporter.write_sep(
+            "-", f"{len(_CONVERTED_SKIPS)} failure(s) skipped: an optional backend is absent"
+        )
+        for nodeid in _CONVERTED_SKIPS:
+            terminalreporter.write_line(nodeid)
 
 
 def pytest_configure(config):

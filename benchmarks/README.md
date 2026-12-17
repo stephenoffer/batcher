@@ -354,11 +354,11 @@ engine adapter already has a `read_parquet`.
 benchmarks/
   harness/       correctness check + best-of-N timing (the measurement core)
     compare.py   canonicalize, reconcile types, compare row multisets, time what agreed
+    accepted.py  the gate's reference answer, held to check each concurrent repeat
     order.py     the half a multiset comparison cannot see: did the ORDER BY happen?
     report.py    the aligned table, per-case subprocess isolation, the `n/c` rule
   registry.py    the benchmark registry, the suite(...) decorator, and sql_case
   envinfo.py     refuse a debug build or a contended box; the machine fingerprint
-  signature.py   a bounded result fingerprint, for checking every request in a loop
   sources/       established public parquet sources; job.py fetches the IMDb database
   datagen/       the two datasets with no public corpus: h2o_tables.py  json_events.py
   context.py     loads a benchmark's tables once, serves every engine
@@ -391,7 +391,6 @@ benchmarks/
   gpu_backend/   the device tier: kernels, multi-GPU, energy, the public gpu path
   concurrency/   many clients against one engine: QPS, latency percentiles, wrong
                  answers that only appear under concurrency
-  iso/           one process per (engine, query) — no cross-query state at all
 ```
 
 ### Adding a benchmark
@@ -621,10 +620,17 @@ table `run.py` prints uses this direction. Two standalone scripts print the reci
 (`scenarios/strength_bench.py` reports `<engine>/batcher` and `cluster/vs_ray_daft.py`
 reports `vs_ray = ray_ms / batcher_ms`), where **higher** means Batcher is faster; both say
 so in their headers. Check the direction before transcribing a number — inverting one turns
-a loss into a win rather than merely blurring it. `n/c` means the row failed the correctness
-gate and the ratio was withheld. Timings vary run to run; treat them as order-of-magnitude. The status column is the gate: only `OK`
+a loss into a win rather than merely blurring it. `n/c` means the ratio was withheld
+because one side of the pair was not verified: it failed the correctness gate, nothing
+checked it, or the row is a recorded divergence or an empty agreement. On a `FAILED` row,
+two engines that both matched the reference keep the ratio between them, and the geomean
+still leaves the whole row out. Timings vary run to run; treat them as order-of-magnitude. The status column is the gate: only `OK`
 rows have been verified to match the reference engine. `PARTIAL` means some engine in the
-lineup could not express that query, while the ones that did still agreed.
+lineup could not express that query, while the ones that did still agreed. `UNVERIFIED`
+means only one engine produced a result, so nothing checked it: the row carries no ratio and
+no geomean counts it. A lineup of `--engines batcher` alone is entirely `UNVERIFIED`. The run
+exits non-zero when a check was lost to an engine that raised, but not for a case the other
+engines mark `n/a`, because no check was on offer there.
 
 Read `PARTIAL` carefully rather than as a footnote, because on TPC-DS it is usually
 **Batcher's** gap, not a comparator's. The full 99 include shapes the SQL front-end does

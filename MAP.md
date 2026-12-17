@@ -323,7 +323,7 @@ The unified read/write namespace — `bt.read` (readers) and `ds.write` (sinks).
 |---|---|---|
 | `_discovery.py` | 244 | Discoverability machinery shared by the `bt.read` and `ds.write` namespaces. |
 | `_write_opts.py` | 344 | The save-mode and keyword vocabulary `ds.write` accepts, normalized in one place. |
-| `reader.py` | 2433 | The `bt.read` namespace — typed, per-format dataset readers. |
+| `reader.py` | 2439 | The `bt.read` namespace — typed, per-format dataset readers. |
 | `writer.py` | 2950 | The `ds.write` namespace — typed, per-format dataset sinks. |
 
 ### `batcher/api/merge/` — 5 · conductor
@@ -624,7 +624,7 @@ LLM batch inference — the Ray Data LLM competitor (offline text generation).
 | `generate.py` | 635 | LLM batch generation — the columnar half of offline text generation. |
 | `judge.py` | 384 | Model-graded evaluation — scoring generations with a judge model, as typed columns. |
 | `packing.py` | 251 | Sequence packing — concatenate tokenized documents into fixed-length training sequences. |
-| `requests.py` | 384 | Turning a `RecordBatch` into the per-row requests an engine receives. |
+| `requests.py` | 383 | Turning a `RecordBatch` into the per-row requests an engine receives. |
 | `sizing.py` | 402 | Sizing an LLM engine from the workload instead of from the model's maximum. |
 | `structured.py` | 390 | Typed columns out of an LLM — the AI-powered-ETL primitives. |
 | `tokens.py` | 355 | Real-tokenizer token counts, shared by the token-count column and LLM request batching. |
@@ -1188,7 +1188,7 @@ Out-of-core execution on one node: scratch plumbing, and the spilling aggregate.
 | module | lines | what it is |
 |---|---|---|
 | `aggregate.py` | 595 | Single-node out-of-core aggregation via partition-and-spill, plus the spill dispatcher. |
-| `buckets.py` | 360 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
+| `buckets.py` | 371 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
 | `scratch.py` | 245 | Spill scratch: where an out-of-core query's bytes go, and how its input is fed in. |
 | `staging.py` | 128 | Which inputs of a spilling breaker are themselves breakers, and how to stage them. |
 
@@ -1198,9 +1198,9 @@ Out-of-core streaming for the binary/ordering breakers: sort, join, window.
 
 | module | lines | what it is |
 |---|---|---|
-| `join.py` | 451 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
-| `sort.py` | 374 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
-| `window.py` | 176 | Out-of-core window: grace-partition by the PARTITION BY keys so each bucket holds |
+| `join.py` | 467 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
+| `sort.py` | 376 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
+| `window.py` | 175 | Out-of-core window: grace-partition by the PARTITION BY keys so each bucket holds |
 
 ### `batcher/dist/streaming/` — 4 · backend
 
@@ -1209,7 +1209,7 @@ Distributed streaming heterogeneous execution — overlapped, resource-class sta
 | module | lines | what it is |
 |---|---|---|
 | `consumers.py` | 173 | The GPU consumer pool of the streaming pipeline: how many, and which one next. |
-| `microbatch.py` | 465 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
+| `microbatch.py` | 483 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
 | `producers.py` | 297 | The CPU producer stage of the streaming CPU-to-GPU pipeline. |
 | `relay.py` | 135 | The middle stage of an N-stage streaming pipeline: fetch upstream, transform, republish. |
 
@@ -1663,7 +1663,7 @@ Carbonite — the resource manager. **Resources, memory, and flow control only.*
 | `base.py` | 117 | Policy seams for the Carbonite resource manager. |
 | `cache.py` | 681 | The result cache — a memory-bounded, cost-aware store of materialized query results. |
 | `cache_disk.py` | 382 | The result cache's disk tier — where an evicted result goes instead of nowhere. |
-| `manager.py` | 722 | The Carbonite resource manager entry point. |
+| `manager.py` | 751 | The Carbonite resource manager entry point. |
 
 ### `batcher/carbonite/accel/` — 3 · subsystem
 
@@ -1760,9 +1760,9 @@ Carbonite out-of-core spilling: the two-tier scratch store for oversized state.
 | module | lines | what it is |
 |---|---|---|
 | `disk.py` | 404 | The scratch volume, measured — free space, budget clamping, and the IPC codec. |
-| `handle.py` | 39 | What a spilled partition *is*: which tier holds it, and how big it is two ways. |
+| `handle.py` | 49 | What a spilled partition *is*: which tier holds it, and how big it is two ways. |
 | `scratch.py` | 132 | Where Carbonite's out-of-core bytes go: resolving a scratch directory and its store. |
-| `store.py` | 485 | Tiered spill storage — keep large state alive under bounded memory, at any scale. |
+| `store.py` | 478 | Tiered spill storage — keep large state alive under bounded memory, at any scale. |
 | `writer.py` | 452 | One spill bucket, streamed to whichever tier its first batch can afford. |
 
 ### `batcher/carbonite/transfer/` — 3 · subsystem
@@ -1797,7 +1797,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 | `runtime.py` | 526 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
 | `scan_only.py` | 162 | A bare scan needs no engine — the reader has already produced the plan's output. |
 | `stats.py` | 256 | Column-statistics measurement — Core's lane. |
-| `streaming_runner.py` | 423 | How one micro-batch gets run — the seam between the loop and where the work happens. |
+| `streaming_runner.py` | 453 | How one micro-batch gets run — the seam between the loop and where the work happens. |
 
 ### `batcher/core/gpu_plan/` — 3 · subsystem
 
@@ -1855,8 +1855,8 @@ The streaming-query engine — the micro-batch loop behind a unified `ds.write`.
 
 | module | lines | what it is |
 |---|---|---|
-| `engine.py` | 679 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
-| `processors.py` | 577 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
+| `engine.py` | 697 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
+| `processors.py` | 628 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
 | `state_policy.py` | 98 | How much of a streaming query's state to persist on any one micro-batch. |
 
 ### `batcher/core/udf/` — 3 · subsystem
@@ -1973,8 +1973,8 @@ Genomics file formats — sequences, reads, intervals, annotations, and variants
 | `graphql.py` | 179 | `graphql`: a GraphQL query, paged by a cursor variable, read as a lazy relation. |
 | `options.py` | 354 | Typed options for the HTTP JSON source: pagination styles and the retry policy. |
 | `records.py` | 157 | From a decoded API page to one Arrow batch, holding every page to one schema. |
-| `source.py` | 320 | `http_json`: a paginated HTTP JSON API read as a lazy relation. |
-| `state.py` | 433 | Resumable incremental API ingestion: a durable watermark, a lookback, and dedup by key. |
+| `source.py` | 330 | `http_json`: a paginated HTTP JSON API read as a lazy relation. |
+| `state.py` | 443 | Resumable incremental API ingestion: a durable watermark, a lookback, and dedup by key. |
 | `transport.py` | 314 | The HTTP request loop every API source shares: auth, retries, backoff and a concurrency cap. |
 
 ### `batcher/io/formats/lakehouse/` — 2 · neutral IO
@@ -2029,7 +2029,7 @@ ML / array formats (NumPy, TFRecord, WebDataset, HDF5, Zarr) + training shards
 | `numpy.py` | 321 | NumPy ``.npy`` / ``.npz`` source and ``.npy`` sink — arrays as Arrow columns. |
 | `point_cloud.py` | 448 | Point-cloud sources — LiDAR / depth sensor frames as Arrow columns. |
 | `ragged.py` | 207 | Variable-shape tensor columns — arrays of differing shape in one Arrow column. |
-| `tensor.py` | 139 | Fixed-shape tensor columns — multi-dimensional arrays as one Arrow column. |
+| `tensor.py` | 161 | Fixed-shape tensor columns — multi-dimensional arrays as one Arrow column. |
 | `tfrecord.py` | 323 | TFRecord format — TensorFlow record stream ↔ Arrow via manual framing, read and write. |
 | `webdataset.py` | 332 | WebDataset format — `.tar` shard reader and writer via stdlib `tarfile` (core, no extra). |
 | `zarr.py` | 128 | Zarr format — chunked array read via `zarr`, chunk-parallel to Arrow. |
@@ -2176,7 +2176,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 
 | module | lines | what it is |
 |---|---|---|
-| `autoloader.py` | 440 | Incremental file discovery — the Auto Loader analog (Databricks ``cloudFiles``). |
+| `autoloader.py` | 632 | Incremental file discovery — the Auto Loader analog (Databricks ``cloudFiles``). |
 | `dev.py` | 372 | Development streaming sources — `rate`, `rate_micro_batch`, and `socket` (Spark parity). |
 | `eventhubs.py` | 370 | Azure Event Hubs broker source — one Split per partition, via ``azure-eventhub``. |
 | `kafka.py` | 765 | Kafka broker source — one Split per topic-partition, exactly-once commits. |
@@ -2219,7 +2219,7 @@ Streaming-query checkpointing — offset log, commit log, and state store.
 | `identity.py` | 221 | Who a checkpoint belongs to: its stream id, the plan that wrote it, and its one owner. |
 | `location.py` | 113 | Where a checkpoint lives — local disk, or the object store the durability advice names. |
 | `logs.py` | 202 | Durable offset + commit logs for streaming-query checkpointing. |
-| `recovery.py` | 82 | The recovery decision at streaming-query start. |
+| `recovery.py` | 96 | The recovery decision at streaming-query start. |
 | `state_store.py` | 364 | Durable snapshots of a streaming query's running aggregation state. |
 | `store.py` | 163 | `CheckpointStore` — the offset log, commit log, and state store under one dir. |
 
@@ -2335,7 +2335,7 @@ Predicate translation for source-side pushdown.
 | module | lines | what it is |
 |---|---|---|
 | `_casts.py` | 137 | Checked column casts: reshape a file's column to a declared type, or say why it cannot. |
-| `evolution.py` | 470 | Schema reconciliation for multi-file reads — column union, type promotion, drift. |
+| `evolution.py` | 462 | Schema reconciliation for multi-file reads — column union, type promotion, drift. |
 
 ### `batcher/io/source/` — 2 · neutral IO
 
@@ -3202,7 +3202,7 @@ Arrow ↔ framework conversion — NumPy, PyTorch, pandas, polars, JAX.
 
 | module | lines | what it is |
 |---|---|---|
-| `arrays.py` | 389 | Arrow columns as NumPy / PyTorch arrays — the primitives every framework bridge shares. |
+| `arrays.py` | 410 | Arrow columns as NumPy / PyTorch arrays — the primitives every framework bridge shares. |
 | `dask_frames.py` | 73 | Arrow partitions → a lazy ``dask.dataframe.DataFrame``. |
 | `diagnostics.py` | 263 | Why a Python value cannot become an Arrow column, and what to do about it. |
 | `formats.py` | 400 | `batch_format` conversion for `map_batches` — Arrow ↔ numpy / pandas / torch. |
@@ -3300,7 +3300,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/morsel.rs` | 486 | Morselization: splitting input batches into row- **and** byte-bounded morsels for the parallel scheduler. |
 | `ops/project_field.rs` | 128 | Output-field construction for [`super::project_batch_jit`]. |
 | `ops/quantile_spill/histogram.rs` | 219 | Bounded out-of-core `histogram(value)` — the `Map<value, count>` member of the value-list aggregate family (`super`), split out so the parent module stays within the file-size budget. |
-| `ops/quantile_spill/mod.rs` | 750 | Bounded out-of-core exact value-list aggregates for a single grouped aggregate. |
+| `ops/quantile_spill/mod.rs` | 751 | Bounded out-of-core exact value-list aggregates for a single grouped aggregate. |
 | `ops/radix_sort/mod.rs` | 500 | LSD radix sort for fixed-width integer / temporal / float sort keys. |
 | `ops/radix_sort/msd.rs` | 95 | A comparison sort for records ordered by a `u64` key, cut first into buckets by the key's live high bits. |
 | `ops/radix_sort/packed.rs` | 578 | The **composite** packed key: several sort columns narrowed into one integer. |
@@ -3361,9 +3361,9 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/inputs/mod.rs` | 194 | Bringing an aggregate call's inputs to a type the accumulator kernels read. |
 | `agg/int_sum/mod.rs` | 333 | The partial state of an integer `SUM`: an exact 128-bit total, range-checked only when it is finalized. |
 | `agg/masked.rs` | 109 | [`partial`] over the rows a filter keeps, without gathering them out first. |
-| `agg/median/mod.rs` | 756 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
+| `agg/median/mod.rs` | 764 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
 | `agg/median/select.rs` | 99 | Order statistics of one large value list, found in parallel without copying it. |
-| `agg/mod.rs` | 505 | Hash aggregation — built mergeable so the SAME code runs single-node and distributed. |
+| `agg/mod.rs` | 506 | Hash aggregation — built mergeable so the SAME code runs single-node and distributed. |
 | `agg/ordered_list/mod.rs` | 184 | `array_agg(x ORDER BY k)`: a per-group list whose element order is a property of the rows. |
 | `agg/sketch.rs` | 196 | The sketch-backed aggregates: bounded memory in exchange for a bounded error. |
 | `agg/spill/mod.rs` | 33 | Spilling (grace) hash aggregation — bounded-memory `combine` + `finalize`. |

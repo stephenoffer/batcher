@@ -15,6 +15,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 
 pytestmark = pytest.mark.unit
 
@@ -42,14 +43,14 @@ def test_polars_consumes_a_dataset_directly(ds):
 
 def test_duckdb_queries_a_dataset_directly(ds):
     duckdb = pytest.importorskip("duckdb")
-    assert duckdb.sql("SELECT sum(a) AS s FROM ds").fetchone()[0] == 6
+    assert one_row(duckdb.sql("SELECT sum(a) AS s FROM ds"))[0] == 6
 
 
 def test_duckdb_queries_a_lazy_plan_without_materializing_it():
     """The plan has not executed until the consumer pulls; no `to_arrow()` anywhere."""
     duckdb = pytest.importorskip("duckdb")
     lazy = bt.range(0, 10_000).filter(bt.col("value") % 7 == 0)  # noqa: F841 - read by SQL
-    assert duckdb.sql("SELECT count(*) FROM lazy").fetchone()[0] == 1429
+    assert one_row(duckdb.sql("SELECT count(*) FROM lazy"))[0] == 1429
 
 
 def test_the_stream_is_pulled_incrementally_not_materialized_up_front():

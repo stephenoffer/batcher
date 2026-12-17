@@ -2334,6 +2334,12 @@ class Reader:
         ``max_bytes_per_trigger=`` caps their total size. A file count alone is a poor
         proxy for the memory a batch needs when files range from kilobytes to gigabytes.
 
+        With a streaming ``checkpoint=``, a restart resumes at the exact row: a finished
+        file is not read again and a part-read one reopens past its committed rows. Files
+        must not change once written; resuming one that has raises `IOError`. A distributed
+        run cannot resume part-way through a file. See "Restarting an incremental file
+        stream" in the streaming guide.
+
         Args:
             path: Directory or glob to watch for new files.
             file_format: Underlying format of those files (e.g. ``"parquet"``, ``"json"``).

@@ -47,8 +47,8 @@ __all__ = [
     "BucketWriters",
     "bucket_envelope",
     "over_envelope",
-    "read_reserved_bucket",
     "regrace",
+    "reserved_bucket",
     "resident_bytes",
     "spill_scratch",
     "split_salt",
@@ -189,12 +189,12 @@ class BucketWriters:
 def resident_bytes(handle: SpillHandle | None) -> int:
     """What reading `handle` back would cost in RAM — its **uncompressed** size.
 
-    The one statement of this rule, because the wrong answer is available and plausible.
-    `handle.nbytes` is the size on disk, and for a compressible bucket (repeated group
-    keys, low-entropy payloads) that can be several times smaller than what decompressing
-    it into memory costs. Budgeting a grace split against the on-disk size therefore lets
-    an over-large bucket through the guard and into the fold that cannot hold it, which is
-    an OOM at exactly the point spilling existed to prevent one.
+    `SpillHandle.resident_nbytes` states the rule, because the wrong answer is available and
+    plausible. `handle.nbytes` is the size on disk, and for a compressible bucket (repeated
+    group keys, low-entropy payloads) that can be several times smaller than what
+    decompressing it into memory costs. Budgeting a grace split against the on-disk size
+    therefore lets an over-large bucket through the guard and into the fold that cannot hold
+    it, which is an OOM at exactly the point spilling existed to prevent one.
 
     Args:
         handle: The bucket, or `None` for a bucket that was never written.
@@ -202,9 +202,7 @@ def resident_bytes(handle: SpillHandle | None) -> int:
     Returns:
         The resident byte size, `0` for `None`.
     """
-    if handle is None:
-        return 0
-    return handle.logical_nbytes or handle.nbytes
+    return 0 if handle is None else handle.resident_nbytes
 
 
 def bucket_envelope() -> int:
@@ -340,21 +338,34 @@ def regrace(
     return subs
 
 
-def read_reserved_bucket(store: TieredSpillStore, handle: SpillHandle | None):
-    """Read one bucket whole, with its resident footprint reserved against the buffer pool.
+@contextmanager
+def reserved_bucket(
+    store: TieredSpillStore, handle: SpillHandle | None
+) -> Iterator[list[pa.RecordBatch] | None]:
+    """One bucket read whole, its resident size held on the buffer pool for the block.
 
-    Reading a bucket back is the one step of spilling that can undo it — the state went to
-    disk because it did not fit — and a plain `read` tells the pool nothing, so a concurrent
-    query sizing its own state sees headroom this breaker is already using.
+    Reading a bucket back is the one step of spilling that can undo it, since the state
+    went to disk because it did not fit. The consumer's compute over the bucket is the step
+    that needs the memory, so it runs inside the block. A plain read, or one that released
+    its reservation when the read returned, left a concurrent query sizing its own state
+    against headroom this breaker was already using.
+
+    The list is emptied when the block exits, so the batches cannot outlive the reservation
+    that accounts for them.
 
     Args:
         store: The store holding the bucket.
         handle: The bucket, or `None`.
 
-    Returns:
+    Yields:
         The batches, or `None` when `handle` is `None`.
     """
     if handle is None:
-        return None
+        yield None
+        return
     with store.read_reserved(handle) as stream:
-        return list(stream)
+        batches = list(stream)
+        try:
+            yield batches
+        finally:
+            batches.clear()

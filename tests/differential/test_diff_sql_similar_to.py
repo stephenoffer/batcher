@@ -20,7 +20,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -82,7 +82,7 @@ def test_tilde_is_a_whole_string_match_like_duckdb(tables, duck, query):
 
 
 def test_tilde_does_not_match_a_substring(tables, duck):
-    assert duck.sql("SELECT 'abc' ~ 'b'").fetchone()[0] is False, "the oracle's premise"
+    assert one_row(duck.sql("SELECT 'abc' ~ 'b'"))[0] is False, "the oracle's premise"
     got = bt.sql("SELECT s, s ~ 'b' AS r, s !~ 'b' AS n FROM t", **tables).collect().to_pydict()
     assert dict(zip(got["s"], got["r"], strict=True))["abc"] is False
     assert dict(zip(got["s"], got["n"], strict=True))["abc"] is True

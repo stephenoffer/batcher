@@ -27,6 +27,7 @@ __all__ = [
     "as_tensor_column",
     "is_tensor_column",
     "tensor_from_values",
+    "tensor_rows",
     "tensor_type",
     "to_tensor_column",
 ]
@@ -103,6 +104,27 @@ def is_tensor_column(array: pa.Array | pa.ChunkedArray | pa.DataType) -> bool:
     """Whether `array` (or its type) is a fixed-shape-tensor column."""
     dtype = array if isinstance(array, pa.DataType) else array.type
     return isinstance(dtype, pa.FixedShapeTensorType)
+
+
+def tensor_rows(column: pa.Array | pa.ChunkedArray) -> list[np.ndarray | None]:
+    """Each row of a fixed-shape-tensor column as an array, and `None` for a null row.
+
+    `to_numpy_ndarray` does not mask a null row. PyArrow 24 returns the row's raw storage, so
+    an image that failed to decode reached a model as an all-zero picture, and PyArrow 26
+    refuses the column. Only the valid rows are converted, and each null is put back in place.
+
+    Args:
+        column: A fixed-shape-tensor column.
+
+    Returns:
+        One entry per row: its `ndarray`, or `None` where the row is null.
+    """
+    if isinstance(column, pa.ChunkedArray):
+        column = column.combine_chunks()
+    if not column.null_count:
+        return list(column.to_numpy_ndarray())
+    dense = iter(column.drop_null().to_numpy_ndarray())
+    return [next(dense) if ok else None for ok in column.is_valid().to_numpy(zero_copy_only=False)]
 
 
 def tensor_from_values(values: Sequence[Any]) -> pa.Array | None:

@@ -33,7 +33,7 @@ from batcher.carbonite.cache_shared import (
     reset_shared_cache,
     shared_cache,
 )
-from batcher.carbonite.manager import ResourceManager
+from batcher.carbonite.manager import ResourceManager, reserve_resident
 
 __all__ = [
     "CacheStore",
@@ -41,6 +41,7 @@ __all__ = [
     "SharedResultCache",
     "current_result_cache",
     "current_shared_cache",
+    "reserve_resident",
     "reset_result_cache",
     "reset_shared_cache",
     "result_cache",

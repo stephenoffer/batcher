@@ -20,6 +20,7 @@ Three responsibilities, one per module:
 
 from __future__ import annotations
 
+from .accepted import AcceptedResult
 from .compare import (
     FLOAT_ATOL,
     FLOAT_RTOL,
@@ -44,6 +45,7 @@ from .report import (
     case_payload,
     emit_result,
     print_table,
+    run_failures,
     run_isolated,
     write_run_record,
 )
@@ -65,6 +67,7 @@ __all__ = [
     "KNOWN_DIVERGENCES",
     "RESULT_PREFIX",
     "ROUND_DECIMALS",
+    "AcceptedResult",
     "CompareResult",
     "Divergence",
     "EngineResult",
@@ -91,6 +94,7 @@ __all__ = [
     "print_table",
     "results_match",
     "rowsets_match",
+    "run_failures",
     "run_isolated",
     "summarize",
     "timing_order",

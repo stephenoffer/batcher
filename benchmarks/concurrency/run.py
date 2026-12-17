@@ -26,9 +26,10 @@ every row and printed in every header:
 - The machine fingerprint, written as the first record of the result document.
 
 Correctness comes first, as everywhere else here: `harness.compare` gates each case before
-anything is timed, and then *every client checks every response* against the oracle
-fingerprint. A wrong answer that only appears under concurrency is the failure a
-throughput number would otherwise hide.
+anything is timed, and then *every client checks every response* against the answer the
+gate accepted from that engine, with the gate's own comparator (`harness.AcceptedResult`).
+A wrong answer that only appears under concurrency is the failure a throughput number would
+otherwise hide.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -45,15 +47,25 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from concurrency.client import ClientConfig, Request, run_client
+import pyarrow as pa
+
+from concurrency.client import (
+    ClientConfig,
+    References,
+    Request,
+    build_requests,
+    run_client,
+    write_references,
+)
 from concurrency.stats import ClientStats, SweepPoint, summarize
 from envinfo import machine_fingerprint, require_quiet_box, require_release_build
-from signature import result_signature
+from harness import AcceptedResult, compare
 
-# `suites`, `engines`, `context`, `harness`, and `registry` are imported lazily inside the
-# functions that need them. They pull in duckdb, polars, and the corpus loaders, none of
-# which `--sanity` requires — and `--sanity` is the one mode that has to run in CI, on a
-# box with no comparator installed and no TPC-H data.
+# `suites`, `engines`, `context`, and `registry` are imported lazily inside the functions
+# that need them (`harness` imports none of them, so it is not). They pull in duckdb,
+# polars, and the corpus loaders, none of which `--sanity` requires — and `--sanity` is
+# the one mode that has to run in CI, on a box with no comparator installed and no TPC-H
+# data.
 
 #: Seconds every client idles before the shared start, so process clients have finished
 #: importing and building their session before any of them begins measuring.
@@ -101,12 +113,19 @@ def _assert_no_ray() -> None:
         raise SystemExit("Ray is already initialized; this harness measures the in-process path.")
 
 
-def _gate_and_fingerprint(ctx, case_names: list[str], engines: list[str], benchmark: str) -> dict:
-    """Run the correctness gate, then take the oracle fingerprint for each case.
+def _gate(
+    ctx, case_names: list[str], engines: list[str], benchmark: str
+) -> tuple[References, dict[str, list[str]]]:
+    """Run the correctness gate, and keep the reference every later response is checked by.
 
-    Nothing is timed until every engine in the lineup agrees on the answer — the same
-    contract `run.py` enforces. The fingerprint that comes out is what every client then
-    checks each of its own responses against.
+    Nothing is timed until the engines in the lineup agree on the answer — the same contract
+    `run.py` enforces. The reference is the very result the gate compared the others with,
+    not a later run, so a wrong answer on a repeat (a stale cache, say) cannot become the
+    expected one, and it is kept with the column classes the gate compared it in.
+
+    An engine is timed on a case only when another engine matched its answer. The reference
+    always "matches" itself, so on a two-engine `DIVERGENT` row nothing was checked, and the
+    divergence record may even name the reference as the wrong one.
 
     Args:
         ctx: The prepared data context.
@@ -115,15 +134,16 @@ def _gate_and_fingerprint(ctx, case_names: list[str], engines: list[str], benchm
         benchmark: The dataset the cases belong to.
 
     Returns:
-        Case name mapped to the expected result fingerprint.
+        The reference per case that two engines agreed on, and each engine's cases to time.
 
     Raises:
-        SystemExit: If any case fails the correctness gate.
+        SystemExit: If any case fails the correctness gate, only one engine answered it, or
+            every engine returned an answer carrying no information.
     """
-    from harness import compare
     from registry import REGISTRY
 
-    signatures: dict[str, list] = {}
+    references: References = {}
+    timed: dict[str, list[str]] = {}
     for name in case_names:
         case = REGISTRY.select(dataset=benchmark, name=name)[0]
         fns = case.build(ctx)
@@ -131,17 +151,23 @@ def _gate_and_fingerprint(ctx, case_names: list[str], engines: list[str], benchm
         # `ordered_by` is not optional here. `compare()` checks results as row *multisets*,
         # so without the case's order keys an engine that skipped the query's `ORDER BY`
         # passes this gate — and this gate is what every client's response is then
-        # fingerprinted against, so the whole concurrency run would be validating against an
+        # checked against, so the whole concurrency run would be validating against an
         # unordered oracle. `run.py` passes it; dropping it here reopened the hole
         # `harness/order.py` exists to close.
-        result = compare(name, fns, engines, runs=1, ordered_by=case.ordered_by)
-        if result.status in ("FAILED", "ERROR"):
+        outputs: dict = {}
+        result = compare(
+            name, fns, engines, runs=1, ordered_by=case.ordered_by, keep_outputs=outputs
+        )
+        if result.status in ("FAILED", "ERROR", "UNVERIFIED", "DEGENERATE"):
             raise SystemExit(f"correctness gate failed for {name}: {result.note}")
-        oracle = next((e for e in ("duckdb", "polars") if fns.get(e)), engines[0])
-        fn = fns[oracle]
-        assert fn is not None  # the gate above proved it produced a result
-        signatures[name] = result_signature(fn())
-    return signatures
+        agreed = [engine for engine, er in result.engines.items() if er.correct is True]
+        if len(agreed) < 2:
+            print(f"  not timing {name}: no two engines agreed ({result.status})")
+            continue
+        references[name] = (outputs[result.reference], result.classes)
+        for engine in agreed:
+            timed.setdefault(engine, []).append(name)
+    return references, timed
 
 
 def _run_threads(
@@ -165,10 +191,24 @@ def _run_threads(
     return [r for r in results if r is not None]
 
 
-def _run_processes(args: argparse.Namespace, engine: str, cases: list[str], sigs: dict, n: int):
-    """Run `n` clients as subprocesses, each with its own engine session."""
+def _run_processes(
+    args: argparse.Namespace, engine: str, cases: list[str], references: References, n: int
+) -> list[ClientStats]:
+    """Run `n` clients as subprocesses, each with its own engine session.
+
+    Each client reads the gate's references back from Arrow IPC files and builds its requests
+    with the same function the threads use (`build_requests`).
+    """
+    with tempfile.TemporaryDirectory(prefix="bench-references-") as scratch:
+        payload = write_references({name: references[name] for name in cases}, scratch)
+        return _spawn_clients(args, engine, cases, payload, n)
+
+
+def _spawn_clients(
+    args: argparse.Namespace, engine: str, cases: list[str], references: str, n: int
+) -> list[ClientStats]:
+    """Start `n` client processes against `references` and collect their samples."""
     here = Path(__file__).parent
-    payload = json.dumps({k: sigs[k] for k in cases})
     procs = []
     for i in range(n):
         cmd = [
@@ -184,7 +224,7 @@ def _run_processes(args: argparse.Namespace, engine: str, cases: list[str], sigs
             "--cooldown", str(args.cooldown),
             "--seed", "1",
             "--start-in", str(_START_DELAY_S + 10.0),  # room for N interpreters to boot
-            "--signatures", payload,
+            "--references", references,
         ]  # fmt: skip
         if args.source:
             cmd += ["--source", args.source]
@@ -193,31 +233,49 @@ def _run_processes(args: argparse.Namespace, engine: str, cases: list[str], sigs
         procs.append(subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True))
 
     out: list[ClientStats] = []
-    for proc in procs:
-        stdout, _ = proc.communicate(timeout=args.duration + 180)
-        line = (stdout or "").strip().splitlines()[-1:]
-        if not line:
-            continue
-        doc = json.loads(line[0])
-        if doc.get("error") or "stats" not in doc:
-            print(f"  client {doc.get('client_id')} failed: {doc.get('error')}")
-            continue
-        out.append(ClientStats(**doc["stats"]))
+    try:
+        for proc in procs:
+            stdout, _ = proc.communicate(timeout=args.duration + 180)
+            line = (stdout or "").strip().splitlines()[-1:]
+            if not line:
+                continue
+            doc = json.loads(line[0])
+            if doc.get("error") or "stats" not in doc:
+                print(f"  client {doc.get('client_id')} failed: {doc.get('error')}")
+                continue
+            out.append(ClientStats(**doc["stats"]))
+    finally:
+        # A client that timed out must not outlive the run, nor the references it reads.
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
     return out
 
 
-def _sweep(args: argparse.Namespace, ctx, engine: str, cases: list[str], sigs: dict):
-    """Sweep the client counts for one engine, returning a sweep point per count."""
-    from registry import REGISTRY
+def _sweep(
+    args: argparse.Namespace,
+    ctx,
+    engine: str,
+    cases: list[str],
+    references: References,
+    timed: list[str],
+):
+    """Sweep the client counts for one engine, returning a sweep point per count.
 
+    Only the cases in `timed` are run, and the rest are named: otherwise a rotating workload
+    would quietly measure each engine on a different mix of cases under one label.
+    """
+    skipped = [name for name in cases if name not in timed]
+    if skipped:
+        print(f"  {engine}: not timed on {', '.join(skipped)} (no answer another engine matched)")
+    cases = [name for name in cases if name in timed]
+    if not cases:
+        return []
     counts = [int(c) for c in args.clients.split(",")]
     requests: list[Request] = []
     if ctx is not None:
-        for name in cases:
-            case = REGISTRY.select(dataset=args.benchmark, name=name)[0]
-            fn = case.build(ctx).get(engine)
-            if fn is not None:
-                requests.append((name, fn, sigs[name]))
+        requests = build_requests(args.benchmark, ctx, engine, cases, references)
         if not requests:
             return []
 
@@ -240,7 +298,7 @@ def _sweep(args: argparse.Namespace, ctx, engine: str, cases: list[str], sigs: d
         if args.clients_as == "thread":
             stats = _run_threads(requests, n, config_for)
         else:
-            stats = _run_processes(args, engine, cases, sigs, n)
+            stats = _run_processes(args, engine, cases, references, n)
         point = summarize(
             stats,
             case=label,
@@ -298,16 +356,14 @@ def _sanity(args: argparse.Namespace) -> int:
     near-linear throughput. If this fails, the driver is the bottleneck and every engine
     number it would produce is a measurement of the driver.
     """
-    import pyarrow as pa
-
     table = pa.table({"x": [1]})
-    sig = result_signature(table)
+    check = AcceptedResult.of(table)
 
     def sleeper() -> pa.Table:
         time.sleep(0.01)
         return table
 
-    requests: list[Request] = [("sleep-10ms", sleeper, sig)]
+    requests: list[Request] = [("sleep-10ms", sleeper, check)]
     args.duration, args.warmup, args.cooldown = 4.0, 1.0, 0.5
     points = []
     baseline = None
@@ -372,13 +428,15 @@ def main() -> int:
     print(f"  mode={args.clients_as} shape={args.shape} loop={loop}")
     print(f"  cases: {', '.join(cases)}\n")
 
-    signatures = _gate_and_fingerprint(ctx, cases, [e.name for e in engines], args.benchmark)
+    references, timed = _gate(ctx, cases, [e.name for e in engines], args.benchmark)
     print()
 
     points: list[SweepPoint] = []
     shared_ctx = ctx if args.clients_as == "thread" else None
     for engine in engines:
-        points += _sweep(args, shared_ctx, engine.name, cases, signatures)
+        points += _sweep(
+            args, shared_ctx, engine.name, cases, references, timed.get(engine.name, [])
+        )
     print()
     _print_table(points)
 

@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 from batcher import col, count
 
 duckdb = pytest.importorskip("duckdb")
@@ -41,15 +41,15 @@ def _both(duck, path):
 
 def test_count_matches_duckdb(duck, people):
     ds, rel = _both(duck, people)
-    assert ds.count() == rel.aggregate("count(*)").fetchone()[0]
+    assert ds.count() == one_row(rel.aggregate("count(*)"))[0]
 
 
 def test_limit_count_matches_duckdb(duck, people):
     ds, _ = _both(duck, people)
     for n in (0, 1, 10, 999, 5000):
-        expected = duck.sql(
-            f"SELECT count(*) FROM (SELECT * FROM '{people}' LIMIT {n})"
-        ).fetchone()[0]
+        expected = one_row(duck.sql(f"SELECT count(*) FROM (SELECT * FROM '{people}' LIMIT {n})"))[
+            0
+        ]
         assert ds.limit(n).count() == expected
 
 
@@ -66,7 +66,7 @@ def test_is_empty_matches_duckdb(duck, people):
     assert ds.limit(0).is_empty() is True
     # A contradictory filter executes (no metadata answer) but is still correct.
     filtered = ds.filter(col("age") > 10_000)
-    empty = duck.sql(f"SELECT count(*) FROM '{people}' WHERE age > 10000").fetchone()[0] == 0
+    empty = one_row(duck.sql(f"SELECT count(*) FROM '{people}' WHERE age > 10000"))[0] == 0
     assert filtered.is_empty() == empty
 
 

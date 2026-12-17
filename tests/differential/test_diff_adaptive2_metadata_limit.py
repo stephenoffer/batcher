@@ -16,7 +16,7 @@ from __future__ import annotations
 import pyarrow as pa
 
 import batcher as bt
-from _harness import assert_same, assert_same_ordered
+from _harness import assert_same, assert_same_ordered, one_row
 from batcher import col
 
 
@@ -91,7 +91,7 @@ def test_min_column_shortcut_over_topn(duck):
     ds = _t(duck)
     limited = ds.sort("a", descending=True).limit(2)  # rows: 80, 70
     got = limited.min("a")
-    want = duck.sql("SELECT min(a) FROM (SELECT a FROM t ORDER BY a DESC LIMIT 2)").fetchone()[0]
+    want = one_row(duck.sql("SELECT min(a) FROM (SELECT a FROM t ORDER BY a DESC LIMIT 2)"))[0]
     assert got == want == 70
 
 
@@ -99,7 +99,7 @@ def test_max_column_shortcut_over_topn(duck):
     ds = _t(duck)
     limited = ds.sort("a").limit(2)  # ascending → rows: 10, 20
     got = limited.max("a")
-    want = duck.sql("SELECT max(a) FROM (SELECT a FROM t ORDER BY a ASC LIMIT 2)").fetchone()[0]
+    want = one_row(duck.sql("SELECT max(a) FROM (SELECT a FROM t ORDER BY a ASC LIMIT 2)"))[0]
     assert got == want == 20
 
 
@@ -108,12 +108,12 @@ def test_n_unique_column_shortcut_over_limit(duck):
     duck.register("u", t)
     ds = bt.from_arrow(t).limit(3)  # first 3 rows: 1, 1, 2 → 2 distinct
     got = ds.count_distinct("a")
-    want = duck.sql("SELECT count(DISTINCT a) FROM (SELECT a FROM u LIMIT 3)").fetchone()[0]
+    want = one_row(duck.sql("SELECT count(DISTINCT a) FROM (SELECT a FROM u LIMIT 3)"))[0]
     assert got == want == 2
 
 
 def test_min_column_shortcut_whole_relation_unaffected(duck):
     """No limiter → the metadata scalar shortcut still answers the true global min/max."""
     ds = _t(duck)
-    assert ds.min("a") == duck.sql("SELECT min(a) FROM t").fetchone()[0] == 10
-    assert ds.max("a") == duck.sql("SELECT max(a) FROM t").fetchone()[0] == 80
+    assert ds.min("a") == one_row(duck.sql("SELECT min(a) FROM t"))[0] == 10
+    assert ds.max("a") == one_row(duck.sql("SELECT max(a) FROM t"))[0] == 80

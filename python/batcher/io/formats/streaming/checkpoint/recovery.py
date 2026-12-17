@@ -45,6 +45,10 @@ class ResumePlan:
     #: flush from the restored state under the same id (the sink absorbs a repeat) and
     #: commits it, rather than handing the id to fresh data the sink would then skip.
     pending_finalize: bool = False
+    #: The positions write-ahead logged for `start_batch` when it was staged and never
+    #: committed. A runner that can re-read exactly that input does, because the sink may
+    #: already hold `start_batch` and would skip different rows offered under its id.
+    replay: dict[int, dict] = field(default_factory=dict)
 
 
 def recover(store: CheckpointStore) -> ResumePlan:
@@ -61,20 +65,30 @@ def recover(store: CheckpointStore) -> ResumePlan:
     if last_commit is None:
         # Nothing committed yet → reprocess from the start, finishing a flush first if that
         # is what the first run died inside.
-        return ResumePlan(pending_finalize=_is_finalize(store, 0))
+        pending = _is_finalize(store, 0)
+        return ResumePlan(pending_finalize=pending, replay=_replay(store, 0, pending))
     resume_batch = last_commit + 1
     seek = store.offsets.position_at(last_commit)
     pending = _is_finalize(store, resume_batch)
+    replay = _replay(store, resume_batch, pending)
     chain = store.state.restore_chain(last_commit)
     if not chain:
-        return ResumePlan(start_batch=resume_batch, seek=seek, pending_finalize=pending)
+        return ResumePlan(
+            start_batch=resume_batch, seek=seek, pending_finalize=pending, replay=replay
+        )
     return ResumePlan(
         start_batch=resume_batch,
         seek=seek,
         state=chain[0],
         state_deltas=tuple(chain[1:]),
         pending_finalize=pending,
+        replay=replay,
     )
+
+
+def _replay(store: CheckpointStore, batch_id: int, finalize: bool) -> dict[int, dict]:
+    """The input `batch_id` staged, or nothing for a flush (which reads no input)."""
+    return {} if finalize else store.offsets.position_at(batch_id)
 
 
 def _is_finalize(store: CheckpointStore, batch_id: int) -> bool:

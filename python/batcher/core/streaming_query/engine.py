@@ -189,6 +189,8 @@ class StreamingQueryEngine:
         self._pending_finalize = plan.pending_finalize
         if plan.seek and 0 in plan.seek:
             self._runner.seek(plan.seek[0])
+        if 0 in plan.replay:
+            self._runner.replay(plan.replay[0])
         if plan.state is None:
             return
         # Continue the chain rather than restarting the count. A restart that reset this to
@@ -432,12 +434,14 @@ class StreamingQueryEngine:
             return
         if self._checkpoint is not None and not replay:
             self._checkpoint.record_offsets(self._batches, self._runner.positions(), finalize=True)
+        token = None
         for rows in flushed:
-            self._runner.emit_final(self._batches, rows)
+            token = self._runner.emit_final(self._batches, rows)
         if self._checkpoint is not None:
             # Same reason as the drain marker: the snapshot must accompany the commit, or
-            # recovery restores nothing for the batch it resumes after.
-            self._commit_microbatch()
+            # recovery restores nothing for the batch it resumes after. The flush commits
+            # the receipt of its own write; the runner's last publish is a different epoch.
+            self._commit_microbatch(token)
         self._batches += 1
 
     def _loop(self) -> None:
@@ -500,7 +504,9 @@ class StreamingQueryEngine:
         consumed, emitted = self._runner.publish(self._batches, staged)
         published_at = perf_counter()
         if self._checkpoint is not None:
-            self._commit_microbatch()
+            self._commit_microbatch(self._published_token())
+        else:
+            self._runner.acknowledge()
         end = perf_counter()
         duration_ms = (end - t0) * 1000.0
         # Keyed as Spark keys `durationMs`, because a total alone cannot distinguish a slow
@@ -595,11 +601,10 @@ class StreamingQueryEngine:
         """
         if self._sink is None:
             return None
-        token_of = getattr(self._runner, "last_sink_token", None)
         return SinkProgress(
             description=_describe(self._sink),
             num_output_rows=emitted,
-            token=token_of() if token_of is not None else None,
+            token=self._published_token(),
         )
 
     def _behind_by(self, duration_ms: float) -> float:
@@ -652,22 +657,35 @@ class StreamingQueryEngine:
         # belonging to the *last committed* batch, so a committed batch with no snapshot
         # beside it silently resumes a stateful query with **empty** state. A drain marker
         # that carried only the position therefore fixed the position and broke the fold.
-        self._commit_microbatch()
+        # It wrote nothing, so it has no receipt.
+        self._commit_microbatch(None)
         self._batches += 1
 
-    def _commit_microbatch(self) -> None:
-        """Snapshot running state (if any), commit, and prune superseded snapshots."""
+    def _published_token(self) -> str | None:
+        """The receipt of the publish that just ran, read before anything else can write.
+
+        A runner with no single token (the distributed one, whose epoch is many workers'
+        files) does not define the accessor, and its commits record none.
+        """
+        token_of = getattr(self._runner, "last_sink_token", None)
+        return token_of() if token_of is not None else None
+
+    def _commit_microbatch(self, sink_token: str | None) -> None:
+        """Snapshot running state (if any), commit, and prune superseded snapshots.
+
+        Args:
+            sink_token: What the sink reported writing for *this* batch, or None when it
+                wrote nothing. Passed in rather than read off the runner here, because the
+                runner remembers only its last *publish*: a drain marker (no write) and an
+                end-of-stream flush (its own write) both committed the previous epoch's
+                token that way, so the log named a file the batch never wrote.
+        """
         stateful = getattr(self._runner, "has_state", None)
         snap = self._runner.snapshot_state if stateful is not None and stateful() else None
         if snap is not None:
             write_state(self, snap)
-        # Record *what* the sink wrote, not merely that the batch committed. Every sink
-        # returns a token and the commit log has always had a column for it; nothing
-        # carried the value between them, so the column was NULL for every row ever
-        # written. A runner with no single token (the distributed one, whose epoch is many
-        # workers' files) simply does not define the accessor.
-        token_of = getattr(self._runner, "last_sink_token", None)
-        self._checkpoint.commit(self._batches, token_of() if token_of is not None else None)
+        self._checkpoint.commit(self._batches, sink_token)
+        self._runner.acknowledge()  # not before: until the commit, recovery rereads the input
         # Recovery only ever needs the newest snapshot at or before the last committed
         # batch, plus the deltas after it — so everything older goes now, and a long-running
         # stateful stream keeps a bounded `state/` dir instead of accumulating one file per

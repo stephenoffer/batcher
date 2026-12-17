@@ -12,10 +12,13 @@ Spark-parity rule named, rather than mid-stream.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from batcher.core.streaming import _AggFold
 from batcher.plan.streaming import OutputMode, StateOperatorProgress
@@ -72,10 +75,15 @@ class AggregateProcessor:
     keys of an `Aggregate` can be expressions (`window(ts, "1h")`) that the input batch
     does not carry, so "which keys did this batch touch" is not answerable from the batch
     alone, while "which output rows differ" always is. It costs one extra copy of the
-    result and one vectorized Arrow join per micro-batch, and it never *omits* a changed
-    row — a null or NaN in an output column makes a row compare unequal to itself, so such
-    a row is re-emitted every trigger, which an upsert sink absorbs and a missed update
-    would not be.
+    result and one vectorized Arrow join per micro-batch.
+
+    The comparison is null-safe (`_rows_not_in`): a NULL equals a NULL, every NaN equals
+    every NaN, and -0.0 equals 0.0, so an unchanged row is never re-sent, while a NULL still
+    differs from any value. A nested output column (a list, struct or map aggregate) cannot
+    be compared that way, so then the whole result is emitted, as `complete` would. The
+    previous result is not checkpointed either, so the first trigger after a restart emits
+    the whole result too. Both err toward re-sending, which an upsert sink absorbs and a
+    missed update would not be.
 
     A `map_batches` input is handled by `run_batch`, which runs the map and hands back the
     mapped batches for the fold to consume. The fold is then built lazily against the
@@ -197,17 +205,15 @@ class AggregateProcessor:
     def _changed_rows(self, result: pa.RecordBatch) -> list[pa.RecordBatch]:
         """The rows of `result` that differ from the last emitted result.
 
-        Falls back to the whole result when a column's type cannot be a join key (a list,
-        struct or map aggregate). Emitting more than changed is `complete`'s behavior,
-        which is correct if wasteful; emitting less would lose an update.
+        Falls back to the whole result when a column is nested (a list, struct or map
+        aggregate). Emitting more than changed is `complete`'s behavior, which is correct
+        if wasteful; emitting less would lose an update.
         """
         current = pa.Table.from_batches([result])
         previous, self._previous = self._previous, current
-        if previous is None:
+        if previous is None or not _comparable(current.schema):
             return [result]
-        if not _joinable(current.schema):
-            return [result]
-        changed = current.join(previous, keys=current.schema.names, join_type="left anti")
+        changed = _rows_not_in(current, previous)
         if changed.num_rows == 0:
             return []
         return changed.combine_chunks().to_batches()
@@ -570,8 +576,53 @@ def make_processor(
     )
 
 
-def _joinable(schema: pa.Schema) -> bool:
-    """Whether every column can be an Arrow join key (nested types cannot)."""
-    return not any(
-        pa.types.is_nested(field.type) or pa.types.is_dictionary(field.type) for field in schema
-    )
+def _comparable(schema: pa.Schema) -> bool:
+    """Whether `_rows_not_in` can compare every column: a nested value it cannot."""
+    return not any(pa.types.is_nested(_decoded(field.type)) for field in schema)
+
+
+def _decoded(dtype: pa.DataType) -> pa.DataType:
+    return dtype.value_type if pa.types.is_dictionary(dtype) else dtype
+
+
+def _rows_not_in(current: pa.Table, previous: pa.Table) -> pa.Table:
+    """The rows of `current` that `previous` does not hold, compared null-safely.
+
+    An Arrow join never matches a NULL key, so a plain anti-join re-sent every row holding a
+    NULL on every trigger. Instead each column of both tables is dictionary-encoded
+    *together*, with NULL encoded as a value of its own, so two cells share an integer code
+    exactly when they hold the same value, and the anti-join runs on the codes. The encoder
+    compares values rather than hashes, so two different values never share a code.
+
+    Args:
+        current: This trigger's result.
+        previous: The result emitted last trigger, with the same schema.
+
+    Returns:
+        The rows of `current` with no equal row in `previous`, in their original order.
+    """
+    n = current.num_rows
+    codes: dict[str, pa.Array] = {}
+    for i in range(current.num_columns):
+        both = pa.concat_arrays([_canonical(current.column(i)), _canonical(previous.column(i))])
+        codes[f"c{i}"] = pc.dictionary_encode(both, null_encoding="encode").indices
+    keyed = pa.table(codes)
+    rows = keyed.slice(0, n).append_column("row", pa.array(np.arange(n, dtype=np.int64)))
+    kept = rows.join(keyed.slice(n), keys=list(codes), join_type="left anti").column("row")
+    return current.take(pc.take(kept, pc.sort_indices(kept)))
+
+
+def _canonical(column: pa.ChunkedArray) -> pa.Array:
+    """`column` as one array in which equal values are spelled alike.
+
+    A dictionary is decoded so two tables' different dictionaries cannot disagree, -0.0
+    becomes 0.0, and every NaN becomes the one NaN: each pair is equal as a value, and
+    would otherwise get two codes.
+    """
+    if pa.types.is_dictionary(column.type):
+        column = column.cast(column.type.value_type)
+    values = column.combine_chunks()
+    if pa.types.is_floating(values.type):
+        nan, zero = pa.scalar(math.nan, values.type), pa.scalar(0.0, values.type)
+        values = pc.if_else(pc.is_nan(values), nan, pc.add(values, zero))
+    return values

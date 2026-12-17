@@ -26,6 +26,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher.io.stats.file_skipping import surviving_files
 
 deltalake = pytest.importorskip("deltalake", reason="deltalake not installed")
@@ -240,7 +241,7 @@ def test_partitioned_write_round_trips_and_prunes(tmp_path) -> None:
     back = bt.read.delta(uri).collect()
     assert back.num_rows == 3
     assert set(back.column_names) == {"c", "x"}  # the partition column is reconstructed
-    expected = duckdb.sql(f"select count(*) from delta_scan('{uri}') where c = 'a'").fetchone()[0]
+    expected = one_row(duckdb.sql(f"select count(*) from delta_scan('{uri}') where c = 'a'"))[0]
     assert bt.read.delta(uri).filter(bt.col("c") == "a").count() == expected
 
 

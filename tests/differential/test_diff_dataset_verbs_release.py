@@ -11,7 +11,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same, assert_same_ordered
+from _harness import assert_same, assert_same_ordered, one_row
 from batcher._internal.errors import PlanError
 
 pytestmark = pytest.mark.differential
@@ -141,9 +141,11 @@ def test_drop_constant_columns_drops_what_has_at_most_one_distinct_value(duck):
     )
     duck.register("t", table)
     # SQL's COUNT(DISTINCT) ignores nulls, which is the reading the engine takes.
-    distinct = duck.sql(
-        "SELECT " + ", ".join(f"count(DISTINCT {c})" for c in table.column_names) + " FROM t"
-    ).fetchone()
+    distinct = one_row(
+        duck.sql(
+            "SELECT " + ", ".join(f"count(DISTINCT {c})" for c in table.column_names) + " FROM t"
+        )
+    )
     want = [c for c, n in zip(table.column_names, distinct, strict=True) if n > 1]
     got = bt.from_arrow(table).drop_constant_columns()
     assert got.columns == want == ["varies", "label"]

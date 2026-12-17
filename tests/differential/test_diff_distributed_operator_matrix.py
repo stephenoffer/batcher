@@ -28,7 +28,7 @@ from __future__ import annotations
 import pyarrow as pa
 import pytest
 
-from _harness import assert_same, assert_same_ordered, assert_tables_equal
+from _harness import assert_same, assert_same_ordered, assert_tables_equal, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -176,7 +176,7 @@ def test_group_keys_hash_consistently_across_reducers(duck, key):
     assert_same(got, duck.sql(f"SELECT {key}, sum(v) AS s, count(v) AS n FROM t GROUP BY {key}"))
     # The group *count* directly: a group split across two reducers emits an extra row whose
     # partial sums still look individually plausible, so pin the row count as well as the values.
-    want = duck.sql(f"SELECT count(*) FROM (SELECT {key} FROM t GROUP BY {key})").fetchone()[0]
+    want = one_row(duck.sql(f"SELECT count(*) FROM (SELECT {key} FROM t GROUP BY {key})"))[0]
     assert got.num_rows == want, f"expected {want} groups on {key}, got {got.num_rows}"
 
 

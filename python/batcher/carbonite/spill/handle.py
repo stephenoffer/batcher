@@ -37,3 +37,13 @@ class SpillHandle:
     nbytes: int
     logical_nbytes: int = 0
     num_rows: int = 0
+
+    @property
+    def resident_nbytes(self) -> int:
+        """What reading the bucket back occupies in memory: its uncompressed size.
+
+        The on-disk `nbytes` of a compressible bucket can be many times smaller, so a read
+        budgeted against it under-reserves by exactly the compression ratio. A handle that
+        recorded no logical size falls back to the on-disk one.
+        """
+        return self.logical_nbytes or self.nbytes

@@ -24,8 +24,8 @@ import sys
 import time
 
 # Executed as a script, sys.path[0] is this package dir; the harness core it shares with
-# every other benchmark (context / engines / harness) lives one level up. Same bootstrap
-# as ``benchmarks/iso/run.py``. No-op when imported through ``run.py --benchmark``.
+# every other benchmark (context / engines / harness) lives one level up. No-op when
+# imported through ``run.py --benchmark``.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import batcher as bt

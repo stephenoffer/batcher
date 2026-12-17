@@ -20,6 +20,7 @@ from itertools import pairwise
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher._internal.errors import PlanError
 from batcher.plan.expr_ir import col
 
@@ -52,7 +53,7 @@ def test_chunk_matches_duckdb_for_every_overlap(duck, doc, size):
     ds = bt.from_pydict({"d": [doc]})
     for overlap in range(size):
         got = ds.select(r=col("d").str.chunk(size, overlap)).to_pydict()["r"][0]
-        expected = duck.sql(_oracle_sql(size, overlap)).fetchone()[0]
+        expected = one_row(duck.sql(_oracle_sql(size, overlap)))[0]
         assert list(got) == list(expected), f"size={size} overlap={overlap} doc={doc!r}"
 
 

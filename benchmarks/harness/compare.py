@@ -375,8 +375,12 @@ class EngineResult:
 class CompareResult:
     name: str
     engines: dict[str, EngineResult] = field(default_factory=dict)
-    status: str = "OK"  # OK | FAILED | ERROR
+    # OK | FAILED | ERROR | UNVERIFIED | PARTIAL | DIVERGENT | DEGENERATE | KILLED
+    status: str = "OK"
     note: str = ""
+    # The engine the others were compared against, and the column classes reconciled for it.
+    reference: str | None = None
+    classes: dict[str, str] = field(default_factory=dict)
 
 
 # The correctness oracle, in preference order. DuckDB is the project's designated oracle
@@ -476,6 +480,15 @@ def _release_engine(engine: str, lineup: list[str]) -> None:
         pass
 
 
+def _lost_check(er: EngineResult) -> bool:
+    """Whether `er` is an engine that could have checked the others' result and raised instead.
+
+    ``first_ms`` is ``None`` exactly when the correctness run produced no usable result; an
+    error recorded *while timing* leaves it set, because that engine's result was checked.
+    """
+    return bool(er.error) and er.error != "n/a" and er.first_ms is None
+
+
 def timing_order(case: str, engines: list[str]) -> list[str]:
     """The order `engines` are timed in for `case`: the lineup, rotated per case.
 
@@ -508,6 +521,7 @@ def compare(
     engines: list[str],
     runs: int = 5,
     ordered_by: Sequence[tuple[str | int, bool]] = (),
+    keep_outputs: dict[str, pa.Table] | None = None,
 ) -> CompareResult:
     """Run each engine's query, verify equality, and record timings.
 
@@ -521,6 +535,14 @@ def compare(
     result from an unsorted one, and an engine that skipped the sort entirely would be
     reported as correct and then timed on the work it did not do. Each result is therefore
     additionally checked for monotonicity in its own order; see ``sort_order``.
+
+    A case where only one engine produced a result reads ``UNVERIFIED``: the reference is then
+    the result itself, so the comparison proves nothing, and that engine's ``correct`` stays
+    ``None`` rather than reading as checked. Its sort order is still checked against the query.
+
+    ``keep_outputs``, when given, is filled with the result each engine's correctness run
+    produced: the exact tables the verdict is about. It is opt-in because a suite run holds
+    every case's results for its whole length otherwise.
     """
     result = CompareResult(name=name)
     outputs: dict[str, pa.Table] = {}
@@ -541,7 +563,7 @@ def compare(
             outputs[engine] = out
         except Exception as exc:
             er.error = f"{type(exc).__name__}: {exc}"
-            er.ms = None
+            er.ms = er.first_ms = None  # no usable result, so no time for it (`_lost_check`)
             tb = traceback.format_exc().strip().splitlines()
             er.error += " | " + tb[-1] if tb else ""
             result.engines[engine] = er
@@ -549,6 +571,8 @@ def compare(
             continue
         result.engines[engine] = er
         _release_engine(engine, engines)
+    if keep_outputs is not None:
+        keep_outputs.update(outputs)
 
     # Correctness: compare every produced output to a reference. Column types are
     # reconciled across the whole lineup first, so each output is canonicalized once
@@ -559,6 +583,7 @@ def compare(
         classes = column_classes(
             [t for engine, t in outputs.items() if names[engine] == names[ref_engine]]
         )
+        result.reference, result.classes = ref_engine, classes
         mismatches: list[str] = []
         divergent: list[str] = []
         ref_rows = to_rowset(outputs[ref_engine], classes)
@@ -614,6 +639,16 @@ def compare(
             # `DIVERGENT` says so, keeps the row out of `OK`, and keeps the ratio withheld.
             result.status = "DIVERGENT"
             result.note = " ; ".join(divergent)
+        if len(outputs) == 1 and not mismatches:
+            # The lone result was compared with itself above, which proves nothing: say so,
+            # rather than let a self-check read `OK` (or `PARTIAL`, when the others raised).
+            (lone,) = outputs
+            result.engines[lone].correct, result.status = None, "UNVERIFIED"
+            notes = [f"only {lone} produced a result; nothing checked it"]
+            if degenerate[lone]:
+                notes.append(f"and it carries no information ({degenerate[lone]})")
+            notes += [f"{e}: {er.error}" for e, er in result.engines.items() if _lost_check(er)]
+            result.note = " ; ".join(notes)
     else:
         result.status = "ERROR"
         result.note = "all engines failed"

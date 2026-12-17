@@ -84,6 +84,9 @@ class PagedJsonSource:
         self._builder: PageBuilder | None = None
         self._progress: dict[str, Any] = {"pages": 0, "records": 0, "cursor": None}
         self._pending_run: IncrementalRun | None = None
+        # The run of the pass in progress, so a streaming checkpoint can record its state
+        # page by page rather than the state from before the pass.
+        self._run: IncrementalRun | None = None
 
     # ---- override points -------------------------------------------------------
     def _pages(self, run: IncrementalRun | None) -> Iterator[Page]:
@@ -129,19 +132,24 @@ class PagedJsonSource:
         """
         builder = self._page_builder()
         run = IncrementalRun(self._incremental) if self._incremental is not None else None
+        self._run = run
         self._progress = {"pages": 0, "records": 0, "cursor": None}
         for records, cursor, where in self._pages(run):
             batch = builder.batch(records, where=where)
             if run is not None:
                 batch = run.filter(batch)
-            if batch.num_rows:
-                yield batch.select(projection) if projection is not None else batch
-            # Reaching here means the consumer took the page's batch: it is accepted.
+            # Accepted as it is handed over, not after: a streaming engine records the
+            # position the moment it holds the batch, and code after a `yield` runs only
+            # when the next batch is asked for, so the epoch's own page was missing from its
+            # position and a restart fetched it, and every page before it, again.
             self._progress["pages"] += 1
             self._progress["records"] += batch.num_rows
             self._progress["cursor"] = cursor
             if run is not None:
                 run.accept(cursor)
+            if batch.num_rows:
+                yield batch.select(projection) if projection is not None else batch
+        self._run = None
         if run is not None:
             self._pending_run = run
             run.finish()
@@ -167,13 +175,15 @@ class PagedJsonSource:
 
     # ---- streaming checkpoint hooks ----------------------------------------------
     def snapshot_position(self) -> dict:
-        """The incremental state committed so far (the read position a checkpoint records)."""
+        """The incremental state through the last page handed out (what a checkpoint records)."""
         if self._incremental is None:
             return {}
-        return {"state": self._incremental.load()}
+        run = self._run
+        return {"state": run.document() if run is not None else self._incremental.load()}
 
     def seek(self, position: dict) -> None:
         """Resume from a checkpointed position by restoring its committed state."""
+        self._run = None
         if self._incremental is None or not position.get("state"):
             return
         from batcher.io.formats.http.state import _write_json

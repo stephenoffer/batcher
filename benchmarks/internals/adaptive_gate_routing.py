@@ -151,7 +151,7 @@ def main() -> None:
     session = bt.Session()
     tables = con.execute("select table_name from information_schema.tables order by 1").fetchall()
     for (name,) in tables:
-        session.register(name, bt.from_arrow(con.execute(f"select * from {name}").arrow()))
+        session.register(name, bt.from_arrow(con.execute(f"select * from {name}").to_arrow_table()))
 
     cold = held_up = missed = planned = 0
     flipped: list[str] = []

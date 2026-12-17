@@ -145,19 +145,10 @@ RATCHET: dict[str, int] = {
     # report exactly 1/threads -- the bug's shape -- instead of comparing two runs' load.
     "uncontrolled-runtime-comparison": 0,
     # Standalone timing entry points under `benchmarks/` that never call
-    # `require_release_build`, so they can publish a number from a debug build — 8-60x
-    # slower by the guard's own docstring — without saying so. Was **60 of 64**; 40 have
-    # since been guarded, each verified to still load when run as a script (the check that
-    # matters, because the guard needs a `sys.path` bootstrap and a test that pre-seeds
-    # `sys.path` cannot see a wrong one).
-    #
-    # The remaining 20 are the cluster and GPU scripts, which cannot even be imported on a
-    # box without Ray or a device, so a guard added to one of them could not be verified
-    # here at all — and an unverifiable one-line "fix" across 20 files is how a plausible
-    # Standalone timing entry points under `benchmarks/` that never call
     # `require_release_build`, so they can publish a number from a debug build — 8-60x slower
-    # by the guard's own docstring — without saying so. **Cleared: 64 of 64 now guarded**, so
-    # this is 0 and stays listed rather than deleted, for the reason the sibling entry gives.
+    # by the guard's own docstring — without saying so. **Cleared: all 64 were guarded** (one,
+    # `iso/worker.py`, has since been retired with the rest of `iso/`), so this is 0 and stays
+    # listed rather than deleted, for the reason the sibling entry gives.
     #
     # It was 60, then 20, and the last 20 nearly stood: the cluster/GPU scripts were reported
     # three times as unverifiable on a box with no Ray and no device. That was a *harness*

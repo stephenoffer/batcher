@@ -22,6 +22,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 
 pytestmark = pytest.mark.differential
 
@@ -50,9 +51,9 @@ def test_nan_is_not_null(sql) -> None:
     ds = bt.from_pydict({"x": _FLOATS})
     got = ds.select(n=bt.col("x").is_null(), m=bt.col("x").is_nan()).to_pydict()
     assert got == {"n": [False, True, False], "m": [False, None, True]}
-    assert sql.sql("SELECT isnan(NULL::DOUBLE)").fetchone() == (None,)  # null, as above
+    assert one_row(sql.sql("SELECT isnan(NULL::DOUBLE)")) == (None,)  # null, as above
     assert pl.DataFrame({"x": _FLOATS})["x"].is_null().to_list() == [False, True, False]
-    assert sql.sql("SELECT 'nan'::DOUBLE IS NULL").fetchone() == (False,)
+    assert one_row(sql.sql("SELECT 'nan'::DOUBLE IS NULL")) == (False,)
     assert pd.Series(_FLOATS).isna().tolist() == [False, True, True]
 
 
@@ -71,7 +72,7 @@ def test_count_skips_nulls_but_counts_nan(sql) -> None:
     assert ds.count() == 3
     assert pl.DataFrame({"x": _FLOATS}).select(pl.col("x").count()).item() == 2
     t = pa.table({"x": pa.array(_FLOATS, pa.float64())})  # noqa: F841 - read by DuckDB
-    assert sql.sql("SELECT count(x), count(*) FROM t").fetchone() == (2, 3)
+    assert one_row(sql.sql("SELECT count(x), count(*) FROM t")) == (2, 3)
     assert pd.Series(_FLOATS).count() == 1
 
 
@@ -82,7 +83,7 @@ def test_nan_propagates_through_mean_and_sum(sql) -> None:
     out = pl.DataFrame({"x": _FLOATS}).select(m=pl.col("x").mean(), s=pl.col("x").sum())
     assert all(math.isnan(v[0]) for v in out.to_dict(as_series=False).values())
     t = pa.table({"x": pa.array(_FLOATS, pa.float64())})  # noqa: F841 - read by DuckDB
-    assert all(math.isnan(v) for v in sql.sql("SELECT avg(x), sum(x) FROM t").fetchone())
+    assert all(math.isnan(v) for v in one_row(sql.sql("SELECT avg(x), sum(x) FROM t")))
     assert (pd.Series(_FLOATS).mean(), pd.Series(_FLOATS).sum()) == (1.0, 1.0)
 
 
@@ -92,7 +93,7 @@ def test_sum_of_nothing_is_null(sql) -> None:
     assert bt.from_arrow(nulls).agg(s=bt.col("x").sum()).to_pydict() == {"s": [None]}
     empty = bt.from_pydict({"x": [1]}).filter(bt.col("x") > 5)
     assert empty.agg(s=bt.col("x").sum()).to_pydict() == {"s": [None]}
-    assert sql.sql("SELECT sum(x) FROM nulls").fetchone() == (None,)
+    assert one_row(sql.sql("SELECT sum(x) FROM nulls")) == (None,)
     assert pl.from_arrow(nulls).select(pl.col("x").sum()).item() == 0
     assert pd.Series([None, None], dtype="float64").sum() == 0
 
@@ -115,8 +116,8 @@ def test_division_by_zero(sql) -> None:
         q=pl.col("a") / pl.col("b"), f=pl.col("a") // pl.col("b")
     )
     assert _same(polars["q"].to_list(), [math.inf, NAN]) and polars["f"].to_list() == [None, None]
-    assert _same(list(sql.sql("SELECT 1 / 0, 0 / 0").fetchone()), [math.inf, NAN])
-    assert sql.sql("SELECT 1 // 0").fetchone() == (None,)
+    assert _same(list(one_row(sql.sql("SELECT 1 / 0, 0 / 0"))), [math.inf, NAN])
+    assert one_row(sql.sql("SELECT 1 // 0")) == (None,)
     floor = (pd.Series([1, 0]) // pd.Series([0, 0])).tolist()
     assert _same(floor, [math.inf, NAN])
 
@@ -162,6 +163,6 @@ def test_count_distinct_ignores_null(sql) -> None:
     got = bt.from_pydict({"x": values}).agg(n=bt.col("x").count_distinct()).to_pydict()
     assert got == {"n": [2]}
     t = pa.table({"x": values})  # noqa: F841 - read by DuckDB
-    assert sql.sql("SELECT count(DISTINCT x) FROM t").fetchone() == (2,)
+    assert one_row(sql.sql("SELECT count(DISTINCT x) FROM t")) == (2,)
     assert pd.Series(values).nunique() == 2
     assert pl.Series(values).n_unique() == 3

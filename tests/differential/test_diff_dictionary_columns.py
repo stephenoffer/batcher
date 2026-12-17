@@ -18,7 +18,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same, assert_tables_equal
+from _harness import assert_same, assert_tables_equal, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -170,5 +170,5 @@ def test_counts_answered_from_metadata_match_duckdb(duck, shape):
     got, routes = _answered_by(lambda: ds.null_count().collect())
     assert routes == ["metadata_aggregate"]
     assert_same(got, duck.sql("SELECT COUNT(*) - COUNT(c) AS c, COUNT(*) - COUNT(g) AS g FROM t"))
-    nulls = duck.sql("SELECT COUNT(*) FROM t WHERE c IS NULL").fetchone()[0]
+    nulls = one_row(duck.sql("SELECT COUNT(*) FROM t WHERE c IS NULL"))[0]
     assert ds.filter(bt.col("c").is_null()).count() == nulls

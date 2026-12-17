@@ -29,6 +29,7 @@ from batcher.carbonite.base import (
 )
 from batcher.carbonite.memory import OperatorMemoryEstimator, PressureMonitor, process_pool
 from batcher.carbonite.memory.learned import LearnedMemoryModel, learned_memory_model
+from batcher.carbonite.memory.pool import current_process_pool
 from batcher.carbonite.memory.pressure import (
     hysteresis_alpha_from_flap,
     load_flap_rate,
@@ -63,7 +64,7 @@ from batcher.metadata import MetadataHub
 from batcher.plan.physical import PhysicalPlan
 from batcher.plan.resource import FeasibilityVerdict, ResourceBounds, SchedulingEnvelope
 
-__all__ = ["ResourceManager"]
+__all__ = ["ResourceManager", "reserve_resident"]
 
 # Re-exported under their historical private names: the morsel-sizing rules moved to
 # `policies.morsel` and the spill sizing to `policies.spill_shape`, but callers and tests
@@ -720,3 +721,31 @@ def _report_reduced_parallelism() -> None:
         from batcher._internal.logging import note_suppressed
 
         note_suppressed("carbonite", "report the reduced cpu fan-out", exc)
+
+
+@contextmanager
+def reserve_resident(n_bytes: int) -> Iterator[bool]:
+    """Hold `n_bytes` of data read back into memory against the process pool for the block.
+
+    The pool is created at this process's envelope when nothing has created it yet. Most
+    out-of-core work starts before anything does: an explicit `collect(spill=True)` and the
+    automatic spill route both run ahead of the query's own reservation, and a Ray worker
+    reducing a shuffle never makes one. A read that reserved only against an existing pool
+    therefore reserved nothing on exactly the paths that read spilled state back.
+
+    Advisory rather than blocking. A reservation that does not fit still proceeds, because
+    the caller is already out of core and refusing would strand the query with no way to make
+    progress. What it buys is that the *next* decision, another reader or an operator sizing
+    its state, sees the memory this read holds instead of allocating on top of it.
+
+    Args:
+        n_bytes: Bytes to hold for the duration of the block.
+
+    Yields:
+        Whether the reservation fit inside the envelope.
+    """
+    pool = current_process_pool()
+    if pool is None:
+        pool = process_pool(ResourceManager()._pool_budget())
+    with pool.reserve(n_bytes) as granted:
+        yield granted

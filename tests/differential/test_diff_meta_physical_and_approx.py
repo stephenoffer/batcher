@@ -34,6 +34,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from _harness import one_row
+
 pytestmark = pytest.mark.differential
 
 bt = pytest.importorskip("batcher")
@@ -254,9 +256,9 @@ def test_sorted_by_reports_a_declared_order_that_really_holds(tmp_path):
 def test_explain_reports_exactly_the_footer_facts(layouts, duck):
     """`explain` is what metadata knows: the exact count and bounds, and nothing after a filter."""
     duck.register("t", BASE)
-    rows, lo, hi, nulls = duck.sql(
-        "SELECT count(*), min(k), max(k), count(*) - count(n) FROM t"
-    ).fetchone()
+    rows, lo, hi, nulls = one_row(
+        duck.sql("SELECT count(*), min(k), max(k), count(*) - count(n) FROM t")
+    )
     report = bt.read.parquet(layouts["single"]).meta.explain()
     assert report["rows"] == rows
     assert report["estimated_rows"] == pytest.approx(rows)
@@ -344,7 +346,7 @@ def test_approx_sketches_appear_after_a_run_and_match_the_oracle(skewed, duck):
     approx = bt.read.parquet(path).meta.approx
     assert approx.is_measured("g") is True
 
-    true_ndv = duck.sql("SELECT count(DISTINCT g) FROM t").fetchone()[0]
+    true_ndv = one_row(duck.sql("SELECT count(DISTINCT g) FROM t"))[0]
     assert approx.n_unique("g") == pytest.approx(true_ndv, rel=0.05)
     assert approx.cardinality_ratio("g") == pytest.approx(true_ndv / _SKEW_N, rel=0.05)
 
@@ -358,7 +360,7 @@ def test_approx_sketches_appear_after_a_run_and_match_the_oracle(skewed, duck):
     buckets = approx.histogram("x", 4)
     assert buckets is not None and len(buckets) == 4
     for low, high in buckets:
-        inside = duck.sql(f"SELECT count(*) FROM t WHERE x >= {low} AND x <= {high}").fetchone()
+        inside = one_row(duck.sql(f"SELECT count(*) FROM t WHERE x >= {low} AND x <= {high}"))
         assert inside[0] / _SKEW_N == pytest.approx(0.25, abs=0.05), (low, high)
 
 
@@ -367,7 +369,7 @@ def test_approx_count_where_and_selectivity_bound_the_exact_count(skewed, duck):
     path, table = skewed
     duck.register("t", table)
     predicate = bt.col("x") > 50
-    exact = duck.sql("SELECT count(*) FROM t WHERE x > 50").fetchone()[0]
+    exact = one_row(duck.sql("SELECT count(*) FROM t WHERE x > 50"))[0]
 
     guess = bt.read.parquet(path).meta.approx
     assert 0.0 <= guess.count_where(predicate) <= _SKEW_N
@@ -484,7 +486,7 @@ def test_range_refuses_strings_and_booleans(layouts, variant, column):
 def test_range_of_a_temporal_column_is_a_timedelta_matching_duckdb(layouts, duck, variant, column):
     """`max - min` of a date or timestamp is a duration, as DuckDB's subtraction says."""
     duck.register("t", BASE)
-    lo, hi = duck.sql(f"SELECT min({column}), max({column}) FROM t").fetchone()
+    lo, hi = one_row(duck.sql(f"SELECT min({column}), max({column}) FROM t"))
     width = _meta_variants(layouts)[variant].meta.col(column).range()
     assert isinstance(width, dt.timedelta)
     assert width == hi - lo
@@ -556,9 +558,9 @@ def test_each_fallback_runs_one_query_and_keeps_its_answer(layouts, duck):
     opaque = _force(bt.read.parquet(layouts["single"]))
 
     summary, queries = _executed_queries(lambda: opaque.meta.col("n").summary())
-    lo, hi, non_null, nulls, ndv = duck.sql(
-        "SELECT min(n), max(n), count(n), count(*) - count(n), count(DISTINCT n) FROM t"
-    ).fetchone()
+    lo, hi, non_null, nulls, ndv = one_row(
+        duck.sql("SELECT min(n), max(n), count(n), count(*) - count(n), count(DISTINCT n) FROM t")
+    )
     assert {k: v for k, v in summary.items() if k != "dtype"} == {
         "count": non_null,
         "null_count": nulls,

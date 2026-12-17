@@ -207,10 +207,18 @@ class DistributedRunner:
             emitted = self._publish_aggregate(batch_id, staged)
         else:
             emitted = self._publish_files(batch_id, staged)
+        return staged.input_rows, emitted
+
+    def acknowledge(self) -> None:
+        """Let the source forget the files of the epoch just committed.
+
+        This ran at the end of `publish`, before the engine wrote the fold's state and the
+        commit, so a crash between them restarted from the previous commit with the epoch's
+        files already forgotten: a stateful query lost the epoch for good.
+        """
         confirm = getattr(self._source, "confirm", None)
         if confirm is not None:
-            confirm()  # the epoch is durable — its files may now be forgotten
-        return staged.input_rows, emitted
+            confirm()
 
     def seek(self, position: dict) -> None:
         from batcher.io.source import is_checkpointable
@@ -218,6 +226,16 @@ class DistributedRunner:
         self._offsets = dict(position.get("offsets", {}))
         if not self._offsets and is_checkpointable(self._source):
             self._source.seek(position)
+
+    def replay(self, position: dict) -> None:
+        """Have the next epoch fan out the uncommitted epoch's recorded files again.
+
+        A broker position (``offsets``) is not replayed here: the epoch re-reads from the
+        committed offsets.
+        """
+        replay = getattr(self._source, "replay", None)
+        if "offsets" not in position and replay is not None:
+            replay(position)
 
     def snapshot_state(self) -> pa.RecordBatch | None:
         return self._fold.state() if self._fold is not None else None

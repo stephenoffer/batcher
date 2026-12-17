@@ -15,7 +15,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same, assert_same_ordered
+from _harness import assert_same, assert_same_ordered, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -157,7 +157,7 @@ def test_an_aware_datetime_is_the_same_instant(duck):
     value = dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=dt.timezone(dt.timedelta(hours=5)))
     got = bt.sql("SELECT ? AS v", params=[value]).to_pydict()["v"][0]
     assert got == dt.datetime(2024, 1, 1, 22, 4, 5)
-    expected = duck.sql("SELECT ? AS v", params=[value]).fetchone()[0]
+    expected = one_row(duck.sql("SELECT ? AS v", params=[value]))[0]
     assert expected.astimezone(dt.UTC).replace(tzinfo=None) == got
 
 
