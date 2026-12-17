@@ -146,7 +146,12 @@ clock. One attempt to fix that failed (below); the finding stands.
   vendored `OffsetBuffer::extend_from_dictionary` (`ab-dict`): q1, the query it was for, ran 9%
   slower at sf100 (1,686-1,717 -> 1,843-1,859 ms) and 7% at sf10, and the suite 1.007. Reverted.
   The profile's 7.8% in `extend_from_dictionary` was real; replacing the call with a block copy,
-  a pass to size the output and a zeroed buffer cost more than it saved.
+  a pass to size the output and a zeroed buffer cost more than it saved. A flag column's
+  dictionary is three bytes, so every one of its values started within a block of the end and took
+  the exact-copy fallback, a runtime-length `memcpy` plus a zeroed block, on the query it was for.
+  Padding a dictionary of up to 4 KiB so every value takes the block copy (`ab-dict2`, three sf100
+  runs per arm) measured 0.999 at sf100, 0.994 at sf10 reading Parquet and 0.986 in memory, with q1
+  not moving; reverted too.
 - **Prefiltering the uninstalled side while the late filter races**, so both clocks would cover
   the stages (`ab-fair`, three sf100 runs per arm): 1.026 of the base time, q20 939-978 ms in all
   three runs against 814-828 ms in two of the base's, q11 152 -> 191 ms. Reverted. It prefiltered
