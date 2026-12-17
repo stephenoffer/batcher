@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1651 Python modules across 236 packages and 353 Rust files across 14 crates.
+Covering 1655 Python modules across 237 packages and 353 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -352,14 +352,24 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `autoconfig.py` | 205 | Zero-config resolution: sense the machine once, and pin it for the query's scope. |
 | `chunked.py` | 539 | Run a scan-heavy plan with its largest input streamed into the engine, not read up front. |
 | `chunked_sideways.py` | 661 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
-| `fast_path.py` | 256 | The small-query fast path: Kyber and the engine, and nothing else. |
+| `fast_path.py` | 254 | The small-query fast path: Kyber and the engine, and nothing else. |
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 97 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
-| `run.py` | 679 | The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 | `sizing.py` | 394 | What the conductor needs to know about a plan's size before it runs it. |
 | `stages.py` | 601 | The three ways the conductor can execute an admitted plan, plus the source read. |
 | `topn_seeding.py` | 148 | Run a top-N from a bound: remembered from the last run, or proved by the source's footers. |
+
+### `batcher/api/orchestration/run/` — 5 · conductor
+
+The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata flows back.
+
+| module | lines | what it is |
+|---|---|---|
+| `execute.py` | 104 | Run an admitted plan through the local engine, and give the result its declared types. |
+| `learning_loops.py` | 151 | Close the learning loops: what a completed run measured flows back to the learners. |
+| `planning.py` | 123 | Plan and admit: one Kyber run over the plan, then one Carbonite verdict on the result. |
+| `relational.py` | 354 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 
 ### `batcher/api/security/` — 5 · conductor
 

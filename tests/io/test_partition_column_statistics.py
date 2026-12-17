@@ -93,7 +93,7 @@ def test_a_join_prunes_the_partitions_its_other_side_rules_out(facts, dim):
 
     joined = bt.read.parquet(facts).join(bt.read.parquet(dim), on="day", how="inner")
     sources = list(joined._sources)
-    # Exactly what the conductor does (`api.orchestration.run._optimize`): collect the
+    # Exactly what the conductor does (`api.orchestration.run.planning._optimize`): collect the
     # sources' statistics, then hand them to the optimizer. The rule under test reads them.
     source_stats = collect_source_stats(sources, None)
     _phys, logical, _ = optimize_full(joined._plan, sources=sources, source_stats=source_stats)

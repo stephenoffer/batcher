@@ -213,11 +213,9 @@ def run_fast(
 
     from batcher import core
     from batcher.api._join_helpers import _empty_result_schema
-    from batcher.api.orchestration.run import (
-        _execute_in_memory,
-        _optimize,
-        close_plan_learning_loops,
-    )
+    from batcher.api.orchestration.run import close_plan_learning_loops
+    from batcher.api.orchestration.run.execute import _execute_in_memory
+    from batcher.api.orchestration.run.planning import _optimize
     from batcher.api.orchestration.stages import resolve_sources
     from batcher.api.terminal._metadata import learn_column_stats
 

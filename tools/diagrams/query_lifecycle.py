@@ -8,7 +8,7 @@ a *ring* rather than a chain because the last step feeds the first.
 
 Source of truth:
 
-* `python/batcher/api/orchestration/run.py::run_relational` — the sequence, and the
+* `python/batcher/api/orchestration/run/relational.py::run_relational` — the sequence, and the
   module docstring that names it: "Kyber optimizes, Carbonite admits, Core executes,
   metadata flows back".
 * `python/batcher/api/orchestration/phases.py::PHASE_LABELS` — the machine phase

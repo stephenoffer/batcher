@@ -69,7 +69,7 @@ Dataset.collect()
 ```
 :::
 
-Steps 2 through 6 are sequenced in one place, `run_relational` in [`python/batcher/api/orchestration/run.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/api/orchestration/run.py). Every relational terminal routes through it, single-node, distributed, or an adaptive stage. `api` is the only layer allowed to import Kyber, Carbonite, and Core, which can't import each other.
+Steps 2 through 6 are sequenced in one place, `run_relational` in [`python/batcher/api/orchestration/run/relational.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/api/orchestration/run/relational.py). Every relational terminal routes through it, single-node, distributed, or an adaptive stage. `api` is the only layer allowed to import Kyber, Carbonite, and Core, which can't import each other.
 
 ### 1. The metadata shortcut
 
@@ -175,7 +175,7 @@ A query can run steps 2 through 5 more than once. With `adaptive="auto"`, a sing
 | Step | Code |
 |---|---|
 | Dataset / terminal ops | [`python/batcher/api/dataset/frame.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/api/dataset/frame.py), [`python/batcher/api/terminal/`](https://github.com/stephenoffer/batcher/tree/main/python/batcher/api/terminal) |
-| The contract loop | [`python/batcher/api/orchestration/run.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/api/orchestration/run.py) |
+| The contract loop | [`python/batcher/api/orchestration/run/relational.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/api/orchestration/run/relational.py) |
 | Metadata shortcut | [`python/batcher/api/terminal/metadata_answer/`](https://github.com/stephenoffer/batcher/tree/main/python/batcher/api/terminal/metadata_answer) |
 | Logical plan + `to_ir()` | [`python/batcher/plan/logical/`](https://github.com/stephenoffer/batcher/tree/main/python/batcher/plan/logical), [`python/batcher/plan/ir_tags.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/plan/ir_tags.py) |
 | Physical plan + `PhysicalPlan.to_json()` | [`python/batcher/plan/physical.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/plan/physical.py) |

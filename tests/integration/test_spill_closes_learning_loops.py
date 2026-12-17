@@ -35,7 +35,7 @@ def query(dataset):
 
 def _spy(monkeypatch) -> list[str]:
     """Record which learning loops fire, without changing what they do."""
-    import batcher.api.orchestration.run as run_mod
+    import batcher.api.orchestration.run.learning_loops as run_mod
     import batcher.kyber as kyber
     from batcher.api import tuning
     from batcher.api.terminal import _metadata

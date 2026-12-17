@@ -279,8 +279,8 @@ def _staged_loop(
 
     if not core.has_map_batches(plan):
         # Seed distinct counts BEFORE this optimize, exactly as the one-shot path does in
-        # `orchestration.run._optimize`. No file footer carries an `ndv`, and without one the
-        # join estimator falls back to the PK-FK assumption `max(|L|, |R|)` — which is right
+        # `orchestration.run.planning._optimize`. No file footer carries an `ndv`, and without
+        # one the join estimator falls back to the PK-FK assumption `max(|L|, |R|)` — which is right
         # for a fact-to-dimension join and catastrophically wrong for a many-to-many key.
         # This call fixes the join order for the WHOLE query (and therefore which breaker
         # becomes stage 0), so planning it blind is not a refinement the per-stage loop can

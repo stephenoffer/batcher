@@ -150,7 +150,7 @@ class UdfExecutor:
         # The grant is applied, not discarded: this pipeline runs relational operators on
         # the engine between its Python stages, so a query admitted against a narrowed pool
         # must ask the engine for that pool too. `narrowed_to_grant` is the same narrowing
-        # the relational path gets through `run._with_grant`.
+        # the relational path gets through `run.relational._with_grant`.
         with rm.admit() as grant, narrowed_to_grant(grant):
             batches = core.execute_with_udfs(plan, sources, projections, recorder=recorder)
         schema = batches[0].schema if batches else _empty_result_schema(plan, ctx.columns)

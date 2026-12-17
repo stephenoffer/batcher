@@ -18,7 +18,8 @@ import pytest
 import batcher as bt
 from batcher import col
 from batcher._internal.errors import MemoryBudgetExceededError
-from batcher.api.orchestration import chunked, run
+from batcher.api.orchestration import chunked
+from batcher.api.orchestration.run import relational as run
 
 pytestmark = pytest.mark.integration
 

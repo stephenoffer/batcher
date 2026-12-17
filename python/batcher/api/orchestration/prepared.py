@@ -121,7 +121,7 @@ class Prepared:
     def execute(self, sources: list[Source]) -> pa.Table:
         """Read the sources and run the engine -- the whole of a prepared query.
 
-        Mirrors `stages.resolve_sources` followed by `run._execute_in_memory`, minus the
+        Mirrors `stages.resolve_sources` followed by `run.execute._execute_in_memory`, minus the
         derivation both of those would redo. The learning loop is *not* skipped: the engine
         call feeds the hub and the close-out below records what the run measured, so a hot
         shape keeps teaching the optimizer for as long as it keeps running.
