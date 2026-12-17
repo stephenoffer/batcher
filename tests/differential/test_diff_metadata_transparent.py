@@ -22,7 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from _harness import assert_tables_equal
+from _harness import assert_tables_equal, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -221,7 +221,7 @@ def test_count_through_a_not_null_filter_is_exact_and_correct(ds, duck, facts_pa
     got = ds.filter(bt.col("note").is_not_null()).count()
     executed = _forced(ds).filter(bt.col("note").is_not_null()).count()
     duck.register("t", pq.read_table(facts_path))
-    want = duck.sql("SELECT count(*) FROM t WHERE note IS NOT NULL").fetchone()[0]
+    want = one_row(duck.sql("SELECT count(*) FROM t WHERE note IS NOT NULL"))[0]
     assert got == executed == want
 
     # ...and the min/max carried through that filter must still be the real ones.
@@ -242,7 +242,7 @@ def test_string_column_null_answers_come_from_metadata(ds, duck, facts_path):
     the oracle, over the string `note` column.
     """
     duck.register("t", pq.read_table(facts_path))
-    nulls = duck.sql("SELECT count(*) - count(note) FROM t").fetchone()[0]
+    nulls = one_row(duck.sql("SELECT count(*) - count(note) FROM t"))[0]
 
     assert ds.n_null("note") == _forced(ds).n_null("note") == nulls
     assert ds.has_nulls("note") == _forced(ds).has_nulls("note") == (nulls > 0)

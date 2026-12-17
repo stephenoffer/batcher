@@ -12,6 +12,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher import col
 
 pytestmark = pytest.mark.differential
@@ -45,7 +46,7 @@ def test_approx_n_unique_global_within_tolerance(duck):
     approx = (
         bt.from_arrow(t).agg(a=col("v").approx_count_distinct()).collect().column("a")[0].as_py()
     )
-    (exact,) = duck.sql("SELECT COUNT(DISTINCT v) FROM t").fetchone()
+    (exact,) = one_row(duck.sql("SELECT COUNT(DISTINCT v) FROM t"))
     assert abs(approx - exact) / exact < _TOL, f"approx {approx} vs exact {exact}"
 
 

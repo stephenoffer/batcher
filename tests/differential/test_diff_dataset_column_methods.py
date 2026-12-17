@@ -17,7 +17,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -87,7 +87,7 @@ def test_isna_nan_on_an_all_null_float_column(duck) -> None:
 
 
 def _scalar(duck, sql: str):
-    return duck.sql(sql).fetchone()[0]
+    return one_row(duck.sql(sql))[0]
 
 
 def _close(got, want) -> None:

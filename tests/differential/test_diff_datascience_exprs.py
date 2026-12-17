@@ -14,7 +14,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same, assert_same_ordered
+from _harness import assert_same, assert_same_ordered, one_row
 from batcher import col
 
 pytestmark = pytest.mark.differential
@@ -196,15 +196,15 @@ def test_fill_nan_matches_duckdb(duck):
 
 
 def test_corr_matches_duckdb(duck, ds):
-    assert ds.corr("id", "x") == pytest.approx(duck.sql("SELECT corr(id, x) FROM t").fetchone()[0])
+    assert ds.corr("id", "x") == pytest.approx(one_row(duck.sql("SELECT corr(id, x) FROM t"))[0])
 
 
 def test_cov_sample_and_population_match_duckdb(duck, ds):
     assert ds.cov("id", "x") == pytest.approx(
-        duck.sql("SELECT covar_samp(id, x) FROM t").fetchone()[0]
+        one_row(duck.sql("SELECT covar_samp(id, x) FROM t"))[0]
     )
     assert ds.cov("id", "x", ddof=0) == pytest.approx(
-        duck.sql("SELECT covar_pop(id, x) FROM t").fetchone()[0]
+        one_row(duck.sql("SELECT covar_pop(id, x) FROM t"))[0]
     )
 
 
@@ -216,13 +216,13 @@ def test_cov_rejects_bad_ddof(ds):
 
 
 def test_median_matches_duckdb(duck, ds):
-    assert ds.median("x") == pytest.approx(duck.sql("SELECT median(x) FROM t").fetchone()[0])
+    assert ds.median("x") == pytest.approx(one_row(duck.sql("SELECT median(x) FROM t"))[0])
 
 
 @pytest.mark.parametrize("q", [0.0, 0.25, 0.5, 0.9, 1.0])
 def test_quantile_matches_duckdb(duck, ds, q):
     assert ds.quantile("x", q) == pytest.approx(
-        duck.sql(f"SELECT quantile_cont(x, {q}) FROM t").fetchone()[0]
+        one_row(duck.sql(f"SELECT quantile_cont(x, {q}) FROM t"))[0]
     )
 
 

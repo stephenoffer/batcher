@@ -93,7 +93,10 @@ def bench_read(root: str) -> None:
         return bt.read.delta(root).filter(bt.col("day") == 42).count()
 
     def duckdb_selective() -> int:
-        return duckdb.sql(f"select count(*) from delta_scan('{root}') where day = 42").fetchone()[0]
+        [(count,)] = duckdb.sql(
+            f"select count(*) from delta_scan('{root}') where day = 42"
+        ).fetchall()
+        return count
 
     # Correctness first — never time a path whose answer is not verified.
     got, expected = batcher_selective(), duckdb_selective()

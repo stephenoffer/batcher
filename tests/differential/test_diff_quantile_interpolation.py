@@ -23,6 +23,7 @@ import random
 import pytest
 
 import batcher as bt
+from _harness import one_row
 
 pytestmark = pytest.mark.differential
 
@@ -31,7 +32,7 @@ _QUANTILES = [0.0, 0.05, 0.1, 0.25, 0.33, 0.5, 0.66, 0.75, 0.9, 0.95, 1.0]
 
 def _duck_quantile(con, values: list[float], q: float) -> float:
     rows = " union all ".join(f"select {v!r}::DOUBLE as x" for v in values)
-    return con.sql(f"select quantile_cont(x, {q}) from ({rows})").fetchone()[0]
+    return one_row(con.sql(f"select quantile_cont(x, {q}) from ({rows})"))[0]
 
 
 def _batcher_quantile(values: list[float], q: float) -> float:
@@ -88,9 +89,11 @@ def test_median_of_two_large_doubles_is_their_midpoint():
     assert math.isfinite(got), f"median of two finite doubles came back {got}"
     assert (
         got
-        == con.sql(
-            "select median(x) from (select 1e308::DOUBLE as x union all select 1.7e308::DOUBLE)"
-        ).fetchone()[0]
+        == one_row(
+            con.sql(
+                "select median(x) from (select 1e308::DOUBLE as x union all select 1.7e308::DOUBLE)"
+            )
+        )[0]
     )
 
 

@@ -14,7 +14,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 from batcher import col
 
 pytestmark = pytest.mark.differential
@@ -129,7 +129,7 @@ def test_corr_matrix_matches_duckdb(duck):
     assert cols == ["a", "b", "c"]  # 'label' skipped
     for i, a in enumerate(cols):
         for b in cols:
-            expected = duck.sql(f"SELECT corr({a}, {b}) FROM m").fetchone()[0]
+            expected = one_row(duck.sql(f"SELECT corr({a}, {b}) FROM m"))[0]
             cell = got[b][i]
             if expected is None:
                 assert cell is None
@@ -167,9 +167,9 @@ def test_cov_matrix_matches_duckdb(duck):
     cols = got["column"]
     for i, a in enumerate(cols):
         for b in cols:
-            expected = duck.sql(f"SELECT covar_samp({a}, {b}) FROM cv").fetchone()[0]
+            expected = one_row(duck.sql(f"SELECT covar_samp({a}, {b}) FROM cv"))[0]
             assert got[b][i] == pytest.approx(expected)
     # Diagonal is the sample variance.
     for i, a in enumerate(cols):
-        var = duck.sql(f"SELECT var_samp({a}) FROM cv").fetchone()[0]
+        var = one_row(duck.sql(f"SELECT var_samp({a}) FROM cv"))[0]
         assert got[a][i] == pytest.approx(var)

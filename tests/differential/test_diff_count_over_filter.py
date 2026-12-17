@@ -17,6 +17,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher import col, count
 
 pytestmark = pytest.mark.differential
@@ -41,7 +42,7 @@ def t(duck):
 )
 def test_count_star_over_a_filter_matches_duckdb(duck, t, predicate, sql):
     got = t.filter(predicate()).agg(n=count()).to_pydict()["n"][0]
-    assert got == duck.sql(f"SELECT count(*) FROM t WHERE {sql}").fetchone()[0]
+    assert got == one_row(duck.sql(f"SELECT count(*) FROM t WHERE {sql}"))[0]
 
 
 def test_count_star_over_an_empty_scan_is_zero(duck, t):
@@ -63,9 +64,9 @@ def test_count_star_over_an_empty_join_is_zero(duck):
         .select(x=col("k") + 1)
         .filter(col("x") > 0)
     )
-    expected = duck.sql(
-        "SELECT count(*) FROM (SELECT l.k + 1 AS x FROM l JOIN r USING (k)) WHERE x > 0"
-    ).fetchone()[0]
+    expected = one_row(
+        duck.sql("SELECT count(*) FROM (SELECT l.k + 1 AS x FROM l JOIN r USING (k)) WHERE x > 0")
+    )[0]
     assert expected == 0
     assert empty.agg(n=count()).to_pydict()["n"] == [0]
     assert empty.count() == 0
@@ -75,7 +76,7 @@ def test_count_if_still_matches_duckdb_including_null_on_empty(duck, t):
     """`count_if` is a *sum* of a mask by definition, and DuckDB returns NULL for it over
     zero rows. Fixing the `COUNT(*)` rewrite must not have changed that."""
     got = t.filter(col("k") > 99).agg(n=bt.count_if(col("k") > 0)).to_pydict()["n"][0]
-    expected = duck.sql("SELECT count_if(k > 0) FROM t WHERE k > 99").fetchone()[0]
+    expected = one_row(duck.sql("SELECT count_if(k > 0) FROM t WHERE k > 99"))[0]
     assert got == expected is None
 
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 import pyarrow as pa
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 
 
 def test_group_by_list_of_float_folds_signed_zero(duck) -> None:
@@ -69,7 +69,7 @@ def test_group_by_list_of_float_unifies_nan(duck) -> None:
 
     # DuckDB agrees on the count (the whole point of matching the oracle).
     duck.register("tn", table)
-    assert duck.sql("SELECT COUNT(*) FROM (SELECT k FROM tn GROUP BY k)").fetchone()[0] == 2
+    assert one_row(duck.sql("SELECT COUNT(*) FROM (SELECT k FROM tn GROUP BY k)"))[0] == 2
 
 
 def test_group_by_struct_with_float_field_folds_signed_zero(duck) -> None:

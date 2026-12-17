@@ -26,6 +26,7 @@ __all__ = [
     "assert_tables_equal",
     "duck_materialize",
     "has_outermost_order_by",
+    "one_row",
 ]
 
 #: Stand-in for NaN in a comparison. `nan != nan`, so a raw NaN in a result tuple makes the
@@ -328,6 +329,19 @@ def assert_tables_equal(actual: pa.Table, expected: pa.Table, *, ordered: bool =
         key = lambda t: tuple((v is None, str(type(v)), str(v)) for v in t)  # noqa: E731
         a, e = sorted(a, key=key), sorted(e, key=key)
     assert a == e, f"\nactual:   {a}\nexpected: {e}"
+
+
+def one_row(duck_relation) -> tuple:
+    """The single row of a DuckDB relation, failing unless there is exactly one.
+
+    DuckDB 2.0 removed `fetchone()` from relations, and `fetchall()` is the one fetch both
+    1.5 and 2.0 keep. Counting the rows also closes a hole `fetchone()` had: an oracle query
+    that unexpectedly returns several rows, or none, now fails here instead of quietly
+    comparing against its first row or against `None`.
+    """
+    rows = duck_relation.fetchall()
+    assert len(rows) == 1, f"expected exactly one row from the oracle, got {len(rows)}"
+    return rows[0]
 
 
 def duck_materialize(con, name: str, table) -> None:

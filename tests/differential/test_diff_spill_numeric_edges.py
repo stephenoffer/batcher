@@ -31,7 +31,7 @@ import pytest
 
 import batcher as bt
 from _engine_run import run_plan
-from _harness import assert_same, assert_tables_equal
+from _harness import assert_same, assert_tables_equal, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -138,7 +138,7 @@ def test_a_total_that_fits_is_exact_in_every_scheduling(duck, scheduling):
     m = _BIG
     table = pa.table({"g": pa.array([1] * 4000, pa.int64()), "i": [m, m, -m, -m] * 1000})
     duck.register("t", table)
-    (expected,) = duck.sql("SELECT CAST(sum(i) AS BIGINT) FROM t").fetchone()
+    (expected,) = one_row(duck.sql("SELECT CAST(sum(i) AS BIGINT) FROM t"))
     ds = bt.from_arrow(table).group_by("g").agg(s=bt.col("i").sum())
     out = _SCHEDULINGS[scheduling](ds)
     assert out.column("s").to_pylist() == [expected]

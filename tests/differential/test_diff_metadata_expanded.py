@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher import col, count, lit
 
 duckdb = pytest.importorskip("duckdb")
@@ -91,7 +92,7 @@ def test_bool_and_or_matches_duckdb_inmemory(duck, name):
     agg = ds.agg(a=col("flag").bool_and(), o=col("flag").bool_or())
     meta = _meta(agg._plan, ds._sources, [_exact_stats(table)])
     duck.register("t", table)
-    want = duck.sql("SELECT bool_and(flag) AS a, bool_or(flag) AS o FROM t").fetchone()
+    want = one_row(duck.sql("SELECT bool_and(flag) AS a, bool_or(flag) AS o FROM t"))
     assert meta is not None  # every non-empty boolean group is metadata-answerable
     assert (meta["a"], meta["o"]) == (want[0], want[1])
 
@@ -103,7 +104,7 @@ def test_bool_and_or_matches_duckdb_parquet(duck, tmp_path, name):
     ds = bt.read.parquet(path)
     agg = ds.agg(a=col("flag").bool_and(), o=col("flag").bool_or())
     meta = _meta(agg._plan, ds._sources, collect_source_stats(ds._sources, None))
-    want = duck.sql(f"SELECT bool_and(flag) AS a, bool_or(flag) AS o FROM '{path}'").fetchone()
+    want = one_row(duck.sql(f"SELECT bool_and(flag) AS a, bool_or(flag) AS o FROM '{path}'"))
     if meta is not None:  # footer may or may not carry bool min/max; either is correct
         assert (meta["a"], meta["o"]) == (want[0], want[1])
 
@@ -125,7 +126,7 @@ def test_count_non_null_column_matches_duckdb_parquet(duck, tmp_path):
     ds = bt.read.parquet(path)
     agg = ds.agg(c=col("x").count())
     meta = _meta(agg._plan, ds._sources, collect_source_stats(ds._sources, None))
-    want = duck.sql(f"SELECT count(x) AS c FROM '{path}'").fetchone()[0]
+    want = one_row(duck.sql(f"SELECT count(x) AS c FROM '{path}'"))[0]
     assert meta is not None and meta["c"] == want
 
 
@@ -135,7 +136,7 @@ def test_count_column_with_nulls_matches_duckdb(duck):
     agg = ds.agg(c=col("x").count())
     meta = _meta(agg._plan, ds._sources, [_exact_stats(table)])
     duck.register("t", table)
-    want = duck.sql("SELECT count(x) AS c FROM t").fetchone()[0]
+    want = one_row(duck.sql("SELECT count(x) AS c FROM t"))[0]
     assert meta is not None and meta["c"] == want == 3
 
 
@@ -148,7 +149,7 @@ def test_sum_from_total_matches_duckdb(duck):
     agg = ds.agg(s=col("v").sum())
     meta = _meta(agg._plan, ds._sources, [_exact_stats(table)])
     duck.register("t", table)
-    want = duck.sql("SELECT sum(v) AS s FROM t").fetchone()[0]
+    want = one_row(duck.sql("SELECT sum(v) AS s FROM t"))[0]
     assert meta is not None and meta["s"] == want
 
 
@@ -173,9 +174,9 @@ def test_group_key_minmax_matches_duckdb_parquet(duck, tmp_path):
     ds = bt.read.parquet(path)
     outer = ds.group_by("k").agg(c=count()).agg(mn=col("k").min(), mx=col("k").max())
     meta = _meta(outer._plan, ds._sources, collect_source_stats(ds._sources, None))
-    want = duck.sql(
-        f"SELECT min(k) AS mn, max(k) AS mx FROM (SELECT k FROM '{path}' GROUP BY k)"
-    ).fetchone()
+    want = one_row(
+        duck.sql(f"SELECT min(k) AS mn, max(k) AS mx FROM (SELECT k FROM '{path}' GROUP BY k)")
+    )
     assert meta is not None and (meta["mn"], meta["mx"]) == (want[0], want[1])
 
 
@@ -185,9 +186,7 @@ def test_group_key_minmax_matches_duckdb_inmemory(duck):
     outer = ds.group_by("k").agg(c=count()).agg(mn=col("k").min(), mx=col("k").max())
     meta = _meta(outer._plan, ds._sources, [_exact_stats(table)])
     duck.register("t", table)
-    want = duck.sql(
-        "SELECT min(k) AS mn, max(k) AS mx FROM (SELECT k FROM t GROUP BY k)"
-    ).fetchone()
+    want = one_row(duck.sql("SELECT min(k) AS mn, max(k) AS mx FROM (SELECT k FROM t GROUP BY k)"))
     assert meta is not None and (meta["mn"], meta["mx"]) == (want[0], want[1])
 
 
@@ -202,7 +201,7 @@ def test_identity_cast_preserves_minmax_matches_duckdb(duck):
     meta = _meta(agg._plan, ds._sources, [_exact_stats(table)])
     duck.register("t", table)
     want = duck.sql("SELECT min(CAST(v AS BIGINT)) AS mn, max(CAST(v AS BIGINT)) AS mx FROM t")
-    want_row = want.fetchone()
+    want_row = one_row(want)
     assert meta is not None and (meta["mn"], meta["mx"]) == (want_row[0], want_row[1])
 
 
@@ -220,5 +219,5 @@ def test_filter_true_and_false_count_matches_duckdb(duck):
     assert kyber.answer_is_empty(drop_all, ds._sources, stats) is True
     # DuckDB agreement on the same trivially-constant predicates.
     duck.register("t", table)
-    assert duck.sql("SELECT count(*) FROM t WHERE TRUE").fetchone()[0] == 20
-    assert duck.sql("SELECT count(*) FROM t WHERE FALSE").fetchone()[0] == 0
+    assert one_row(duck.sql("SELECT count(*) FROM t WHERE TRUE"))[0] == 20
+    assert one_row(duck.sql("SELECT count(*) FROM t WHERE FALSE"))[0] == 0

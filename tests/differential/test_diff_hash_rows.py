@@ -24,6 +24,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher._internal.errors import PlanError
 from batcher.plan.expr_ir import col, hash_rows
 
@@ -61,7 +62,7 @@ def test_the_hash_has_as_many_distinct_values_as_the_key(duck):
     duck.register("t", t)
     ds = bt.from_arrow(t)
     distinct_hashes = ds.select(h=hash_rows(col("a"))).distinct().count()
-    distinct_keys = duck.sql("SELECT count(DISTINCT a) FROM t").fetchone()[0]
+    distinct_keys = one_row(duck.sql("SELECT count(DISTINCT a) FROM t"))[0]
     assert distinct_hashes == distinct_keys
 
 

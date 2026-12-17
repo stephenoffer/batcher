@@ -15,6 +15,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher import col, corr, covar_pop, covar_samp
 
 pytestmark = pytest.mark.differential
@@ -30,12 +31,12 @@ def _tbl():
     return pa.table({"x": _X, "y": _Y})
 
 
-def _approx_matches(out, duck, cols):
+def _approx_matches(out, rel, cols):
     # Two-pass central moments and DuckDB's algorithm agree to f64 precision but not
     # bit-for-bit, so compare with a relative tolerance. This still catches the old
     # cancelling formula, which returned 0.0 or NULL — off by ~100%, not ~1e-9.
     got = out.to_pydict()
-    want = dict(zip(cols, duck.fetchone(), strict=True))
+    want = dict(zip(cols, one_row(rel), strict=True))
     for k in cols:
         assert got[k][0] == pytest.approx(want[k], rel=1e-7), f"{k}: {got[k][0]} vs {want[k]}"
 
@@ -307,7 +308,7 @@ def test_an_exact_quantile_matches_duckdb_around_non_finite_values(duck, values,
     import math
 
     duck.register("t_q", pa.table({"x": pa.array(values, pa.float64())}))
-    want = duck.sql(f"SELECT quantile_cont(x, {q}) FROM t_q").fetchone()[0]
+    want = one_row(duck.sql(f"SELECT quantile_cont(x, {q}) FROM t_q"))[0]
     got = bt.from_pydict({"x": values}).quantile("x", q)
     if math.isnan(want):
         assert math.isnan(got), f"quantile({values}, {q}) = {got}, DuckDB {want}"

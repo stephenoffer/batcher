@@ -113,7 +113,7 @@ def test_a_bucket_keeps_the_type_it_was_given(duck, width, value):
     joinable against the date column it came from.
     """
     query = f"SELECT time_bucket(INTERVAL {width}, {value}) AS r"
-    expected_type = duck.execute(query).arrow().read_all().schema.field("r").type
+    expected_type = duck.execute(query).to_arrow_table().schema.field("r").type
     actual = bt.sql(query).collect()
     assert actual.schema.field("r").type == expected_type
     assert_same(actual, duck.sql(query))

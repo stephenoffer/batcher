@@ -25,7 +25,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 
 pytestmark = pytest.mark.differential
 
@@ -75,8 +75,10 @@ def test_float_predicate_rows_match_duckdb(duck, path, sql_pred, expr):
 
 def test_the_disputed_rows_are_present_in_the_fixture(duck, path):
     """Positive control on the data: without NaNs and signed zeros the test proves nothing."""
-    counts = duck.sql(
-        f"SELECT count(*) FILTER (WHERE isnan(f)), count(*) FILTER (WHERE f = 0.0) "
-        f"FROM read_parquet('{path}')"
-    ).fetchone()
+    counts = one_row(
+        duck.sql(
+            f"SELECT count(*) FILTER (WHERE isnan(f)), count(*) FILTER (WHERE f = 0.0) "
+            f"FROM read_parquet('{path}')"
+        )
+    )
     assert counts[0] >= 500 and counts[1] >= 500

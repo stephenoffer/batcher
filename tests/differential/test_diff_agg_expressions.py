@@ -187,7 +187,7 @@ def test_a_degenerate_fit_answers_what_duckdb_answers(duck, fn, xs, ys):
     tbl = pa.table({"x": pa.array(xs, pa.float64()), "y": pa.array(ys, pa.float64())})
     duck.register("t", tbl)
     sql = f"SELECT {fn}(y, x) AS v FROM t"
-    expected = duck.execute(sql).fetch_arrow_table().to_pydict()["v"][0]
+    expected = duck.execute(sql).to_arrow_table().to_pydict()["v"][0]
     actual = bt.sql(sql, t=bt.from_arrow(tbl)).to_pydict()["v"][0]
     if expected is None or actual is None:
         assert expected is actual, f"{fn}: NULL on one side only"

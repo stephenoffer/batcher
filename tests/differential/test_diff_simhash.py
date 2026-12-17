@@ -25,6 +25,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher._internal.errors import PlanError
 
 pytestmark = pytest.mark.differential
@@ -72,9 +73,9 @@ def test_agreement_estimates_the_angle_as_the_theory_says(duck):
     sigs = sigs.sort("i").to_pydict()["s"]
 
     for i, vec in enumerate(vectors):
-        exact = duck.sql(
-            f"SELECT list_cosine_similarity({base}::DOUBLE[], {vec}::DOUBLE[])"
-        ).fetchone()[0]
+        exact = one_row(
+            duck.sql(f"SELECT list_cosine_similarity({base}::DOUBLE[], {vec}::DOUBLE[])")
+        )[0]
         theta = math.acos(max(-1.0, min(1.0, exact)))
         predicted = 1.0 - theta / math.pi
         observed = _agreement(sigs[0], sigs[i])

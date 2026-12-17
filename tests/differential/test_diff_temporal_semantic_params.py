@@ -16,7 +16,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same
+from _harness import assert_same, one_row
 from batcher import col
 
 _TS = [
@@ -166,8 +166,7 @@ def test_truncate_default_is_a_timestamp_for_a_date_as_in_duckdb(duck, t):
     assert _types(out)["r"] == pa.timestamp("us")
     assert_same(out.collect(), duck.sql("SELECT id, date_trunc('month', d) AS r FROM t"))
     assert (
-        duck.sql("SELECT typeof(date_trunc('month', d)) FROM t LIMIT 1").fetchone()[0]
-        == "TIMESTAMP"
+        one_row(duck.sql("SELECT typeof(date_trunc('month', d)) FROM t LIMIT 1"))[0] == "TIMESTAMP"
     )
 
 

@@ -13,6 +13,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher import col
 
 pytestmark = pytest.mark.differential
@@ -25,7 +26,7 @@ def _hits(duck):
 
 
 def _duck_count(duck, where: str) -> int:
-    return duck.sql(f"SELECT COUNT(*) FROM hits WHERE {where}").fetchone()[0]
+    return one_row(duck.sql(f"SELECT COUNT(*) FROM hits WHERE {where}"))[0]
 
 
 def test_ne_excludes_nulls(duck):
@@ -74,7 +75,7 @@ def test_all_null_column(duck):
     t = pa.table({"x": pa.array([None, None, None], type=pa.int64())})
     duck.register("nulls", t)
     got = bt.from_arrow(t).filter(col("x") != 5).count()
-    assert got == duck.sql("SELECT COUNT(*) FROM nulls WHERE x <> 5").fetchone()[0]
+    assert got == one_row(duck.sql("SELECT COUNT(*) FROM nulls WHERE x <> 5"))[0]
 
 
 def test_sql_count_star_matches(duck):

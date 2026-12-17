@@ -19,6 +19,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import one_row
 from batcher import col
 from batcher._internal.errors import PlanError
 
@@ -127,7 +128,7 @@ def test_pairwise_matrix_includes_decimal_columns(duck, method, fn):
     assert got["column"] == ["d", "x"]
     for i, a in enumerate(got["column"]):
         for b in got["column"]:
-            expected = duck.sql(f"SELECT {fn}({a}::DOUBLE, {b}::DOUBLE) FROM t").fetchone()[0]
+            expected = one_row(duck.sql(f"SELECT {fn}({a}::DOUBLE, {b}::DOUBLE) FROM t"))[0]
             assert got[b][i] == pytest.approx(expected), (a, b)
 
 
@@ -146,7 +147,7 @@ def test_corr_matrix_constant_column_diagonal_stays_null(duck):
     t = pa.table({"a": [1.0, 2.0, 3.0], "k": [5.0, 5.0, 5.0]})
     duck.register("t", t)
     d = bt.from_arrow(t).corr_matrix().to_pydict()
-    assert _undefined(duck.sql("SELECT corr(k, k) FROM t").fetchone()[0])
+    assert _undefined(one_row(duck.sql("SELECT corr(k, k) FROM t"))[0])
     assert d["k"][1] is None
     assert d["a"][0] == 1.0
 
@@ -211,7 +212,7 @@ def test_pairwise_matrix_edge_shapes_match_duckdb(duck, method, fn, shape):
     assert got["column"] == ["a", "b"]
     for i, a in enumerate(got["column"]):
         for b in got["column"]:
-            expected = duck.sql(f"SELECT {fn}({a}, {b}) FROM t").fetchone()[0]
+            expected = one_row(duck.sql(f"SELECT {fn}({a}, {b}) FROM t"))[0]
             if _undefined(expected):
                 assert got[b][i] is None, (a, b)
             else:
@@ -225,7 +226,7 @@ def test_null_count_counts_nulls_not_nan(duck):
     t = pa.table({"f": pa.array([1.0, float("nan"), None, None], type=pa.float64())})
     duck.register("t", t)
     got = bt.from_arrow(t).null_count().to_pydict()
-    assert got == {"f": [duck.sql("SELECT count(*) - count(f) FROM t").fetchone()[0]]}
+    assert got == {"f": [one_row(duck.sql("SELECT count(*) - count(f) FROM t"))[0]]}
     assert got == {"f": [2]}
     # The docstring used to promise pandas `isnull().sum()` parity, which counts NaN too.
     assert "NaN" in (bt.Dataset.null_count.__doc__ or "")

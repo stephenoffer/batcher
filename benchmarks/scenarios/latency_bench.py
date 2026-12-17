@@ -178,9 +178,9 @@ class DuckDBEngine:
 
     def _run(self, sql: str, key: int) -> pa.Table:
         """Execute and **materialize**, so the timed call does the same work Batcher's
-        `collect()` does. `.arrow()` hands back a lazy `RecordBatchReader` on some
-        versions, which would stop the clock before the rows existed."""
-        return self._con.execute(sql, [key]).fetch_arrow_table()
+        `collect()` does. `to_arrow_table` materializes; a lazy `RecordBatchReader` would
+        stop the clock before the rows existed."""
+        return self._con.execute(sql, [key]).to_arrow_table()
 
     def point_lookup(self, key: int) -> pa.Table:
         return self._run("SELECT * FROM t WHERE id = ?", key)

@@ -18,7 +18,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from _harness import assert_same, assert_same_ordered
+from _harness import assert_same, assert_same_ordered, one_row
 
 _ROWS = 2_000_000
 
@@ -100,10 +100,12 @@ def test_order_sensitive_aggregate_keeps_the_contiguous_cut(duck, sess):
         zip(want["moy"], want["lo"], strict=True)
     )
     for moy, item, lo in zip(got["moy"], got["first_item"], got["lo"], strict=True):
-        hits = duck.sql(
-            f"SELECT count(*) FROM fact JOIN dim ON d = d_sk "
-            f"WHERE moy = {moy} AND item = {item} AND n = {lo}"
-        ).fetchone()[0]
+        hits = one_row(
+            duck.sql(
+                f"SELECT count(*) FROM fact JOIN dim ON d = d_sk "
+                f"WHERE moy = {moy} AND item = {item} AND n = {lo}"
+            )
+        )[0]
         assert hits > 0, f"arg_min picked item {item} for month {moy}, which has no n = {lo}"
 
 
