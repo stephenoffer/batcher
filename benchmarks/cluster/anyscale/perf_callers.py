@@ -12,9 +12,11 @@ sample of the named leaves to the nearest frame of the caller's own code.
 `--inclusive` instead prints the share of all samples under each function anywhere on the
 stack, the view in which a decode, a filter and an aggregate each own what they call.
 
-`--serial MS:THREADS` keeps only the samples in time buckets of `MS` milliseconds where at most
-`THREADS` threads were sampled: what a query does while it runs on one core. With
-`--inclusive`, that is the view to read a serial stretch of a query's timeline in.
+`--serial MS:CORES:HZ` keeps only the samples in time buckets of `MS` milliseconds holding no
+more than `CORES` cores' worth of samples at the recording frequency `HZ`: what a query does
+while it runs on about that many cores. Counting threads instead misses a serial stretch, since
+an idle pool thread or an I/O thread waking inside the bucket adds one. With `--inclusive`,
+that is the view to read a serial stretch of a query's timeline in.
 """
 
 from __future__ import annotations
@@ -57,17 +59,13 @@ def _samples(lines) -> list[tuple[tuple[int, float], list[tuple[str, str]]]]:
 
 
 def _serial(samples, spec: str) -> list[list[tuple[str, str]]]:
-    """The stacks of samples in buckets where few threads ran (see `--serial`)."""
-    ms, threads = (float(x) for x in spec.split(":"))
+    """The stacks of samples in buckets where few cores were busy (see `--serial`)."""
+    ms, cores, hz = (float(x) for x in spec.split(":"))
+    most = cores * ms * hz / 1000.0
     buckets: dict[int, list] = {}
-    for (tid, t), stack in samples:
-        buckets.setdefault(int(t * 1000.0 / ms), []).append((tid, stack))
-    return [
-        stack
-        for members in buckets.values()
-        if len({tid for tid, _ in members}) <= threads
-        for _, stack in members
-    ]
+    for (_tid, t), stack in samples:
+        buckets.setdefault(int(t * 1000.0 / ms), []).append(stack)
+    return [stack for members in buckets.values() if len(members) <= most for stack in members]
 
 
 def main() -> None:
@@ -77,7 +75,7 @@ def main() -> None:
     p.add_argument("--depth", type=int, default=1, help="caller frames to report per sample")
     p.add_argument("--top", type=int, default=25)
     p.add_argument("--inclusive", action="store_true", help="share under each function")
-    p.add_argument("--serial", default=None, help="MS:THREADS: only near-serial time buckets")
+    p.add_argument("--serial", default=None, help="MS:CORES:HZ: only near-serial time buckets")
     args = p.parse_args()
     timed = _samples(sys.stdin)
     samples = _serial(timed, args.serial) if args.serial else [stack for _, stack in timed]
