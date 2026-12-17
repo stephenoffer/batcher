@@ -40,6 +40,10 @@ CAPACITY_PREFERENCES = frozenset({CAPACITY_ANY, CAPACITY_SPOT, CAPACITY_ON_DEMAN
 class ResourceBounds:
     """R = (M_max, C_max, N_max, CPU) for one physical operator.
 
+    Every field is Kyber's *estimate* of what the operator wants, a desired value in the
+    vocabulary of `plan.resource.constraints`, never a cap: the hard cap is Carbonite's
+    memory budget, which it checks these against.
+
     * `m_max_bytes`     — peak memory envelope the operator may use.
     * `c_max_credits`   — max in-flight RecordBatch credits (flow-control bound).
     * `n_max_parallelism` — max concurrent morsels/workers for the operator.
@@ -96,14 +100,26 @@ class FeasibilityVerdict:
 class SchedulingEnvelope:
     """Per-task scheduling grant Carbonite derives from a plan's `ResourceBounds`.
 
-    The plain-int payload the distributed executor turns into Ray scheduling hints
+    The plain-int payload the distributed executor turns into Ray scheduling reservations
     (`.options(num_cpus=, memory=, num_gpus=)`) plus the worker/reducer fan-out and
     the shuffle credit window. It lives in the neutral `plan` layer so Kyber and
     Carbonite can both name it and `dist` can receive it without any layer importing
     another — and nothing live (a policy, a pool) ever crosses the Ray boundary.
 
+    The fields are not all the same kind of number (`plan.resource.constraints`).
+    `num_cpus`, `memory_bytes`, `num_gpus`, `resources` and the per-worker grants are
+    per-task **reservations**, held for the task's life. `n_tasks`, `credits` and
+    `inflight_depth` are **desired** values the executor may change against the live
+    cluster. `placement_strategy`, `prefer_cpu_only_nodes` and `capacity_preference` are
+    preferences of the same desired kind. `accelerator_type` is a **pin** when a user set
+    it.
+
     * `num_cpus`     — CPU shares requested per task (Ray default is an implicit 1).
-    * `memory_bytes` — heap bytes requested per task (a soft Ray scheduling hint).
+    * `memory_bytes` — heap bytes reserved per task. Ray's `memory=` is a scheduling
+                       *reservation*: a task is placed only on a node with that much
+                       unreserved, and Ray packs nodes against it, so under-stating it
+                       over-packs a node. It is not an enforced limit: Ray does not stop
+                       the task from allocating past it.
     * `num_gpus`     — GPUs requested per task; `0.0` for the CPU relational path,
                        `>0` (incl. fractional) for GPU-tagged map/inference tasks.
     * `n_tasks`      — worker/reducer fan-out, derived from estimated rows (replaces

@@ -70,6 +70,8 @@ def profile_under(ds: bt.Dataset, mode: str) -> pa.Table:
 
 def main() -> None:
     distributed = resolve_distributed()
+    # A worker count only means something on the cluster; single-node it is refused.
+    workers = WORKERS if distributed else None
     mode = "always" if distributed else "never"
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -83,7 +85,7 @@ def main() -> None:
         # `null_count()` is lazy, so it takes the cluster through `collect` directly.
         nulls_frame = orders.null_count()
         on_one = nulls_frame.collect(distributed=False).to_pylist()
-        on_many = nulls_frame.collect(distributed=distributed, num_workers=WORKERS).to_pylist()
+        on_many = nulls_frame.collect(distributed=distributed, num_workers=workers).to_pylist()
         assert on_one == on_many
         print(f"describe(): {len(local)} statistics, identical on one node and under {mode!r}")
 
@@ -106,8 +108,8 @@ def main() -> None:
         with option_context("distributed.mode", mode):
             report = gate.validate()
         clean, rejected = gate.quarantine()
-        clean_rows = clean.collect(distributed=distributed, num_workers=WORKERS).num_rows
-        rejected_rows = rejected.collect(distributed=distributed, num_workers=WORKERS).num_rows
+        clean_rows = clean.collect(distributed=distributed, num_workers=workers).num_rows
+        rejected_rows = rejected.collect(distributed=distributed, num_workers=workers).num_rows
         assert clean_rows + rejected_rows == 200_000  # a total partition of the input
         assert report.violations["unique(order_id)"] == 0
         assert report.violations["not_null(qty)"] > 0

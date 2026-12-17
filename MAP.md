@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1657 Python modules across 238 packages and 356 Rust files across 14 crates.
+Covering 1658 Python modules across 238 packages and 356 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -220,7 +220,7 @@ The `Dataset` builder package.
 | `_options.py` | 61 | Check a forwarded bag of `map_batches` options before it is forwarded. |
 | `_window.py` | 237 | Lowering of window expressions into the relational `Window` operator. |
 | `callbacks.py` | 619 | Callback adapters and the ``@udf`` decorator for the callback transforms. |
-| `frame.py` | 7777 | `Dataset` — the lazy, immutable, fluent entry point. |
+| `frame.py` | 7791 | `Dataset` — the lazy, immutable, fluent entry point. |
 | `ml.py` | 2997 | The `Dataset.ml` namespace — batch inference / embedding / model UDFs. |
 | `scd.py` | 422 | The `Dataset.scd` namespace — dimension maintenance from snapshots and change feeds. |
 
@@ -453,7 +453,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
 | `preview.py` | 198 | Render a small result as a readable table for `Dataset.show`. |
 | `profile.py` | 572 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
-| `routing.py` | 369 | The `distributed="auto"` routing decision for terminal operations. |
+| `routing.py` | 476 | The `distributed="auto"` routing decision for terminal operations. |
 
 ### `batcher/api/terminal/gpu_backend/` — 5 · conductor
 
@@ -2811,8 +2811,9 @@ Resource contracts between Kyber (optimizer), Carbonite (resource manager), and 
 
 | module | lines | what it is |
 |---|---|---|
-| `bounds.py` | 248 | The resource contracts Kyber annotates, Carbonite validates, and `dist` schedules against. |
+| `bounds.py` | 264 | The resource contracts Kyber annotates, Carbonite validates, and `dist` schedules against. |
 | `cluster.py` | 444 | The *shape* of the fleet a plan is optimized for — nodes, devices, and the wires between. |
+| `constraints.py` | 136 | What binds a query's resources, who set each bound, and how long it holds. |
 | `fleet_plan.py` | 210 | How a fleet of unequal machines is cut into worker slots — the pure sizing, no Ray. |
 | `hardware.py` | 282 | The machine Kyber is planning *for* — the binding node, and the fleet it sits in. |
 | `locality.py` | 288 | How workers land on the fleet's nodes, and how much of an exchange each tier carries. |
@@ -2918,7 +2919,7 @@ Config range/consistency validation, applied at every `Config` entry point.
 | module | lines | what it is |
 |---|---|---|
 | `check.py` | 26 | The one-line refusal primitive every section check is written in terms of. |
-| `distributed.py` | 269 | Range and combination checks for the `distributed` section and its shuffle TLS block. |
+| `distributed.py` | 272 | Range and combination checks for the `distributed` section and its shuffle TLS block. |
 | `gate.py` | 58 | The validation gate: run every section check once per distinct `Config` object. |
 | `gpu.py` | 58 | Range checks for the GPU packing and merge tunables. |
 | `sections.py` | 409 | The range and consistency checks themselves, one function per `Config` section. |

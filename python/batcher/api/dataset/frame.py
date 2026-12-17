@@ -101,6 +101,7 @@ from batcher.api.terminal import (
     _to_pydict,
     _to_pylist,
 )
+from batcher.api.terminal.routing import check_placement_pins
 from batcher.config.option_types import (
     AsofDirection,
     Backend,
@@ -5953,22 +5954,22 @@ class Dataset:
     ) -> pa.Table:
         """Execute the plan and materialize the result as a `pyarrow.Table`.
 
-        Zero-config by default; every argument is an optional override.
-        `distributed="auto"` uses Ray on a multi-node cluster, else single-node.
-        Out-of-core spilling is automatic under memory pressure, with worker fan-out
-        and partition count sized from the estimated data volume; `spill=True` forces
-        it and `num_partitions` overrides the bucket count. `adaptive="auto"` turns on
-        intra-query re-optimization only when a join's input size is a pure estimate
-        (so measured cardinality could change a build-side/join-order choice), and
-        stays one-shot otherwise; `True`/`False` force it. `backend` selects where a
-        supported shape runs: `"cpu"` (default) the native engine, `"gpu"` forces the GPU
-        (cuDF) for any supported shape, and `"auto"` lets Kyber's cost policy decide — GPU
-        only when the estimated input is large enough to amortize the device overhead and
-        fits the cluster's GPU memory (sharding across GPUs when it exceeds one), else the
-        CPU engine. Any unsupported shape or a GPU-less cluster falls back to the CPU engine,
-        so every value is safe to request and the result is identical whichever way it runs.
-        Raises `PlanError` if the dataset is unbounded (a streaming source) — use
-        `iter_batches()` / `write()`.
+        Zero-config by default; every argument is an optional override. `distributed="auto"`
+        uses Ray on a multi-node cluster, else single-node. Out-of-core spilling is
+        automatic under memory pressure, with worker fan-out and partition count sized from
+        the estimated data volume; `spill=True` forces it, and on a single-node run
+        `num_partitions` sets its bucket count. `adaptive="auto"` turns on intra-query
+        re-optimization only when a join's input size is a pure estimate (so measured
+        cardinality could change a build-side/join-order choice), and stays one-shot
+        otherwise; `True`/`False` force it. `backend` selects where a supported shape runs:
+        `"cpu"` (default) the native engine, `"gpu"` forces the GPU (cuDF) for any supported
+        shape, and `"auto"` lets Kyber's cost policy decide — GPU only when the estimated
+        input is large enough to amortize the device overhead and fits the cluster's GPU
+        memory (sharding across GPUs when it exceeds one), else the CPU engine. Any
+        unsupported shape or a GPU-less cluster falls back to the CPU engine, so every value
+        is safe to request and the result is identical whichever way it runs. Raises
+        `PlanError` if the dataset is unbounded (a streaming source) — use `iter_batches()`
+        / `write()`.
 
         The placement defaults differ between the two terminals: `collect` defaults to
         ``distributed="auto"``, while `iter_batches` defaults to ``distributed=False``
@@ -5980,11 +5981,14 @@ class Dataset:
 
         Args:
             distributed: ``"auto"`` uses Ray on a cluster; ``True``/``False`` force it.
-            num_workers: Worker fan-out; ``None`` sizes it from the data volume.
-            spill: Force out-of-core spilling on (it is automatic under pressure).
-            num_partitions: Override the shuffle bucket count.
+            num_workers: Cluster worker fan-out; ``None`` sizes it from the data volume.
+            spill: Force out-of-core spilling on a single-node run (it is automatic under
+                pressure). A cluster run does not receive it, and warns.
+            num_partitions: The bucket count of a forced single-node spill
+                (``spill=True``). Anywhere else it has no effect and warns.
             adaptive: Enable intra-query re-optimization (``"auto"``/``True``/``False``).
-            transport: The shuffle transport; ``"auto"`` selects one.
+            transport: The cluster shuffle transport, ``"flight"`` or ``"disk"``;
+                ``"auto"`` selects one.
             backend: ``"cpu"``, ``"gpu"``, or ``"auto"`` to let Kyber's cost policy decide.
             max_rows: Raise if the result has more than this many rows; ``None`` sets no
                 budget.
@@ -5993,7 +5997,10 @@ class Dataset:
             The materialized result table.
 
         Raises:
-            PlanError: If the dataset is unbounded, or `max_rows` is negative.
+            PlanError: If the dataset is unbounded, `max_rows` is negative, an argument is
+                outside what it accepts, or two arguments contradict each other, such as
+                `num_workers` or `transport` with ``distributed=False``, or ``spill=True``
+                with ``adaptive=True``. Raised before anything runs.
             ResourceError: If the result has more than `max_rows` rows.
 
         Examples:
@@ -6009,7 +6016,14 @@ class Dataset:
                 Traceback (most recent call last):
                     ...
                 ResourceError: collect(): the result has more than max_rows=2 rows; ...
+                >>> ds.collect(distributed=False, num_workers=4)
+                Traceback (most recent call last):
+                    ...
+                PlanError: collect(): num_workers=4 needs 4 cluster workers, but ...
         """
+        check_placement_pins(
+            "collect", distributed, num_workers, spill, num_partitions, adaptive, transport
+        )
         if max_rows is not None:
             max_rows = require_int(max_rows, func="collect", arg="max_rows", minimum=0)
             table = self.limit(max_rows + 1).collect(

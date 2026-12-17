@@ -17,7 +17,10 @@ from batcher.config.validation.gpu import check_gpu_packing
 if TYPE_CHECKING:
     from batcher.config.config import DistributedConfig, ShuffleTlsConfig
 
-__all__ = ["check_distributed", "require_secure_shuffle"]
+__all__ = ["SHUFFLE_TRANSPORTS", "check_distributed", "require_secure_shuffle"]
+
+#: The values `distributed.transport` and a terminal's `transport=` argument accept.
+SHUFFLE_TRANSPORTS = frozenset({"auto", "flight", "disk"})
 
 
 def check_distributed(d: DistributedConfig) -> None:
@@ -165,8 +168,8 @@ def _check_distributed_placement(d: DistributedConfig) -> None:
         f"distributed.mode must be one of {{'auto', 'always', 'never'}}, got {d.mode!r}",
     )
     _check(
-        d.transport in {"auto", "flight", "disk"},
-        f"distributed.transport must be one of {{'auto', 'flight', 'disk'}}, got {d.transport!r}",
+        d.transport in SHUFFLE_TRANSPORTS,
+        f"distributed.transport must be one of {sorted(SHUFFLE_TRANSPORTS)}, got {d.transport!r}",
     )
     _check(
         d.on_read_error in {"error", "skip"},

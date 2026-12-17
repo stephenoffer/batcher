@@ -88,9 +88,11 @@ attached.
 
 ### A knob that moves is not a knob that tests what you think
 
-`collect(num_partitions=N)` is a **spill** knob. It visibly changes physical execution (batch
-counts, timing of a spilled sort), and it does not change how work is distributed: a `LIMIT`
-over an unordered `group_by` — the shape `.claude/rules/python-control-plane.md` records as
+`collect(spill=True, num_partitions=N)` is a **spill** knob. It visibly changes physical
+execution (the spill's bucket count, the timing of a spilled sort), and it does not change how
+work is distributed. Without `spill=True` it is not even that: `num_partitions` alone changes
+nothing and raises a `FutureWarning`, so a comparison across it compares a run with itself.
+A `LIMIT` over an unordered `group_by` — the shape `.claude/rules/python-control-plane.md` records as
 diverging between single-node and two workers — gives the same rows at every partition count.
 So a test asserting "the same result at 1, 4 and 8 partitions" is a true statement about
 spilling and says nothing about distribution, while reading exactly like a distributed

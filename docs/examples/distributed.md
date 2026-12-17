@@ -23,14 +23,14 @@ query = (
     .sort("l_returnflag")
 )
 
-single = query.collect(num_partitions=1)
-many = query.collect(num_partitions=8)
+single = query.collect(spill=True, num_partitions=1)
+many = query.collect(spill=True, num_partitions=8)
 
 assert single.schema == many.schema
 assert single.to_pydict() == many.to_pydict()
 ```
 
-Read that assertion for what it is. `num_partitions` divides the work locally and decides whether an operator spills. It does not distribute anything. The check proves the algebra is indifferent to how the work is cut, which is necessary and not sufficient: only `--distributed` against a real cluster exercises the shuffle.
+Read that assertion for what it is. `spill=True` forces the out-of-core path, and `num_partitions` sets how many buckets it divides the work into. Without `spill=True`, `num_partitions` has no effect and warns. Neither distributes anything. The check proves the algebra is indifferent to how the work is cut, which is necessary and not sufficient: only `--distributed` against a real cluster exercises the shuffle.
 
 The claim to state carefully is about floating point. The multiset of rows, every column name and every column type are exact. Floating-point reductions are identical *up to reassociation*: `combine` is associative in exact arithmetic, IEEE addition is not, and the partition count changes the summation order. Compensated summation bounds that error to near the last bits; it does not remove it. The scripts assert integers exactly and floats to a relative tolerance for that reason.
 

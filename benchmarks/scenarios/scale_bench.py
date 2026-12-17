@@ -110,7 +110,7 @@ def _batcher(scale: int, workers: int, distributed: bool):
                 qty=bt.col("l_quantity").sum(),
                 n=bt.col("l_quantity").count(),
             )
-            .collect(distributed=distributed, num_workers=workers)
+            .collect(distributed=distributed, num_workers=workers if distributed else None)
         )
 
     return q

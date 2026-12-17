@@ -6,18 +6,125 @@ fixed fan-out cost, so a small query is far faster single-node even on a big clu
 is the control-plane "make it adaptive" answer to the sub-second-small-query mandate — it
 decides *where* to run, never *what* the result is (single-node == distributed is byte
 -identical).
+
+Before any of that, `check_placement_pins` refuses explicit arguments that cannot all hold,
+such as a worker count on a run pinned to this process.
 """
 
 from __future__ import annotations
 
 import logging
 import sys
+import warnings
 
+from batcher._internal.errors import PlanError
+from batcher._internal.errors.validate import require_int
 from batcher.api.tuning.decisions import total_source_rows
+from batcher.config.validation.distributed import SHUFFLE_TRANSPORTS
 from batcher.io.source import Source
 from batcher.plan.logical import LogicalPlan
+from batcher.plan.resource.constraints import Constraint, negotiate
 
-__all__ = ["resolve_distributed"]
+__all__ = ["check_placement_pins", "resolve_distributed"]
+
+
+def check_placement_pins(
+    func: str,
+    distributed: bool | str,
+    num_workers: int | None,
+    spill: bool,
+    num_partitions: int | None,
+    adaptive: bool | str,
+    transport: str,
+) -> None:
+    """Refuse a terminal call whose explicit placement arguments cannot all hold.
+
+    Each argument is a pin, and a pin is never silently dropped. ``num_workers=4`` with
+    ``distributed=False`` used to run in this process with the worker count ignored, which
+    reads as a four-worker result that never was, and ``spill=True`` with ``adaptive=True``
+    used to run unspilled, because the staged loop never forces a spill. Both pairs are now
+    refused here, before anything is dispatched. ``"auto"`` is not a pin, so a cluster
+    argument beside ``distributed="auto"`` stands and applies if the query reaches the cluster.
+
+    A pin that does nothing where existing calls pass it is warned about instead, so those
+    calls get a deprecation notice before they start to raise: `num_partitions` anywhere but
+    a forced single-node spill, and ``spill=True`` on a cluster run, which never receives it.
+
+    Args:
+        func: The terminal's name, for the message.
+        distributed: The terminal's ``distributed=`` argument.
+        num_workers: Its ``num_workers=`` argument.
+        spill: Its ``spill=`` argument.
+        num_partitions: Its ``num_partitions=`` argument.
+        adaptive: Its ``adaptive=`` argument.
+        transport: Its ``transport=`` argument.
+
+    Raises:
+        PlanError: If a value is outside what its argument accepts, or two pins collide.
+    """
+    for arg, value in (("distributed", distributed), ("adaptive", adaptive)):
+        if value not in (True, False, "auto"):
+            raise PlanError(f"{func}(): {arg} must be True, False or 'auto', got {value!r}")
+    if transport not in SHUFFLE_TRANSPORTS:
+        raise PlanError(
+            f"{func}(): transport must be one of {sorted(SHUFFLE_TRANSPORTS)}, got {transport!r}"
+        )
+    if num_workers is not None:
+        num_workers = require_int(num_workers, func=func, arg="num_workers", minimum=1)
+    if num_partitions is not None:
+        num_partitions = require_int(num_partitions, func=func, arg="num_partitions", minimum=1)
+    local = distributed != "auto" and not distributed
+    staged = adaptive != "auto" and bool(adaptive)
+    negotiate(_pins(local, num_workers, transport, staged, spill), func=func)
+    if spill and distributed is True:
+        _no_effect(func, "spill=True", "forces the single-node out-of-core path")
+    if num_partitions is not None and (distributed is True or not spill):
+        what = "sets the bucket count of a forced single-node spill (spill=True)"
+        _no_effect(func, f"num_partitions={num_partitions}", what)
+
+
+def _pins(
+    local: bool, num_workers: int | None, transport: str, staged: bool, spill: bool
+) -> list[Constraint]:
+    """The placement arguments as constraints on cluster workers and forced spills."""
+    workers, spills = "cluster workers", "forced spills"
+    pins = []
+    if local:
+        why = "it runs the query in this process"
+        pins.append(
+            Constraint(
+                workers, "hard_cap", high=0, unit=workers, source="distributed=False", reason=why
+            )
+        )
+    if num_workers is not None:
+        source = f"num_workers={num_workers}"
+        pins.append(
+            Constraint(workers, "pin", num_workers, num_workers, unit=workers, source=source)
+        )
+    if transport != "auto":
+        why = "a transport carries data between cluster workers"
+        pins.append(
+            Constraint(
+                workers, "pin", 1, unit=workers, source=f"transport={transport!r}", reason=why
+            )
+        )
+    if staged:
+        why = "the staged loop spills a stage only under measured memory pressure"
+        pins.append(
+            Constraint(spills, "hard_cap", high=0, unit=spills, source="adaptive=True", reason=why)
+        )
+    if spill:
+        pins.append(Constraint(spills, "pin", 1, unit=spills, source="spill=True"))
+    return pins
+
+
+def _no_effect(func: str, arg: str, what: str) -> None:
+    warnings.warn(
+        f"{func}(): {arg} has no effect here: it {what} and nothing else. A future release "
+        "will raise; drop it.",
+        FutureWarning,
+        stacklevel=4,
+    )
 
 
 def _ray_already_live() -> bool:
