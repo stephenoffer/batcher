@@ -64,7 +64,12 @@ ms against the base's 452-470, which this job does not resolve either way.
 The differential suites run for it turned up one failure that predates it:
 `test_an_exact_quantile_matches_duckdb_around_non_finite_values[values5-0.25]` answers
 -8.499999999999999e+307 where DuckDB answers -8.5e+307, and fails the same way on an engine built
-from `00f9a614` on an arm64 Mac. Whether it fails on x86 was not checked.
+from `00f9a614` on an arm64 Mac. It passes in the x86 CI gate (`ubuntu-26.04`, run `50104058747`).
+The engine computes `lo * (1 - d) + hi * d` with two roundings; `fma(lo, 1 - d, hi * d)`, one
+rounding, gives exactly DuckDB 1.5.4's arm64 answer, so DuckDB's result depends on whether its
+compiler fused that multiply-add, which clang does by default on arm64. A fused form in the engine
+would match there and, by that reading, stop matching an x86 DuckDB that does not fuse. Which to
+match, or whether this case takes a one-ulp tolerance, is left as a decision.
 
 ### The TPC-H board on `f3634ad6`
 
