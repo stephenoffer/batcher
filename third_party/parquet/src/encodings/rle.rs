@@ -673,10 +673,19 @@ impl RleDecoder {
                 Some(&h) if h != 0 && h & 0x81 == 0 => h,
                 _ => break,
             };
-            let Some(raw) = bytes.get(pos + 1..pos + 1 + width) else {
-                break;
+            // A dictionary under 256 entries has one-byte values: read the byte, rather than
+            // copy it through `read_num_bytes`, whose length is known only at runtime and which
+            // therefore calls `memcpy` once per run -- here, once per value.
+            let raw = match width {
+                1 => match bytes.get(pos + 1) {
+                    Some(&b) => u64::from(b),
+                    None => break,
+                },
+                _ => match bytes.get(pos + 1..pos + 1 + width) {
+                    Some(raw) => bit_util::read_num_bytes::<u64>(width, raw),
+                    None => break,
+                },
             };
-            let raw = bit_util::read_num_bytes::<u64>(width, raw);
             let len = (header >> 1) as usize;
             let n = len.min(room - done);
             if let Some(out) = out.as_deref_mut() {

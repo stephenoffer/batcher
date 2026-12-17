@@ -91,6 +91,17 @@ when it consumes nothing. It is safe code, with no `unsafe`. What it relies on:
 - **The reader is byte-aligned between runs.** A run header always starts on a byte, and
   `BitReader::aligned_remaining` aligns first, as `get_aligned` does.
 
+A value one byte wide, which is every dictionary index under 256 entries, is read as that byte.
+`bit_util::read_num_bytes` copies through a slice whose length is known only at runtime, which
+compiles to a `memcpy` call, so with runs of one value the loop called `memcpy` once per value. The
+byte read is the same byte, behind the same bounds check that stops the loop when the data ends.
+Measured on 2026-12-17 by reversing it alone on one node (`ab-rle1`, two sf100 runs per arm), it
+took the 22 queries to 0.977 of their time (0.981 without q14 and q20, the noisiest), q17
+1,207 -> 1,081 ms, q4 719 -> 669, q12 888 -> 835, q19 1,378 -> 1,304; sf10 was 1.002 in one run.
+Both arms of that job also carried a dictionary-expansion patch that was measured separately and
+dropped (`benchmarks/BENCHMARK_RESULTS.md`, 2026-12-17); it touched only `OffsetBuffer`, never the
+key decode.
+
 The unit tests at the end of `src/encodings/rle.rs` decode random hybrid streams (one- to
 three-value RLE runs, runs with two-byte headers, bit-packed groups, bit widths 1 to 32) through
 `get_batch`, `get_batch_with_dict` and interleaved `skip`, and check the edge cases above.
