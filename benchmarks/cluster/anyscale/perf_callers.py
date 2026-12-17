@@ -11,6 +11,10 @@ sample of the named leaves to the nearest frame of the caller's own code.
 
 `--inclusive` instead prints the share of all samples under each function anywhere on the
 stack, the view in which a decode, a filter and an aggregate each own what they call.
+
+`--serial MS:THREADS` keeps only the samples in time buckets of `MS` milliseconds where at most
+`THREADS` threads were sampled: what a query does while it runs on one core. With
+`--inclusive`, that is the view to read a serial stretch of a query's timeline in.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import sys
 from collections import Counter
 
 _FRAME = re.compile(r"^\s+[0-9a-f]+\s+(.+?)\s+\((.*)\)\s*$")
+_HEADER = re.compile(r"^\s*\S.*?\s(?:\d+/)?(\d+)\s+(?:\[\d+\]\s+)?(\d+\.\d+):")
 _HASH = re.compile(r"::h[0-9a-f]{16}$|17h[0-9a-f]{16}E$")
 
 
@@ -31,22 +36,38 @@ def _symbol(raw: str) -> str:
     return name[:140]
 
 
-def _samples(lines) -> list[list[tuple[str, str]]]:
-    """Each sample's stack, leaf first, as `(symbol, dso)` pairs."""
-    out: list[list[tuple[str, str]]] = []
-    stack: list[tuple[str, str]] = []
+def _samples(lines) -> list[tuple[tuple[int, float], list[tuple[str, str]]]]:
+    """Each sample's `(thread, seconds)` and stack, leaf first, as `(symbol, dso)` pairs."""
+    out: list[tuple[tuple[int, float], list[tuple[str, str]]]] = []
+    head, stack = (0, 0.0), []
     for line in lines:
         if not line.strip():
             if stack:
-                out.append(stack)
+                out.append((head, stack))
             stack = []
             continue
         m = _FRAME.match(line)
         if m:
             stack.append((_symbol(m.group(1)), m.group(2).rsplit("/", 1)[-1]))
+        elif h := _HEADER.match(line):
+            head = (int(h.group(1)), float(h.group(2)))
     if stack:
-        out.append(stack)
+        out.append((head, stack))
     return out
+
+
+def _serial(samples, spec: str) -> list[list[tuple[str, str]]]:
+    """The stacks of samples in buckets where few threads ran (see `--serial`)."""
+    ms, threads = (float(x) for x in spec.split(":"))
+    buckets: dict[int, list] = {}
+    for (tid, t), stack in samples:
+        buckets.setdefault(int(t * 1000.0 / ms), []).append((tid, stack))
+    return [
+        stack
+        for members in buckets.values()
+        if len({tid for tid, _ in members}) <= threads
+        for _, stack in members
+    ]
 
 
 def main() -> None:
@@ -56,8 +77,12 @@ def main() -> None:
     p.add_argument("--depth", type=int, default=1, help="caller frames to report per sample")
     p.add_argument("--top", type=int, default=25)
     p.add_argument("--inclusive", action="store_true", help="share under each function")
+    p.add_argument("--serial", default=None, help="MS:THREADS: only near-serial time buckets")
     args = p.parse_args()
-    samples = _samples(sys.stdin)
+    timed = _samples(sys.stdin)
+    samples = _serial(timed, args.serial) if args.serial else [stack for _, stack in timed]
+    if args.serial:
+        print(f"serial buckets hold {len(samples)} of {len(timed)} samples")
     total = len(samples) or 1
     if args.inclusive:
         under: Counter[str] = Counter()
