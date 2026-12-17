@@ -404,29 +404,36 @@ def record_smoothed_scalar(
         return
     try:
         floor = (config or active_config()).optimizer.learned_scalar_alpha_floor
-        stored = hub.get_keyed_param(namespace, key)
-        prior = _value_of(stored)
-        if prior is None:
-            smoothed, count, variance = value, 1.0, 0.0
-        else:
-            # `count` decides the step, so a nonsensical stored count is a nonsensical blend
-            # weight: a negative one at -1 divides by zero, and below -1 it flips the step's
-            # sign and moves the estimate *away* from every observation. Clamping to at least
-            # one observation makes the worst case "smooths as if this were the second run".
-            count = max(1.0, _count_of(stored))
-            step = min(1.0, convergent_step(count, floor))
-            prior_var = _variance_of(stored) or 0.0
-            # The true deviation drives the variance; a clamped one drives the mean.
-            delta = value - prior
-            smoothed = prior + step * _bounded(delta, prior_var, count, prior)
-            # Exponentially-weighted variance, the companion of the mean update above: it
-            # decays on the same `step`, so the two describe the same window of history rather
-            # than one tracking a regime the other has already forgotten. Fed the *unclamped*
-            # deviation on purpose — a workload that genuinely moved must be able to widen its
-            # own acceptance band and follow, and an estimator that both clamped and learned
-            # from the clamped value would narrow toward zero and lock up.
-            variance = (1.0 - step) * (prior_var + step * delta * delta)
-            count += 1.0
-        hub.put_keyed_param(namespace, key, {"value": smoothed, "n": count, "var": variance})
+        hub.update_keyed_param(namespace, key, lambda stored: _smoothed(stored, value, floor))
     except Exception as exc:  # pragma: no cover - a learned write must never break a query
         note_suppressed("metadata", f"record learned scalar {namespace}/{key}", exc)
+
+
+def _smoothed(stored: object, value: float, floor: float) -> dict[str, float]:
+    """The entry `record_smoothed_scalar` stores after folding `value` into `stored`.
+
+    Applied under `update_keyed_param`, so two observations recorded at once both count.
+    """
+    prior = _value_of(stored)
+    if prior is None:
+        smoothed, count, variance = value, 1.0, 0.0
+    else:
+        # `count` decides the step, so a nonsensical stored count is a nonsensical blend
+        # weight: a negative one at -1 divides by zero, and below -1 it flips the step's
+        # sign and moves the estimate *away* from every observation. Clamping to at least
+        # one observation makes the worst case "smooths as if this were the second run".
+        count = max(1.0, _count_of(stored))
+        step = min(1.0, convergent_step(count, floor))
+        prior_var = _variance_of(stored) or 0.0
+        # The true deviation drives the variance; a clamped one drives the mean.
+        delta = value - prior
+        smoothed = prior + step * _bounded(delta, prior_var, count, prior)
+        # Exponentially-weighted variance, the companion of the mean update above: it
+        # decays on the same `step`, so the two describe the same window of history rather
+        # than one tracking a regime the other has already forgotten. Fed the *unclamped*
+        # deviation on purpose — a workload that genuinely moved must be able to widen its
+        # own acceptance band and follow, and an estimator that both clamped and learned
+        # from the clamped value would narrow toward zero and lock up.
+        variance = (1.0 - step) * (prior_var + step * delta * delta)
+        count += 1.0
+    return {"value": smoothed, "n": count, "var": variance}

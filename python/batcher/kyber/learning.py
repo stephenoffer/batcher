@@ -478,20 +478,29 @@ def record_execution(hub: MetadataHub | None, plan: LogicalPlan, output_rows: in
         return
     try:
         sig = plan_signature(plan)
-        entry = dict(hub.get_keyed_param(_NAMESPACE, sig) or {})  # preserve sibling keys
-        prior = entry.get("rows")
-        updated = (
-            float(output_rows)
-            if prior is None
-            else convergent_blend(prior, float(output_rows), entry.get("n_obs", 0))
+        rows = float(output_rows)
+        before, after = hub.update_keyed_param(
+            _NAMESPACE, sig, lambda stored: _blended(stored, "rows", "n_obs", rows)
         )
-        if is_material_change(prior, updated):
+        if is_material_change((before or {}).get("rows"), after["rows"]):
             bump_generation()
-        entry["rows"] = updated
-        entry["n_obs"] = entry.get("n_obs", 0) + 1
-        hub.put_keyed_param(_NAMESPACE, sig, entry)
     except Exception as exc:  # pragma: no cover - learning must never break execution
         note_suppressed("kyber", "persist a learned row count", exc)
+
+
+def _blended(stored: Any, field: str, count: str, observed: float) -> dict:
+    """`stored` with `observed` blended into `field` and `count` advanced, sibling keys kept.
+
+    The fold `record_execution` and `record_selectivity` apply under `update_keyed_param`, so
+    two queries recording one signature at once both count. Each bumps the generation *after*
+    its write: bumping first let a planner pair the new generation with the old value and
+    memoize a plan under the very generation meant to retire it.
+    """
+    entry = dict(stored or {})
+    prior, n = entry.get(field), entry.get(count, 0)
+    entry[field] = observed if prior is None else convergent_blend(prior, observed, n)
+    entry[count] = n + 1
+    return entry
 
 
 def record_selectivity(
@@ -517,17 +526,13 @@ def record_selectivity(
             return
         sel = max(0.0, min(1.0, output_rows / full))
         sig = plan_signature(flt)
-        entry = dict(hub.get_keyed_param(_NAMESPACE, sig) or {})
-        prior = entry.get("selectivity")
-        n_obs = entry.get("sel_n_obs", 0)
-        updated = sel if prior is None else convergent_blend(prior, sel, n_obs)
+        before, after = hub.update_keyed_param(
+            _NAMESPACE, sig, lambda stored: _blended(stored, "selectivity", "sel_n_obs", sel)
+        )
         # The estimator reads this value, so a first write or a material correction must
         # invalidate memoized plans; only converged drift is exempt (see `bump_generation`).
-        if is_material_change(prior, updated):
+        if is_material_change((before or {}).get("selectivity"), after["selectivity"]):
             bump_generation()
-        entry["selectivity"] = updated
-        entry["sel_n_obs"] = n_obs + 1
-        hub.put_keyed_param(_NAMESPACE, sig, entry)
     except Exception as exc:  # learning must never break execution
         note_suppressed("kyber", "persist a learned selectivity", exc)
 
@@ -712,11 +717,12 @@ def record_column_stats_batch(hub: MetadataHub | None, measured: Sequence[Measur
         # clobber it.
         if ndv:
             existing = hub.get_keyed_param(_NAMESPACE, NDV_KEY) or {}
+            merge_column_table(hub, NDV_KEY, ndv, existing)
             # A column measured for the first time can change every join and group-by
-            # estimate that reads it — the one column-stat event worth re-planning for.
+            # estimate that reads it — the one column-stat event worth re-planning for. After
+            # the write, so a planner never pairs the new generation with the old table.
             if any(name not in existing for name in ndv):
                 bump_generation()
-            merge_column_table(hub, NDV_KEY, ndv, existing)
         if quantiles:
             merge_column_table(hub, QUANTILES_KEY, quantiles)
         if avg_bytes:

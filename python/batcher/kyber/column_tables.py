@@ -222,11 +222,17 @@ def merge_column_table(
     if all(name in existing and existing[name] == v for name, v in fresh.items()):
         return  # nothing measured that is not already stored
     cap = _TABLE_MAX.get(stat_key, _DEFAULT_TABLE_MAX)
-    table = dict(existing)
-    for name, value in fresh.items():
-        table.pop(name, None)  # re-insert at the end: eviction is least-recently-written
-        table[name] = value
-    if len(table) > cap:
-        for name in list(table)[: len(table) - cap]:
-            del table[name]
-    hub.put_keyed_param(STATS_NAMESPACE, stat_key, table)
+
+    # Merged into the table as stored now, under the store's lock, never into `existing`:
+    # that copy may predate another query's merge, and writing it back would drop those columns.
+    def fold(stored: Any) -> dict[str, Any]:
+        table = dict(stored or {})
+        for name, value in fresh.items():
+            table.pop(name, None)  # re-insert at the end: eviction is least-recently-written
+            table[name] = value
+        if len(table) > cap:
+            for name in list(table)[: len(table) - cap]:
+                del table[name]
+        return table
+
+    hub.update_keyed_param(STATS_NAMESPACE, stat_key, fold)

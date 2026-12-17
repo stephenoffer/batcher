@@ -20,7 +20,7 @@ inference pool feeds it measured throughput and (when available) VRAM.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.logging import note_suppressed
 from batcher.metadata.hardware_scope import scoped
@@ -73,12 +73,14 @@ def record_batch_size(hub: MetadataHub | None, signature: str | None, size: int)
     try:
         from batcher.config import active_config
 
-        s = hub.get_keyed_param(scoped(_LEARN_NS), signature) or {}
         alpha = float(active_config().optimizer.learning_smoothing_alpha)
-        prior = s.get("size")
         new = float(size)
-        smoothed = new if prior is None else alpha * new + (1.0 - alpha) * float(prior)
-        hub.put_keyed_param(scoped(_LEARN_NS), signature, {"size": smoothed})
+
+        def fold(s: Any) -> dict[str, float]:
+            prior = (s or {}).get("size")
+            return {"size": new if prior is None else alpha * new + (1.0 - alpha) * float(prior)}
+
+        hub.update_keyed_param(scoped(_LEARN_NS), signature, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("ml", "record autobatch size", exc)
         return

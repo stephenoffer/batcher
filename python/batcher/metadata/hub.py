@@ -28,6 +28,7 @@ import heapq
 import json
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from batcher._internal.logging import get_logger
@@ -455,3 +456,27 @@ class MetadataHub:
                 is not serializable.
         """
         self._params.put_keyed(namespace, key, value)
+
+    def update_keyed_param(
+        self, namespace: str, key: str, fold: Callable[[Any | None], Any]
+    ) -> tuple[Any | None, Any]:
+        """Fold one observation into the entry under `(namespace, key)`, atomically.
+
+        The shape every learning loop's read-fold-write takes, so two queries recording at
+        once cannot lose each other's observation. Atomic within this process only: see
+        `LearnedParams.update_keyed`.
+
+        Args:
+            namespace: The learning loop's name.
+            key: The entry's name within the namespace.
+            fold: Maps the stored value, or `None`, to the value to store. It must not modify
+                its argument.
+
+        Returns:
+            `(prior, value)`: the stored value the fold read, and what it stored.
+
+        Raises:
+            ConfigError: If `namespace` or `key` is not a non-empty string, or the folded
+                value is not serializable.
+        """
+        return self._params.update_keyed(namespace, key, fold)

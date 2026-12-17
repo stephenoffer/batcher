@@ -21,6 +21,7 @@ import contextlib
 import math
 import time
 from collections.abc import Iterator
+from typing import Any
 
 import pyarrow as pa
 
@@ -133,11 +134,15 @@ def fold_ema(namespace: str, key: str | None, value: float) -> None:
     try:
         from batcher.config import active_config
 
-        s = hub.get_keyed_param(scoped(namespace), key) or {}
         a = float(active_config().optimizer.learning_smoothing_alpha)
-        prior = s.get("ema")
-        ema = value if prior is None else a * value + (1.0 - a) * float(prior)
-        hub.put_keyed_param(scoped(namespace), key, {"ema": ema, "n": int(s.get("n", 0)) + 1})
+
+        def fold(s: Any) -> dict[str, float]:
+            s = s or {}
+            prior = s.get("ema")
+            ema = value if prior is None else a * value + (1.0 - a) * float(prior)
+            return {"ema": ema, "n": int(s.get("n", 0)) + 1}
+
+        hub.update_keyed_param(scoped(namespace), key, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("core", "fold learned ema", exc)
         return

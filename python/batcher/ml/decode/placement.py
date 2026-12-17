@@ -22,10 +22,11 @@ re-measurement.
 
 from __future__ import annotations
 
-import json
+import functools
 import os
 import threading
 import time
+from collections.abc import Iterable
 from typing import Any
 
 from batcher._internal.logging import note_suppressed
@@ -37,8 +38,13 @@ _NAMES = {_HOST: "host", _DEVICE: "device"}
 _SHARES = {name: share for share, name in _NAMES.items()}
 #: `BATCHER_IMAGE_DECODE_PIN` values, holding ``"auto"`` to one strategy for a measurement.
 _PINS = {"host": _HOST, "device": _DEVICE}
-#: The learned-parameter namespace, qualified by hardware class before use.
-_LEARN_NS = "ml.image_decode_v2"
+#: The learned-parameter namespace, qualified by hardware class before use. v3 stores the
+#: windows themselves rather than a folded state, so a v2 entry is never misread as one.
+_LEARN_NS = "ml.image_decode_v3"
+#: The newest windows a key keeps. The oldest one dropped carried 0.975**256 of a fresh
+#: window's weight, about 0.2%, so the statistics are those of the full history to well under
+#: the spread of a single window.
+_WINDOWS_KEPT = 256
 
 
 class DecodeSplit:
@@ -58,8 +64,12 @@ class DecodeSplit:
     held the faster placement in 55% of windows and the bandit in 74%; with no biased windows,
     92% and 87%.
 
-    Observations are folded into the latest shared state, never written back from a stage's
-    own copy: that let a stale copy of one placement's statistics overwrite a fresher one.
+    Each window is saved as its own uniquely named record, and the statistics are folded from
+    every saved window, oldest first, never written back as a folded state. A stage writing back
+    the state it had read lost whatever another stage saved in between, on one machine or
+    across a cluster, and discounting made the result depend on which write landed last. Now
+    two stages finishing a window at once both count, every reader folds the windows in the
+    same order, and a window saved twice counts once.
 
     Args:
         share: The fixed share, or ``None`` to choose between the host and the device.
@@ -117,14 +127,16 @@ class DecodeSplit:
             self._times, self._rows = [], 0
             if seconds <= 0 or rows_seen <= 0:
                 return
-            # The latest shared state, so another stage's observations count in this choice.
-            latest = _recall(self._key) if self._key else self._stats
-            self._stats = fold_observation(latest, _NAMES[self.share], seconds / rows_seen)
+            arm, latency = _NAMES[self.share], seconds / rows_seen
+            # Every stage's saved windows, this one's included, so another stage's observations
+            # count in this choice; this stage's own alone when nothing is shared.
+            shared = _record(self._key, _window(arm, latency)) if self._key else None
+            self._stats = (
+                shared if shared is not None else fold_observation(self._stats, arm, latency)
+            )
             chosen = self._chosen()
             if chosen != self.share:
                 self.share, self._skip = chosen, self._SETTLE
-        if self._key:
-            _remember(self._key, self._stats)
 
     def _chosen(self) -> float:
         """The placement the bandit picks from what is known, the host when nothing is."""
@@ -134,35 +146,85 @@ class DecodeSplit:
         return _HOST if arm is None else _SHARES[arm]
 
 
+def _window(arm: str, latency: float) -> str:
+    """One window's observation, named uniquely and so that names sort oldest first.
+
+    The wall clock rather than `perf_counter`, because windows from different machines are
+    ordered against each other; a tie, or two clocks that disagree, still gives every reader
+    the same order, which is what the fold needs.
+    """
+    return f"{time.time():017.6f}/{os.urandom(6).hex()}/{arm}/{latency!r}"
+
+
+def _fold_window(stats: dict[str, Any], window: str) -> dict[str, Any]:
+    """`stats` after the observation `window` names."""
+    from batcher.kyber.learned_tuning.bandit import fold_observation
+
+    _, _, arm, latency = window.split("/")
+    return fold_observation(stats, arm, float(latency))
+
+
+def _folded(windows: Iterable[str]) -> dict[str, Any]:
+    """The bandit statistics of `windows`, folded oldest first."""
+    return functools.reduce(_fold_window, sorted(windows), {})
+
+
 def _recall(key: str) -> dict[str, Any]:
-    """What an earlier split on this hardware class saved under `key`, or ``{}``."""
+    """What every split on this hardware class saved under `key`, folded, or ``{}``."""
     try:
         namespace, kv = _namespace(), _cluster_kv()
         if kv is not None:
-            raw = kv._internal_kv_get(f"{namespace}/{key}".encode())
-            return json.loads(raw) if raw else {}
+            return _folded(_kv_windows(kv, f"{namespace}/{key}/"))
         from batcher.core.runtime import default_hub
 
-        return default_hub().get_keyed_param(namespace, key) or {}
+        return _folded((default_hub().get_keyed_param(namespace, key) or {}).get("windows", ()))
     except Exception as exc:  # a lost memory costs one re-measurement, never the query
         note_suppressed("ml", "recall the image decode placement", exc)
         return {}
 
 
-def _remember(key: str, state: dict[str, Any]) -> None:
-    """Save a split's measurements under `key` for the next split on this hardware class."""
+def _record(key: str, window: str) -> dict[str, Any] | None:
+    """Save `window` under `key`, returning every saved window folded; `None` if it failed.
+
+    On a cluster a window is a key of its own, written only if absent, so concurrent stages
+    never overwrite each other and the cluster store needs no compare-and-swap. Otherwise the
+    window joins the key's list in one atomic update of the learned-parameter store.
+    """
     try:
         namespace, kv = _namespace(), _cluster_kv()
         if kv is not None:
-            kv._internal_kv_put(
-                f"{namespace}/{key}".encode(), json.dumps(state).encode(), overwrite=True
-            )
-            return
+            prefix = f"{namespace}/{key}/"
+            kv._internal_kv_put(f"{prefix}{window}".encode(), b"1", overwrite=False)
+            return _folded(_kv_windows(kv, prefix))
         from batcher.core.runtime import default_hub
 
-        default_hub().put_keyed_param(namespace, key, state)
-    except Exception as exc:
-        note_suppressed("ml", "remember the image decode placement", exc)
+        _, entry = default_hub().update_keyed_param(
+            namespace, key, lambda stored: _with_window(stored, window)
+        )
+        return _folded(entry["windows"])
+    except Exception as exc:  # a lost window costs one re-measurement, never the query
+        note_suppressed("ml", "save an image decode placement window", exc)
+        return None
+
+
+def _with_window(stored: Any, window: str) -> dict[str, list[str]]:
+    """The stored window list with `window` added once, keeping the newest `_WINDOWS_KEPT`."""
+    windows = list((stored or {}).get("windows", ()))
+    if window in windows:
+        return stored
+    return {"windows": sorted([*windows, window])[-_WINDOWS_KEPT:]}
+
+
+def _kv_windows(kv: Any, prefix: str) -> list[str]:
+    """The newest `_WINDOWS_KEPT` windows under `prefix` in the cluster store, oldest first.
+
+    Deletes the older ones. Every stage deletes the same ones, because every stage sorts the
+    same names, so concurrent deletes agree.
+    """
+    names = sorted(k.decode()[len(prefix) :] for k in kv._internal_kv_list(prefix.encode()))
+    for name in names[:-_WINDOWS_KEPT]:
+        kv._internal_kv_del(f"{prefix}{name}".encode())
+    return names[-_WINDOWS_KEPT:]
 
 
 def _namespace() -> str:

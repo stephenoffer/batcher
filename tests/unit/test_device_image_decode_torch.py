@@ -434,7 +434,12 @@ class TestAutoRemembersAcrossQueries:
     def store(self, monkeypatch):
         saved: dict[str, dict] = {}
         monkeypatch.setattr(placement, "_recall", lambda key: dict(saved.get(key, {})))
-        monkeypatch.setattr(placement, "_remember", lambda key, state: saved.update({key: state}))
+
+        def record(key: str, window: str) -> dict:
+            saved[key] = placement._fold_window(saved.get(key, {}), window)
+            return saved[key]
+
+        monkeypatch.setattr(placement, "_record", record)
         return saved
 
     @staticmethod
@@ -494,6 +499,8 @@ class TestAutoRemembersAcrossQueries:
 
 def test_the_learned_placement_round_trips_through_the_store():
     key = "test_the_learned_placement_round_trips"
-    state = {"host": {"rate": 12.5, "n": 2}, "committed": 3}
-    placement._remember(key, state)
-    assert placement._recall(key) == state
+    windows = [placement._window("host", 1e-3), placement._window("device", 2e-3)]
+    for window in windows:
+        placement._record(key, window)
+    assert placement._recall(key) == placement._folded(windows)
+    assert set(placement._recall(key)) == {"host", "device"}

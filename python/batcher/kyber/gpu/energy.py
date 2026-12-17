@@ -25,7 +25,7 @@ device leaves the existing decision untouched.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
@@ -331,17 +331,17 @@ def record_measured_efficiency(
         # inherits what its siblings measured rather than starting cold.
         keys.append(f"gen:{generation}:{kind}")
     try:
+
+        def fold(bucket: Any) -> dict[str, float]:
+            bucket = bucket or {}
+            return {
+                "joules": float(bucket.get("joules", 0.0)) + float(joules),
+                "work": float(bucket.get("work", 0.0)) + float(work),
+                "n": int(bucket.get("n", 0)) + 1,
+            }
+
         for key in keys:
-            bucket = hub.get_keyed_param(scoped(_EFFICIENCY_NS), key) or {}
-            hub.put_keyed_param(
-                scoped(_EFFICIENCY_NS),
-                key,
-                {
-                    "joules": float(bucket.get("joules", 0.0)) + float(joules),
-                    "work": float(bucket.get("work", 0.0)) + float(work),
-                    "n": int(bucket.get("n", 0)) + 1,
-                },
-            )
+            hub.update_keyed_param(scoped(_EFFICIENCY_NS), key, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("kyber", "record measured efficiency", exc)
 

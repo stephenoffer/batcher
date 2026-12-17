@@ -531,7 +531,7 @@ ML data plane — actor-pool batch inference, training ingest, and preprocessing
 |---|---|---|
 | `_embed_dedup.py` | 45 | In-batch embedding deduplication — encode each distinct text once, gather back. |
 | `_estimator.py` | 277 | The scaffolding every fitted estimator in `batcher.ml` shares. |
-| `autobatch.py` | 285 | Adaptive batch-size control for inference — what Ray Data makes you hand-tune. |
+| `autobatch.py` | 287 | Adaptive batch-size control for inference — what Ray Data makes you hand-tune. |
 | `batch_format.py` | 13 | Re-export of the `batch_format` conversion, which now lives in `interop`. |
 | `cluster.py` | 349 | Unsupervised clustering — grouping rows by similarity, with no labels. |
 | `converters.py` | 243 | Framework converters — hand Arrow batches to NumPy / PyTorch training loops. |
@@ -589,7 +589,7 @@ Decode media columns into tensors — natively wherever the engine has the codec
 | `accelerated.py` | 474 | Decoding on the device, so the bus carries compressed bytes instead of pixels. |
 | `device_stage.py` | 567 | Decode a GPU stage's images on the stage's own device. |
 | `media.py` | 170 | Image and audio decode — the two media kinds the data plane handles natively. |
-| `placement.py` | 186 | Where a GPU stage decodes an image column, on the host or the device, chosen on measured speed. |
+| `placement.py` | 248 | Where a GPU stage decodes an image column, on the host or the device, chosen on measured speed. |
 | `stage.py` | 140 | Shared scaffolding every decode stage is built on. |
 | `transfer.py` | 189 | Moving bytes in and out of a dataset — the ends of a multimodal pipeline. |
 | `video.py` | 283 | Video decode — sampling a fixed number of resized frames per clip. |
@@ -1004,7 +1004,7 @@ Learned execution-time sizing for the distributed executor (façade).
 
 | module | lines | what it is |
 |---|---|---|
-| `sizing.py` | 598 | Learned execution-time sizing for the distributed executor — measure once, tune next run. |
+| `sizing.py` | 602 | Learned execution-time sizing for the distributed executor — measure once, tune next run. |
 
 ### `batcher/dist/executors/` — 4 · backend
 
@@ -1232,11 +1232,11 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `annotate.py` | 574 | Physical-plan annotation — the `ResourceBounds` Kyber hands Carbonite. |
 | `calibration.py` | 704 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
 | `cardinality.py` | 20 | Back-compat shim — cardinality estimation moved to `kyber.stats`. |
-| `column_tables.py` | 232 | The learned per-column statistics tables — their schema, their keys, and their bound. |
+| `column_tables.py` | 238 | The learned per-column statistics tables — their schema, their keys, and their bound. |
 | `common_subplan.py` | 486 | Plan-level common-subplan elimination: which repeated subplans to compute once. |
 | `correction.py` | 170 | What a window of measured q-errors means: a correction factor, and whether to trust it. |
 | `cpu_shares.py` | 200 | Adaptive per-task CPU share — turn measured CPU utilization into a `num_cpus`. |
-| `learning.py` | 727 | Cross-execution learning — the metadata feedback loop. |
+| `learning.py` | 733 | Cross-execution learning — the metadata feedback loop. |
 | `measured_fold.py` | 189 | The incremental per-signature fold the measured-quantity readers share. |
 | `measured_selectivity.py` | 78 | Filter selectivity derived from what Core measured, per plan signature. |
 | `measured_width.py` | 106 | Output row width derived from what Core measured, per plan signature. |
@@ -1295,9 +1295,9 @@ Learned strategy + parameter tuning — self-tuning physical decisions from meas
 
 | module | lines | what it is |
 |---|---|---|
-| `bandit.py` | 506 | A deterministic UCB-style bandit over a fixed arm set — and the join-strategy choice on it. |
+| `bandit.py` | 544 | A deterministic UCB-style bandit over a fixed arm set — and the join-strategy choice on it. |
 | `crossover.py` | 244 | An OLS two-line crossover — where one algorithm overtakes another, learned from timings. |
-| `priors.py` | 152 | Per-signature learned scalars — the priors that seed sizing and pre-aggregation. |
+| `priors.py` | 156 | Per-signature learned scalars — the priors that seed sizing and pre-aggregation. |
 | `topn_bound.py` | 333 | Learned top-N bounds: remember the k-th best value a top-N returned, and use it on the |
 | `topn_footer.py` | 206 | First-run top-N bounds, derived from Parquet row-group statistics rather than remembered. |
 
@@ -1329,7 +1329,7 @@ Memoize the optimizer — the same query, planned once.
 | `keys.py` | 574 | The plan-cache key: an exact half that decides meaning and a learned half that decides quality. |
 | `memo.py` | 318 | The memo itself: exact-key entries, their learning rounds, lookup, store, clear. |
 | `normalized.py` | 60 | Memoize the NORMALIZE phase's output, so a re-plan does not re-derive it. |
-| `writes.py` | 128 | Advance the learning generation only when a write could change a plan. |
+| `writes.py` | 136 | Advance the learning generation only when a write could change a plan. |
 
 ### `batcher/kyber/rules/` — 3 · subsystem
 
@@ -1873,8 +1873,8 @@ Execution of pipelines containing `map_batches` (opaque Python/ML operators).
 | `lifecycle.py` | 90 | Build and tear down a `map_batches` UDF instance (Core, layer 3). |
 | `processes.py` | 457 | The warm, shared process pool that runs CPU-bound `map_batches` UDFs off the GIL. |
 | `resilience.py` | 304 | Retry and timeout policy wrapping a per-batch `map_batches` call (Core, layer 3). |
-| `sizing.py` | 281 | What the streaming UDF path learned last run, folded back into this run's sizing. |
-| `strategy.py` | 499 | How a `map_batches` `fn` is run: threads vs processes, and the per-batch row count. |
+| `sizing.py` | 286 | What the streaming UDF path learned last run, folded back into this run's sizing. |
+| `strategy.py` | 498 | How a `map_batches` `fn` is run: threads vs processes, and the per-batch row count. |
 | `stream.py` | 522 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
 
 ### `batcher/governance/` — 3 · subsystem
@@ -2871,10 +2871,10 @@ Per-expression output-type inference — a column's Arrow type before the engine
 | module | lines | what it is |
 |---|---|---|
 | `hardware_scope.py` | 154 | Scoping learned parameters to the machine that measured them. |
-| `hub.py` | 457 | `MetadataHub` — the façade over a `MetadataBackend`. |
+| `hub.py` | 482 | `MetadataHub` — the façade over a `MetadataBackend`. |
 | `io_stats.py` | 249 | Observed per-source I/O throughput — measured on read, captured for prediction. |
-| `params.py` | 352 | `LearnedParams` — the learned-parameter half of the store, and its parsed-read cache. |
-| `smoothed.py` | 432 | Best-effort read/write of a single learned scalar, exponentially smoothed across runs. |
+| `params.py` | 403 | `LearnedParams` — the learned-parameter half of the store, and its parsed-read cache. |
+| `smoothed.py` | 439 | Best-effort read/write of a single learned scalar, exponentially smoothed across runs. |
 | `source_stats_store.py` | 299 | Persisted source statistics — remember what Batcher wrote, for the next read. |
 | `store.py` | 122 | The pluggable persistence abstraction behind the MetadataHub. |
 | `udf_stats.py` | 192 | Measured per-UDF execution cost — Core measures it, and two subsystems spend it. |
@@ -3350,7 +3350,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/distinct.rs` | 667 | COUNT(DISTINCT) — exact, mergeable via a per-group value list — plus the `bucket_values_into_list` helper shared with the median path and the single-pass… |
 | `agg/distinct_on.rs` | 321 | `DISTINCT ON` — keep one whole row per distinct key, mergeably. |
 | `agg/fused.rs` | 726 | Fused multi-aggregate accumulation — read `group_ids` once for all simple scalar aggregates instead of once per aggregate. |
-| `agg/group/assign.rs` | 1764 | Assign each row of a batch a dense group id — the per-morsel hot path of every hash aggregate, `DISTINCT`, and partitioned window. |
+| `agg/group/assign.rs` | 1765 | Assign each row of a batch a dense group id — the per-morsel hot path of every hash aggregate, `DISTINCT`, and partitioned window. |
 | `agg/group/codes.rs` | 70 | Group a dictionary-typed key on its codes, and report its groups by value. |
 | `agg/group/combine.rs` | 700 | Parallel hash-radix `combine` regroup for a high-cardinality aggregate. |
 | `agg/group/hash.rs` | 461 | Hashing a set of group-key columns to the `u64` the radix combine buckets on. |
@@ -3650,7 +3650,7 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `predicate.rs` | 328 | Row-group pruning from a pushed predicate's zone maps (footer statistics). |
 | `projection.rs` | 109 | Build a Parquet [`ProjectionMask`] that selects **exactly** the requested columns, and put a decoded batch's columns back in the order they were requested. |
 | `row_filter.rs` | 536 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
-| `row_groups.rs` | 328 | Reading a Parquet relation one row group at a time, for a caller that schedules the row groups itself. |
+| `row_groups.rs` | 337 | Reading a Parquet relation one row group at a time, for a caller that schedules the row groups itself. |
 | `split_read/block_cache.rs` | 334 | A process-wide cache of remote object bytes, kept in fixed-size blocks: the warm path. |
 | `split_read/mod.rs` | 403 | Split an oversized object-store read into several concurrent range GETs. |
 | `split_read/prefetch.rs` | 121 | Read-ahead for a caller that reads a remote Parquet file one row group at a time. |

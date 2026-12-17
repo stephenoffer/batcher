@@ -16,7 +16,7 @@ contract is in the package docstring.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.logging import note_suppressed
 from batcher.kyber import plan_cache
@@ -62,14 +62,18 @@ def _record_scalar(
     if hub is None or not math.isfinite(value) or value < 0.0:
         return
     try:
-        entry = dict(hub.get_keyed_param(namespace, key) or {})
-        n = int(entry.get("n_obs", 0))
-        prior = entry.get(field)
-        entry[field] = (
-            float(value) if prior is None else convergent_blend(float(prior), float(value), n)
-        )
-        entry["n_obs"] = n + 1
-        plan_cache.record_write(hub, namespace, key, entry)
+
+        def fold(stored: Any) -> dict:
+            entry = dict(stored or {})
+            n = int(entry.get("n_obs", 0))
+            prior = entry.get(field)
+            entry[field] = (
+                float(value) if prior is None else convergent_blend(float(prior), float(value), n)
+            )
+            entry["n_obs"] = n + 1
+            return entry
+
+        plan_cache.record_write(hub, namespace, key, fold)
     except Exception as exc:  # pragma: no cover - best-effort learned prior
         note_suppressed("kyber", "record scalar prior", exc)
 

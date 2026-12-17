@@ -115,9 +115,10 @@ hub.op_stats_with_signature()  # oldest-first, for the q-error correction
 hub.load_keyed_params(namespace)  # per-key learned scalars
 hub.get_keyed_param(namespace, key)
 hub.put_keyed_param(namespace, key, value)
+hub.update_keyed_param(namespace, key, fold)  # read, fold and write as one step
 ```
 
-`put_keyed_param` writes per key, so two writers learning about different query shapes don't clobber each other. Two writers folding into the *same* key at the same moment can lose one observation, since there is no compare-and-swap. The store stays consistent either way.
+`put_keyed_param` writes per key, so two writers learning about different query shapes don't clobber each other. A learning loop that folds an observation into a key it has read uses `update_keyed_param`, which holds the store's lock across the read, the fold and the write, so two queries recording into the *same* key at once both count. That holds within one process. Two processes sharing a backend can still lose an observation to each other, because no backend offers a compare-and-swap. The store stays consistent either way.
 
 The derived views are maintained incrementally and bounded at 4,096 rows each, and the `op_stats` table beneath them is pruned to 65,536 rows on backends that support deletes.
 :::

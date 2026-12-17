@@ -22,12 +22,14 @@ docstring.
 
 from __future__ import annotations
 
+import hashlib
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.logging import note_suppressed
 from batcher.kyber import plan_cache
 from batcher.metadata.hardware_scope import scoped
+from batcher.plan.execution import reported_query_id
 
 if TYPE_CHECKING:
     from batcher.metadata import MetadataHub
@@ -110,6 +112,12 @@ _UCB_SCALE_FLOOR = 0.25
 # `1/(1-gamma)` observations (~40 here), after which a genuinely changed arm is re-explored,
 # while still averaging over enough runs to be immune to a single slow one.
 _ARM_DISCOUNT = 0.975
+# The observations a key remembers having folded, so a replayed one is refused. Stored beside
+# the arms as a list, a value every arm reader already skips for not being a dict. Discounting is
+# what bounds it: an observation 32 folds old keeps 0.975**32, under half its weight, and one
+# replayed past that window is folded again.
+_SEEN = "_seen"
+_SEEN_MAX = 32
 
 
 # Reusable primitive 1 — a deterministic UCB1 bandit over a fixed arm set.
@@ -141,17 +149,31 @@ def record_arm(
     when **the chosen arm changes** rather than when the stored mean drifts — see
     `plan_cache.record_write`'s `decides`, which documents the twelve-run feedback loop the
     drift test produced. Omitted, the value-drift test stands.
+
+    The fold is atomic, so two queries recording into one key at once both count, and it is
+    applied once per observation: one this key has already folded is refused, because
+    discounting would otherwise age every arm's evidence a second time for one run.
     """
     if hub is None or not _valid_reward(reward_ms) or not arm:
         return
-    try:
-        stored = hub.get_keyed_param(scoped(namespace), key) or {}
+    seen = _observation_id(arm, reward_ms)
+
+    def fold(stored: Any) -> dict:
+        stored = stored or {}
+        remembered = list(stored.get(_SEEN, ()))
+        if seen and seen in remembered:
+            return stored  # a replay: equal to what is stored, so nothing is written
         stats = fold_observation(stored, arm, reward_ms)
+        if seen:
+            stats[_SEEN] = [*remembered, seen][-_SEEN_MAX:]
+        return stats
+
+    try:
         if invalidates_plans:
             decides = None if arms is None else (lambda s, a=arms: _chosen_arm(s, a))
-            plan_cache.record_write(hub, scoped(namespace), key, stats, decides=decides)
+            plan_cache.record_write(hub, scoped(namespace), key, fold, decides=decides)
         else:
-            hub.put_keyed_param(scoped(namespace), key, stats)
+            hub.update_keyed_param(scoped(namespace), key, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("kyber", "record a bandit arm observation", exc)
         return
@@ -178,6 +200,21 @@ def fold_observation(arm_stats: dict, arm: str, reward: float) -> dict:
     stats = {a: _decayed(v) for a, v in arm_stats.items() if isinstance(v, dict)}
     stats[arm] = _welford_update(stats.get(arm), reward)
     return stats
+
+
+def _observation_id(arm: str, reward: float) -> str:
+    """What names one observation: the query that measured it, the arm, and the measurement.
+
+    `""` outside a query, which records without the replay check rather than refusing to
+    record. The reward is part of the name because a query id alone is too coarse: under a
+    query timeout one scope spans a whole terminal operation, so two genuine runs can share
+    an id, while a replay repeats the measurement exactly. Hashed to bound what a key stores.
+    """
+    query = reported_query_id()
+    if not query:
+        return ""
+    name = f"{query}\x00{arm}\x00{reward!r}".encode()
+    return hashlib.sha1(name, usedforsecurity=False).hexdigest()[:16]
 
 
 def _valid_reward(reward_ms: float) -> bool:
@@ -448,12 +485,13 @@ def record_adaptive_route(
     if hub is None or not _valid_reward(wall_ms) or not route:
         return
     try:
-        spent = dict(hub.get_keyed_param(scoped(_NS_ROUTE_COLD), signature) or {})
-        if not spent.get(route):
-            spent[route] = 1
-            hub.put_keyed_param(scoped(_NS_ROUTE_COLD), signature, spent)
-            if not _decisively_slower(hub, signature, route, wall_ms):
-                return
+        # Marked in one atomic fold, and judged by the marker the fold read, so of two first
+        # runs at once exactly one is the cold sample and neither route's marker is lost.
+        spent, _ = hub.update_keyed_param(
+            scoped(_NS_ROUTE_COLD), signature, lambda stored: {**(stored or {}), route: 1}
+        )
+        if not (spent or {}).get(route) and not _decisively_slower(hub, signature, route, wall_ms):
+            return
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("kyber", "read the route cold-sample marker", exc)
         return

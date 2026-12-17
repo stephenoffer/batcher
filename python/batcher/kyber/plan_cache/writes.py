@@ -43,11 +43,11 @@ def record_write(
     hub: Any,
     namespace: str,
     key: str,
-    value: object,
+    fold: Callable[[Any], object],
     *,
     decides: Callable[[object], object] | None = None,
 ) -> None:
-    """Write a learned value, invalidating memoized plans when it *materially* changed.
+    """Fold a learned value, invalidating memoized plans when it *materially* changed.
 
     Every value `kyber.learned_tuning` stores feeds a plan decision — which join strategy the
     bandit prefers, whether adaptive re-optimization pays off, how many partitions a breaker
@@ -73,14 +73,22 @@ def record_write(
     query sat at **26 ms for twelve consecutive runs** before the arm's discounted mean
     settled inside the threshold — then dropped to **4.7 ms** and stayed there. The arm the
     bandit would have chosen was `broadcast` on every one of those runs.
+
+    `fold` maps the stored value (or `None`) to the new one, and is applied atomically by
+    `MetadataHub.update_keyed_param`: as a separate read and write, two queries recording into
+    one key at once both folded into the value they read, and the second write discarded the
+    first's observation. The materiality test then compares exactly the two values the fold saw.
+
+    The generation advances *after* the write. Advancing it first left a window in which a
+    planner read the new generation and the old value, and memoized a plan under the very
+    generation meant to retire it; now a planner in the window memoizes under the old one.
     """
-    prior = hub.get_keyed_param(namespace, key)
+    prior, value = hub.update_keyed_param(namespace, key, fold)
     material = (
         _materially_differs(prior, value) if decides is None else decides(prior) != decides(value)
     )
     if material:
         learning.bump_generation()
-    hub.put_keyed_param(namespace, key, value)
 
 
 def _ratio_differs(prior: dict, value: dict) -> bool:

@@ -6,8 +6,8 @@ crossovers (`kyber.learned_tuning.crossover`). Each folds `(x, y)` observations 
 the same running statistics plus an observed x-range, then fits a line.
 
 Only the *pure* halves live here: `ols_update` builds the new statistics dict and
-`fit_ols` solves it. Each caller keeps its own write sink (one uses
-`hub.put_keyed_param`, the other routes through `plan_cache.record_write` so a learned
+`fit_ols` solves it. Each caller keeps its own write sink (one folds through
+`hub.update_keyed_param`, the other through `plan_cache.record_write` so a learned
 write invalidates cached plans), because *where* the statistics are persisted is a
 per-model decision — but *how a line is identified from them* must not be.
 

@@ -26,6 +26,8 @@ the parsed view of every unrelated namespace in the process.
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Callable
 from typing import Any
 
 from batcher._internal.errors import ConfigError
@@ -111,6 +113,14 @@ class LearnedParams:
         self._keyed_stored: dict[str, set[str]] = {}
         # Every write that changed something, across every namespace. See `writes`.
         self._writes = 0
+        # Held by every read and write of the store and its views, and across the whole of an
+        # `update_keyed`. A read-fold-write is only atomic if nothing else can interleave with
+        # it: a plain write landing between its read and its write, or a reader rebuilding the
+        # view from a scan that missed a write in flight, loses an update just as surely as a
+        # second fold does. Re-entrant because `update_keyed` reads and writes through the
+        # public methods. Uncontended, which is the usual case, it costs a fraction of a
+        # microsecond against the dict lookup it guards.
+        self._lock = threading.RLock()
 
     def __repr__(self) -> str:
         """How many namespaces are resident — the question asked when a cache looks cold."""
@@ -145,23 +155,25 @@ class LearnedParams:
             `json.loads` of the whole blob. **Treat it as read-only**: mutating it edits what
             the next reader sees without writing anything, so the store and the view diverge.
             To change a stored value call `save` — or better `put_keyed`, which writes one
-            entry and cannot lose a concurrent writer's update.
+            entry and cannot lose a concurrent writer's update, or `update_keyed` to fold a new
+            observation into one.
 
         Raises:
             ConfigError: If `namespace` is not a non-empty string.
         """
-        check_namespace(namespace)
-        generation = self._generation(namespace)
-        cached = self._blob_cache.get(namespace)
-        if cached is not None and cached[0] == generation:
-            return cached[1]
-        raw = self._backend.get(LEARNED_PARAMS, (namespace,))
-        parsed = json.loads(raw) if raw else {}
-        if not isinstance(parsed, dict):  # a foreign blob; never hand back a non-mapping
-            parsed = {}
-        self._blob_cache[namespace] = (generation, parsed)
-        self._bound()
-        return parsed
+        with self._lock:
+            check_namespace(namespace)
+            generation = self._generation(namespace)
+            cached = self._blob_cache.get(namespace)
+            if cached is not None and cached[0] == generation:
+                return cached[1]
+            raw = self._backend.get(LEARNED_PARAMS, (namespace,))
+            parsed = json.loads(raw) if raw else {}
+            if not isinstance(parsed, dict):  # a foreign blob; never hand back a non-mapping
+                parsed = {}
+            self._blob_cache[namespace] = (generation, parsed)
+            self._bound()
+            return parsed
 
     def save(self, namespace: str, params: dict[str, Any]) -> None:
         """Replace every learned parameter under `namespace`.
@@ -176,20 +188,21 @@ class LearnedParams:
                 The offending key is named, because a `TypeError` reading "Object of
                 type X is not JSON serializable" does not say *which* entry it was.
         """
-        check_namespace(namespace)
-        blob = encoded(namespace, params)
-        self._backend.put(LEARNED_PARAMS, (namespace,), blob)
-        # A whole-blob write is the one thing the per-key view cannot patch in place: it is
-        # the *legacy* layer that view merges underneath its own entries. Only this
-        # namespace's generation moves.
-        generation = self._generation(namespace) + 1
-        self._generations[namespace] = generation
-        self._writes += 1
-        # The blob view *can* be patched, because this write is its new whole value. Parsed
-        # back rather than cached as `params`, so the view holds exactly what a reader of the
-        # store would see and never aliases an object the caller still owns and may mutate.
-        self._blob_cache[namespace] = (generation, json.loads(blob))
-        self._bound()
+        with self._lock:
+            check_namespace(namespace)
+            blob = encoded(namespace, params)
+            self._backend.put(LEARNED_PARAMS, (namespace,), blob)
+            # A whole-blob write is the one thing the per-key view cannot patch in place: it is
+            # the *legacy* layer that view merges underneath its own entries. Only this
+            # namespace's generation moves.
+            generation = self._generation(namespace) + 1
+            self._generations[namespace] = generation
+            self._writes += 1
+            # The blob view *can* be patched, because this write is its new whole value. Parsed
+            # back rather than cached as `params`, so the view holds exactly what a reader of the
+            # store would see and never aliases an object the caller still owns and may mutate.
+            self._blob_cache[namespace] = (generation, json.loads(blob))
+            self._bound()
 
     # --- per-key entries -----------------------------------------------------
     def load_keyed(self, namespace: str) -> dict[str, Any]:
@@ -201,26 +214,27 @@ class LearnedParams:
         Returns:
             The store's parsed view. Read-only, for the reason `load` gives.
         """
-        generation = self._generation(namespace)
-        cached = self._keyed_cache.get(namespace)
-        if cached is not None and cached[0] == generation:
-            return cached[1]
-        out: dict[str, Any] = {}
-        legacy: dict[str, Any] = {}
-        stored: set[str] = set()
-        for key, value in self._backend.scan(LEARNED_PARAMS, (namespace,)):
-            if len(key) >= 2:
-                out[key[1]] = json.loads(value)
-                stored.add(str(key[1]))
-            elif len(key) == 1:
-                legacy = json.loads(value)
-        if isinstance(legacy, dict):
-            for name, value in legacy.items():
-                out.setdefault(name, value)  # per-key entries win over the legacy blob
-        self._keyed_cache[namespace] = (generation, out)
-        self._keyed_stored[namespace] = stored
-        self._bound()
-        return out
+        with self._lock:
+            generation = self._generation(namespace)
+            cached = self._keyed_cache.get(namespace)
+            if cached is not None and cached[0] == generation:
+                return cached[1]
+            out: dict[str, Any] = {}
+            legacy: dict[str, Any] = {}
+            stored: set[str] = set()
+            for key, value in self._backend.scan(LEARNED_PARAMS, (namespace,)):
+                if len(key) >= 2:
+                    out[key[1]] = json.loads(value)
+                    stored.add(str(key[1]))
+                elif len(key) == 1:
+                    legacy = json.loads(value)
+            if isinstance(legacy, dict):
+                for name, value in legacy.items():
+                    out.setdefault(name, value)  # per-key entries win over the legacy blob
+            self._keyed_cache[namespace] = (generation, out)
+            self._keyed_stored[namespace] = stored
+            self._bound()
+            return out
 
     def get_keyed(self, namespace: str, key: str) -> Any | None:
         """The learned value under `(namespace, key)`, or `None`.
@@ -252,30 +266,67 @@ class LearnedParams:
                 is not serializable. A non-string key would round-trip through JSON as
                 a string and silently stop matching the key it was written under.
         """
-        check_namespace(namespace)
-        if not isinstance(key, str) or not key:
-            raise ConfigError(
-                f"A learned-parameter key must be a non-empty string, but got "
-                f"{type(key).__name__} {key!r} in namespace {namespace!r}.",
-                hint="Keys round-trip through JSON, so only strings survive unchanged.",
-            )
-        if self._unchanged(namespace, key, value):
-            return
-        blob = encoded(f"{namespace}.{key}", value)
-        self._backend.put(LEARNED_PARAMS, (namespace, key), blob)
-        self._writes += 1
-        self._generation(namespace)  # register on the eviction roster before caching under it
-        self._keyed_stored.setdefault(namespace, set()).add(key)
-        # Patch the parsed view rather than invalidating it: this write *is* the new value of
-        # exactly one entry, and the tuning loops read the namespace back on the very next
-        # query. Invalidating instead would re-scan and re-parse the namespace each time. The
-        # blob is parsed back rather than caching `value` itself, so the view holds exactly
-        # what a reader of the store would see (a tuple written is a list read) and never
-        # aliases an object the caller still owns.
-        cached = self._keyed_cache.get(namespace)
-        if cached is not None:
-            cached[1][key] = json.loads(blob)
-        self._bound()
+        with self._lock:
+            check_namespace(namespace)
+            if not isinstance(key, str) or not key:
+                raise ConfigError(
+                    f"A learned-parameter key must be a non-empty string, but got "
+                    f"{type(key).__name__} {key!r} in namespace {namespace!r}.",
+                    hint="Keys round-trip through JSON, so only strings survive unchanged.",
+                )
+            if self._unchanged(namespace, key, value):
+                return
+            blob = encoded(f"{namespace}.{key}", value)
+            self._backend.put(LEARNED_PARAMS, (namespace, key), blob)
+            self._writes += 1
+            self._generation(namespace)  # register on the eviction roster before caching under it
+            self._keyed_stored.setdefault(namespace, set()).add(key)
+            # Patch the parsed view rather than invalidating it: this write *is* the new value of
+            # exactly one entry, and the tuning loops read the namespace back on the very next
+            # query. Invalidating instead would re-scan and re-parse the namespace each time. The
+            # blob is parsed back rather than caching `value` itself, so the view holds exactly
+            # what a reader of the store would see (a tuple written is a list read) and never
+            # aliases an object the caller still owns.
+            cached = self._keyed_cache.get(namespace)
+            if cached is not None:
+                cached[1][key] = json.loads(blob)
+            self._bound()
+
+    def update_keyed(
+        self, namespace: str, key: str, fold: Callable[[Any | None], Any]
+    ) -> tuple[Any | None, Any]:
+        """Fold the entry under `(namespace, key)` into a new value, atomically.
+
+        A learning loop reads an entry, folds one observation into it and writes it back. As a
+        separate read and write, two loops recording at once both fold into the value they
+        read, and the second write discards the first's observation: two bandit arms updated
+        together left one. Here the read, the fold and the write hold the lock every other
+        access to the store takes, so concurrent updates apply one after another and none is
+        lost.
+
+        In this process only. Another process writing the same backend still races: no backend
+        offers a compare-and-swap, and each process reads through its own cached view.
+
+        Args:
+            namespace: The learning loop's name.
+            key: The entry's name within the namespace.
+            fold: Maps the stored value, or `None` when there is none, to the value to store.
+                It must not modify its argument, which is the store's parsed view, and it runs
+                under the store's lock, so it must not wait on another thread that uses the
+                store. A value equal to the stored one is not rewritten (see `_unchanged`).
+
+        Returns:
+            `(prior, value)`: the stored value the fold read, and what it stored, so a caller
+            deciding on the change compares exactly the two values the fold saw.
+
+        Raises:
+            ConfigError: As `put_keyed`.
+        """
+        with self._lock:
+            prior = self.get_keyed(namespace, key)
+            value = fold(prior)
+            self.put_keyed(namespace, key, value)
+        return prior, value
 
     # --- cache mechanics -----------------------------------------------------
     def _generation(self, namespace: str) -> int:

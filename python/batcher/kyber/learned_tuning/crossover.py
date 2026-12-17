@@ -63,15 +63,15 @@ def _fold_ols(
     test invalidated *every memoized plan in the process* — the learned generation is global —
     on a run that changed no decision at all.
     """
-    s = hub.get_keyed_param(scoped(namespace), bucket) or {}
-    updated = ols_update(s, x, y)
     decides = None
     if below and above:
 
         def decides(candidate: object, _b: str = below, _a: str = above) -> object:
             return _crossover_step(hub, namespace, bucket, candidate, _b, _a)
 
-    plan_cache.record_write(hub, scoped(namespace), bucket, updated, decides=decides)
+    plan_cache.record_write(
+        hub, scoped(namespace), bucket, lambda s: ols_update(s or {}, x, y), decides=decides
+    )
 
 
 #: Relative step at which a moved crossover counts as a different decision. The same

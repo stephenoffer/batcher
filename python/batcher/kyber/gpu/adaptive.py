@@ -18,7 +18,7 @@ no history scan. Everything here is best-effort: a malformed bucket or a degener
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
@@ -124,8 +124,9 @@ def record_backend_timing(
         keys.append(_bucket(backend, accelerator_type, shape))
     try:
         for key in keys:
-            s = hub.get_keyed_param(scoped(_NS), key) or {}
-            hub.put_keyed_param(scoped(_NS), key, ols_update(s, float(rows), float(wall_ms)))
+            hub.update_keyed_param(
+                scoped(_NS), key, lambda s: ols_update(s or {}, float(rows), float(wall_ms))
+            )
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("kyber", "record backend timing", exc)
         return
@@ -164,17 +165,16 @@ def record_device_throughput(
     seconds = seconds * max(1, int(devices))
     try:
         key = accelerator_type or "unknown"
-        s = hub.get_keyed_param(scoped(_TP_NS), key) or {}
-        n = int(s.get("n", 0)) + 1
-        hub.put_keyed_param(
-            scoped(_TP_NS),
-            key,
-            {
-                "n": n,
+
+        def fold(s: Any) -> dict[str, float]:
+            s = s or {}
+            return {
+                "n": int(s.get("n", 0)) + 1,
                 "rows": float(s.get("rows", 0.0)) + float(rows),
                 "seconds": float(s.get("seconds", 0.0)) + float(seconds),
-            },
-        )
+            }
+
+        hub.update_keyed_param(scoped(_TP_NS), key, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("kyber", "record device throughput", exc)
 

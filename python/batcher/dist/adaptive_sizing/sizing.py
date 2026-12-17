@@ -29,7 +29,7 @@ malformed bucket or a hub error yields the default, never an exception into exec
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
@@ -90,11 +90,15 @@ def _ema(hub: MetadataHub, namespace: str, key: str, value: float) -> None:
     if hub is None or not math.isfinite(value) or value < 0.0:
         return
     try:
-        s = hub.get_keyed_param(scoped(namespace), key) or {}
-        prior = s.get("ema")
         a = _alpha()
-        ema = float(value) if prior is None else blend(float(prior), float(value), a)
-        hub.put_keyed_param(scoped(namespace), key, {"ema": ema, "n": int(s.get("n", 0)) + 1})
+
+        def fold(s: Any) -> dict[str, float]:
+            s = s or {}
+            prior = s.get("ema")
+            ema = float(value) if prior is None else blend(float(prior), float(value), a)
+            return {"ema": ema, "n": int(s.get("n", 0)) + 1}
+
+        hub.update_keyed_param(scoped(namespace), key, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("dist", "fold sizing ema", exc)
         return

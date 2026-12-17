@@ -150,8 +150,7 @@ def _persist_strategy(key: str | None, **fields: object) -> None:
         return
     hub = default_hub()
     try:
-        entry = {**(hub.get_keyed_param(scoped(_LEARN_NS), key) or {}), **fields}
-        hub.put_keyed_param(scoped(_LEARN_NS), key, entry)
+        hub.update_keyed_param(scoped(_LEARN_NS), key, lambda stored: {**(stored or {}), **fields})
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("core", "persist learned UDF strategy", exc)
         return
