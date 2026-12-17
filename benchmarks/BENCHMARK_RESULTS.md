@@ -1,6 +1,6 @@
 # Batcher CPU benchmark results
 
-## Keeping the cores busy through a resident read: TPC-H q10 17% faster at sf100 (2026-12-17, latest)
+## Busy cores and one-byte RLE values: TPC-H q10 17% and q17 10% faster at sf100 (2026-12-17, latest)
 
 One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-H over the public Ray Parquet with
 `--scan --isolate`. Both arms ran on one node in one job, the base built from the same tree with
@@ -39,6 +39,48 @@ base run each time took 681-683 ms against a typical 722-730, and its medians ar
 in one of two modes, ~825 ms or ~950 ms, in both arms: `ab-serial4`'s base ran 931-957 ms, while
 `ab-conf`'s base drew the fast mode three times and its new arm once. What picks q20's mode is not
 yet known, and the fast one is 13% quicker.
+
+### One-byte RLE values read as bytes
+
+`926cda26`. The vendored parquet's short-run loop read each run's value through a copy of runtime
+length, which compiles to a `memcpy` call, and DuckDB 1.1 writes a low-cardinality dictionary
+column's indices as runs of about one value: q19 spent 18% of its CPU at sf100 in
+`RleDecoder::get_batch`. A one-byte value is now read as a byte. Job `ab-rle1`, two sf100 runs per
+arm, means:
+
+| Query (sf100) | Before | After |
+|---|---:|---:|
+| q17 | 1,207 ms | **1,081 ms** |
+| q4 | 719 ms | **669 ms** |
+| q12 | 888 ms | **835 ms** |
+| q19 | 1,378 ms | **1,304 ms** |
+
+Over the 22 queries, 0.977 of the base time (0.981 without q14 and q20, the noisiest), and on that
+node 1.032x -> 0.997x DuckDB by best of two; sf10 was 1.002 in one run. Both arms carried the
+dictionary-expansion patch below, which touched only `OffsetBuffer`, not the key decode.
+
+### q20's two modes are the late filter's verdict
+
+A traced build (`q20-trace`, ten fresh processes, never committed) printed each late filter's
+verdict. In every timed run q20's mode followed one of them, the `lineitem` filter's, which keeps
+0.17% of its rows: installed, 873-884 ms (two runs); not, 998-1,008 ms (eight). The race is close
+and the clocks disagree with the outcome. The uninstalled side timed up to 15% faster per row in
+the decode (47-55 ns against 47-61), yet installing the filter made the query 12% faster. The
+verdict times the decode alone, and what the filter spares the operators after it is on neither
+clock. One attempt to fix that failed (below); the finding stands.
+
+### What did not work
+
+- **Copying dictionary strings in fixed 16-byte blocks** instead of one `memcpy` per value, in the
+  vendored `OffsetBuffer::extend_from_dictionary` (`ab-dict`): q1, the query it was for, ran 9%
+  slower at sf100 (1,686-1,717 -> 1,843-1,859 ms) and 7% at sf10, and the suite 1.007. Reverted.
+  The profile's 7.8% in `extend_from_dictionary` was real; replacing the call with a block copy,
+  a pass to size the output and a zeroed buffer cost more than it saved.
+- **Prefiltering the uninstalled side while the late filter races**, so both clocks would cover
+  the stages (`ab-fair`, three sf100 runs per arm): 1.026 of the base time, q20 939-978 ms in all
+  three runs against 814-828 ms in two of the base's, q11 152 -> 191 ms. Reverted. It prefiltered
+  only while racing, so the read the verdict timed is not the one that runs after it; whether
+  that is why it lost was not measured.
 
 ## Prefiltering a Parquet read: TPC-H sf100 from 1.063x to 1.012x DuckDB (2026-12-16)
 
