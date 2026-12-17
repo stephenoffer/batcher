@@ -373,6 +373,22 @@ pub(crate) fn compile_agg(
 /// JIT are bit-for-bit identical) structural rather than a promise: there is one way to
 /// build the `Partial`, and the two callers cannot drift apart on grouping, on the
 /// arg_min/arg_max ordering key, or on the row count.
+/// A group key that is a bare column holding dictionary codes, as it stands.
+///
+/// Evaluating the column would decode every row first (`Expr::Col` decodes at the leaf), and
+/// grouping needs only the codes: `agg::partial` groups on them and reports each group decoded.
+/// Such a column reaches an aggregate only from a scan that kept it encoded for this
+/// (`bc_interp::dictionary_group_keys`); the FFI boundary decodes every other.
+fn dictionary_column(batch: &RecordBatch, expr: &bc_expr::Expr) -> Option<ArrayRef> {
+    let bc_expr::Expr::Col { name } = expr else {
+        return None;
+    };
+    batch
+        .column_by_name(name)
+        .filter(|column| matches!(column.data_type(), DataType::Dictionary(..)))
+        .cloned()
+}
+
 /// The group-key columns and the aggregate calls a partial over `batch` reads.
 fn eval_partial_inputs(
     batch: &RecordBatch,
@@ -386,7 +402,10 @@ fn eval_partial_inputs(
     let group_arrays: Vec<ArrayRef> = group_keys
         .iter()
         .enumerate()
-        .map(|(i, k)| eval_group(i, &k.expr))
+        .map(|(i, k)| match dictionary_column(batch, &k.expr) {
+            Some(column) => Ok(column),
+            None => eval_group(i, &k.expr),
+        })
         .collect::<Result<_, _>>()?;
     let mut calls = Vec::with_capacity(aggregates.len());
     // One array per *distinct* input expression, indexed by the aggregate that first evaluated

@@ -8,9 +8,8 @@
 
 use arrow::array::{Array, ArrayRef, BooleanArray};
 use arrow::compute::filter;
-use arrow::datatypes::DataType;
 
-use super::group::group_columns;
+use super::group::{decode_codes, encode_codes, group_columns};
 use super::{accumulate_states, assign_groups, partial, with_prepared_calls, AggCall, Partial};
 use crate::error::RuntimeError;
 
@@ -24,8 +23,9 @@ use crate::error::RuntimeError;
 /// whose evaluation it needs to avoid on them, and an accumulator that raises on a rejected row
 /// raises here.
 ///
-/// `keep` must be null-free and as long as the batch. A global aggregate, and a key typed
-/// `Dictionary` (whose groups `assign_groups` reports decoded), gather and call [`partial`].
+/// `keep` must be null-free and as long as the batch. A global aggregate gathers and calls
+/// [`partial`]. A dictionary-typed key is grouped on its codes and its groups reported decoded,
+/// as `assign_groups` reports them (`group::encode_codes`).
 ///
 /// # Errors
 /// What [`partial`] raises over the whole batch.
@@ -35,12 +35,13 @@ pub fn partial_masked(
     num_rows: usize,
     keep: &BooleanArray,
 ) -> Result<Partial, RuntimeError> {
-    if group_keys.is_empty()
-        || group_keys
-            .iter()
-            .any(|k| matches!(k.data_type(), DataType::Dictionary(..)))
-    {
+    if group_keys.is_empty() {
         return gathered(group_keys, calls, keep);
+    }
+    if let Some((coded, values)) = encode_codes(group_keys)? {
+        let mut out = partial_masked(&coded, calls, num_rows, keep)?;
+        out.group_columns = decode_codes(out.group_columns, &values)?;
+        return Ok(out);
     }
     with_prepared_calls(calls, |calls| {
         let (ids, num_groups, _) = assign_groups(group_keys, num_rows)?;

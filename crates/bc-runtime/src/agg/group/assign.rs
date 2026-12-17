@@ -77,6 +77,14 @@ pub(crate) fn assign_groups(
         // Global aggregate: a single group over all rows.
         return Ok((vec![0; num_rows], 1, Vec::new()));
     }
+    // A key of several columns, any of them dictionary-typed, groups on that column's codes
+    // (`codes`); a single dictionary key has its own path below.
+    if group_keys.len() > 1 {
+        if let Some((coded, values)) = super::codes::encode(group_keys)? {
+            let (ids, groups, columns) = assign_groups(&coded, num_rows)?;
+            return Ok((ids, groups, super::codes::decode(columns, &values)?));
+        }
+    }
     // Sorted-key short-circuit, tried before any hash path because it replaces hashing
     // outright: when equal keys are adjacent, a row's group is decided by comparing it with
     // its predecessor, so there is no table to build and no probe to pay. It is attempted on
@@ -120,7 +128,8 @@ pub(crate) fn assign_groups(
             // values — the whole point of the encoding. Without this it falls through to the
             // RowConverter path and is ~7x SLOWER than the same column decoded, so a dictionary
             // is a net loss; this makes it the fast path (canonical dicts; else it falls back
-            // to decoding). Preserved through the FFI boundary by `normalize` for string values.
+            // to decoding). One reaches here from a Parquet scan that keeps a group-key-only string
+            // column encoded (`bc_interp::dictionary_group_keys`); the FFI boundary decodes the rest.
             DataType::Dictionary(_, _) => return assign_groups_dict(arr, num_rows),
             _ => {}
         }
@@ -679,7 +688,7 @@ fn assign_groups_dict(
 /// Computed by group-assigning the (small) value array itself: distinct iff the group count
 /// equals the value count. `values` is the dictionary's value list, not the per-row column,
 /// so this is cheap next to the per-row decode the dictionary path avoids.
-fn values_are_distinct(values: &ArrayRef) -> Result<bool, RuntimeError> {
+pub(super) fn values_are_distinct(values: &ArrayRef) -> Result<bool, RuntimeError> {
     let (_ids, n, _cols) = assign_groups(std::slice::from_ref(values), values.len())?;
     Ok(n == values.len())
 }

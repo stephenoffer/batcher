@@ -58,7 +58,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use arrow::array::{Array, BooleanArray, RecordBatch};
-use arrow::datatypes::{DataType, FieldRef, Schema};
+use arrow::datatypes::{DataType, Field, FieldRef, Schema};
 use arrow::error::ArrowError;
 use parquet::arrow::arrow_reader::{
     ArrowPredicate, ArrowPredicateFn, ArrowReaderMetadata, ArrowReaderOptions, RowFilter,
@@ -468,30 +468,16 @@ pub(crate) fn dictionary_read(
     let mut restore = Vec::new();
     for (i, field) in schema.fields().iter().enumerate() {
         let name = field.name();
-        if !accepts(name) || !matches!(field.data_type(), DataType::Utf8 | DataType::LargeUtf8) {
+        if !accepts(name) {
             continue;
         }
-        let Some(chunk) = rg
-            .columns()
-            .iter()
-            .find(|c| c.column_path().parts() == std::slice::from_ref(name))
-        else {
+        let Some(chunk) = dictionary_chunk(field, rg) else {
             continue;
         };
-        let all_dictionary = chunk.page_encoding_stats_mask().is_none_or(|m| {
-            m.is_only(Encoding::RLE_DICTIONARY) || m.is_only(Encoding::PLAIN_DICTIONARY)
-        });
-        if chunk.dictionary_page_offset().is_none()
-            || !all_dictionary
-            || chunk.uncompressed_size() > DICTIONARY_MAX_BYTES_PER_ROW * rows
-        {
+        if chunk.uncompressed_size() > DICTIONARY_MAX_BYTES_PER_ROW * rows {
             continue;
         }
-        let dict = DataType::Dictionary(
-            Box::new(DataType::Int32),
-            Box::new(field.data_type().clone()),
-        );
-        fields[i] = Arc::new(field.as_ref().clone().with_data_type(dict));
+        fields[i] = as_dictionary(field);
         restore.push((name.clone(), field.data_type().clone()));
     }
     (!restore.is_empty()).then(|| DictionaryRead {
@@ -499,6 +485,95 @@ pub(crate) fn dictionary_read(
         restore,
         prefilter: None,
     })
+}
+
+/// `field`'s chunk on `rg`, when `field` is a top-level `Utf8`/`LargeUtf8` column and the chunk is
+/// dictionary-encoded throughout.
+fn dictionary_chunk<'m>(
+    field: &Field,
+    rg: &'m parquet::file::metadata::RowGroupMetaData,
+) -> Option<&'m parquet::file::metadata::ColumnChunkMetaData> {
+    if !matches!(field.data_type(), DataType::Utf8 | DataType::LargeUtf8) {
+        return None;
+    }
+    let name = field.name();
+    let chunk = rg
+        .columns()
+        .iter()
+        .find(|c| c.column_path().parts() == std::slice::from_ref(name))?;
+    let all_dictionary = chunk.page_encoding_stats_mask().is_none_or(|m| {
+        m.is_only(Encoding::RLE_DICTIONARY) || m.is_only(Encoding::PLAIN_DICTIONARY)
+    });
+    (chunk.dictionary_page_offset().is_some() && all_dictionary).then_some(chunk)
+}
+
+/// `field` retyped `Dictionary<Int32, _>` over its own type.
+fn as_dictionary(field: &Field) -> FieldRef {
+    let dict = DataType::Dictionary(
+        Box::new(DataType::Int32),
+        Box::new(field.data_type().clone()),
+    );
+    Arc::new(field.clone().with_data_type(dict))
+}
+
+/// How row group `rg` decodes its strings as `Dictionary`, `None` for a locating read or one with
+/// nothing to decode so.
+///
+/// An installed filter's stage columns, cast back before the read returns; else a prefiltering
+/// read's, which replaces the native row filter; else the columns of the native row filter
+/// (`native_cols`), when it installs. A locating read decodes plain: a supplied schema would
+/// restate its row-number column. On top of whichever applies, the caller's `keep` columns decode
+/// as `Dictionary` and are left so ([`keeping`]).
+pub(crate) fn decoding(
+    prefilter: Option<DictionaryRead>,
+    late: Option<&(Arc<LateFilter>, bool)>,
+    native_cols: Option<&[String]>,
+    keep: &[String],
+    schema: &Schema,
+    rg: Option<&parquet::file::metadata::RowGroupMetaData>,
+) -> Option<DictionaryRead> {
+    let rg = rg?;
+    let chosen = prefilter.or_else(|| match late {
+        Some((l, true)) => l.dictionary_read(schema, rg),
+        _ => native_cols
+            .and_then(|cols| dictionary_read(schema, rg, |name| cols.iter().any(|c| c == name))),
+    });
+    keeping(chosen, keep, schema, rg)
+}
+
+/// `read` with the `keep` columns also decoded as `Dictionary` and never cast back: a caller that
+/// reads a column only to group on it groups on its codes (`bc_interp::dictionary_group_keys`).
+/// A column qualifies where its chunk on `rg` is dictionary-encoded throughout; one `read` already
+/// retypes is dropped from its cast back.
+fn keeping(
+    read: Option<DictionaryRead>,
+    keep: &[String],
+    schema: &Schema,
+    rg: &parquet::file::metadata::RowGroupMetaData,
+) -> Option<DictionaryRead> {
+    let kept: Vec<usize> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| keep.contains(f.name()) && dictionary_chunk(f, rg).is_some())
+        .map(|(i, _)| i)
+        .collect();
+    if kept.is_empty() {
+        return read;
+    }
+    let mut read = read.unwrap_or_else(|| DictionaryRead {
+        schema: Arc::new(schema.clone()),
+        restore: Vec::new(),
+        prefilter: None,
+    });
+    let mut fields: Vec<FieldRef> = read.schema.fields().iter().cloned().collect();
+    for i in kept {
+        let field = schema.field(i);
+        fields[i] = as_dictionary(field);
+        read.restore.retain(|(name, _)| name != field.name());
+    }
+    read.schema = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
+    Some(read)
 }
 
 /// Whether late materialization is enabled (`BATCHER_PARQUET_LATE_FILTER=0` disables it).
@@ -604,7 +679,7 @@ mod tests {
     fn read(path: &std::path::Path, rg: usize, late: &Arc<LateFilter>) -> RecordBatch {
         let uri = path.to_str().unwrap();
         concat(
-            &crate::read_parquet_row_group_late(uri, rg, None, 1024, None, Some(late), false)
+            &crate::read_parquet_row_group_late(uri, rg, None, 1024, None, Some(late), false, &[])
                 .unwrap(),
         )
     }
@@ -731,6 +806,7 @@ mod tests {
                         None,
                         Some(&late),
                         false,
+                        &[],
                     )
                     .unwrap()
                 })
@@ -833,6 +909,7 @@ mod tests {
                         None,
                         Some(&late),
                         false,
+                        &[],
                     )
                     .unwrap()
                 })
@@ -855,6 +932,50 @@ mod tests {
         assert!(late
             .prefilter_read(&file_schema, meta.row_group(0))
             .is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A kept column the file stores dictionary-encoded comes back as `Dictionary`, holding the
+    /// values the plain read holds, and every other column comes back as it would have; without
+    /// `keep` nothing changes.
+    #[test]
+    fn a_kept_column_comes_back_dictionary_encoded() {
+        let dir = std::env::temp_dir().join(format!("bcio_late_keep_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.parquet");
+        write_categorical(&path, 40_000, 10_000);
+        let uri = path.to_str().unwrap();
+        let read = |keep: &[String]| -> RecordBatch {
+            let got: Vec<RecordBatch> = (0..4)
+                .flat_map(|rg| {
+                    crate::read_parquet_row_group_late(uri, rg, None, 4096, None, None, false, keep)
+                        .unwrap()
+                })
+                .collect();
+            concat(&got)
+        };
+        let plain = read(&[]);
+        assert!(plain
+            .schema()
+            .fields()
+            .iter()
+            .all(|f| !matches!(f.data_type(), DataType::Dictionary(..))));
+        let kept = read(&["m".to_string()]);
+        let m = kept.schema().index_of("m").unwrap();
+        assert_eq!(
+            kept.schema().field(m).data_type(),
+            &DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8))
+        );
+        assert_eq!(
+            &arrow::compute::cast(kept.column(m), &DataType::Utf8).unwrap(),
+            plain.column(m)
+        );
+        for (i, field) in plain.schema().fields().iter().enumerate() {
+            if i != m {
+                assert_eq!(kept.schema().field(i), field.as_ref());
+                assert_eq!(kept.column(i), plain.column(i));
+            }
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

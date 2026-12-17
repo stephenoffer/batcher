@@ -97,6 +97,7 @@ pub(crate) fn read_into(
             predicate.as_deref(),
             late.as_ref(),
             false,
+            &[],
         )
         .map_err(|e| source(e.to_string()))?
         .iter()

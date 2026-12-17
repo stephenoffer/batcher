@@ -94,7 +94,16 @@ pub fn read_parquet_row_group(
     batch_size: usize,
     predicate: Option<&str>,
 ) -> Result<Vec<RecordBatch>, IoError> {
-    read_parquet_row_group_late(uri, row_group, columns, batch_size, predicate, None, false)
+    read_parquet_row_group_late(
+        uri,
+        row_group,
+        columns,
+        batch_size,
+        predicate,
+        None,
+        false,
+        &[],
+    )
 }
 
 /// [`read_parquet_row_group`], with the caller's own filter decoded first (`late`).
@@ -103,9 +112,12 @@ pub fn read_parquet_row_group(
 /// whether decoding the predicate columns first pays (see [`crate::LateFilter`]). The rows
 /// returned are those `late` keeps, or every row while it is off; the caller keeps its filter
 /// either way, which is what makes a mask that only *approximates* its filter still correct.
+/// The `keep` columns come back as `Dictionary` wherever the file stores them dictionary-encoded,
+/// for a caller that only groups on them (`bc_interp::dictionary_group_keys`).
 ///
 /// # Errors
 /// As [`read_parquet_row_group`].
+#[allow(clippy::too_many_arguments)]
 pub fn read_parquet_row_group_late(
     uri: &str,
     row_group: usize,
@@ -114,6 +126,7 @@ pub fn read_parquet_row_group_late(
     predicate: Option<&str>,
     late: Option<&Arc<crate::LateFilter>>,
     locate: bool,
+    keep: &[String],
 ) -> Result<Vec<RecordBatch>, IoError> {
     // Polled on the calling thread, inside the runtime's context: the decode runs here, and the
     // store's blocking file reads still find the runtime they are handed to.
@@ -122,6 +135,7 @@ pub fn read_parquet_row_group_late(
         inline: true,
         late,
         locate,
+        keep,
     };
     futures::executor::block_on(crate::read_parquet_inner(
         uri,
@@ -458,9 +472,17 @@ mod tests {
         let mut located = Vec::new();
         for rg in 0..5 {
             for filtered in [Some(&late), None] {
-                let out =
-                    read_parquet_row_group_late(uri, rg, Some(&cols), 256, None, filtered, true)
-                        .unwrap();
+                let out = read_parquet_row_group_late(
+                    uri,
+                    rg,
+                    Some(&cols),
+                    256,
+                    None,
+                    filtered,
+                    true,
+                    &[],
+                )
+                .unwrap();
                 let a = int_column(&out, "a");
                 let at = int_column(&out, ROW_NUMBER);
                 assert_eq!(a.len(), at.len());
@@ -480,9 +502,17 @@ mod tests {
                     assert_eq!(at, want);
                 }
             }
-            let out =
-                read_parquet_row_group_late(uri, rg, Some(&cols), 256, None, Some(&late), true)
-                    .unwrap();
+            let out = read_parquet_row_group_late(
+                uri,
+                rg,
+                Some(&cols),
+                256,
+                None,
+                Some(&late),
+                true,
+                &[],
+            )
+            .unwrap();
             located.extend(int_column(&out, ROW_NUMBER).into_iter().flatten());
         }
         // The late filter alternates while undecided; collect the kept rows from a fetch of

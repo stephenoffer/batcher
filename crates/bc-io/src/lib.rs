@@ -500,6 +500,8 @@ pub(crate) struct Unit<'a> {
     pub(crate) late: Option<&'a Arc<late::LateFilter>>,
     /// Append each row's position in its file as [`ROW_NUMBER`].
     pub(crate) locate: bool,
+    /// String columns to hand over dictionary-encoded where the file stores them so.
+    pub(crate) keep: &'a [String],
 }
 
 /// [`read_parquet_async`], optionally decoding each row group on the polling thread (`inline`)
@@ -521,6 +523,7 @@ pub(crate) async fn read_parquet_inner(
         inline,
         late,
         locate,
+        keep,
     } = *unit;
     let resolved = store::resolve(uri)?;
     let (size, version, arrow_meta) = load_metadata_cached(uri, &resolved).await?;
@@ -643,26 +646,23 @@ pub(crate) async fn read_parquet_inner(
             .filter(|l| group.is_some_and(|g| l.worth_deferring(g, columns)))
             .map(|l| (l.clone(), l.install()));
         let rg_rows = group.map_or(0, |g| u64::try_from(g.num_rows()).unwrap_or(0));
-        // Strings decode as `Dictionary`, cast back before returning (`late::DictionaryRead`): an
-        // installed filter's stage columns; else a prefiltering read's, which replaces the native
-        // row filter; else the native filter's, when no late filter is installed or timing. A
-        // locating read decodes plain: a supplied schema would restate its row-number column.
         let prefilter =
             late::prefiltering(given, late.as_ref(), locate, arrow_meta.schema(), group);
         let native = parsed.is_some()
             && row_filter_cols.is_some()
             && prefilter.is_none()
             && late.as_ref().is_none_or(|(l, on)| !on && !l.deciding());
-        let dictionary = prefilter.or_else(|| match (late.as_ref(), group) {
-            (Some((l, true)), Some(g)) if !locate => l.dictionary_read(arrow_meta.schema(), g),
-            (_, Some(g)) if native && !locate => {
-                let cols = row_filter_cols.as_deref().unwrap_or_default();
-                late::dictionary_read(arrow_meta.schema(), g, |name| {
-                    cols.iter().any(|c| c == name)
-                })
-            }
-            _ => None,
-        });
+        let native_cols = native.then(|| row_filter_cols.as_deref().unwrap_or_default());
+        let unlocated = group.filter(|_| !locate);
+        let schema = arrow_meta.schema();
+        let dictionary = late::decoding(
+            prefilter,
+            late.as_ref(),
+            native_cols,
+            keep,
+            schema,
+            unlocated,
+        );
         let (amd, dictionary) = match dictionary.and_then(|d| d.reader_metadata(&amd)) {
             Some((m, d)) => (m, Some(d)),
             None => (amd, None),

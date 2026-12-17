@@ -17,7 +17,9 @@ use pyo3::exceptions::PyStopIteration;
 use pyo3::prelude::*;
 
 use crate::normalize::{narrow_output, normalize_batch, rebase_nested_offsets};
+use dictionary::normalize_batch_keeping;
 
+mod dictionary;
 mod late;
 mod resident;
 use crate::{errors, prepare_exec, ExecSetup};
@@ -180,6 +182,9 @@ struct ParquetUnits<'a> {
     plan_stages: Vec<bc_io::RowPredicate>,
     /// The columns every read decodes, which a keyed read's key column must be among.
     read_columns: Vec<String>,
+    /// The string columns the plan reads only as group keys, handed on dictionary-encoded
+    /// (`bc_interp::dictionary_group_keys`).
+    keep: Vec<String>,
     /// The filter a keyed read installs ([`late::keyed_late`]), built on the first one: every
     /// unit of one execution is handed the same keys, and sharing one filter is what lets
     /// `bc_io::LateFilter` time the keyed read across units and keep the faster way.
@@ -217,6 +222,18 @@ impl<'a> ParquetUnits<'a> {
     ) -> Self {
         let plan_stages = late::plan_stages(plan, driving, carrier);
         let read_columns = late::read_columns(carrier, columns);
+        let strings: Vec<String> = carrier.first().map_or_else(Vec::new, |b| {
+            b.schema()
+                .fields()
+                .iter()
+                .filter(|f| f.data_type() == &arrow::datatypes::DataType::Utf8)
+                .map(|f| f.name().clone())
+                .collect()
+        });
+        let keep = bc_interp::dictionary_group_keys(plan, driving)
+            .into_iter()
+            .filter(|c| strings.contains(c) && read_columns.contains(c))
+            .collect();
         Self {
             uris,
             columns,
@@ -226,6 +243,7 @@ impl<'a> ParquetUnits<'a> {
             late: late::late_of(plan_stages.clone(), &read_columns),
             plan_stages,
             read_columns,
+            keep,
             keyed: std::sync::OnceLock::new(),
             prefetched: (0..units.len())
                 .map(|_| std::sync::atomic::AtomicBool::new(false))
@@ -265,10 +283,11 @@ impl<'a> ParquetUnits<'a> {
             self.predicate,
             late,
             false,
+            &self.keep,
         )
         .map_err(|e| source(e.to_string()))?
         .iter()
-        .map(|b| normalize_batch(b).map_err(|e| source(e.to_string())))
+        .map(|b| normalize_batch_keeping(b, &self.keep).map_err(|e| source(e.to_string())))
         .collect()
     }
 }
@@ -377,6 +396,7 @@ impl bc_interp::UnitSource for NarrowUnits<'_, '_> {
             self.base.predicate,
             self.base.late.as_ref(),
             true,
+            &[],
         )
         .map_err(|e| source(e.to_string()))?;
         out.iter()

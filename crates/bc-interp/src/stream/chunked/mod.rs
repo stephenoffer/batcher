@@ -27,12 +27,14 @@
 //! Peak memory is the build sides, the aggregate state and two chunks (the one folding and the
 //! one the producer is decoding), independent of the driving relation's size.
 
+mod dictionary_keys;
 mod drive;
 mod orient;
 mod partial;
 mod schedule;
 mod top_n;
 
+pub use dictionary_keys::dictionary_group_keys;
 pub use drive::{execute_chunked, execute_chunked_metered};
 pub use partial::partial_aggregate_units;
 pub use schedule::map_largest_first;
