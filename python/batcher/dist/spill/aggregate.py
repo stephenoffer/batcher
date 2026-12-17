@@ -40,8 +40,8 @@ from batcher.dist.spill.buckets import (
     GRACE_SUB_BUCKETS,
     BucketWriters,
     over_envelope,
-    read_reserved_bucket,
     regrace,
+    reserved_bucket,
     spill_scratch,
     split_salt,
 )
@@ -584,9 +584,9 @@ def _reduce_agg_bucket(store, handle, gk, aj, nat, key_idx, n_keys, out, depth):
                 _reduce_agg_bucket(store, h, gk, aj, nat, key_idx, n_keys, out, depth + 1)
         return
 
-    partials = read_reserved_bucket(store, handle)
-    if partials:
-        out.append(nat.combine_finalize(gk, aj, partials))
+    with reserved_bucket(store, handle) as partials:
+        if partials:
+            out.append(nat.combine_finalize(gk, aj, partials))
     # This bucket is finished, and every group key hashes to exactly one bucket, so nothing
     # will read it again. Giving its disk back here bounds peak *scratch* to the buckets
     # still outstanding rather than to the whole spilled state — the disk analogue of the

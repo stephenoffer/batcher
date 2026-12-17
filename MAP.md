@@ -1178,7 +1178,7 @@ Out-of-core execution on one node: scratch plumbing, and the spilling aggregate.
 | module | lines | what it is |
 |---|---|---|
 | `aggregate.py` | 595 | Single-node out-of-core aggregation via partition-and-spill, plus the spill dispatcher. |
-| `buckets.py` | 360 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
+| `buckets.py` | 371 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
 | `scratch.py` | 245 | Spill scratch: where an out-of-core query's bytes go, and how its input is fed in. |
 | `staging.py` | 128 | Which inputs of a spilling breaker are themselves breakers, and how to stage them. |
 
@@ -1188,9 +1188,9 @@ Out-of-core streaming for the binary/ordering breakers: sort, join, window.
 
 | module | lines | what it is |
 |---|---|---|
-| `join.py` | 451 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
-| `sort.py` | 374 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
-| `window.py` | 176 | Out-of-core window: grace-partition by the PARTITION BY keys so each bucket holds |
+| `join.py` | 467 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
+| `sort.py` | 376 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
+| `window.py` | 175 | Out-of-core window: grace-partition by the PARTITION BY keys so each bucket holds |
 
 ### `batcher/dist/streaming/` — 4 · backend
 
@@ -1653,7 +1653,7 @@ Carbonite — the resource manager. **Resources, memory, and flow control only.*
 | `base.py` | 117 | Policy seams for the Carbonite resource manager. |
 | `cache.py` | 681 | The result cache — a memory-bounded, cost-aware store of materialized query results. |
 | `cache_disk.py` | 382 | The result cache's disk tier — where an evicted result goes instead of nowhere. |
-| `manager.py` | 722 | The Carbonite resource manager entry point. |
+| `manager.py` | 751 | The Carbonite resource manager entry point. |
 
 ### `batcher/carbonite/accel/` — 3 · subsystem
 
@@ -1750,9 +1750,9 @@ Carbonite out-of-core spilling: the two-tier scratch store for oversized state.
 | module | lines | what it is |
 |---|---|---|
 | `disk.py` | 404 | The scratch volume, measured — free space, budget clamping, and the IPC codec. |
-| `handle.py` | 39 | What a spilled partition *is*: which tier holds it, and how big it is two ways. |
+| `handle.py` | 49 | What a spilled partition *is*: which tier holds it, and how big it is two ways. |
 | `scratch.py` | 132 | Where Carbonite's out-of-core bytes go: resolving a scratch directory and its store. |
-| `store.py` | 485 | Tiered spill storage — keep large state alive under bounded memory, at any scale. |
+| `store.py` | 478 | Tiered spill storage — keep large state alive under bounded memory, at any scale. |
 | `writer.py` | 452 | One spill bucket, streamed to whichever tier its first batch can afford. |
 
 ### `batcher/carbonite/transfer/` — 3 · subsystem

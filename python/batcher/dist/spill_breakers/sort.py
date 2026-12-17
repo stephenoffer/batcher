@@ -27,7 +27,7 @@ from batcher.dist.spill.buckets import (
     BucketWriters,
     bucket_envelope,
     over_envelope,
-    read_reserved_bucket,
+    reserved_bucket,
     resident_bytes,
     spill_scratch,
 )
@@ -200,10 +200,12 @@ def iter_ordered_buckets(store, handle, key_name, nulls_first, descending, depth
                     store, subs[i], key_name, nulls_first, descending, depth + 1
                 )
         return
-    bucket = read_reserved_bucket(store, handle)
     try:
-        if bucket:
-            yield bucket
+        # Yielded inside the reservation: the consumer sorts the bucket before it asks for the
+        # next one, so the bytes stay held through the sort and go when it moves on or stops.
+        with reserved_bucket(store, handle) as bucket:
+            if bucket:
+                yield bucket
     finally:
         store.release(handle)
 

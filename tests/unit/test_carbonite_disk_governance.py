@@ -13,7 +13,7 @@ import shutil
 import pyarrow as pa
 import pytest
 
-from batcher.carbonite.memory.pool import process_pool, reset_process_pool
+from batcher.carbonite.memory.pool import current_process_pool, process_pool, reset_process_pool
 from batcher.carbonite.spill import DiskPressure, SpillTier, TieredSpillStore
 from batcher.carbonite.spill import disk as spill_disk
 
@@ -147,13 +147,18 @@ def test_reading_reserves_the_uncompressed_size_not_the_file_size(tmp_path) -> N
         reset_process_pool()
 
 
-def test_reading_without_a_pool_still_works(tmp_path) -> None:
+def test_reading_before_any_pool_exists_reserves_against_a_new_one(tmp_path) -> None:
+    """An explicit `collect(spill=True)` and a Ray worker's reduce read before any pool exists."""
     reset_process_pool()
     try:
         store = TieredSpillStore(str(tmp_path / "s"), compression=None)
         handle = store.spill([_batch(10)], "b0")
+        assert current_process_pool() is None
         with store.read_reserved(handle) as batches:
             assert sum(b.num_rows for b in batches) == 10
+            pool = current_process_pool()
+            assert pool is not None and pool.used >= handle.logical_nbytes
+        assert pool.used == 0
         store.cleanup()
     finally:
         reset_process_pool()

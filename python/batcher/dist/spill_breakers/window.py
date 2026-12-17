@@ -22,8 +22,8 @@ from batcher.dist.spill.buckets import (
     GRACE_SUB_BUCKETS,
     BucketWriters,
     over_envelope,
-    read_reserved_bucket,
     regrace,
+    reserved_bucket,
     spill_scratch,
     split_salt,
 )
@@ -167,10 +167,9 @@ def _window_bucket(nat, store, handle, win_json, cfg_json, pk_indices, depth):
 
     # Released once consumed, so peak scratch is the outstanding buckets rather than the whole
     # spilled input. Each bucket holds complete partitions and is read exactly once.
-    bucket = read_reserved_bucket(store, handle)
-    store.release(handle)
-    if not bucket:
-        return
-    for rb in nat.execute_plan(win_json, [bucket], cfg_json):
-        if rb.num_rows:
-            yield rb
+    try:
+        with reserved_bucket(store, handle) as bucket:
+            out = nat.execute_plan(win_json, [bucket], cfg_json) if bucket else []
+    finally:
+        store.release(handle)
+    yield from (rb for rb in out if rb.num_rows)

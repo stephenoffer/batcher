@@ -26,6 +26,7 @@ from collections.abc import Iterator
 import pyarrow as pa
 
 from batcher._internal.native import engine
+from batcher.carbonite import reserve_resident
 from batcher.config import active_config
 from batcher.dist.executor import _relabel_single_source
 from batcher.dist.executors.plan_analysis import _single_source
@@ -39,8 +40,8 @@ from batcher.dist.spill.buckets import (
     GRACE_SUB_BUCKETS,
     BucketWriters,
     over_envelope,
-    read_reserved_bucket,
     regrace,
+    reserved_bucket,
     resident_bytes,
     spill_scratch,
     split_salt,
@@ -264,9 +265,10 @@ def iter_join_paths_spilling(
         # `parallelism` to avoid.
         left_b = read_ipc(left_sub[i]) if left_sub[i] else _maybe_empty(left_schema)
         right_b = read_ipc(right_sub[i]) if right_sub[i] else _maybe_empty(right_schema)
-        yield from (
-            rb for rb in nat.execute_plan(join_ir, [left_b, right_b], engine_config) if rb.num_rows
-        )
+        with reserve_resident(sum(b.nbytes for b in (*left_b, *right_b))):
+            out = nat.execute_plan(join_ir, [left_b, right_b], engine_config)
+        del left_b, right_b  # the inputs go when their reservation does
+        yield from _hand_out(out)
 
 
 def reduce_join_paths_spilling(*args, **kwargs) -> list[pa.RecordBatch]:
@@ -279,6 +281,16 @@ def reduce_join_paths_spilling(*args, **kwargs) -> list[pa.RecordBatch]:
         Every batch the out-of-core join produced.
     """
     return list(iter_join_paths_spilling(*args, **kwargs))
+
+
+def _hand_out(out: list[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
+    """Yield a join's non-empty output, its bytes held on the pool until all of it is taken.
+
+    A join's output is generally larger than either input, on the one branch taken because
+    the inputs did not fit, and it is resident for as long as the consumer is pulling it.
+    """
+    with reserve_resident(sum(b.nbytes for b in out)):
+        yield from (b for b in out if b.num_rows)
 
 
 def _maybe_empty(schema: pa.Schema | None) -> list[pa.RecordBatch]:
@@ -423,12 +435,16 @@ def _join_bucket_pair(
             )
         return
 
-    left_b = read_reserved_bucket(store, lh) or [_empty_batch(left_schema)]
-    right_b = read_reserved_bucket(store, rh) or [_empty_batch(right_schema)]
     try:
-        for rb in nat.execute_plan(join_ir, [left_b, right_b], cfg_json):
-            if rb.num_rows > 0:
-                yield rb
+        # Both sides stay reserved through the join. Reservations are advisory and never wait,
+        # so holding the first while reading the second cannot deadlock against another pair.
+        with reserved_bucket(store, lh) as left_b, reserved_bucket(store, rh) as right_b:
+            out = nat.execute_plan(
+                join_ir,
+                [left_b or [_empty_batch(left_schema)], right_b or [_empty_batch(right_schema)]],
+                cfg_json,
+            )
+        yield from _hand_out(out)
     finally:
         # Equal keys hash to one bucket on both sides, so this pair will never be read again.
         # Releasing it here bounds peak scratch to the outstanding bucket pairs rather than to

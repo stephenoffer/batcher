@@ -321,12 +321,9 @@ class TieredSpillStore:
         compressible bucket can be many times smaller than what it occupies once read, so
         budgeting against the file size under-reserves by exactly the compression ratio.
 
-        This is deliberately advisory rather than blocking: it accounts the read so
-        concurrent readers and the running query see one envelope, and a reservation that
-        does not fit still proceeds (the caller is already out of core, and refusing here
-        would strand the query with no way to make progress). What it buys is that the
-        *next* decision — another reader, an operator sizing its state — sees the memory
-        this read is holding instead of allocating on top of it blindly.
+        Advisory rather than blocking, as `reserve_resident` explains. The reservation lasts
+        for the block, so a caller that computes over the batches does it inside the block:
+        releasing it when the read returns leaves the step that needs the memory unaccounted.
 
         Args:
             handle: The bucket to read.
@@ -334,13 +331,9 @@ class TieredSpillStore:
         Yields:
             The bucket's batches, one at a time.
         """
-        from batcher.carbonite.memory.pool import current_process_pool
+        from batcher.carbonite.manager import reserve_resident
 
-        pool = current_process_pool()
-        if pool is None:
-            yield self.read_stream(handle)
-            return
-        with pool.reserve(handle.logical_nbytes or handle.nbytes):
+        with reserve_resident(handle.resident_nbytes):
             yield self.read_stream(handle)
 
     def read_stream(self, handle: SpillHandle) -> Iterator[pa.RecordBatch]:
