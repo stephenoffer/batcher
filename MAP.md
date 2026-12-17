@@ -323,7 +323,7 @@ The unified read/write namespace — `bt.read` (readers) and `ds.write` (sinks).
 |---|---|---|
 | `_discovery.py` | 244 | Discoverability machinery shared by the `bt.read` and `ds.write` namespaces. |
 | `_write_opts.py` | 344 | The save-mode and keyword vocabulary `ds.write` accepts, normalized in one place. |
-| `reader.py` | 2433 | The `bt.read` namespace — typed, per-format dataset readers. |
+| `reader.py` | 2439 | The `bt.read` namespace — typed, per-format dataset readers. |
 | `writer.py` | 2950 | The `ds.write` namespace — typed, per-format dataset sinks. |
 
 ### `batcher/api/merge/` — 5 · conductor
@@ -1199,7 +1199,7 @@ Distributed streaming heterogeneous execution — overlapped, resource-class sta
 | module | lines | what it is |
 |---|---|---|
 | `consumers.py` | 173 | The GPU consumer pool of the streaming pipeline: how many, and which one next. |
-| `microbatch.py` | 465 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
+| `microbatch.py` | 483 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
 | `producers.py` | 297 | The CPU producer stage of the streaming CPU-to-GPU pipeline. |
 | `relay.py` | 135 | The middle stage of an N-stage streaming pipeline: fetch upstream, transform, republish. |
 
@@ -1787,7 +1787,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 | `runtime.py` | 521 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
 | `scan_only.py` | 162 | A bare scan needs no engine — the reader has already produced the plan's output. |
 | `stats.py` | 256 | Column-statistics measurement — Core's lane. |
-| `streaming_runner.py` | 424 | How one micro-batch gets run — the seam between the loop and where the work happens. |
+| `streaming_runner.py` | 453 | How one micro-batch gets run — the seam between the loop and where the work happens. |
 
 ### `batcher/core/gpu_plan/` — 3 · subsystem
 
@@ -1845,7 +1845,7 @@ The streaming-query engine — the micro-batch loop behind a unified `ds.write`.
 
 | module | lines | what it is |
 |---|---|---|
-| `engine.py` | 692 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
+| `engine.py` | 697 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
 | `processors.py` | 628 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
 | `state_policy.py` | 98 | How much of a streaming query's state to persist on any one micro-batch. |
 
@@ -1963,8 +1963,8 @@ Genomics file formats — sequences, reads, intervals, annotations, and variants
 | `graphql.py` | 179 | `graphql`: a GraphQL query, paged by a cursor variable, read as a lazy relation. |
 | `options.py` | 354 | Typed options for the HTTP JSON source: pagination styles and the retry policy. |
 | `records.py` | 157 | From a decoded API page to one Arrow batch, holding every page to one schema. |
-| `source.py` | 320 | `http_json`: a paginated HTTP JSON API read as a lazy relation. |
-| `state.py` | 433 | Resumable incremental API ingestion: a durable watermark, a lookback, and dedup by key. |
+| `source.py` | 330 | `http_json`: a paginated HTTP JSON API read as a lazy relation. |
+| `state.py` | 443 | Resumable incremental API ingestion: a durable watermark, a lookback, and dedup by key. |
 | `transport.py` | 314 | The HTTP request loop every API source shares: auth, retries, backoff and a concurrency cap. |
 
 ### `batcher/io/formats/lakehouse/` — 2 · neutral IO
@@ -2166,7 +2166,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 
 | module | lines | what it is |
 |---|---|---|
-| `autoloader.py` | 440 | Incremental file discovery — the Auto Loader analog (Databricks ``cloudFiles``). |
+| `autoloader.py` | 632 | Incremental file discovery — the Auto Loader analog (Databricks ``cloudFiles``). |
 | `dev.py` | 372 | Development streaming sources — `rate`, `rate_micro_batch`, and `socket` (Spark parity). |
 | `eventhubs.py` | 370 | Azure Event Hubs broker source — one Split per partition, via ``azure-eventhub``. |
 | `kafka.py` | 765 | Kafka broker source — one Split per topic-partition, exactly-once commits. |
@@ -2209,7 +2209,7 @@ Streaming-query checkpointing — offset log, commit log, and state store.
 | `identity.py` | 221 | Who a checkpoint belongs to: its stream id, the plan that wrote it, and its one owner. |
 | `location.py` | 113 | Where a checkpoint lives — local disk, or the object store the durability advice names. |
 | `logs.py` | 202 | Durable offset + commit logs for streaming-query checkpointing. |
-| `recovery.py` | 82 | The recovery decision at streaming-query start. |
+| `recovery.py` | 96 | The recovery decision at streaming-query start. |
 | `state_store.py` | 364 | Durable snapshots of a streaming query's running aggregation state. |
 | `store.py` | 163 | `CheckpointStore` — the offset log, commit log, and state store under one dir. |
 

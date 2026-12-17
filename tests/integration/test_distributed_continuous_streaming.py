@@ -231,3 +231,73 @@ def test_distributed_streaming_to_iceberg_is_refused_not_downgraded(cluster_tmp_
             trigger=bt.Trigger.processing_time(0),
             distributed=True,
         )
+
+
+class _Killed(RuntimeError):
+    """Stands in for the driver dying: not a transient fault, so nothing retries it."""
+
+
+def test_a_crash_before_the_commit_loses_no_epoch_of_a_stateful_stream(
+    cluster_tmp_path, monkeypatch
+):
+    """The epoch's files are acknowledged after its commit, never at its publish.
+
+    The runner acknowledged them at the end of `publish`, before the engine wrote the fold's
+    state and the commit. A crash between the two restarted from the previous commit with the
+    epoch's files already forgotten, so the fold resumed without that epoch: the next
+    snapshot undercounted, and kept undercounting for the life of the stream.
+    """
+    from batcher.io.formats.streaming.checkpoint.store import CheckpointStore
+    from batcher.io.formats.streaming.seen_store import SeenStore
+
+    src = cluster_tmp_path / "src"
+    src.mkdir()
+    _land(src, 0, files=4)
+
+    def stream(name: str):
+        ds = bt.read.files_incremental(
+            str(src),
+            "parquet",
+            state_dir=str(cluster_tmp_path / f"{name}-state"),
+            max_files_per_trigger=2,
+        )
+        agg = ds.with_columns(bucket=bt.col("id") % 4).group_by("bucket")
+        return agg.agg(n=bt.col("id").count()).write(
+            str(cluster_tmp_path / f"{name}-tbl"),
+            format="delta",
+            trigger=bt.Trigger.available_now(),
+            checkpoint=str(cluster_tmp_path / f"{name}-ckpt"),
+            distributed=True,
+            num_workers=2,
+        )
+
+    def rows(name: str) -> list[tuple]:
+        got = bt.read(str(cluster_tmp_path / f"{name}-tbl"), format="delta").to_pydict()
+        return sorted(zip(got["bucket"], got["n"], strict=True))
+
+    real_commit = CheckpointStore.commit
+
+    def commit(self, batch_id, sink_token=None):
+        if batch_id == 1:  # the second epoch: published, never committed
+            raise _Killed
+        real_commit(self, batch_id, sink_token)
+
+    stream("ref").await_termination()
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointStore, "commit", commit)
+        with pytest.raises(_Killed):
+            stream("run").await_termination()
+    listed = sorted(str(p) for p in src.glob("*.parquet"))
+    store = SeenStore(str(cluster_tmp_path / "run-state" / "parquet_seen.sqlite"))
+    try:
+        acknowledged = set(listed) - set(store.unseen(listed))
+    finally:
+        store.close()
+    assert acknowledged == set(listed[:2])  # the committed epoch's files, and only those
+
+    # More files land before either run resumes, so the next snapshot reads the fold.
+    _land(src, 1, files=2)
+    stream("ref").await_termination()
+    stream("run").await_termination()
+    assert rows("run") == rows("ref")
+    assert rows("ref")[-1] == (3, 15)  # the fold really carried every epoch

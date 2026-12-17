@@ -271,3 +271,53 @@ def test_raise_on_errors_requires_data():
         raise_on_errors({"data": None}, where="e")
     with pytest.raises(BackendError):
         raise_on_errors([1], where="e")
+
+
+def _cursor_handler(data: list[dict]):
+    def handler(req):
+        start = int(req.query.get("after", 0))
+        nxt = start + 2 if start + 2 < len(data) else None
+        return FakeResponse(body={"items": data[start : start + 2], "next": nxt})
+
+    return handler
+
+
+@pytest.mark.parametrize("resume_by", ["watermark", "page_cursor"])
+def test_a_stream_stopped_between_pages_restarts_without_fetching_them_again(tmp_path, resume_by):
+    """Each page is one micro-batch, and the checkpoint records the state through it.
+
+    It recorded the state from before the pass, because a page was accepted only once the
+    next one was asked for, so a stop in the trigger wait came back to the first page and
+    wrote every page already committed a second time.
+    """
+    import glob
+    import time
+
+    import pyarrow.parquet as pq
+
+    if resume_by == "watermark":
+        handler = _Feed([_rec(i, i) for i in range(1, 7)])
+        pagination = bt.io.PagePagination()
+        extra = {"cursor_field": "updated_at", "param": "since"}
+    else:
+        handler = _cursor_handler([{"id": i, "v": str(i)} for i in range(6)])
+        pagination, extra = bt.io.CursorPagination(cursor_path="next", param="after"), {}
+    inc = bt.io.Incremental(state=str(tmp_path / "s.json"), key="id", **extra)
+    out, ck = str(tmp_path / "out"), str(tmp_path / "ck")
+    with FakeApi(handler) as api:
+
+        def query(trigger):
+            ds = bt.read.http_json(
+                api.url, pagination=pagination, records_path="items", incremental=inc
+            )
+            return ds.write(out, format="parquet", trigger=trigger, checkpoint=ck)
+
+        first = query(bt.Trigger.processing_time("1 second"))
+        deadline = time.monotonic() + 30
+        while len(first.recent_progress) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        first.stop()  # in the trigger wait, after two of three pages
+        assert [p.num_input_rows for p in first.recent_progress] == [2, 2]
+        query(bt.Trigger.available_now()).await_termination()
+    ids = pq.read_table(sorted(glob.glob(f"{out}/*.parquet"))).column("id").to_pylist()
+    assert sorted(ids) == list(range(1, 7) if resume_by == "watermark" else range(6))

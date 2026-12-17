@@ -335,13 +335,23 @@ class IncrementalRun:
 
     def finish(self) -> None:
         """Stage the new state, and commit it when the spec says ``auto_commit``."""
-        document = {
+        self._spec._stage(self.document())
+
+    def document(self) -> dict:
+        """The state this run would commit now: everything accepted so far.
+
+        A streaming checkpoint records it after every page. Its size is bounded by the
+        dedup tokens inside the lookback window, which `_kept_tokens` keeps.
+
+        Returns:
+            The state document, in the form `Incremental.load` returns.
+        """
+        return {
             "version": 1,
             "watermark": _stored(self._watermark),
             "cursor": self._cursor,
             "seen": self._kept_tokens(),
         }
-        self._spec._stage(document)
 
     # ---- the vectorized pieces -------------------------------------------------
     def _field(self, batch: pa.RecordBatch, name: str) -> pa.Array:

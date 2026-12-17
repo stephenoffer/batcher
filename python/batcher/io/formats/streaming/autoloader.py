@@ -27,17 +27,27 @@ only what has been **published**: discovery holds new files as *pending*, and `c
 promotes them once the epoch that read them is committed. A crash leaves them unconfirmed,
 so the next pass finds them again and the sink's per-epoch transaction makes the replay
 idempotent — data loss traded for a replay that cannot double-write.
+
+**The position is exact, to the row.** It names the files finished since the last
+acknowledgement and the file part-way through, with how many of its rows were handed out,
+and a file is marked finished *before* its last batch is yielded. It used to be marked after,
+which Python runs only when the consumer asks for the next batch, so an epoch carrying a
+file's tail committed a position that did not mention the file, and a stop during the
+trigger wait came back to read the whole file again under new batch ids. Each file also
+carries the ``(size, mtime)`` it was read at, so a restart that would reread a replaced file
+refuses instead of writing different rows under an old batch id.
 """
 
 from __future__ import annotations
 
 import os
+import warnings
 from collections.abc import Iterator
 from typing import Any
 
 import pyarrow as pa
 
-from batcher._internal.errors import IOError
+from batcher._internal.errors import IOError, PlanError
 from batcher.io.filesystem import resolve_filesystem
 from batcher.io.formats.base import SOURCES
 from batcher.io.formats.streaming.seen_store import SeenStore
@@ -130,13 +140,18 @@ class IncrementalFileSource:
     __slots__ = (
         "_completed",
         "_completed_set",
+        "_current",
         "_format",
         "_fs",
+        "_ids",
+        "_legacy",
         "_max_bytes",
         "_max_files",
         "_path",
         "_pending",
         "_reader_options",
+        "_replay",
+        "_resume",
         "_schema_cache",
         "_state_dir",
         "_store_obj",
@@ -191,6 +206,18 @@ class IncrementalFileSource:
         # used made draining a large backlog quadratic in the backlog.
         self._completed: list[str] = []
         self._completed_set: set[str] = set()
+        # The file being read and how many of its rows have been handed out; None between
+        # files. This is the half of the position `_completed` cannot express.
+        self._current: tuple[str, int] | None = None
+        # Set by `seek`: the file to reopen first and the rows of it already committed.
+        self._resume: tuple[str, int] | None = None
+        # Set by `replay`: the uncommitted epoch's files, in order, each with the row it
+        # stopped at (None for "to the end"). Served before anything is discovered.
+        self._replay: list[tuple[str, int | None]] = []
+        # The ``(size, mtime)`` each file in flight was discovered at, for the position.
+        self._ids: dict[str, tuple[int, float]] = {}
+        # Whether `seek` loaded a position written before the row cursor existed.
+        self._legacy = False
         self._store_obj: SeenStore | None = None
         # Validated once, here, by building a reader against the format's own option spec.
         # A streaming query is started and then left alone, so a typo that first raises on
@@ -282,6 +309,17 @@ class IncrementalFileSource:
         if self._max_bytes is not None:
             new_files = self._within_byte_budget(new_files)
         self._pending.extend(new_files)
+        for f in new_files:
+            self._ids[f] = (_safe_size(self._fs, f), _safe_mtime(f))
+        if self._legacy and new_files:
+            self._legacy = False
+            warnings.warn(
+                f"this checkpoint was written before the incremental file source recorded "
+                f"its position to the row, so {new_files[0]} is read from its first row and "
+                "may already be partly or wholly in the sink. See 'Restarting an "
+                "incremental file stream' in the streaming guide to reconcile it.",
+                stacklevel=2,
+            )
         return new_files
 
     def _within_byte_budget(self, files: list[str]) -> list[str]:
@@ -318,27 +356,97 @@ class IncrementalFileSource:
         if not self._completed:
             return
         store = self._store()
-        store.mark_many([(f, _safe_size(self._fs, f), _safe_mtime(f)) for f in self._completed])
+        store.mark_many([(f, *self._identity(f)) for f in self._completed])
         done = self._completed_set
         self._pending = [f for f in self._pending if f not in done]
+        for f in done:
+            self._ids.pop(f, None)
         self._completed = []
         self._completed_set = set()
 
+    def _identity(self, path: str) -> tuple[int, float]:
+        """The ``(size, mtime)`` `path` was discovered at, or as it stands now."""
+        found = self._ids.get(path)
+        return found if found is not None else (_safe_size(self._fs, path), _safe_mtime(path))
+
     def snapshot_position(self) -> dict:
-        """The files fully read but not yet durably confirmed (the write-ahead position)."""
-        return {"pending": list(self._completed)}
+        """Where the read stands, to the row, for the engine to write ahead.
+
+        Returns:
+            ``{"v": 2, "done": [...], "current": ...}``: each file finished since the last
+            acknowledgement, and the file part-way through with how many of its rows were
+            handed out, every file with the ``(size, mtime)`` it was read at.
+        """
+        current = None
+        if self._current is not None:
+            path, rows = self._current
+            current = {"path": path, "id": list(self._identity(path)), "rows": rows}
+        done = [{"path": f, "id": list(self._identity(f))} for f in self._completed]
+        return {"v": 2, "done": done, "current": current}
 
     def seek(self, position: dict) -> None:
-        """Resume from a checkpointed position: its files were published, so confirm them.
+        """Resume from the position of the last *committed* epoch.
 
-        Recovery restores the position of the last *committed* epoch. Those files reached
-        the sink, so they are durably seen — anything the previous run had merely
-        discovered stays unconfirmed and is picked up again.
+        Its finished files reached the sink, so they are acknowledged again (the previous
+        run may have died between its commit and its acknowledgement), and its part-read
+        file is reopened past the rows already committed. Anything the previous run merely
+        discovered stays unacknowledged and is found again.
+
+        Args:
+            position: A position `snapshot_position` returned, or the ``{"pending": [...]}``
+                kind written before the row cursor existed. That kind is loaded as it always
+                was, with a warning, since it cannot say which file was part-read.
         """
-        self._completed = [str(f) for f in position.get("pending", [])]
+        self._pending.clear()
+        self._current, self._resume, self._replay = None, None, []
+        self._legacy = position.get("v") != 2
+        if self._legacy:
+            self._completed = [str(f) for f in position.get("pending", [])]
+        else:
+            done = position.get("done", [])
+            self._ids.update((d["path"], tuple(d["id"])) for d in done)
+            self._completed = [d["path"] for d in done]
+            current = position.get("current")
+            if current is not None:
+                self._verify(current["path"], current["id"])
+                self._resume = (current["path"], int(current["rows"]))
+                self._pending.append(current["path"])
         self._completed_set = set(self._completed)
         self.confirm()
-        self._pending.clear()
+
+    def replay(self, position: dict) -> None:
+        """Serve an uncommitted epoch's recorded files first, so its replay reads them again.
+
+        Recovery re-runs the epoch it found write-ahead logged and not committed, under the
+        same batch id, and a sink that already wrote that id skips it. Discovering instead
+        could put a file that arrived since, and sorts earlier, under the old id, so the
+        sink would drop its rows and the original file's rows would be read again later.
+
+        Args:
+            position: What `snapshot_position` returned once the epoch was staged.
+        """
+        if position.get("v") != 2:
+            return  # a legacy position records too little to replay
+        current = position.get("current")
+        span = [(d["path"], d["id"], None) for d in position.get("done", [])]
+        if current is not None:
+            span.append((current["path"], current["id"], int(current["rows"])))
+        for path, recorded, _ in span:
+            self._verify(path, recorded)
+            if path not in self._pending:
+                self._pending.append(path)
+        self._replay = [(path, end) for path, _, end in span]
+
+    def _verify(self, path: str, recorded: list) -> None:
+        """Refuse to resume a file that is not the one the checkpoint read."""
+        found = (_safe_size(self._fs, path), _safe_mtime(path))
+        if found != tuple(recorded):
+            raise IOError(
+                f"{path} changed or was removed after a checkpoint recorded reading it "
+                f"(size and mtime {tuple(recorded)}, now {found}); a restart can only "
+                "resume the file it read. Restore the file, or start from a new checkpoint."
+            )
+        self._ids[path] = found
 
     # ---- Source protocol --------------------------------------------------
     def schema(self) -> pa.Schema:
@@ -378,17 +486,23 @@ class IncrementalFileSource:
     def iter_batches(self, projection: list[str] | None = None) -> Iterator[pa.RecordBatch]:
         """Run one discovery pass; yield the new files' batches via the file reader.
 
-        A file is marked *complete* only after its final batch has been yielded, so a
-        `confirm()` between micro-batches can never promote a file whose rows are still
-        in flight.
+        A replayed epoch comes first, as one batch, then the file `seek` left part-read,
+        then whatever discovery finds. The position is brought up to date before each
+        yield, since the engine write-aheads it the moment a batch is staged.
         """
-        for path in self.discover():
-            yield from self._reader(path).iter_batches(projection)
-            self.complete([path])
+        span, self._replay = self._replay, []
+        if span:
+            replayed = self._read_span(span, projection)
+            if replayed is not None:
+                yield replayed
+        resume, self._resume = self._resume, None
+        first = [resume] if resume is not None else []
+        for path, skip in [*first, *((f, 0) for f in self.discover())]:
+            yield from self._read_file(path, skip, projection)
         # Reaching here means the consumer drained the pass: under the streaming engine
-        # every batch yielded has been published (a publish precedes the next pull), and a
-        # direct reader has all the rows in hand. Either way the pass is durable. A crash
-        # part-way never gets here, which is exactly why the files stay replayable.
+        # every batch yielded has been published and committed (both precede the next
+        # pull), and a direct reader has all the rows in hand. Either way the pass is
+        # durable. A crash part-way never gets here, which is why the files stay replayable.
         self.confirm()
 
     def row_count(self) -> int | None:
@@ -417,12 +531,90 @@ class IncrementalFileSource:
         and publishes the whole pass as a single transaction — so the epoch's files are
         confirmed together or not at all.
         """
+        span, self._replay = self._replay, []
+        part_read = self._resume or next(((p, e) for p, e in span if e is not None), None)
+        if part_read is not None:
+            raise PlanError(
+                f"this checkpoint stopped part-way through {part_read[0]} (row "
+                f"{part_read[1]}), and a distributed run reads whole files, so it would "
+                "write that file's committed rows again. Resume it single-node until the "
+                "file is finished, then switch."
+            )
+        files = [path for path, _ in span] or self.discover()
         # The options ride the split for the reason `FileSplit` carries them everywhere
         # else: a worker rebuilds the reader from the split alone, so anything left out
         # reverts to its default on the cluster and nowhere else.
-        return [
-            FileSplit(self._format, path, dict(self._reader_options)) for path in self.discover()
-        ]
+        return [FileSplit(self._format, path, dict(self._reader_options)) for path in files]
+
+    def _read_file(
+        self, path: str, skip: int, projection: list[str] | None
+    ) -> Iterator[pa.RecordBatch]:
+        """Yield `path`'s batches after its first `skip` rows, looking one batch ahead.
+
+        The look-ahead is what lets the position call a file finished in the epoch that
+        carries its last batch rather than in the one after.
+        """
+        batches = _rows_between(self._reader(path).iter_batches(projection), skip, None)
+        rows, batch = skip, next(batches, None)
+        if batch is None:
+            self._finish(path)
+        while batch is not None:
+            following = next(batches, None)
+            rows += batch.num_rows
+            if following is None:
+                self._finish(path)
+            else:
+                self._current = (path, rows)
+            yield batch
+            batch = following
+
+    def _read_span(
+        self, span: list[tuple[str, int | None]], projection: list[str] | None
+    ) -> pa.RecordBatch | None:
+        """The rows a recorded epoch read, as the one batch that epoch staged.
+
+        Bounded by the recorded row counts rather than by the reader's batches, so the
+        replay matches even if those would now fall differently.
+        """
+        tables = []
+        for path, end in span:
+            skip = 0
+            if self._resume is not None and self._resume[0] == path:
+                skip, self._resume = self._resume[1], None
+            batches = _rows_between(self._reader(path).iter_batches(projection), skip, end)
+            tables.extend(pa.Table.from_batches([b]) for b in batches)
+            if end is None:
+                self._finish(path)
+            else:
+                self._current = self._resume = (path, end)
+        if not tables:
+            return None
+        return pa.concat_tables(tables, promote_options="default").combine_chunks().to_batches()[0]
+
+    def _finish(self, path: str) -> None:
+        self._current = None
+        self.complete([path])
+
+
+def _rows_between(
+    batches: Iterator[pa.RecordBatch], skip: int, end: int | None
+) -> Iterator[pa.RecordBatch]:
+    """`batches` cut to their rows ``[skip, end)`` (``end`` None: to the last), empty dropped.
+
+    Slicing is zero-copy, and a reader that cannot seek (compressed CSV, JSON lines) is still
+    exact: it decodes the skipped rows again and they are dropped here.
+    """
+    seen = 0
+    for batch in batches:
+        lo, seen = seen, seen + batch.num_rows
+        if end is not None and lo >= end:
+            return
+        start = max(skip - lo, 0)
+        stop = batch.num_rows if end is None else min(end - lo, batch.num_rows)
+        if stop > start:
+            yield (
+                batch if (start, stop) == (0, batch.num_rows) else batch.slice(start, stop - start)
+            )
 
 
 def _safe_size(fs: object, path: str) -> int:

@@ -66,6 +66,22 @@ def test_recover_resumes_after_last_commit(tmp_path):
     plan = recover(store)
     assert plan.start_batch == 3  # first uncommitted
     assert plan.seek == {0: {"value": 15}}  # position recorded at the last commit (b=2)
+    # The in-flight batch's own write-ahead, so the replay can read exactly that input.
+    assert plan.replay == {0: {"value": 20}}
+
+
+@pytest.mark.parametrize("committed", [0, None], ids=["after-a-commit", "before-any"])
+def test_recover_replays_nothing_but_a_staged_batch(tmp_path, committed):
+    """No write-ahead for the next batch means nothing was staged; a flush reads no input."""
+    store = CheckpointStore(str(tmp_path / "ckpt"))
+    if committed is not None:
+        store.record_offsets(committed, {0: {"value": 5}})
+        store.commit(committed)
+        assert recover(store).replay == {}
+    flush = 0 if committed is None else committed + 1
+    store.record_offsets(flush, {0: {"value": 9}}, finalize=True)
+    plan = recover(store)
+    assert plan.pending_finalize and plan.replay == {}
 
 
 def test_state_snapshot_round_trip(tmp_path):

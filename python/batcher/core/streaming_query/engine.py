@@ -189,6 +189,8 @@ class StreamingQueryEngine:
         self._pending_finalize = plan.pending_finalize
         if plan.seek and 0 in plan.seek:
             self._runner.seek(plan.seek[0])
+        if 0 in plan.replay:
+            self._runner.replay(plan.replay[0])
         if plan.state is None:
             return
         # Continue the chain rather than restarting the count. A restart that reset this to
@@ -503,6 +505,8 @@ class StreamingQueryEngine:
         published_at = perf_counter()
         if self._checkpoint is not None:
             self._commit_microbatch(self._published_token())
+        else:
+            self._runner.acknowledge()
         end = perf_counter()
         duration_ms = (end - t0) * 1000.0
         # Keyed as Spark keys `durationMs`, because a total alone cannot distinguish a slow
@@ -681,6 +685,7 @@ class StreamingQueryEngine:
         if snap is not None:
             write_state(self, snap)
         self._checkpoint.commit(self._batches, sink_token)
+        self._runner.acknowledge()  # not before: until the commit, recovery rereads the input
         # Recovery only ever needs the newest snapshot at or before the last committed
         # batch, plus the deltas after it — so everything older goes now, and a long-running
         # stateful stream keeps a bounded `state/` dir instead of accumulating one file per
