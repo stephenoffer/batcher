@@ -78,12 +78,47 @@ def record_batch_size(hub: MetadataHub | None, signature: str | None, size: int)
 
         def fold(s: Any) -> dict[str, float]:
             prior = (s or {}).get("size")
-            return {"size": new if prior is None else alpha * new + (1.0 - alpha) * float(prior)}
+            size = new if prior is None else alpha * new + (1.0 - alpha) * float(prior)
+            return {**(s or {}), "size": size}  # keeps the `safe` bound stored beside it
 
         hub.update_keyed_param(scoped(_LEARN_NS), signature, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("ml", "record autobatch size", exc)
         return
+
+
+def learned_safe_batch_size(hub: MetadataHub | None, signature: str | None) -> int | None:
+    """The largest batch a past out-of-memory ladder ran for this model, or `None` if none did.
+
+    Read with the same guards as `learned_batch_size`, for the same reason: a store outlives
+    the build that wrote it."""
+    if hub is None or signature is None:
+        return None
+    try:
+        s = hub.get_keyed_param(scoped(_LEARN_NS), signature) or {}
+    except Exception as exc:  # pragma: no cover - learning must never break a query
+        note_suppressed("ml", "read learned safe batch size", exc)
+        return None
+    v = s.get("safe")
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v < 1:
+        return None
+    return int(v)
+
+
+def record_safe_batch_size(hub: MetadataHub | None, signature: str | None, size: int) -> None:
+    """Persist the largest batch an out-of-memory ladder ran for a model, as a later run's ceiling.
+
+    Stored apart from the throughput optimum and **not** smoothed. The optimum is an average of
+    sizes that ran well; this is a bound, and averaging it with an older, larger one hands the
+    next run a size that has already failed. The latest ladder's figure replaces the last.
+    Best-effort — never raises into the inference loop."""
+    if hub is None or signature is None or not math.isfinite(size) or size < 1:
+        return
+    try:
+        safe = float(size)
+        hub.update_keyed_param(scoped(_LEARN_NS), signature, lambda s: {**(s or {}), "safe": safe})
+    except Exception as exc:  # pragma: no cover - learning must never break a query
+        note_suppressed("ml", "record autobatch safe size", exc)
 
 
 class ThroughputController:
@@ -147,7 +182,12 @@ class ThroughputController:
         # `improving` promptly grows the size straight back into the same failure. That
         # oscillation is what makes an inference job spend its life at the edge of an OOM,
         # paying the retry cost on a large fraction of its batches.
-        self._oom_ceiling: float | None = None
+        #
+        # Seeded from the largest size a past run's ladder ran, so a recurring job does not
+        # repeat the descent that taught it: without this the next run started from the
+        # smoothed optimum, grew past the size that fit, and paid every failure again.
+        safe = learned_safe_batch_size(hub, signature)
+        self._oom_ceiling: float | None = None if safe is None else float(max(safe, min_rows))
         # Consecutive OOMs. Each one backs the ceiling off further, so a device that keeps
         # failing converges downward instead of hovering just under a ceiling that is itself
         # too high (a co-tenant that grew, a longer-sequence shard).
@@ -159,7 +199,7 @@ class ThroughputController:
         self._best_throughput: float | None = None
         self._best_size: float | None = None
 
-    def note_oom(self, *, rows: int | None = None) -> int:
+    def note_oom(self, *, rows: int | None = None, fit: int | None = None) -> int:
         """Record that a batch ran out of device memory; return the size to use next.
 
         The predictive VRAM guard in `update` prevents most out-of-memory failures and cannot
@@ -177,23 +217,33 @@ class ThroughputController:
         A subsequent success clears the streak but not the ceiling: one batch fitting is not
         evidence that a size which already failed has become safe.
 
+        When the retry ran a smaller size (`fit`), the ceiling is that size rather than a
+        backoff from the failure. Backing off guesses at a size between the two and can land
+        above the true limit: from a failure at 8 and a success at 4, it chose 6, which failed
+        again. The size that ran is also stored for the next run (`record_safe_batch_size`).
+
         The batch size only shards rows, so this never changes a result — only how many rows
         are handed to the model at once.
 
         Args:
             rows: The size that failed, when the caller knows it. Defaults to the current
                 target, which is what it will be unless the caller re-batched underneath.
+            fit: The largest size that then ran, if one did. Ignored unless smaller than the
+                size that failed.
 
         Returns:
             The next batch-size target, always at least `min_rows`.
         """
         failed = float(rows if rows is not None and rows > 0 else self.current())
         self._oom_streak += 1
-        # Back off harder the more consecutive failures there have been: the first OOM only
-        # proves this size is too big, while a third in a row means the estimate of how much
-        # too big is itself wrong.
-        backoff = self._shrink**self._oom_streak
-        ceiling = max(float(self._min), failed * backoff)
+        if fit is not None and 0 < fit < failed:
+            ceiling = max(float(self._min), float(fit))
+            record_safe_batch_size(self._hub, self._signature, int(ceiling))
+        else:
+            # Back off harder the more consecutive failures there have been: the first OOM
+            # only proves this size is too big, while a third in a row means the estimate of
+            # how much too big is itself wrong.
+            ceiling = max(float(self._min), failed * self._shrink**self._oom_streak)
         current = self._oom_ceiling
         self._oom_ceiling = ceiling if current is None else min(current, ceiling)
         self._cur = self._oom_ceiling

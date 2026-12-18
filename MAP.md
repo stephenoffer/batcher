@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1658 Python modules across 238 packages and 356 Rust files across 14 crates.
+Covering 1659 Python modules across 238 packages and 356 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -531,7 +531,7 @@ ML data plane — actor-pool batch inference, training ingest, and preprocessing
 |---|---|---|
 | `_embed_dedup.py` | 45 | In-batch embedding deduplication — encode each distinct text once, gather back. |
 | `_estimator.py` | 277 | The scaffolding every fitted estimator in `batcher.ml` shares. |
-| `autobatch.py` | 287 | Adaptive batch-size control for inference — what Ray Data makes you hand-tune. |
+| `autobatch.py` | 337 | Adaptive batch-size control for inference — what Ray Data makes you hand-tune. |
 | `batch_format.py` | 13 | Re-export of the `batch_format` conversion, which now lives in `interop`. |
 | `cluster.py` | 349 | Unsupervised clustering — grouping rows by similarity, with no labels. |
 | `converters.py` | 243 | Framework converters — hand Arrow batches to NumPy / PyTorch training loops. |
@@ -609,8 +609,9 @@ Actor-pool batch inference — the ML data plane's orchestration layer.
 
 | module | lines | what it is |
 |---|---|---|
+| `oom.py` | 241 | Surviving a device out-of-memory by shrinking the batch, and reporting what that proved. |
 | `pipelines.py` | 367 | HuggingFace ``transformers.pipeline`` placement, precision, and the load-once class UDF. |
-| `pool.py` | 734 | The worker pool itself: dynamic batching, OOM survival, and bounded dispatch. |
+| `pool.py` | 622 | The worker pool itself: dynamic batching, OOM survival, and bounded dispatch. |
 
 ### `batcher/ml/llm/` — 6 · front-end
 
@@ -2932,7 +2933,7 @@ Config range/consistency validation, applied at every `Config` entry point.
 |---|---|---|
 | `accelerators.py` | 604 | Accelerator model to device memory — the one hardware fact a cluster cannot report. |
 | `device_share.py` | 316 | How much of one accelerator a claimant gets — the fractional-scheduling vocabulary. |
-| `events.py` | 561 | The engine's one observability event bus — every subsystem publishes here. |
+| `events.py` | 563 | The engine's one observability event bus — every subsystem publishes here. |
 | `logging.py` | 376 | Centralized logging for the whole engine — one configured `batcher.*` hierarchy. |
 | `mathx.py` | 131 | Small, exact numeric helpers shared across every subsystem — the one home for the idioms. |
 | `native.py` | 92 | The single accessor for the compiled Rust data plane (``batcher._native``). |
@@ -3008,7 +3009,7 @@ This process's own accelerators: which ones are its, how full they are, what an 
 | `oom.py` | 387 | Surviving a device out-of-memory: telling the three kinds apart, answering the right one. |
 | `presence.py` | 59 | Is there an accelerator in *this* process? — a three-valued answer, shared by two layers. |
 | `scope.py` | 452 | Which devices this process may actually use, and how much is left on each of them. |
-| `torch_memory.py` | 374 | PyTorch's caching allocator as a machine fact: how to read it, and how to configure it. |
+| `torch_memory.py` | 394 | PyTorch's caching allocator as a machine fact: how to read it, and how to configure it. |
 
 ### `batcher/_internal/hardware/engine/` — 0 · utility
 

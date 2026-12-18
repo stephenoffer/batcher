@@ -144,25 +144,26 @@ def test_the_dispatch_size_converges_on_what_fits_rather_than_collapsing():
 def test_the_bisection_reports_one_event_carrying_its_tightest_bound():
     # Directly, without the pool: the ladder over 64 rows against a limit of 8 discovers that
     # 16 fails and 8 fits, and 16 is the number worth reporting.
-    from batcher.ml.inference.pool import _run_with_oom_retry
+    from batcher.ml.inference.oom import _run_with_oom_retry
 
-    reported: list[int] = []
+    reported = []
     model = FragileModel(limit=8)
     _run_with_oom_retry(model, _batch(list(range(64))), reported.append)
     assert len(reported) == 1, f"one bisection reported {len(reported)} separate failures"
-    assert reported == [16], f"reported {reported} rather than the tightest failing size"
+    failed = [event.failed for event in reported]
+    assert failed == [16], f"reported {failed} rather than the tightest failing size"
 
 
 def test_a_ladder_that_cannot_recover_still_reports_what_it_learned():
     # The bound is worth keeping even when this batch is lost: the next one should not repeat
     # the whole descent.
-    from batcher.ml.inference.pool import _run_with_oom_retry
+    from batcher.ml.inference.oom import _run_with_oom_retry
 
     class _AlwaysFails:
         def __call__(self, batch):
             raise RuntimeError("CUDA out of memory. Tried to allocate rows")
 
-    reported: list[int] = []
+    reported = []
     with pytest.raises(RuntimeError):
         _run_with_oom_retry(_AlwaysFails(), _batch(list(range(32))), reported.append)
-    assert reported == [1]
+    assert [event.failed for event in reported] == [1]

@@ -259,6 +259,26 @@ def device_memory_used_fraction(
     return max(0.0, min(1.0, float(used) / total))
 
 
+def device_memory_reserved_bytes(backend: str | None = None) -> int | None:
+    """Bytes this process's allocator holds on the device the calling thread computes on.
+
+    The **reserved** figure, for the reason `device_memory_used_fraction` gives, and with no
+    ordinal: the reading is of whichever device the calling thread has current, which is the
+    one a worker that just ran out of memory was running on.
+
+    Args:
+        backend: The accelerator name; detected when omitted.
+
+    Returns:
+        The bytes, or `None` when torch is not loaded or reports no reading.
+    """
+    namespace = accelerator_namespace(backend)
+    if namespace is None:
+        return None
+    held = _reading(namespace, "memory_reserved", "current_allocated_memory", "memory_allocated")
+    return int(held) if held is not None else None
+
+
 def device_utilization(backend: str | None = None) -> float | None:
     """Accelerator busy fraction in [0, 1] as *torch* reports it, or `None`.
 

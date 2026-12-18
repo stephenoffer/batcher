@@ -11,13 +11,15 @@ over whole Arrow batches for the actor-pool path. Workers receive whole
 `pyarrow.RecordBatch`es — never per-row Python — so the control plane never touches
 a tuple in the hot path.
 
-Two responsibilities, two modules: `pool` is the pool and its batching/OOM/dispatch
-control, `pipelines` is the HuggingFace ``transformers`` placement and class UDF.
+Three responsibilities, three modules: `pool` is the pool and its batching and dispatch
+control, `oom` is the out-of-memory ladder and what it reports, and `pipelines` is the
+HuggingFace ``transformers`` placement and class UDF.
 The import path ``batcher.ml.inference`` is unchanged.
 """
 
 from __future__ import annotations
 
+from batcher.ml.inference.oom import _empty_cuda_cache, _is_cuda_oom, _run_with_oom_retry
 from batcher.ml.inference.pipelines import (
     _configure_cpu_inference_threads,
     _cpu_inference_thread_target,
@@ -32,10 +34,7 @@ from batcher.ml.inference.pool import (
     Worker,
     WorkerFactory,
     _DynamicBatcher,
-    _empty_cuda_cache,
-    _is_cuda_oom,
     _LatencyController,
-    _run_with_oom_retry,
 )
 
 __all__ = ["InferencePool", "Worker", "WorkerFactory", "transformers_pipeline_encoder"]

@@ -194,7 +194,7 @@ instead, which is what offline batch work wants. Whichever you choose, `min_batc
 of its row target once its rows reach that many bytes. The pool cuts each batch only when a
 worker is free to take it, so a size lowered in the meantime applies to it.
 
-A batch that exhausts accelerator memory doesn't fail the job. The pool frees the cache, runs the two halves, and concatenates them, and only a single row that still runs out of memory raises. Two cases skip the split. A fragmented allocator is retried once at the same size after its cache is released, and a device whose memory another process holds re-raises at once, since shrinking this batch can't free it. Either way, the failure also lowers the batch size for the rest of the run, though never below `min_batch_rows`, so it isn't repeated on every later batch.
+A batch that exhausts accelerator memory doesn't fail the job. The pool frees the cache, runs the two halves, and concatenates them, and only a single row that still runs out of memory raises. Two cases skip the split. A fragmented allocator is retried once at the same size after its cache is released, and a device whose memory another process holds re-raises at once, since shrinking this batch can't free it. Either way, the failure also lowers the batch size for the rest of the run, though never below `min_batch_rows`, so it isn't repeated on every later batch. After a split, the new size is the largest piece that ran. A batch that needed the split isn't used to tune the batch size, because its pieces ran at sizes no controller chose.
 
 ## Overlapping stages with `run_pipeline`
 

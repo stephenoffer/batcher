@@ -15,6 +15,7 @@ a tuple in the hot path.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import threading
 import time
 from collections import deque
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from batcher._internal.errors import PlanError
 from batcher._internal.mathx import clamp
 from batcher.config import active_config
+from batcher.ml.inference.oom import OomEvent, _run_with_oom_retry
 from batcher.plan.types import logical_bytes
 
 if TYPE_CHECKING:
@@ -47,151 +49,8 @@ Worker = Callable[["pa.RecordBatch"], "pa.RecordBatch"]
 WorkerFactory = Callable[[], Worker]
 """Builds a `Worker`, called exactly once per pool slot so the model loads once."""
 
-
-def _is_cuda_oom(exc: BaseException) -> bool:
-    """Whether `exc` is an accelerator out-of-memory error.
-
-    Delegates to the one classifier in `_internal.hardware.devices`, because the same question
-    is asked by the distributed fault policy and by the OOM ladder, and three copies of a
-    substring list is how one of them silently stops recognizing a vendor the others handle
-    (this copy did not know HIP's phrasing, so the halving retry was inert on every ROCm host).
-    """
-    from batcher._internal.hardware.devices import is_device_oom
-
-    return is_device_oom(exc)
-
-
-def _empty_cuda_cache() -> None:
-    """Best-effort release of cached accelerator blocks so a halved retry has room to run.
-
-    Delegates to `release_device_cache`, which collects Python garbage *before* emptying the
-    cache. That ordering is what the local version was missing: on this path the failing
-    batch's tensors are still referenced by the exception's traceback frames, so the allocator
-    cannot return their blocks and the retry re-ran with much of the memory that just
-    overflowed."""
-    from batcher._internal.hardware.devices import release_device_cache
-
-    with contextlib.suppress(Exception):
-        release_device_cache()
-
-
-def _run_with_oom_retry(
-    worker: Worker,
-    batch: pa.RecordBatch,
-    on_oom: Callable[[int], None] | None = None,
-    *,
-    _failed: list[int] | None = None,
-) -> tuple[pa.RecordBatch, float]:
-    """Run `worker(batch)`, surviving a device OOM by releasing memory and shrinking.
-
-    A transient VRAM spike (a fragmented allocator, a co-tenant model) can OOM a batch that
-    would fit at half the size. Rather than fail the job, free the cache and run the two halves
-    independently, concatenating their per-row-independent inference outputs — equivalent to
-    the whole batch. Re-raises once a single row still OOMs (a genuine over-allocation, not a
-    too-large batch) or for any non-OOM error.
-
-    Two refinements over halving unconditionally, both from `classify_oom`:
-
-    * A **fragmented** allocator is retried once at the *same* size after its cached blocks are
-      released. The memory was there all along in pieces too small to serve the request, so
-      halving throws away half the throughput to work around a problem that releasing the
-      cache just solved. If it fails again the size really is the issue and the split proceeds.
-    * An **occupied** device — one whose memory a co-tenant holds — is not split at all. This
-      process's batch is not what filled the device, so halving it sixteen times recovers
-      nothing and turns one placement mistake into minutes of wasted GPU time. The error is
-      re-raised with what was measured, which is what a scheduler needs to act on.
-
-    Args:
-        worker: The per-batch transform to run.
-        batch: The batch to run it on.
-        on_oom: Called with the row count that failed, before the batch is split. This is how
-            the batch-size controller learns of a failure it could not predict; without it the
-            halved batch succeeds, reports good throughput, and the climb grows straight back
-            into the same OOM.
-        _failed: Row counts that have already failed in this bisection. Internal: the top-level
-            call creates it and the halves share it, which is what makes the whole ladder one
-            reported event — see below.
-
-    Returns:
-        `(output_batch, latency_ms)`; on a split, latency is the halves' sum.
-
-    **One event, one report — of the smallest size that failed.** Two things were wrong here
-    and they compound.
-
-    The controller counts *consecutive* out-of-memory failures and backs off harder on each,
-    reasoning that a repeat means the estimate of how much too big the batch was is itself
-    wrong. The levels of one bisection are not repeats — they are one failure being narrowed —
-    so reporting each of them inflated the streak by the depth of the ladder and compounded the
-    backoff by it. Measured against a model that accepts 16 rows: a single 256-row batch drove
-    the ceiling to **1 row**, and every later batch in the run was dispatched one row at a
-    time. Nothing failed, nothing warned, and the job ran at a sixteenth of the throughput the
-    device was capable of.
-
-    Reporting the *outermost* size instead is correct but nearly useless. A bisection ends
-    knowing that 32 failed and 16 fit — a bracket around the true limit — and saying only "256
-    failed" throws that away, leaving the ceiling to crawl down at the backoff ratio over eight
-    more failed batches. Reporting the smallest failure gives the controller the tightest upper
-    bound the event actually established, so it converges in two or three events instead of
-    eight, and lands just under the size that fits rather than far below it.
-    """
-    top = _failed is None
-    failed = [] if top else _failed
-    start = time.perf_counter()
-    try:
-        out = worker(batch)
-        return out, (time.perf_counter() - start) * 1000.0
-    except Exception as exc:
-        if not _is_cuda_oom(exc):
-            raise
-        from batcher._internal.hardware.devices import classify_oom
-
-        verdict = classify_oom(exc)
-        if not verdict.should_shrink:
-            raise
-        failed.append(batch.num_rows)
-        _empty_cuda_cache()
-        if verdict.should_retry_same_size:
-            try:
-                out = worker(batch)
-                if top:
-                    _report_oom(on_oom, failed)
-                return out, (time.perf_counter() - start) * 1000.0
-            except Exception as retry_exc:
-                if not _is_cuda_oom(retry_exc):
-                    raise
-        if batch.num_rows <= 1:
-            if top:
-                _report_oom(on_oom, failed)
-            raise
-        mid = batch.num_rows // 2
-        try:
-            left, left_ms = _run_with_oom_retry(worker, batch.slice(0, mid), on_oom, _failed=failed)
-            right, right_ms = _run_with_oom_retry(worker, batch.slice(mid), on_oom, _failed=failed)
-        finally:
-            # After the bisection, so `failed` holds the whole bracket rather than only the
-            # size this level started with. In a `finally` because a ladder that ends in a
-            # genuine over-allocation still established a bound worth keeping.
-            if top:
-                _report_oom(on_oom, failed)
-        from batcher.plan.types import one_batch
-
-        # Concatenate the halves into a single batch. `one_batch` is the shared compaction:
-        # it keeps every row and raises a clear error on a genuine offset overflow rather
-        # than returning a prefix, which a large binary, string or list inference output
-        # can reach.
-        return one_batch([left, right]), left_ms + right_ms
-
-
-def _report_oom(on_oom: Callable[[int], None] | None, failed: list[int]) -> None:
-    """Tell the batch-size controller the tightest size this bisection proved does not fit.
-
-    Once per event and never from inside the recursion. Best-effort: telemetry must not fail a
-    batch the ladder already recovered.
-    """
-    if on_oom is None or not failed:
-        return
-    with contextlib.suppress(Exception):
-        on_oom(min(failed))
+#: A dispatched batch's output, its latency, and the out-of-memory ladder it needed, if any.
+_Done = tuple["pa.RecordBatch", float, "OomEvent | None"]
 
 
 class _DynamicBatcher:
@@ -448,7 +307,7 @@ class InferencePool:
             max_bytes=max_batch_bytes,
         )
 
-    def _note_oom(self, rows: int) -> None:
+    def _note_oom(self, event: OomEvent) -> None:
         """Lower the batch-size target after a batch ran out of device memory.
 
         The retry recovers the *rows*; this is what stops the same failure recurring on the
@@ -463,20 +322,21 @@ class InferencePool:
         read before the failure.
         """
         with self._ctl_lock:
-            target = self._oom_target(rows)
+            target = self._oom_target(event)
             if self._oom_ceiling is None or target < self._oom_ceiling:
                 self._oom_ceiling = target
             self._batcher.set_target(self._bounded(target))
 
-    def _oom_target(self, rows: int) -> int:
+    def _oom_target(self, event: OomEvent) -> int:
         """The post-OOM batch-size ceiling, called with the controller lock held."""
         if self._throughput_ctl is not None:
-            return self._throughput_ctl.note_oom(rows=rows)
+            return self._throughput_ctl.note_oom(rows=event.failed, fit=event.fit)
         # Neither a fixed size nor the latency PID has a failure input, and giving the PID one
-        # would hand it a second, incommensurable objective. Halving the size that failed is the
-        # equivalent action, and `_bounded` holds every later target under it: one batch that
-        # fits is no evidence that a size which already failed has become safe.
-        return max(self._min_rows, rows // 2)
+        # would hand it a second, incommensurable objective. The largest size the ladder ran is
+        # the equivalent action, or half the failure when nothing ran, and `_bounded` holds
+        # every later target under it: one batch that fits is no evidence that a size which
+        # already failed has become safe.
+        return max(self._min_rows, event.fit or event.failed // 2)
 
     def _bounded(self, target: int) -> int:
         """`target` inside the row bounds and under any out-of-memory ceiling."""
@@ -512,7 +372,9 @@ class InferencePool:
             return self._throughput_ctl.update(throughput, vram)
         return None
 
-    def _publish_batch(self, rows: int, latency_ms: float, blocked_ms: float, pending: int) -> None:
+    def _publish_batch(
+        self, rows: int, latency_ms: float, blocked_ms: float, pending: int, oom: OomEvent | None
+    ) -> None:
         """Report one finished micro-batch and the pool's depth on the event bus.
 
         The pool already measures every one of these for its own controller and then threw
@@ -527,18 +389,31 @@ class InferencePool:
         and want opposite fixes — more workers, or a faster source.
 
         A no-op when nothing is listening, which is the default; this runs once per
-        micro-batch, so it must cost a tuple check on the common path.
+        micro-batch, so it must cost a tuple check on the common path. A batch that ran out of
+        memory and was split carries what its ladder learned as well.
         """
         from batcher._internal import events
 
         if not events.listening():
             return
+        ladder = (
+            {}
+            if oom is None
+            else {
+                "oom_failed": oom.failed,
+                "oom_fit": oom.fit,
+                "oom_retry_ms": oom.retry_ms,
+                "oom_reserved_bytes": oom.reserved_bytes,
+                "oom_batch": oom.batch,
+            }
+        )
         events.publish(
             events.INFER,
             name="inference",
             rows=rows,
             latency_ms=latency_ms,
             blocked_ms=blocked_ms,
+            **ladder,
         )
         events.publish(events.POOL, name="inference", size=self._num_workers, pending=pending)
 
@@ -573,14 +448,22 @@ class InferencePool:
             _close_workers(built)
             raise
 
-        def dispatch(batch: pa.RecordBatch) -> tuple[pa.RecordBatch, float]:
+        def dispatch(batch: pa.RecordBatch, number: int) -> _Done:
             worker = workers.get()
+            ladder: list[OomEvent] = []
+
+            def note(event: OomEvent) -> None:
+                ladder.append(event)
+                self._note_oom(event)
+
             try:
-                return _run_with_oom_retry(worker, batch, self._note_oom)
+                out, latency_ms = _run_with_oom_retry(worker, batch, note, batch_id=number)
             finally:
                 workers.put(worker)
+            return out, latency_ms, ladder[0] if ladder else None
 
-        pending: deque[Future[tuple[pa.RecordBatch, float]]] = deque()
+        numbers = itertools.count()
+        pending: deque[Future[_Done]] = deque()
         try:
             with ThreadPoolExecutor(max_workers=self._num_workers) as pool:
 
@@ -588,13 +471,18 @@ class InferencePool:
                     blocked = time.perf_counter()
                     head = pending.popleft()
                     done = head.done()
-                    out, latency_ms = head.result()  # blocks until the head is done
+                    out, latency_ms, oom = head.result()  # blocks until the head is done
                     # Time the *consumer* spent waiting on this pool, which is what
                     # distinguishes a saturated pool from a starved one — and is zero
                     # whenever the head had already finished before we asked.
                     blocked_ms = 0.0 if done else (time.perf_counter() - blocked) * 1000.0
-                    self._publish_batch(out.num_rows, latency_ms, blocked_ms, len(pending))
-                    self._next_target(out, latency_ms)
+                    self._publish_batch(out.num_rows, latency_ms, blocked_ms, len(pending), oom)
+                    if oom is None:
+                        # A split batch is credited to no controller. Its rows ran as pieces
+                        # at sizes no controller chose, and its time includes the attempts
+                        # that failed, so as one sample it would credit a size the device
+                        # never ran. The ladder's event has already moved the target.
+                        self._next_target(out, latency_ms)
                     return out
 
                 def drain(block: bool) -> Iterator[pa.RecordBatch]:
@@ -621,7 +509,7 @@ class InferencePool:
                             return  # the target rose while this waited: read more input first
                         for piece in pieces:
                             yield from make_room()
-                            pending.append(pool.submit(dispatch, piece))
+                            pending.append(pool.submit(dispatch, piece, next(numbers)))
                         yield from drain(block=False)
 
                 try:

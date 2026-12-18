@@ -134,7 +134,9 @@ GPU = "gpu"
 #: One inference micro-batch completed on a worker. Fields: ``rows``, ``latency_ms``,
 #: ``blocked_ms`` (time the worker waited for its next input — the pipeline-starvation
 #: signal). `name` is the stage label. This is the per-batch reading `InferencePool` already
-#: measures for its controller and otherwise discards.
+#: measures for its controller and otherwise discards. A batch that ran out of device memory
+#: and was split also carries its ladder's `OomEvent` (`ml/inference/oom.py`): ``oom_failed``,
+#: ``oom_fit``, ``oom_retry_ms``, ``oom_reserved_bytes`` and ``oom_batch``.
 INFER = "infer"
 #: An input was dropped under ``on_error="skip"`` — one unreadable file or split, not one
 #: row: the file could not be read, so how many rows it held is exactly what is unknown.
