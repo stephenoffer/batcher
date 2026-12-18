@@ -359,6 +359,19 @@ class ResourceManager:
         """
         return self._spill.peak_bytes(plan)
 
+    def estimate_is_advisory(self, plan: PhysicalPlan) -> bool:
+        """Whether `estimated_bytes(plan)` rests on a guess, so no refusal may be based on it.
+
+        Admission's rule (`policies.admission._rests_on_a_guess`), asked of the estimate the
+        reservation charges. A guess routes a plan out-of-core but never fails a legitimate
+        query; an estimate sized from measured or exact cardinalities is an enforced budget,
+        and a denial of it is a real one. True when nothing was sized at all.
+        """
+        from batcher.carbonite.memory import binding_operator
+        from batcher.carbonite.policies.admission import _rests_on_a_guess
+
+        return _rests_on_a_guess(plan, binding_operator(plan))
+
     def should_spill(self, plan: PhysicalPlan) -> bool:
         """Whether `plan` should run out-of-core rather than in memory.
 

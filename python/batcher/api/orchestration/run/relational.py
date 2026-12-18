@@ -307,12 +307,12 @@ def _run_relational_scoped(
                 + ")"
             )
 
-    resolved = resolve_sources(sources, opt, ctx)
-
     # Reserve the estimated envelope against the process-wide buffer pool for the duration
     # of execution, so concurrent queries draw on one budget. When the reservation does not
     # fit, prefer the out-of-core path over racing them into an OOM — reserve-before-allocate
-    # is only real if a `False` actually changes behavior.
+    # is only real if a `False` actually changes behavior. The sources are read only once the
+    # reservation is decided: resolving them first held every one in memory before the
+    # budget had been asked.
     with rm.reserve(rm.estimated_bytes(opt)) as granted:
         if not granted:
             from batcher.plan.profile.usage import UsageStopwatch
@@ -331,6 +331,13 @@ def _run_relational_scoped(
                     plan, logical_opt, ctx, rm, sources, rows, decisions, started=started
                 )
                 return spilled, decisions
+            # Out-of-core is unavailable, and running resident here is running without the
+            # lease the pool just refused. A spill that cannot happen does not turn the
+            # denial into permission; only an estimate that rests on a guess does, by the
+            # admission contract.
+            if not rm.estimate_is_advisory(opt):
+                raise _reservation_denied(rm.estimated_bytes(opt))
+        resolved = resolve_sources(sources, opt, ctx)
         # The phase a reader came for: everything above it is planning (`orchestration.phases`).
         phases.begin("core.execute")
         mark = time.perf_counter()
@@ -352,3 +359,14 @@ def _run_relational_scoped(
 
         ctx.profile.decisions.append(resource_decision(rm))
     return table, decisions
+
+
+def _reservation_denied(estimated: int) -> Exception:
+    """The refusal for a denied reservation whose plan has no out-of-core path to take."""
+    from batcher._internal.errors import MemoryBudgetExceededError
+
+    return MemoryBudgetExceededError(
+        f"the memory reservation for this plan's estimated {estimated:,} bytes was denied and "
+        "the plan has no out-of-core path; raise memory.max_memory_bytes, wait for concurrent "
+        "queries to finish, or run it distributed"
+    )
