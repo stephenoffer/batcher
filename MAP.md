@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1659 Python modules across 238 packages and 356 Rust files across 14 crates.
+Covering 1659 Python modules across 238 packages and 357 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -3254,7 +3254,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `bloom.rs` | 197 | Bloom-filter FFI for the distributed runtime join reduction. |
 | `chunked/dictionary.rs` | 78 | The driving scan's group-key-only string columns, handed on dictionary-encoded. |
 | `chunked/late.rs` | 441 | Late materialization for the Parquet driving scan: the plan's own `Filter`, and the runtime join filters the executor places on the scan, as… |
-| `chunked/mod.rs` | 728 | The FFI entry point for streaming one source into the engine chunk by chunk. |
+| `chunked/mod.rs` | 744 | The FFI entry point for streaming one source into the engine chunk by chunk. |
+| `chunked/ranges.rs` | 38 | Skip the row groups a runtime join filter's key range cannot reach. |
 | `chunked/resident.rs` | 152 | The plan's other Parquet scans, read by the engine before it runs instead of by the control plane. |
 | `errors.rs` | 141 | Classified engine exceptions at the PyO3 boundary. |
 | `flight.rs` | 728 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
@@ -3359,7 +3360,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/group/mod.rs` | 37 | Group-key assignment and the parallel `combine` regroup. |
 | `agg/group/runs.rs` | 259 | Group assignment for a key that arrives in sorted order — runs instead of a hash table. |
 | `agg/group/short_key.rs` | 199 | Short byte-string keys (≤ 7 bytes) as one `u64` each, and the small table that groups them. |
-| `agg/inputs/mod.rs` | 194 | Bringing an aggregate call's inputs to a type the accumulator kernels read. |
+| `agg/inputs/mod.rs` | 197 | Bringing an aggregate call's inputs to a type the accumulator kernels read. |
 | `agg/int_sum/mod.rs` | 333 | The partial state of an integer `SUM`: an exact 128-bit total, range-checked only when it is finalized. |
 | `agg/masked.rs` | 109 | [`partial`] over the rows a filter keeps, without gathering them out first. |
 | `agg/median/mod.rs` | 764 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
@@ -3370,7 +3371,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/spill/mod.rs` | 33 | Spilling (grace) hash aggregation — bounded-memory `combine` + `finalize`. |
 | `agg/spill/store.rs` | 800 | The two spill stores and the codec that writes them. |
 | `agg/stats.rs` | 463 | Two-input covariance/correlation and single-input skewness/kurtosis. |
-| `agg/var.rs` | 335 | Variance / standard-deviation / mean finalizers and their shared (sum, sum_of_squares, count) partial-state producer. |
+| `agg/var.rs` | 340 | Variance / standard-deviation / mean finalizers and their shared (sum, sum_of_squares, count) partial-state producer. |
 | `byte_key.rs` | 261 | The one reading of a **byte-lexicographic** key column: `Utf8`, `LargeUtf8`, `Binary`, `LargeBinary` and `FixedSizeBinary`. |
 | `error.rs` | 138 | The crate's error type: how the stateful runtime structures report failure. |
 | `gather/concat_fixed.rs` | 63 | The fixed-width arm of [`super::concat_columns`]: one output buffer, filled across cores. |

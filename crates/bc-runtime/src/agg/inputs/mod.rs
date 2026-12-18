@@ -99,9 +99,11 @@ fn widens_decimal(func: AggFunc) -> bool {
 /// accumulator rather than in the input — see [`super::MEAN_INT_ACCUMULATOR`]. `finalize_mean`
 /// divides the exact sum by the count in f64, so only the final division rounds.
 ///
-/// Decimal *is* widened to Float64: its sums are already exact in `sum_acc`, but they carry
-/// the *input's* declared precision, which a sum can exceed — and `avg` returns DOUBLE in
-/// DuckDB either way, so the promotion costs nothing a decimal AVG could have kept.
+/// A `Decimal128` `Mean` is not widened either: `sum_acc` sums it exactly into
+/// `decimal(38, s)`, as `SUM` does, and `finalize_mean` divides that sum once by
+/// `count · 10^scale`. Widening summed it in f64 and divided twice, which left TPC-DS q44's
+/// `avg(ss_net_profit)` a bit or two from DuckDB's correctly rounded quotient and broke a tie
+/// its `rank()` keeps. A `Decimal256` `Mean` is still widened: its state has no exact finalize.
 pub(super) fn widen_mean_inputs(calls: &[AggCall]) -> Result<Option<Vec<AggCall>>, RuntimeError> {
     // The accumulator each widened type takes, or `None` for a type that stays as it is.
     let target = |c: &AggCall| -> Option<DataType> {
@@ -109,6 +111,7 @@ pub(super) fn widen_mean_inputs(calls: &[AggCall]) -> Result<Option<Vec<AggCall>
             return None;
         }
         match c.values.as_ref()?.data_type() {
+            DataType::Decimal128(_, _) if matches!(c.func, AggFunc::Mean) => None,
             DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => Some(DataType::Float64),
             _ => None,
         }

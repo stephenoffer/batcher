@@ -1046,6 +1046,29 @@ mod tests {
         assert!((og[0].as_primitive::<Float64Type>().value(0) - 2.5).abs() < 1e-9);
     }
 
+    /// `AVG(decimal)` is the exact sum divided once, so it is the correctly rounded quotient.
+    /// TPC-DS q44 at sf10 ranks items by it: dividing by the scale and then the count gave
+    /// `-759.5600000000001` for three `-759.56`s, which broke a tie DuckDB keeps.
+    #[test]
+    fn mean_over_decimal128_is_the_correctly_rounded_quotient() {
+        use arrow::array::Decimal128Array;
+        let mean = |raw: Vec<i128>| {
+            let n = raw.len();
+            let dec = Decimal128Array::from(raw)
+                .with_precision_and_scale(7, 2)
+                .unwrap();
+            let calls = [AggCall::new(AggFunc::Mean, Some(Arc::new(dec) as ArrayRef))];
+            let p = partial(&[], &calls, n).expect("partial");
+            let out = finalize(&[AggFunc::Mean], &p).expect("finalize");
+            out[0].as_primitive::<Float64Type>().value(0)
+        };
+        assert_eq!(mean(vec![-75_956; 3]).to_bits(), (-759.56f64).to_bits());
+        // Eleven -759.65s and a -759.66: the sum is -9115.81 over twelve rows.
+        let mut twelve = vec![-75_965i128; 11];
+        twelve.push(-75_966);
+        assert_eq!(mean(twelve).to_bits(), (-911_581f64 / 1_200f64).to_bits());
+    }
+
     /// `SUM(decimal(7, 2))` is `decimal(38, 2)` on every path that builds its state — the
     /// per-call kernel (one aggregate), the fused one (several), and the keyless one — and a
     /// sum split across partials and combined is the single-node sum, value **and** type.

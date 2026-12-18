@@ -300,20 +300,25 @@ pub(crate) fn finalize_mean(sum: &ArrayRef, count: &ArrayRef) -> Result<ArrayRef
                 );
             }
         }
-        // The exact 128-bit accumulator an integer AVG sums into (`MEAN_INT_ACCUMULATOR`).
-        // The whole sum is carried exactly to here, so the single division below is the
-        // only rounding in the aggregate — which is what makes `AVG` over large integers
-        // correct rather than merely close. `scale` is 0 for that accumulator; honouring a
-        // non-zero one anyway keeps this correct if a decimal sum state ever reaches it.
+        // The exact 128-bit accumulator an integer AVG sums into (`MEAN_INT_ACCUMULATOR`), and
+        // a decimal AVG's sum at the input's scale. The whole sum is carried exactly to here,
+        // so the single division below is the only rounding in the aggregate — which is what
+        // makes `AVG` over large integers correct rather than merely close.
+        //
+        // One division by `count · 10^scale`, not one by `10^scale` and another by the count:
+        // each rounds, and two can miss the correctly rounded quotient DuckDB returns.
+        // `-2278.68 / 3` came back `-759.5600000000001`, which broke TPC-DS q44's tie with an
+        // item averaging exactly `-759.56` and ranked it 9th where DuckDB ranks both 8th.
         DataType::Decimal128(_, scale) => {
             let sums = sum.as_primitive::<arrow::datatypes::Decimal128Type>();
-            let divisor = 10f64.powi(i32::from(*scale));
+            let unit = 10f64.powi(i32::from(*scale));
             for i in 0..counts.len() {
-                push_mean(
-                    &mut b,
-                    sums.is_valid(i).then(|| sums.value(i) as f64 / divisor),
-                    counts.value(i),
-                );
+                let c = counts.value(i);
+                if sums.is_valid(i) && c > 0 {
+                    b.append_value(sums.value(i) as f64 / (c as f64 * unit));
+                } else {
+                    b.append_null();
+                }
             }
         }
         other => {
