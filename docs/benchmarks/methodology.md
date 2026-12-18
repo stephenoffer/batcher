@@ -37,7 +37,9 @@ print(theirs)
 ## How a ratio is computed
 
 - Every headline figure is a geometric mean of per-query `batcher_ms / engine_ms`. Lower is better, and below 1.00 is a Batcher win.
-- Timings are best of N, warm: one execution is discarded, then N are timed.
+- Engines are timed in rounds. After its correctness run and one warm-up, every engine runs once per round, and each round runs the engines in an order shuffled from the case name. A machine that changes speed during a case then slows every engine alike.
+- A case's ratio is the median of its per-round ratios, and the suite figure is the geometric mean of those medians, with a 95% interval from resampling the cases. Best of N is printed beside it as a description of the fastest run, not as the claim. A board drawn by `benchmarks/manifest.py` from a record older than paired rounds labels its ratio `(best-of-N)`.
+- An engine that keeps the cluster reserved between its calls, which distributed Batcher does, is timed in a block of its own instead, and gives the cluster back before the next engine runs.
 - Every engine reads the same source data, loaded once into Arrow.
 - Each table names the number of cases it averages and the machine it ran on.
 
@@ -74,12 +76,13 @@ Compare ratios within a table. Absolute times from different machines aren't com
 On TPC-H, Batcher runs DataFrame pipelines on 8 of the 22 queries ([`benchmarks/suites/standard/tpch_dataframe.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/suites/standard/tpch_dataframe.py)) and {py:func}`bt.sql <batcher.sql>` on the other 14. DuckDB and Spark run the SQL text throughout.
 :::
 
-:::{dropdown} What the harness prints beside best-of-N
+:::{dropdown} What the harness prints beside the headline
 The harness keeps every timed repetition ([`benchmarks/harness/timing.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/harness/timing.py)) and prints, per engine and case:
 
 - `first_ms`, the first call, which is also the correctness run.
-- `best_ms`, the headline figure.
-- `median_ms` and `p95_ms` over the timed repetitions.
+- `warm_ms`, the untimed warm-up, which is the first run on a warm plan.
+- `best_ms`, the fastest timed run.
+- `median_ms` over the timed runs, and `p95_ms` only from 20 or more of them, because the nearest-rank 95th percentile of fewer is the slowest run.
 - `cpu_ms`, the CPU time of the best repetition in this process.
 
 A cell with no timing says why: `n/a` (no form of the query), `OOM`, `ERR`, or `-` (not measured). `python benchmarks/run.py --repeat N` reruns a selection and reports the spread, and `--isolate` runs each case in its own subprocess. `run.py` names the mode in its header.

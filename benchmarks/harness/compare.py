@@ -39,7 +39,7 @@ from .matching import unmatched_group
 from .names import canonical_names
 from .order import order_violation
 from .promotions import UNEXPLAINED, _type_pairs, disposition, type_differences
-from .timing import Timing, bench_samples, timed_call
+from .timing import Timing, interleaved_samples, timed_call
 
 # Absolute / relative tolerance for the pairwise float comparison.
 FLOAT_ATOL = 1e-6
@@ -268,6 +268,7 @@ class EngineResult:
     correct: bool | None = None  # None until checked
     first_ms: float | None = None
     samples_ms: list[float] = field(default_factory=list)
+    warm_ms: float | None = None
     cpu_ms: float | None = None
     # The four checks behind `correct`, each reported on its own (`_check_against`): `names`,
     # `types`, `values` and `order`. `types` never moves `correct`; it says whether the
@@ -283,7 +284,7 @@ class EngineResult:
 
     @property
     def p95_ms(self) -> float | None:
-        return Timing(self.samples_ms).quantile(0.95)
+        return Timing(self.samples_ms).p95
 
 
 @dataclass
@@ -429,6 +430,16 @@ def _release_engine(engine: str, lineup: list[str]) -> None:
         engines_mod.get(engine).release()
     except Exception:  # pragma: no cover - teardown must never fail a case
         pass
+
+
+def _holds_cluster(lineup: list[str]) -> bool:
+    """Whether an engine in `lineup` keeps the cluster reserved between its own calls."""
+    import engines as engines_mod
+
+    try:
+        return any(engines_mod.get(engine).holds_cluster for engine in lineup)
+    except KeyError:  # a name no adapter is registered under: a test's stand-in
+        return False
 
 
 def _lost_check(er: EngineResult) -> bool:
@@ -612,18 +623,21 @@ def compare(
 
     # Timing: only time engines that produced a result. Even on a correctness
     # FAILURE we time them (useful signal), but the row stays marked FAILED.
-    for engine in timing_order(name, list(outputs)):
-        fn = fns[engine]
-        _mark(engine)
-        try:
-            timing = bench_samples(fn, runs=runs)
-        except Exception as exc:
+    # Engines share interleaved rounds (`interleaved_samples`), unless one holds the cluster
+    # between calls: then each is timed alone and gives the cluster back before the next.
+    order = timing_order(name, list(outputs))
+    for block in [[e] for e in order] if _holds_cluster(order) else [order]:
+        timings, failed = interleaved_samples(
+            {e: fns[e] for e in block}, runs, name, on_start=_mark
+        )
+        for engine, exc in failed.items():
             result.engines[engine].error = f"timing failed: {exc}"
-        else:
+        for engine, timing in timings.items():
             er = result.engines[engine]
-            er.ms, er.samples_ms = timing.best, timing.wall_ms
+            er.ms, er.samples_ms, er.warm_ms = timing.best, timing.wall_ms, timing.warm_ms
             er.cpu_ms = timing.cpu_ms[timing.wall_ms.index(timing.best)]
-        _release_engine(engine, engines)
+        for engine in block:
+            _release_engine(engine, engines)
 
     if result.status == "OK" and any(e.error and e.error != "n/a" for e in result.engines.values()):
         # At least one engine errored out (but others agreed). Flag it.

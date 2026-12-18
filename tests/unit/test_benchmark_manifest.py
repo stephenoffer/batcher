@@ -174,13 +174,15 @@ def test_the_run_record_stores_each_plan_once(tmp_path: Path) -> None:
 
 
 def _summary(engine: str, value: float, wins: int, excluded: dict | None = None) -> dict:
-    worst = ["q7", 2.5]
+    """A summary as a paired-rounds record holds it: `value` is best-of-N, beside the median."""
     return {
         "engine": engine,
-        "value": value,
+        "value": value - 0.05,
+        "median_value": value,
+        "interval": [value - 0.1, value + 0.1],
         "wins": wins,
         "excluded": excluded or {},
-        "worst": worst,
+        "worst": ["q7", 2.5],
     }
 
 
@@ -208,8 +210,8 @@ def test_every_board_cell_links_the_record_it_came_from(tmp_path: Path) -> None:
     link = "(results/a.json)"
     assert cells == [
         "tpcds 10",
-        f"[0.800]{link}",
-        f"[0.500]{link}",
+        f"[0.800 [0.700, 0.900]]{link}",
+        f"[0.500 [0.400, 0.600]]{link}",
         f"[3 of 5]{link}",  # the FAILED case stays in the denominator
         f"[q7 2.50x]{link}",
         f"[1 FAILED, 1 not run]{link}",
@@ -221,5 +223,12 @@ def test_a_repeated_run_reports_its_median_repeat(tmp_path: Path) -> None:
     summaries = [[_summary("duckdb", v, w)] for v, w in ((0.9, 1), (0.7, 3), (0.8, 2))]
     path = _record(tmp_path / "r.json", summaries, cases=4, not_run=[])
     cells = _cells(manifest.render_board([path], str(tmp_path)))
-    assert cells[1] == "[0.800, median of 3](r.json)"
+    assert cells[1] == "[0.800 [0.700, 0.900], median of 3](r.json)"
     assert cells[3] == "[2 of 4](r.json)"
+
+
+def test_a_record_from_before_paired_rounds_says_it_is_best_of_n(tmp_path: Path) -> None:
+    older = {"engine": "duckdb", "value": 0.8, "wins": 3, "excluded": {}, "worst": None}
+    path = _record(tmp_path / "old.json", [[older]], cases=4, not_run=[])
+    cell = _cells(manifest.render_board([path], str(tmp_path)))[1]
+    assert cell == "[0.800 (best-of-N)](old.json)"

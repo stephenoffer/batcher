@@ -209,12 +209,13 @@ def run_failures(results: list[CompareResult]) -> list[CompareResult]:
 
 
 def print_distribution(results: list[CompareResult], engines: list[str]) -> None:
-    """Print first-call, median, p95 and in-process CPU per engine beside the best-of-N.
+    """Print each phase of every engine's timing: first call, warm-up, best, median, p95, CPU.
 
     The main table is best-of-N, the optimistic tail. This one is what a reader needs to
     judge it: the cold first call (the only run that meets empty caches and no learned
-    state), the median and 95th percentile of the timed runs, and the CPU time the best run
-    used in this process — a wall-clock win bought with more cores shows up here.
+    state), the warm-up (the first run on a warm plan), the median and 95th percentile of the
+    timed rounds, and the CPU time the best run used in this process: a wall-clock win bought
+    with more cores shows up here. The p95 is ``-`` below `P95_MIN_SAMPLES` rounds.
     """
     rows = []
     for r in results:
@@ -222,11 +223,11 @@ def print_distribution(results: list[CompareResult], engines: list[str]) -> None
             er = r.engines.get(e)
             if er is None or not er.samples_ms:
                 continue
-            cells = [er.first_ms, er.ms, er.median_ms, er.p95_ms, er.cpu_ms]
+            cells = [er.first_ms, er.warm_ms, er.ms, er.median_ms, er.p95_ms, er.cpu_ms]
             rows.append([r.name, e, *("-" if v is None else f"{v:.1f}" for v in cells)])
     if not rows:
         return
-    headers = ["query", "engine", "first_ms", "best_ms", "median_ms", "p95_ms", "cpu_ms"]
+    headers = ["query", "engine", "first_ms", "warm_ms", "best_ms", "median_ms", "p95_ms", "cpu_ms"]
     widths = [max(len(h), *(len(row[i]) for row in rows)) for i, h in enumerate(headers)]
     print()
     print("timing distribution (cpu_ms is in-process only; out-of-process engines under-report):")
@@ -292,6 +293,7 @@ def case_payload(result: CompareResult) -> dict[str, Any]:
                 "error": er.error,
                 "correct": er.correct,
                 "first_ms": er.first_ms,
+                "warm_ms": er.warm_ms,
                 "samples_ms": er.samples_ms,
                 "cpu_ms": er.cpu_ms,
                 "checks": er.checks,
@@ -362,6 +364,7 @@ def _parse_result(line: str) -> CompareResult:
             correct=er.get("correct"),
             first_ms=er.get("first_ms"),
             samples_ms=list(er.get("samples_ms") or []),
+            warm_ms=er.get("warm_ms"),
             cpu_ms=er.get("cpu_ms"),
             checks=dict(er.get("checks") or {}),
             type_differences=list(er.get("type_differences") or []),

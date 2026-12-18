@@ -25,6 +25,7 @@ import concurrent.futures
 import glob
 import hashlib
 import json
+import math
 import os
 import statistics
 import sys
@@ -120,8 +121,10 @@ def _parquet_file(path: str) -> dict[str, Any]:
 def render_board(paths: list[str], relative_to: str) -> str:
     """A markdown board, one row per run record in `paths`, each cell linking its record.
 
-    A ratio is Batcher's time over the comparator's, below 1.0 a win, from the run whose
-    DuckDB geomean is the median of the record's repeats. Its denominator is every case the
+    A ratio is the geomean of Batcher's time over the comparator's, below 1.0 a win: the median
+    of paired rounds with its 95% interval over cases, or best-of-N, labelled, from a record
+    older than paired rounds. It comes from the repeat whose DuckDB ratio is the median of
+    the record's repeats. Its denominator is every case the
     run selected, so a case that failed, errored or went unverified still counts, and a
     registered case the run left out is listed beside them.
     """
@@ -141,7 +144,7 @@ def render_board(paths: list[str], relative_to: str) -> str:
 def _board_row(record: dict[str, Any], link: str) -> str:
     args, manifest = record["args"], record.get("manifest", {})
     by_engine = [{s["engine"]: s for s in run} for run in record["summaries"]]
-    duck = [run["duckdb"]["value"] for run in by_engine if "duckdb" in run]
+    duck = [_headline(run["duckdb"]) for run in by_engine if "duckdb" in run]
     pick = by_engine[_median_index(duck)] if duck else (by_engine[0] if by_engine else {})
     cases = len(record["runs"][0]) if record["runs"] else 0
     not_run = sum(len(d["not_run"]) for d in manifest.get("datasets", {}).values())
@@ -158,14 +161,33 @@ def _board_row(record: dict[str, Any], link: str) -> str:
 
     cells = [
         suite,
-        cell(f"{duckdb['value']:.3f}{spread}") if duckdb else "",
-        cell(f"{pick['polars']['value']:.3f}") if "polars" in pick else "",
+        cell(_ratio(duckdb) + spread) if duckdb else "",
+        cell(_ratio(pick["polars"])) if "polars" in pick else "",
         cell(f"{duckdb['wins']} of {cases}") if duckdb else "",
         cell(f"{worst[0]} {worst[1]:.2f}x") if worst else "",
         cell(", ".join(gaps)) if gaps else "",
         cell(record["fingerprint"]["git_sha"]),
     ]
     return "| " + " | ".join(cells) + " |"
+
+
+def _headline(summary: dict[str, Any]) -> float:
+    """A summary's headline ratio: its paired median, or best-of-N in an older record."""
+    median = summary.get("median_value")
+    return summary["value"] if median is None or math.isnan(median) else median
+
+
+def _ratio(summary: dict[str, Any]) -> str:
+    """The headline ratio as a cell, naming which statistic it is.
+
+    A record written before rounds were paired has only best-of-N, an optimistic tail that is
+    not comparable with a median, so such a cell says so rather than passing for one.
+    """
+    if summary.get("median_value") is None or math.isnan(summary["median_value"]):
+        return f"{summary['value']:.3f} (best-of-N)"
+    interval = summary.get("interval")
+    bounds = f" [{interval[0]:.3f}, {interval[1]:.3f}]" if interval else ""
+    return f"{summary['median_value']:.3f}{bounds}"
 
 
 def _median_index(values: list[float]) -> int:

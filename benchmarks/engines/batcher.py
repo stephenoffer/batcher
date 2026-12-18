@@ -77,6 +77,7 @@ class _SessionRunner:
 
 class BatcherEngine(Engine):
     name = "batcher"
+    holds_cluster = _DISTRIBUTED  # the warm session fleet reserves the cluster (`release`)
     tier = "both"
     supports_sql = True
 

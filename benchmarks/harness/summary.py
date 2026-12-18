@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 
 from .compare import CompareResult, EngineResult
 from .report import cell_status
+from .timing import Timing, geomean_interval, paired_ratio
 
 __all__ = [
     "Summary",
@@ -83,8 +84,13 @@ class Summary:
     batcher_total_ms: float = 0.0
     engine_total_ms: float = 0.0
     worst: tuple[str, float] | None = None
-    #: Included cases where Batcher took less time than this comparator.
+    #: Included cases whose paired median ratio is below 1: Batcher took less time.
     wins: int = 0
+    #: The headline: the geomean of each case's median per-round ratio (`paired_ratio`).
+    #: `value` beside it is the best-of-N geomean, a description of the optimistic tail.
+    median_value: float = math.nan
+    #: A 95% bootstrap interval for `median_value`, resampling the cases.
+    interval: tuple[float, float] | None = None
 
     def weight(self) -> str:
         """Ratio of totals and the worst single case, or ``""`` with nothing included."""
@@ -128,6 +134,7 @@ def summarize(results: list[CompareResult], engines: list[str]) -> list[Summary]
     out: list[Summary] = []
     for engine in (e for e in engines if e != "batcher"):
         ratios: list[float] = []
+        medians: list[float] = []
         excluded: dict[str, int] = {}
         totals = [0.0, 0.0]
         worst: tuple[str, float] | None = None
@@ -145,15 +152,27 @@ def summarize(results: list[CompareResult], engines: list[str]) -> list[Summary]
                 key = "FAILED" if False in (b.correct, c.correct) else "UNVERIFIED"
                 excluded[key] = excluded.get(key, 0) + 1
                 continue
-            ratio = b.ms / c.ms
-            ratios.append(ratio)
+            ratios.append(b.ms / c.ms)
+            # A record from before rounds were paired may carry no samples; its best ratio
+            # is then the only one there is.
+            paired = paired_ratio(Timing(b.samples_ms), Timing(c.samples_ms))
+            medians.append(paired.median if paired else ratios[-1])
             totals[0] += b.ms
             totals[1] += c.ms
-            if worst is None or ratio > worst[1]:
-                worst = (r.name, ratio)
-        wins = sum(r < 1 for r in ratios)
+            if worst is None or medians[-1] > worst[1]:
+                worst = (r.name, medians[-1])
         out.append(
-            Summary(engine, geomean(ratios), len(ratios), excluded, *totals, worst=worst, wins=wins)
+            Summary(
+                engine,
+                geomean(ratios),
+                len(ratios),
+                excluded,
+                *totals,
+                worst=worst,
+                wins=sum(m < 1 for m in medians),
+                median_value=geomean(medians),
+                interval=geomean_interval(medians, seed=engine),
+            )
         )
     return out
 
@@ -246,13 +265,21 @@ def format_summary(summaries: list[Summary], runs: int, repeated: bool = False) 
     """
     if not summaries:
         return ""
-    lines = ["", f"geomean of b/<engine>, best-of-{runs}:"]
+    lines = [
+        "",
+        "geomean of b/<engine>: median of paired rounds [95% interval resampling cases],"
+        f" and best-of-{runs} for reference:",
+    ]
     for s in summaries:
-        if math.isnan(s.value):
-            value = "n/a"
-        else:
-            value = f"{s.value:.{3 if repeated else digits_for(s.value, None)}f}"
-        lines.append(f"  b/{s.engine:<12} {value:>7}   {s.provenance()}")
+        if math.isnan(s.median_value):
+            lines.append(f"  b/{s.engine:<12} {'n/a':>7}   {s.provenance()}")
+            continue
+        digits = 3 if repeated else digits_for(s.median_value, None)
+        median = f"{s.median_value:.{digits}f}"
+        if s.interval:
+            median += f" [{s.interval[0]:.{digits}f}, {s.interval[1]:.{digits}f}]"
+        best = f"best {s.value:.{digits}f}"
+        lines.append(f"  b/{s.engine:<12} {median}   {best}   {s.provenance()}")
         if weight := s.weight():
             lines.append(f"  {'':<14} {'':>7}   {weight}")
     if not repeated:

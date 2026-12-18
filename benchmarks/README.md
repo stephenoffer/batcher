@@ -352,7 +352,7 @@ engine adapter already has a `read_parquet`.
 
 ```
 benchmarks/
-  harness/       correctness check + best-of-N timing (the measurement core)
+  harness/       correctness check + interleaved, paired timing (the measurement core)
     compare.py   canonicalize, compare row multisets, time what agreed
     classes.py   the comparison class each engine's column type reconciles to
     accepted.py  the gate's reference answer, held to check each concurrent repeat
@@ -576,16 +576,18 @@ The harness (`harness/`):
 2. **Checks the order separately.** The multiset comparison sorts both sides, so it cannot
    tell a sorted result from an unsorted one; a case carrying an outermost `ORDER BY` is
    additionally checked for monotonicity in its own order, per engine (`harness/order.py`).
-3. **Times best-of-N** wall-clock in milliseconds. Each engine is executed once for the
-   correctness check and once as `bench()`'s warm-up, so a timed run is the third — the
+3. **Times in interleaved rounds** of wall-clock milliseconds (`harness/timing.py`): every
+   engine once per round, in a seeded shuffle, and the headline is the median per-round
+   ratio, with best-of-N kept as a description. Each engine is executed once for the
+   correctness check and once as a warm-up, so a timed run is the third — the
    fixed cost of a *cold* process is deliberately not visible here, and
    `scenarios/claims/cold_start.py` measures it instead. **What those discarded executions
    cost is not the same per engine, and the difference is the largest asymmetry this suite
    has:** a first-seen TPC-H query costs Batcher 2.60x its steady state against DuckDB's
    1.15x (`scenarios/claims/learning_curve.py`). The shared 1.15x is page cache, JIT and
    allocator; the 2.27x excess is Batcher's plan cache and learned store filling, and it is
-   gone by the second or third execution — which is what makes best-of-N a fair steady-state
-   comparison, and also what makes the board silent about the number a single-shot user sees.
+   gone by the second or third execution — which is what makes the timed rounds a fair
+   steady-state comparison, and also what makes the board silent about the number a single-shot user sees.
    An engine that cannot express a query is `n/a` (`PARTIAL` overall); one that errors records
    the error.
 4. **Reports an aligned table** whose columns adapt to the lineup:
