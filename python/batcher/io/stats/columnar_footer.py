@@ -30,10 +30,12 @@ executing:
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pyarrow as pa
 
+from batcher._internal.logging import note_suppressed
 from batcher._internal.mathx import is_nan
 from batcher.io._concurrent import read_each_file
 from batcher.io.stats.file_identity import FileMetaCache, file_identity
@@ -237,6 +239,76 @@ def _native_statistics(fs: Any, files: list[str], schema: pa.Schema) -> SourceSt
     )
 
 
+#: The most values `_with_ascending` reads to find a table's ascending columns. A date
+#: dimension is ~1.4M (73,049 rows x 19 integer and date columns, the same at every TPC-DS
+#: scale); a fact table is far past it and is never read here.
+_ASCENDING_MAX_VALUES = 2_000_000
+
+#: `SourceStatistics.ascending` per file set and candidate columns, keyed like `_NATIVE_STATS`.
+_ASCENDING = FileMetaCache(256)
+
+
+def _with_ascending(
+    fs: Any, files: list[str], schema: pa.Schema, stats: SourceStatistics
+) -> SourceStatistics:
+    """`stats` with the columns that ascend in storage order, when the table is small to read.
+
+    A footer cannot show it for a file of one row group, which is how a date dimension is
+    written, so the estimator treated `d_year = 1999` after a range on `d_date_sk` as
+    independent of it: 9 rows where 365 survive, and TPC-DS q72's `catalog_sales` side 40x
+    low, which put a 163M-row join on `item` alone ahead of the one on `item` and week. The
+    in-memory source reads its columns for the same hint (`inmemory_stats.column_ascending`);
+    this reads the ordered columns a footer has bounds for, once per file set.
+    """
+    candidates = [
+        f.name
+        for f in schema
+        if is_exact_minmax_type(f.type)
+        and f.name in stats.columns
+        and stats.columns[f.name].min is not None
+    ]
+    rows = stats.row_count or 0
+    if len(candidates) < 2 or rows * len(candidates) > _ASCENDING_MAX_VALUES:
+        return stats
+    identities = tuple(file_identity(path, fs) for path in files)
+    key = (identities, tuple(candidates)) if all(i is not None for i in identities) else None
+    ascending = _ASCENDING.get(key) if key is not None else None
+    if ascending is None:
+        # Local: `io.source` imports this module through `io.base`.
+        from batcher.io.source.inmemory_stats import column_ascending
+
+        try:
+            table = _read_columns(fs, files, candidates)
+        except Exception as exc:  # a hint that cannot be read is no hint, never a failure
+            note_suppressed("io", "read a small table's ascending columns", exc)
+            return stats
+        ascending = tuple(
+            name
+            for name in candidates
+            if column_ascending(table.column, table.schema.field(name).type, name)
+        )
+        if key is not None:
+            _ASCENDING.put(key, ascending)
+    return dataclasses.replace(stats, ascending=ascending) if ascending else stats
+
+
+def _read_columns(fs: Any, files: list[str], columns: list[str]) -> pa.Table:
+    """`columns` of every file, in file order, which is the storage order `ascending` means."""
+    import pyarrow.parquet as pq
+
+    target = getattr(fs, "native_read_target", None)
+
+    def _one(_fs: Any, path: str) -> pa.Table:
+        resolved = target(path) if target is not None else None
+        if resolved is not None:
+            native_fs, in_path = resolved
+            return pq.read_table(in_path, columns=columns, filesystem=native_fs)
+        with _fs.open(path) as fh:
+            return pq.read_table(fh, columns=columns)
+
+    return pa.concat_tables(read_each_file(fs, files, _one))
+
+
 def parquet_statistics(fs: Any, files: list[str], schema: pa.Schema) -> SourceStatistics | None:
     """Aggregate footer statistics across one or more Parquet files.
 
@@ -250,7 +322,7 @@ def parquet_statistics(fs: Any, files: list[str], schema: pa.Schema) -> SourceSt
 
     native = _native_statistics(fs, files, schema)
     if native is not None:
-        return native
+        return _with_ascending(fs, files, schema, native)
 
     total_rows = 0
     total_bytes = 0
@@ -297,7 +369,7 @@ def parquet_statistics(fs: Any, files: list[str], schema: pa.Schema) -> SourceSt
     if not saw_any:
         return None
     columns = _finalize_columns(acc, schema, single_row_group=row_group_count == 1)
-    return SourceStatistics(
+    stats = SourceStatistics(
         row_count=total_rows,
         byte_size=total_bytes or None,
         columns=columns,
@@ -311,6 +383,7 @@ def parquet_statistics(fs: Any, files: list[str], schema: pa.Schema) -> SourceSt
         # column's min/max, so a footer `max` is the largest *non-NaN* value while SQL
         # ranks NaN greatest. These bounds may prune and may answer `min`, never `max`.
     )
+    return _with_ascending(fs, files, schema, stats)
 
 
 def orc_statistics(fs: Any, files: list[str]) -> SourceStatistics | None:

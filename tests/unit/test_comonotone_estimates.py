@@ -129,3 +129,39 @@ def test_a_join_to_a_filtered_dimension_counts_only_the_facts_inside_its_run() -
     est = build_estimator(joined._sources, core.default_hub()).estimate(joined._plan).rows
     actual = 52 * 5  # one year of weeks, each fact week five times
     assert actual / 3 <= est <= actual * 3, (est, actual)
+
+
+def _parquet_date_dim(tmp_path, shuffled: bool = False) -> bt.Dataset:
+    """`_date_dim` as one Parquet file of one row group, the way a date dimension is written."""
+    import pyarrow.parquet as pq
+
+    path = tmp_path / ("shuffled.parquet" if shuffled else "date_dim.parquet")
+    pq.write_table(_date_dim(shuffled).collect(), path, row_group_size=_DAYS)
+    return bt.read.parquet(str(path))
+
+
+def test_a_parquet_dimension_reports_which_columns_ascend(tmp_path) -> None:
+    """A one-row-group file's footer bounds cannot show storage order, so the source reads it.
+
+    Without it, `d_year = 1999` over a range on `d_date_sk` was priced as independent of it:
+    TPC-DS sf1's `catalog_sales ⋈ date_dim` estimated 7,137 rows against 285,626 actual.
+    """
+    (stats,) = collect_source_stats(_parquet_date_dim(tmp_path)._sources, None)
+    assert set(stats.ascending) == {"sk", "week", "year"}, "`tag` cycles, so it must not ascend"
+    ndv = _week_ndv_after_year_filter(_parquet_date_dim(tmp_path))
+    assert 40 <= ndv <= 65, f"one year is 52 weeks, estimated {ndv}"
+
+
+def test_control_a_shuffled_parquet_dimension_reports_none(tmp_path) -> None:
+    (stats,) = collect_source_stats(_parquet_date_dim(tmp_path, shuffled=True)._sources, None)
+    assert stats.ascending == ()
+
+
+def test_a_parquet_table_past_the_read_cap_is_not_read(tmp_path, monkeypatch) -> None:
+    """A fact table is never read to plan a query: past the cap the hint is simply absent."""
+    from batcher.io.stats import columnar_footer
+
+    monkeypatch.setattr(columnar_footer, "_ASCENDING_MAX_VALUES", _DAYS)
+    columnar_footer._ASCENDING.clear()
+    (stats,) = collect_source_stats(_parquet_date_dim(tmp_path)._sources, None)
+    assert stats.ascending == ()
