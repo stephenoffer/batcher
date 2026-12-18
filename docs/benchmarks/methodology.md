@@ -14,6 +14,7 @@ A fast wrong answer never gets a ratio. The harness in [`benchmarks/harness/`](h
 - **A result nothing checked is not a pass.** When only one engine produces a result, the case reports `UNVERIFIED` and carries no ratio. A ratio needs two results that were each checked and each matched.
 - **Known semantic differences are recorded, not excused.** [`benchmarks/harness/divergences.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/harness/divergences.py) names which engine is right for each one, with a citation. Such a case reports `DIVERGENT` and still carries no ratio.
 - **Self-comparisons are type-strict.** Scripts that compare Batcher against itself, single node against distributed or CPU against GPU, pass `strict_types=True`.
+- **Each check is reported on its own.** Every engine's result records four checks against the reference: column names, Arrow types, values and order. Across engines a type difference never fails a case, because engines legitimately type the same answer differently, such as DuckDB returning an integer `SUM` as `HUGEINT` where Batcher returns `int64`. Each one is listed with the policy in [`benchmarks/harness/promotions.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/harness/promotions.py) that permits it, and the run prints every difference no policy explains. A policy covers only the type, never a value.
 
 The gate is the same check you can run by hand. This block computes a group-by in Batcher and in DuckDB over the same Arrow table and asserts that they agree:
 

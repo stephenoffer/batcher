@@ -106,6 +106,13 @@ class Divergence:
 
 _VERDICTS = ("batcher", "reference", "undefined")
 
+# How the comparator begins every message of one kind. A suite-wide entry signed with one of
+# these matches every such failure on every query, so it is refused. The `USING` join's key
+# order was once recorded that way, and once columns were paired by name rather than by
+# position it no longer matched the reordering it described, only genuinely different column
+# sets, each of which then read DIVERGENT instead of FAILED.
+_GENERIC_SIGNATURES = ("column mismatch", "comparator error")
+
 
 def _validate(entries: tuple[Divergence, ...]) -> tuple[Divergence, ...]:
     """Refuse an entry that records a difference without recording what is known about it.
@@ -132,6 +139,12 @@ def _validate(entries: tuple[Divergence, ...]) -> tuple[Divergence, ...]:
                 f"divergence {d.case!r}: needs a `signature` pinning it to the specific "
                 "difference. Without one the entry matches every mismatch between these "
                 "two engines and silences failures nobody has looked at."
+            )
+        if not d.case and d.signature.strip() in _GENERIC_SIGNATURES:
+            raise ValueError(
+                f"divergence {d.signature!r}: a suite-wide entry signed with the comparator's "
+                "own prefix matches every failure of that kind. Name the case, or sign it "
+                "with the specific difference."
             )
         if not d.case and len(d.signature) < 8:
             raise ValueError(
@@ -226,20 +239,6 @@ KNOWN_DIVERGENCES: tuple[Divergence, ...] = _validate(
                 "TPC-H answer for q6."
             ),
             citation="TPC-H spec 2.4.6 validation output; docs/benchmarks/methodology.md",
-        ),
-        Divergence(
-            case="",
-            engine="duckdb",
-            versus="batcher",
-            signature="column mismatch",
-            verdict="batcher",
-            reason=(
-                "A `USING` join's coalesced key column comes first in Batcher's output, "
-                "then the left table's remaining columns, then the right's. DuckDB keeps "
-                "the key at its left-table index instead. Batcher follows the standard and "
-                "PostgreSQL agrees with Batcher; this shows up only under `SELECT *`."
-            ),
-            citation="SQL:2016 part 2, section 7.7 <joined table>, syntax rule 1.b",
         ),
         Divergence(
             case="",

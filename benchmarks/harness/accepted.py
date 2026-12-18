@@ -12,7 +12,8 @@ from dataclasses import dataclass
 
 import pyarrow as pa
 
-from .compare import RowSet, _guarded_match, column_classes, to_rowset
+from .classes import column_classes
+from .compare import RowSet, _guarded_match, to_rowset
 from .names import canonical_names
 from .order import order_violation
 

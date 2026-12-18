@@ -353,9 +353,11 @@ engine adapter already has a `read_parquet`.
 ```
 benchmarks/
   harness/       correctness check + best-of-N timing (the measurement core)
-    compare.py   canonicalize, reconcile types, compare row multisets, time what agreed
+    compare.py   canonicalize, compare row multisets, time what agreed
+    classes.py   the comparison class each engine's column type reconciles to
     accepted.py  the gate's reference answer, held to check each concurrent repeat
     order.py     the half a multiset comparison cannot see: did the ORDER BY happen?
+    promotions.py  why two engines may type one column differently, by dialect
     report.py    the aligned table, per-case subprocess isolation, the `n/c` rule
   registry.py    the benchmark registry, the suite(...) decorator, and sql_case
   envinfo.py     refuse a debug build or a contended box; the machine fingerprint

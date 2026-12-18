@@ -18,6 +18,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from .compare import ENGINE_MARK, CompareResult, EngineResult, _lost_check
+from .promotions import UNEXPLAINED
 
 if TYPE_CHECKING:  # `summary` imports this module for `cell_status`
     from .summary import Summary
@@ -142,6 +143,8 @@ def print_table(results: list[CompareResult], engines: list[str]) -> None:
         for r in notes:
             print(f"[{r.status}] {r.name}: {r.note}")
 
+    print_type_differences(results)
+
     # Say what the refusal means, but only when one is on screen — an unexplained `n/c`
     # reads as a missing timing, which is the one thing it is not.
     print_distribution(results, engines)
@@ -155,6 +158,30 @@ def print_table(results: list[CompareResult], engines: list[str]) -> None:
             "information (the engines agree; nothing was compared), UNVERIFIED a result\n"
             "      nothing checked."
         )
+
+
+def print_type_differences(results: list[CompareResult]) -> None:
+    """Count the columns typed differently from the reference, and list any no policy explains.
+
+    A type difference never fails a row (`promotions`), so without this line a column that
+    changed type would pass unseen. Silent when there are none.
+    """
+    found = [
+        (r.name, engine, diff)
+        for r in results
+        for engine, er in r.engines.items()
+        for diff in er.type_differences
+    ]
+    if not found:
+        return
+    unexplained = [f for f in found if f[2].endswith(f"({UNEXPLAINED})")]
+    print()
+    print(
+        f"type differences from the reference: {len(found) - len(unexplained)} permitted by a "
+        f"policy in harness/promotions.py, {len(unexplained)} unexplained"
+    )
+    for case, engine, diff in unexplained:
+        print(f"  {case} {engine}: {diff}")
 
 
 def run_failures(results: list[CompareResult]) -> list[CompareResult]:
@@ -266,6 +293,8 @@ def case_payload(result: CompareResult) -> dict[str, Any]:
                 "first_ms": er.first_ms,
                 "samples_ms": er.samples_ms,
                 "cpu_ms": er.cpu_ms,
+                "checks": er.checks,
+                "type_differences": er.type_differences,
             }
             for name, er in result.engines.items()
         },
@@ -320,6 +349,8 @@ def _parse_result(line: str) -> CompareResult:
             first_ms=er.get("first_ms"),
             samples_ms=list(er.get("samples_ms") or []),
             cpu_ms=er.get("cpu_ms"),
+            checks=dict(er.get("checks") or {}),
+            type_differences=list(er.get("type_differences") or []),
         )
     return result
 
