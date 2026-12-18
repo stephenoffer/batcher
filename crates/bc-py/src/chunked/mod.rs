@@ -21,6 +21,7 @@ use dictionary::normalize_batch_keeping;
 
 mod dictionary;
 mod late;
+mod ranges;
 mod resident;
 use crate::{errors, prepare_exec, ExecSetup};
 
@@ -189,6 +190,9 @@ struct ParquetUnits<'a> {
     /// unit of one execution is handed the same keys, and sharing one filter is what lets
     /// `bc_io::LateFilter` time the keyed read across units and keep the faster way.
     keyed: std::sync::OnceLock<Option<Arc<bc_io::LateFilter>>>,
+    /// Which units the keyed read's key ranges may reach ([`ranges::units_in_range`]), decided
+    /// on the first keyed read for the same reason `keyed` is.
+    in_range: std::sync::OnceLock<Option<Vec<bool>>>,
     /// Which units a read-ahead was started for, so each is requested once.
     prefetched: Vec<std::sync::atomic::AtomicBool>,
 }
@@ -245,6 +249,7 @@ impl<'a> ParquetUnits<'a> {
             read_columns,
             keep,
             keyed: std::sync::OnceLock::new(),
+            in_range: std::sync::OnceLock::new(),
             prefetched: (0..units.len())
                 .map(|_| std::sync::atomic::AtomicBool::new(false))
                 .collect(),
@@ -258,12 +263,18 @@ impl<'a> ParquetUnits<'a> {
         use std::sync::atomic::Ordering;
         let depth = unit_prefetch_depth();
         for next in (unit + 1)..(unit + 1 + depth).min(self.units.len()) {
-            if self.prefetched[next].swap(true, Ordering::Relaxed) {
+            if self.prefetched[next].swap(true, Ordering::Relaxed) || !self.may_reach(next) {
                 continue;
             }
             let (file, rg) = self.units[next];
             bc_io::prefetch_row_group(&self.uris[file], rg, self.columns);
         }
+    }
+
+    /// Whether `unit` may hold a key the keyed read's filters keep; true until they are known.
+    fn may_reach(&self, unit: usize) -> bool {
+        let kept = self.in_range.get().and_then(Option::as_ref);
+        kept.and_then(|kept| kept.get(unit)) != Some(&false)
     }
 
     /// Unit `unit`, decoded with `late` installed.
@@ -319,6 +330,11 @@ impl bc_interp::UnitSource for ParquetUnits<'_> {
     ) -> Result<Vec<RecordBatch>, bc_interp::InterpError> {
         if keys.is_empty() {
             return self.read(unit);
+        }
+        self.in_range
+            .get_or_init(|| ranges::units_in_range(self.uris, &self.units, keys));
+        if !self.may_reach(unit) {
+            return Ok(Vec::new());
         }
         let keyed = self
             .keyed
