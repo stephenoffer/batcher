@@ -65,7 +65,7 @@ Batcher fixes it with no user action) · **P** partial · **G** genuine gap.
 | transforms §"Arrow Pickled Object Type" | A UDF returning PIL Images / torch tensors / custom objects gets a **pickle-backed** column: "10-100x slower than Arrow for inter-operator transfer", found by eyeballing `ds.schema()` for `object` | **A/D** | Batcher refuses rather than pickling — the column never enters the engine, so the slowdown is unreachable. It used to refuse with a raw `pyarrow.lib.ArrowInvalid` naming neither the column nor the fix; it now raises a typed `PlanError` naming the column, its element type, and the one-line remedy (`.cpu().numpy()` for a torch tensor, `np.asarray` for a PIL Image). |
 | data-008, data-009 | `map()` where `map_batches()` belongs — row-at-a-time Python, 10-100x slower, "the most common performance mistake" | **P** | The vectorized spelling is the documented default and expressions are the primary surface, but `ds.map` exists and a docstring preference is not a signal. A run that spends real time in a per-row stage now says so (`per-row-map`), which required teaching the profile to tell `MapRows` from `MapBatches` — the engine sees one operator for both. |
 | data-001, data-002 | Column pruning at read time: the guides' highest-impact IO fix, applied by hand with `columns=` | **D/P** | Kyber prunes automatically as a plan rewrite over the whole tree. The one exception is an opaque `map_batches`, which forces a full read; that case now warns at the call site naming `input_columns`, because it is the only fix and it cannot be inferred. |
-| §8 (LLM) | `max_model_len` defaults to the model's full window; the guides prescribe sampling the corpus to find P95/P99 and setting it by hand, for 2-10x throughput | **P** | `vllm_engine(max_model_len="auto")` measures the prompts and sizes the KV cache from them, erring generous in every direction so it can never truncate. Opt-in rather than default: it defers the engine build to the first batch, which is a real change in when the model loads. |
+| §8 (LLM) | `max_model_len` defaults to the model's full window; the guides prescribe sampling the corpus to find P95/P99 and setting it by hand, for 2-10x throughput | **P** | `vllm_engine(max_model_len="auto")` counts the first batch's prompts in the model's own tokens and sizes the KV cache from them, erring generous so an observed prompt is never cut. Opt-in rather than default: it defers the engine build to the first batch, which is a real change in when the model loads. |
 | §5 (shuffle) | `local_shuffle_buffer_size` is a **row** count with no memory bound: the guides record a 2–5x slowdown and OOMs on image/embedding rows, fixed by hand-picking 512–2048 | **D** | The block is bounded by bytes as well as rows, so the request degrades to the widest window that fits instead of an OOM. `ml/loader/lazy.py`. |
 | data-041 | `write_parquet(partition_cols=[...])` repartitions the **whole dataset** at write time, breaking streaming — a customer measured a **76% object-store spike** and write tasks hanging 30s+ | **A** | `FileSink.write_partitioned` shards a worker's *own* table into Hive directories; there is no global repartition step to spike. `sort_by=` is the explicit opt-in for a caller who genuinely wants clustered output, and it says so. |
 | data-034, symptom "S3 SlowDown" | A fast pipeline drives a burst of concurrent PUTs at one key prefix; the store answers `SlowDown`/503 and the job dies. The fix is hand-throttling writers with a higher `num_cpus` per write task | **D** | `FileSink.write` retries a transient storage failure with jittered backoff, the same classifier and shape the read path already used — it had covered reads only. Safe because a failed attempt publishes nothing: the atomic writer discards the partial and the table is still in memory. `write_stream` deliberately has none: its batches are an iterator a retry cannot rewind. |
@@ -348,12 +348,16 @@ The KV cache is reserved from that number and the default is the model's full wi
 128K default over 2K-token prompts spends nearly all of the cache on lengths the data never
 reaches — capacity that would otherwise be concurrent sequences. The guides put the gap at
 2-10x throughput and prescribe sampling the corpus by hand. Batcher sees the prompts, so it
-measures instead. The sizing may only ever err generous: characters convert to tokens at a
-rate no tokenizer beats, the full generation budget is added, headroom covers prompts the
-sample never saw, and the result rounds up to a bucket — because an oversized cache costs
-throughput while an undersized window truncates a prompt and degrades output silently. If
-the model refuses the proposal, the run falls back to the model's own window with a warning
-rather than failing. It stays opt-in: it defers the engine build to the first batch, which
+measures instead. The sizing may only ever err generous: the first batch is counted with the
+tokenizer the engine will load, through the chat template when the engine chats, headroom
+covers prompts the sample never saw, the same generation reserve the truncation keeps is
+added, and the result rounds up to a bucket — because an oversized cache costs throughput
+while an undersized window truncates a prompt and degrades output silently. It used to
+convert characters at half a token each, which is not a bound: 2,048 characters of one emoji
+are 6,144 tokens under cl100k_base, and that prompt was cut to a quarter. When the tokenizer
+cannot be loaded the model's own window is kept, with a warning, and if the model refuses the
+proposal, the run falls back to its own window with a warning rather than failing. A prompt
+longer than any in the first batch, beyond the headroom, is still subject to `truncation`. It stays opt-in: it defers the engine build to the first batch, which
 is a real change in when the model loads, and it should be chosen rather than inherited.
 
 **The one place automatic projection pushdown stops working now says so.** Pushdown is the

@@ -8,13 +8,17 @@ throughput and prescribe a manual procedure: sample the corpus, compute the P95/
 prompt length, set `max_model_len` to it.
 
 Batcher is a data engine, so it sees the prompts. This module turns "what window does this
-workload actually need" into arithmetic over observed prompt sizes.
+workload actually need" into arithmetic over observed prompt sizes, counted in the engine's
+own tokens by the engine module that knows how it tokenizes (`engines.vllm`).
 
 **The sizing may only ever be generous.** A window smaller than a prompt means that prompt
 is truncated, which silently degrades output — strictly worse than a large KV cache. So the
-estimate converts characters to tokens at a deliberately pessimistic rate, adds the full
-generation budget, applies headroom, and rounds *up* to a bucket. Being wrong in the safe
-direction costs some cache; being wrong in the other direction costs correctness.
+window holds the longest prompt with headroom *beside* the reserve the truncation keeps for
+the generation, and rounds *up* to a bucket. Being wrong in the safe direction costs some
+cache; being wrong in the other direction costs correctness. There is no safe rate of tokens
+per character to size by: 2,048 characters encode to anything from a few hundred tokens to
+6,144 (one emoji repeated, under cl100k_base), so a prompt the engine cannot count is a
+prompt the window is not sized for.
 
 The other half of the same concern lives here too: whatever window an engine ends up with,
 a prompt that overflows it has to be **made to fit**, and the fitting has to use the model's
@@ -26,17 +30,11 @@ from __future__ import annotations
 
 __all__ = [
     "auto_max_model_len",
-    "estimate_tokens",
     "fit_to_window",
     "kv_cache_concurrency",
     "prompt_window",
 ]
 
-#: Tokens per character, deliberately **over**-estimated. English text averages ~4 chars per
-#: token (0.25); code, non-Latin scripts, and heavy punctuation run denser. 0.5 assumes two
-#: characters per token, which no realistic tokenizer beats, so the token estimate is an
-#: upper bound rather than a guess that can come in low.
-_TOKENS_PER_CHAR = 0.5
 #: Multiplier on the largest prompt observed, covering prompts the sample never saw. The
 #: sample is one batch of a corpus, so the true maximum can exceed it.
 _HEADROOM = 1.5
@@ -48,27 +46,8 @@ _MIN_WINDOW = 2048
 _BUCKET = 1024
 
 
-def estimate_tokens(chars: int) -> int:
-    """An **upper bound** on the tokens `chars` characters can encode to.
-
-    Args:
-        chars: Character count of the text.
-
-    Returns:
-        A token count no realistic tokenizer should exceed.
-
-    Examples:
-        .. doctest::
-
-            >>> from batcher.ml.llm.sizing import estimate_tokens
-            >>> estimate_tokens(1000)
-            500
-    """
-    return int(max(0, chars) * _TOKENS_PER_CHAR)
-
-
 def auto_max_model_len(
-    max_prompt_chars: int,
+    max_prompt_tokens: int,
     *,
     max_gen_tokens: int = 0,
     model_default: int | None = None,
@@ -76,16 +55,18 @@ def auto_max_model_len(
     """The context window this workload needs, or `None` to leave the model's default.
 
     The window must hold the longest prompt *plus* everything generated from it, so the
-    generation budget is added rather than assumed to fit. Headroom then covers prompts
-    longer than the ones observed, and the result is rounded up to a bucket so a workload
-    whose lengths drift slightly keeps asking for the same window.
+    generation is reserved rather than assumed to fit, and with the same reserve
+    `prompt_window` keeps when it truncates. Reserving the bare budget here, 256 tokens beside
+    a truncation reserve of 512, let a prompt fit the window chosen for it and still be cut.
+    Headroom then covers prompts longer than the ones observed, and the result is rounded up
+    to a bucket so a workload whose lengths drift slightly keeps asking for the same window.
 
     Returns `None` when the proposal would not actually save anything — when it meets or
     exceeds `model_default`, there is no cache to reclaim and the default is left alone
     rather than pinned to a number that only looks deliberate.
 
     Args:
-        max_prompt_chars: The longest prompt observed, in characters.
+        max_prompt_tokens: The longest prompt observed, in the engine's own tokens.
         max_gen_tokens: The largest number of tokens generation may add to that prompt.
         model_default: The model's own maximum window, when known. The proposal is never
             allowed above it — a window larger than the model supports is an error, not a
@@ -99,13 +80,13 @@ def auto_max_model_len(
 
             >>> from batcher.ml.llm.sizing import auto_max_model_len
             >>> auto_max_model_len(4000, max_gen_tokens=256, model_default=131072)
-            4096
+            7168
             >>> auto_max_model_len(4000, max_gen_tokens=256, model_default=4096) is None
             True
     """
-    if max_prompt_chars <= 0:
+    if max_prompt_tokens <= 0:
         return None
-    needed = estimate_tokens(max_prompt_chars) * _HEADROOM + max(0, max_gen_tokens)
+    needed = max_prompt_tokens * _HEADROOM + _reserve(max_gen_tokens)
     window = max(_MIN_WINDOW, _round_up(int(needed)))
     if model_default is not None:
         if window >= model_default:
@@ -117,28 +98,6 @@ def auto_max_model_len(
 def _round_up(value: int) -> int:
     """`value` rounded up to the next `_BUCKET` multiple."""
     return -(-value // _BUCKET) * _BUCKET
-
-
-def sized_window(
-    prompts: list, sampling_kwargs: dict, model_default: int | None = None
-) -> int | None:
-    """The `max_model_len` this batch's prompts call for, or `None` to leave it unset.
-
-    Sizing is by characters rather than tokens because the tokenizer lives inside the engine
-    this is choosing the shape of. `sizing.estimate_tokens` is deliberately an upper bound,
-    so the character route can only over-reserve — and over-reserving costs cache, while
-    under-reserving would truncate a prompt.
-
-    `model_default` is the model's own declared maximum, and passing it is what keeps a corpus
-    of long prompts from proposing a window the model refuses. The refusal is otherwise only
-    discovered by building the engine: the weights load, the allocation happens, and the error
-    arrives minutes later, after which the fallback build pays for all of it again.
-    """
-    longest = max((len(prompt_text(p)) for p in prompts), default=0)
-    budget = sampling_kwargs.get("max_tokens")
-    return auto_max_model_len(
-        longest, max_gen_tokens=int(budget) if budget else 0, model_default=model_default
-    )
 
 
 def prompt_text(prompt: object) -> str:
@@ -174,12 +133,16 @@ def prompt_window(
         declared = getattr(config, "max_model_len", None)
     if not isinstance(declared, int) or declared <= 0:
         return None
-    reserved = max(_RESERVED_OUTPUT_TOKENS, int(max_gen_tokens or 0))
-    return max(1, declared - reserved)
+    return max(1, declared - _reserve(max_gen_tokens))
 
 
 #: Tokens held back from the context window for the generation itself.
 _RESERVED_OUTPUT_TOKENS = 512
+
+
+def _reserve(max_gen_tokens: int | None) -> int:
+    """The tokens a window keeps for the generation: the declared budget, never under 512."""
+    return max(_RESERVED_OUTPUT_TOKENS, int(max_gen_tokens or 0))
 
 
 #: The context-window truncation policies `vllm_engine(truncation=...)` accepts.

@@ -1,7 +1,7 @@
 """Real-tokenizer token counts, shared by the token-count column and LLM request batching.
 
-The rest of the control plane estimates tokens from characters (`sizing.estimate_tokens`,
-`plan.functions.prompt.budget`), which needs no model and is deliberately approximate. This
+Elsewhere the control plane estimates tokens from characters
+(`plan.functions.prompt.budget`), which needs no model and is deliberately approximate. This
 module is the exact counterpart, for when the approximation is not good enough: the count
 comes from the tokenizer the model itself uses.
 

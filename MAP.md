@@ -626,7 +626,7 @@ LLM batch inference — the Ray Data LLM competitor (offline text generation).
 | `judge.py` | 384 | Model-graded evaluation — scoring generations with a judge model, as typed columns. |
 | `packing.py` | 251 | Sequence packing — concatenate tokenized documents into fixed-length training sequences. |
 | `requests.py` | 383 | Turning a `RecordBatch` into the per-row requests an engine receives. |
-| `sizing.py` | 402 | Sizing an LLM engine from the workload instead of from the model's maximum. |
+| `sizing.py` | 365 | Sizing an LLM engine from the workload instead of from the model's maximum. |
 | `structured.py` | 390 | Typed columns out of an LLM — the AI-powered-ETL primitives. |
 | `tokens.py` | 355 | Real-tokenizer token counts, shared by the token-count column and LLM request batching. |
 
@@ -645,7 +645,7 @@ LLM engine adapters — the pluggable ``list[str] -> list[str]`` backends.
 | `parallelism.py` | 522 | How many GPUs one LLM engine replica needs, and what that choice costs. |
 | `sglang.py` | 348 | The SGLang backend: an offline, GPU-resident engine built around prefix reuse. |
 | `templates.py` | 72 | Whether a model expects its prompts wrapped in a chat template. |
-| `vllm.py` | 515 | The vLLM backend: an offline, GPU-resident engine with LoRA multiplexing. |
+| `vllm.py` | 617 | The vLLM backend: an offline, GPU-resident engine with LoRA multiplexing. |
 
 ### `batcher/ml/loader/` — 6 · front-end
 
@@ -2378,7 +2378,7 @@ Splits — independently-readable, picklable slices of a source.
 
 | module | lines | what it is |
 |---|---|---|
-| `columnar_footer.py` | 438 | Footer-derived statistics for columnar formats (Parquet, ORC, Arrow IPC). |
+| `columnar_footer.py` | 511 | Footer-derived statistics for columnar formats (Parquet, ORC, Arrow IPC). |
 | `file_identity.py` | 215 | A cheap identity token for a file, so a metadata cache cannot serve a stale answer. |
 | `file_listing.py` | 60 | Statistics for a source where one row *is* one file, read from the listing alone. |
 | `file_skipping.py` | 415 | Manifest-driven file skipping — turn a pushed predicate into a surviving-file set. |

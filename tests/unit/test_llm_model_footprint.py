@@ -23,7 +23,7 @@ from batcher.ml.llm.engines.footprint import (
     shape_from_config,
     weight_bytes_from_files,
 )
-from batcher.ml.llm.sizing import sized_window
+from batcher.ml.llm.sizing import auto_max_model_len
 
 pytestmark = pytest.mark.unit
 
@@ -212,10 +212,10 @@ def test_a_window_above_the_declared_maximum_is_not_proposed() -> None:
     # Without the cap this proposes a window vLLM refuses, and the refusal is only discovered
     # by building the engine — weights loaded, allocation made, minutes spent, then a second
     # build to fall back.
-    long_prompts = ["x" * 40_000]
-    assert sized_window(long_prompts, {"max_tokens": 256}) == 30_720
-    assert sized_window(long_prompts, {"max_tokens": 256}, 8192) is None
-    assert sized_window(long_prompts, {"max_tokens": 256}, 131_072) == 30_720
+    longest = 20_000  # tokens
+    assert auto_max_model_len(longest, max_gen_tokens=256) == 30_720
+    assert auto_max_model_len(longest, max_gen_tokens=256, model_default=8192) is None
+    assert auto_max_model_len(longest, max_gen_tokens=256, model_default=131_072) == 30_720
 
 
 def test_an_unreachable_model_leaves_the_advice_silent(monkeypatch) -> None:

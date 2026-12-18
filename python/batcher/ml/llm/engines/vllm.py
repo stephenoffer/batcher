@@ -15,7 +15,13 @@ from batcher.ml.llm.engines.base import Engine, EngineFactory
 from batcher.ml.llm.engines.footprint import declared_context
 from batcher.ml.llm.engines.parallelism import advise_tensor_parallelism
 from batcher.ml.llm.engines.templates import warn_if_chat_template_unused
-from batcher.ml.llm.sizing import check_truncation, fit_to_window, prompt_window, sized_window
+from batcher.ml.llm.sizing import (
+    auto_max_model_len,
+    check_truncation,
+    fit_to_window,
+    prompt_text,
+    prompt_window,
+)
 
 __all__ = ["vllm_engine"]
 
@@ -50,10 +56,12 @@ def vllm_engine(
     size the context window from the data. The KV cache is reserved from that number, so a
     128K default over a corpus of 2K-token prompts spends almost all of the cache on lengths
     the data never reaches — capacity that would otherwise be concurrent sequences. Auto
-    sizing measures the first batch, converts characters to tokens at a rate no tokenizer
-    beats, adds the generation budget and headroom, and rounds up; if the model refuses the
-    result it falls back to the model's own window with a warning. Because it defers the
-    engine build to the first batch, it changes *when* the model loads on that path only.
+    sizing counts the first batch in the model's own tokens, loading the tokenizer exactly as
+    the engine will and rendering each prompt through the chat template under `chat`, then
+    adds headroom and the generation's reserve, and rounds up. When the tokenizer cannot be
+    loaded it keeps the model's own window and warns, and if the model refuses the result it
+    falls back to its own window with a warning. Because it defers the engine build to the
+    first batch, it changes *when* the model loads on that path only.
 
     Whatever the window ends up being, a prompt that would overflow it is handled by the
     `truncation` policy, using the worker's own tokenizer. The default, ``"head"``, keeps
@@ -166,7 +174,7 @@ def vllm_engine(
             # "this degree cannot hold this model" — could only fire as an allocation error.
             advise_tensor_parallelism(model, int(kw.get("tensor_parallel_size", 1) or 1))
             if auto_window:
-                sized = sized_window(prompts, sampling_kwargs, declared_context(model))
+                sized = _auto_window(model, kw, prompts, sampling_kwargs, chat=chat, system=system)
                 if sized is not None:
                     kw["max_model_len"] = sized
             built["llm"] = _construct(LLM, model, enable_lora, kw)
@@ -197,6 +205,100 @@ def vllm_engine(
         return engine
 
     return factory
+
+
+def _auto_window(
+    model: str,
+    kwargs: dict,
+    prompts: list,
+    sampling: dict,
+    *,
+    chat: bool | None,
+    system: str | None,
+) -> int | None:
+    """The `max_model_len` the first batch calls for, or `None` to keep the model's own window.
+
+    Counted in the engine's own tokens. A rate per character cannot stand in for them: equal
+    2,048-character prompts encode to 256, 683 and 6,144 tokens under cl100k_base, and sizing
+    all three at half a token a character chose a 2,048-token window that the default
+    ``truncation="head"`` then held the 6,144-token prompt to a quarter of. So the tokenizer
+    is loaded as vLLM will load it (`_engine_tokenizer`) and each request counted as vLLM will
+    tokenize it (`_as_tokenized`). When either cannot be done the window is not sized, with a
+    warning: sizing exists to reclaim cache, and reclaiming it on a guess costs prompts.
+
+    The model's declared maximum (`declared_context`) bounds the proposal. Without it a
+    corpus of long prompts proposes a window the model refuses, and the refusal is only
+    discovered by building the engine: the weights load, the allocation happens, and the error
+    arrives minutes later, after which the fallback build pays for all of it again.
+    """
+    from batcher.ml.llm.tokens import encode_texts
+
+    try:
+        tokenizer = _engine_tokenizer(model, kwargs)
+        counts = [
+            len(ids)
+            for ids in encode_texts(
+                tokenizer, _as_tokenized(prompts, tokenizer, chat=chat, system=system)
+            )
+        ]
+    except Exception as exc:
+        import warnings
+
+        warnings.warn(
+            f"vllm_engine(max_model_len='auto') could not count the prompts in {model}'s own "
+            f"tokens ({type(exc).__name__}: {exc}), so the model's own window is kept. Pass "
+            f"an explicit max_model_len to size the cache yourself.",
+            UserWarning,
+            stacklevel=4,
+        )
+        return None
+    budget = sampling.get("max_tokens")
+    return auto_max_model_len(
+        max(counts, default=0),
+        max_gen_tokens=int(budget) if budget else 0,
+        model_default=declared_context(model),
+    )
+
+
+def _engine_tokenizer(model: str, kwargs: dict) -> object:
+    """The tokenizer the engine will build, loaded the way vLLM loads it.
+
+    vLLM resolves it from ``tokenizer`` (else the model), at ``tokenizer_revision`` (else
+    ``revision``), with ``tokenizer_mode`` and ``trust_remote_code``, and loads it through
+    `vllm.transformers_utils.tokenizer.get_tokenizer`; that holds at v0.6.6 and v0.11.0. The
+    same options reach the engine itself through `kwargs`, so the two cannot disagree about
+    which vocabulary the count was taken in.
+    """
+    from vllm.transformers_utils.tokenizer import get_tokenizer
+
+    return get_tokenizer(
+        kwargs.get("tokenizer") or model,
+        tokenizer_mode=kwargs.get("tokenizer_mode") or "auto",
+        trust_remote_code=bool(kwargs.get("trust_remote_code", False)),
+        revision=kwargs.get("tokenizer_revision") or kwargs.get("revision"),
+    )
+
+
+def _as_tokenized(
+    prompts: list, tokenizer: object, *, chat: bool | None, system: str | None
+) -> list[str]:
+    """Each request's text as the engine tokenizes it: the prompt, or its rendered chat template.
+
+    A chat request is rendered with the generation prompt appended, as ``LLM.chat`` renders
+    it, system turn included. Both shapes are then counted with the tokenizer's own default
+    for special tokens. vLLM passes no ``add_special_tokens`` when it tokenizes a completion
+    (``inputs/preprocess.py``, v0.6.6 and v0.11.0), and at v0.6.6 a rendered chat prompt takes
+    that same path. v0.11.0 encodes the rendered template with ``add_special_tokens=False``,
+    so there the count is high by the special tokens, the direction a window can afford to be
+    wrong in.
+    """
+    if not chat:
+        return [prompt_text(p) for p in prompts]
+    render = tokenizer.apply_chat_template  # type: ignore[attr-defined]
+    return [
+        render(_chat_messages(p, system), tokenize=False, add_generation_prompt=True)
+        for p in prompts
+    ]
 
 
 def _reject_best_of_n(sampling: dict[str, object] | None) -> None:

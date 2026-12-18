@@ -7,9 +7,14 @@ prescribe a manual procedure (sample the corpus, compute P95/P99, set the number
 
 The invariant every test here defends is that the sizing may only ever err **generous**. A
 window smaller than a prompt truncates it, which degrades output silently — strictly worse
-than an oversized cache. So the arithmetic over-estimates tokens, adds the full generation
-budget, applies headroom, and rounds up; and if the model refuses the result, the run falls
-back to the model's own window rather than failing.
+than an oversized cache. So the prompts are counted in the engine's own tokens, the same
+reserve the truncation keeps for the generation is added, headroom applied, and the result
+rounded up; if the tokens cannot be counted the model's own window is kept, and if the model
+refuses the result, the run falls back to its own window rather than failing.
+
+The count used to be half a token per character, called an upper bound. It is not: 2,048
+characters of one emoji encode to 6,144 tokens under cl100k_base, and the 2,048-token window
+it chose for them cut the prompt by three quarters (L1).
 
 No vLLM and no GPU: the engine class is a fake, which is what lets the *wiring* be tested
 and not just the arithmetic.
@@ -24,7 +29,7 @@ from typing import ClassVar
 import pytest
 
 from batcher.ml.llm.engines import vllm as vllm_engine_mod
-from batcher.ml.llm.sizing import auto_max_model_len, estimate_tokens
+from batcher.ml.llm.sizing import auto_max_model_len
 
 pytestmark = pytest.mark.unit
 
@@ -32,33 +37,31 @@ pytestmark = pytest.mark.unit
 # --- the arithmetic ------------------------------------------------------------------
 
 
-def test_token_estimate_is_an_upper_bound():
-    """Two characters per token is denser than any realistic tokenizer, so the estimate
-    cannot come in low — which is the only direction that would truncate a prompt."""
-    assert estimate_tokens(1000) == 500
-    assert estimate_tokens(0) == 0
-    assert estimate_tokens(-5) == 0
-
-
 def test_a_short_corpus_reclaims_most_of_a_long_default_window():
-    """The whole point: 4,000-character prompts do not need a 128K window."""
+    """The whole point: 4,000-token prompts do not need a 128K window."""
     window = auto_max_model_len(4000, max_gen_tokens=256, model_default=131072)
     assert window is not None
     assert window < 131072 // 10
 
 
-def test_the_window_always_covers_the_longest_prompt_plus_generation():
-    """The window must hold the prompt *and* everything generated from it."""
-    chars, gen = 8000, 2000
-    window = auto_max_model_len(chars, max_gen_tokens=gen, model_default=131072)
-    assert window >= estimate_tokens(chars) + gen
+@pytest.mark.parametrize("gen", [0, 256, 2000])
+def test_the_window_holds_the_longest_prompt_beside_the_reserve_truncation_keeps(gen):
+    """The window must hold the prompt *and* everything generated from it, and it is the
+    truncation's own window, `prompt_window`, that has to hold the prompt. The sizing added
+    256 generated tokens while the truncation reserved 512, so a prompt that fit the one did
+    not fit the other."""
+    from batcher.ml.llm.sizing import prompt_window
+
+    tokens = 8000
+    window = auto_max_model_len(tokens, max_gen_tokens=gen, model_default=131072)
+    assert prompt_window(None, {"max_model_len": window}, gen) >= tokens
 
 
 def test_headroom_covers_prompts_the_sample_never_saw():
     """The sample is one batch of a corpus; the true maximum can exceed it."""
-    chars = 8000
-    window = auto_max_model_len(chars, model_default=131072)
-    assert window > estimate_tokens(chars)
+    tokens = 8000
+    window = auto_max_model_len(tokens, model_default=131072)
+    assert window >= tokens * 1.5
 
 
 def test_no_proposal_when_there_is_nothing_to_reclaim():
@@ -126,10 +129,41 @@ class _FakeOutput:
         self.outputs = [_FakeCompletion()]
 
 
-def _install_fake_vllm(monkeypatch):
-    """Make `require("vllm", ...)` resolve to the fake engine and a trivial SamplingParams."""
+class _Tokenizer:
+    """Encodes 'a' at eight characters a token, 'b' at three, and the test tube at three tokens
+    a character, so three 2,048-character prompts are 256, 683 and 6,144 tokens. Counts a BOS
+    unless told not to, as a HuggingFace tokenizer does by default."""
+
+    _TUBE = "\U0001f9ea"
+
+    def __init__(self) -> None:
+        self.encoded: list[tuple[str, dict]] = []
+        self.rendered: list[dict] = []
+
+    def encode(self, text: str, **kwargs) -> list[int]:
+        self.encoded.append((text, kwargs))
+        bos = 0 if kwargs.get("add_special_tokens") is False else 1
+        body = -(-text.count("a") // 8) + -(-text.count("b") // 3) + 3 * text.count(self._TUBE)
+        rest = len(text) - text.count("a") - text.count("b") - text.count(self._TUBE)
+        return [0] * (bos + body + rest)
+
+    def decode(self, ids: list[int]) -> str:
+        return "x" * len(ids)
+
+    def apply_chat_template(self, messages, *, tokenize, add_generation_prompt):
+        self.rendered.append({"tokenize": tokenize, "add_generation_prompt": add_generation_prompt})
+        turns = "".join(f"<{m['role']}>{m['content']}" for m in messages)
+        return turns + ("<assistant>" if add_generation_prompt else "")
+
+
+def _install_fake_vllm(monkeypatch, tokenizer=None):
+    """Make `require("vllm", ...)` resolve to the fake engine and a trivial SamplingParams,
+    and `vllm.transformers_utils.tokenizer.get_tokenizer` to `tokenizer` (a `_Tokenizer` when
+    omitted), recording how it was asked for."""
     _FakeLLM.constructed = []
     _FakeLLM.max_supported = 131072
+    tokenizer = _Tokenizer() if tokenizer is None else tokenizer
+    loads: list[tuple[tuple, dict]] = []
 
     class _SamplingParams:
         def __init__(self, **kwargs):
@@ -138,8 +172,21 @@ def _install_fake_vllm(monkeypatch):
     def _require(module, name=None, **kwargs):
         return {"LLM": _FakeLLM, "SamplingParams": _SamplingParams}[name]
 
+    def get_tokenizer(*args, **kwargs):
+        loads.append((args, kwargs))
+        if isinstance(tokenizer, Exception):
+            raise tokenizer
+        return tokenizer
+
+    module = types.ModuleType("vllm.transformers_utils.tokenizer")
+    module.get_tokenizer = get_tokenizer
     monkeypatch.setitem(sys.modules, "vllm", types.ModuleType("vllm"))
+    monkeypatch.setitem(sys.modules, "vllm.transformers_utils", types.ModuleType("tu"))
+    monkeypatch.setitem(sys.modules, "vllm.transformers_utils.tokenizer", module)
     monkeypatch.setattr("batcher._internal.optional.require", _require)
+    _FakeLLM.tokenizer_loads = loads
+    # The built engine's own tokenizer, which a failed load for the sizing does not affect.
+    _FakeLLM.tokenizer = _Tokenizer() if isinstance(tokenizer, Exception) else tokenizer
     return _FakeLLM
 
 
@@ -207,3 +254,107 @@ def test_a_dict_request_is_measured_by_its_prompt_text(monkeypatch):
     engine = vllm_engine_mod.vllm_engine("m", max_model_len="auto")()
     engine([{"prompt": "hi", "image": object()}])
     assert fake.constructed[0]["max_model_len"] == 2048  # the floor, not an inflated window
+
+
+# --- counting in the engine's own tokens (L1) ------------------------------------------
+
+
+class _ServingLLM(_FakeLLM):
+    """A fake engine that serves the tokenizer, declares an 8,192-token model, and records the
+    prompts it was asked to generate from."""
+
+    served: ClassVar[list] = []
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        config = types.SimpleNamespace(max_model_len=kwargs.get("max_model_len") or 8192)
+        self.llm_engine = types.SimpleNamespace(model_config=config)
+        # What had been encoded when the engine was built: the sizing's count, and nothing of
+        # the truncation, which runs on the built engine's own tokenizer afterwards.
+        type(self).before_build = list(type(self).tokenizer.encoded)
+
+    def get_tokenizer(self):
+        return type(self).tokenizer
+
+    def generate(self, requests, *args, **kwargs):
+        type(self).served.extend(requests)
+        return super().generate(requests, *args, **kwargs)
+
+
+def _serving(monkeypatch, tokenizer=None):
+    _install_fake_vllm(monkeypatch, tokenizer)
+    _ServingLLM.constructed = _FakeLLM.constructed
+    _ServingLLM.served = []
+    monkeypatch.setattr(
+        "batcher._internal.optional.require",
+        lambda module, name=None, **kw: {
+            "LLM": _ServingLLM,
+            "SamplingParams": lambda **k: types.SimpleNamespace(kwargs=k),
+        }[name],
+    )
+    monkeypatch.setattr(vllm_engine_mod, "declared_context", lambda model: 8192)
+    return _ServingLLM
+
+
+def test_a_6144_token_prompt_fits_an_8192_token_model_uncut(monkeypatch, recwarn):
+    # The audit's fixture: equal-length prompts of 2,048 characters that encode to 256, 683
+    # and 6,144 tokens. Half a token a character sized all three as 1,024, chose a 2,048-token
+    # window, kept 1,536 of it for the prompt, and cut the last by three quarters.
+    llm = _serving(monkeypatch)
+    prompts = ["a" * 2048, "b" * 2048, _Tokenizer._TUBE * 2048]
+    assert [len(llm.tokenizer.encode(p)) - 1 for p in prompts] == [256, 683, 6144]
+
+    engine = vllm_engine_mod.vllm_engine("m", max_model_len="auto", sampling={"max_tokens": 256})()
+    engine(prompts)
+
+    assert llm.served == prompts, "a prompt reached the engine shortened"
+    assert not [w for w in recwarn if "truncated" in str(w.message)]
+    window = llm.constructed[0].get("max_model_len")
+    assert window is None or window >= 6145 + 512, window
+
+
+def test_the_tokenizer_is_loaded_as_the_engine_will_load_it(monkeypatch):
+    llm = _serving(monkeypatch)
+    options = {"tokenizer": "org/tok", "tokenizer_mode": "slow", "trust_remote_code": True}
+    engine = vllm_engine_mod.vllm_engine(
+        "org/model", max_model_len="auto", revision="r1", tokenizer_revision="t2", **options
+    )()
+    engine(["a" * 64])
+    assert llm.tokenizer_loads == [
+        (("org/tok",), {"tokenizer_mode": "slow", "trust_remote_code": True, "revision": "t2"})
+    ]
+
+    llm = _serving(monkeypatch)
+    vllm_engine_mod.vllm_engine("org/model", max_model_len="auto", revision="r1")()(["a"])
+    # With no tokenizer named, vLLM loads the model's own at the model's revision.
+    assert llm.tokenizer_loads == [
+        (("org/model",), {"tokenizer_mode": "auto", "trust_remote_code": False, "revision": "r1"})
+    ]
+
+
+def test_a_completion_is_counted_with_the_tokenizers_own_special_tokens(monkeypatch):
+    # vLLM passes no `add_special_tokens` for a text prompt, so the tokenizer's default (a BOS
+    # here) is part of what it runs, and part of what the sizing must count.
+    llm = _serving(monkeypatch)
+    vllm_engine_mod.vllm_engine("m", max_model_len="auto")()(["a" * 64])
+    assert llm.before_build == [("a" * 64, {})], llm.before_build
+
+
+def test_a_chat_request_is_counted_through_its_template_and_system_turn(monkeypatch):
+    llm = _serving(monkeypatch)
+    llm.chat = lambda self, requests, *a, **k: [_FakeOutput() for _ in requests]
+    engine = vllm_engine_mod.vllm_engine("m", max_model_len="auto", chat=True, system="Be brief.")()
+    engine(["b" * 30])
+    assert llm.tokenizer.rendered[0] == {"tokenize": False, "add_generation_prompt": True}
+    assert [text for text, _ in llm.before_build] == [
+        "<system>Be brief.<user>" + "b" * 30 + "<assistant>"
+    ]
+
+
+def test_without_the_engines_tokenizer_auto_keeps_the_models_window(monkeypatch):
+    # A guess is what cut the prompt; with no tokenizer to count by, the sizing declines.
+    llm = _serving(monkeypatch, OSError("no tokenizer files"))
+    engine = vllm_engine_mod.vllm_engine("m", max_model_len="auto")()
+    with pytest.warns(UserWarning, match="model's own window"):
+        engine(["a" * 64])
+    assert "max_model_len" not in llm.constructed[0]
