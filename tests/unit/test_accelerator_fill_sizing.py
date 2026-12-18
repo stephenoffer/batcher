@@ -104,10 +104,12 @@ def test_the_grant_fits_the_tightest_accelerator_node(fleet) -> None:
     assert cores == 4.0, "16 cores over 4 devices is the binding node"
 
 
-def test_a_single_worker_answer_declines(fleet) -> None:
-    """One worker is what the caller would have done anyway; leave it to the existing path."""
+def test_a_single_worker_answer_is_a_fill_of_one(fleet) -> None:
+    """One worker is a device fill like any other. Declining it, as this once asserted, left
+    the stage to the core-shaped fill, which tiles by nodes and put a device request on every
+    node of a fleet with one device to give (H4)."""
     fleet((48.0, 1.0))
-    assert _accelerator_fill_workers(1.0) is None
+    assert _accelerator_fill_workers(1.0) == (1, 48.0)
 
 
 def test_a_grant_larger_than_any_node_declines(fleet) -> None:

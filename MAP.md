@@ -987,7 +987,7 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3312 | The distributed executor — the dispatcher. |
+| `executor.py` | 3374 | The distributed executor — the dispatcher. |
 | `flight_aggregate.py` | 903 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
 | `flight_broadcast.py` | 666 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
 | `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
@@ -1358,7 +1358,7 @@ Aggregate-through-join pushdown: pre-aggregate a join side to shrink its input.
 |---|---|---|
 | `conditional.py` | 74 | A dimension-conditional aggregate input, split so its measure can be pre-aggregated. |
 | `gates.py` | 342 | The cost gates the aggregate-through-join pushdown rules consult. |
-| `reassociate.py` | 549 | Re-associate a star join so its measures can be pre-aggregated by the dimension key. |
+| `reassociate.py` | 560 | Re-associate a star join so its measures can be pre-aggregated by the dimension key. |
 | `rules.py` | 597 | Aggregate-through-join pushdown — pre-aggregate a join side to shrink its input. |
 
 ### `batcher/kyber/rules/aggregate_algebra/` — 3 · subsystem

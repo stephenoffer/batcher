@@ -107,10 +107,21 @@ def test_a_node_whose_devices_are_all_quarantined_hosts_nothing(monkeypatch):
     assert num_cpus == 16.0, "the grant comes from the surviving host, not the dead one"
 
 
-def test_a_fleet_with_no_healthy_device_declines_the_device_fill(monkeypatch):
-    """`None` hands the caller back to its existing sizing rather than inventing a fan-out."""
+def test_a_fleet_with_no_healthy_device_is_refused(monkeypatch):
+    """A known zero. Handing it back to the caller's sizing, as this once asserted, let the
+    core-shaped fill put device requests on every node (H4); the refusal names the count."""
+    from batcher._internal.errors import ResourceError
+
     classes = [_node(32.0, 4.0, healthy=0.0)]
-    assert _fill(monkeypatch, classes, 1.0) is None
+    with pytest.raises(ResourceError, match="hold 0 such"):
+        _fill(monkeypatch, classes, 1.0)
+
+
+def test_a_fleet_with_no_device_large_enough_declines_the_device_fill(monkeypatch):
+    """No node has the devices for one worker at all: not a health verdict, so the caller
+    keeps the grant's own fan-out."""
+    classes = [_node(32.0, 1.0, healthy=1.0)]
+    assert _fill(monkeypatch, classes, 2.0) is None
 
 
 # --- the power ceiling is reapplied, through Carbonite's own helper --------------------------

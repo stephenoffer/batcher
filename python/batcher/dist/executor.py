@@ -23,6 +23,7 @@ import math
 
 import pyarrow as pa
 
+from batcher._internal.errors import ResourceError
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.logging import note_suppressed
 
@@ -217,25 +218,7 @@ def execute_distributed(
         # below caps the fan-out at the node count, which on a multi-device node leaves most
         # of the fleet's accelerators idle. Falls back to the core fill whenever that is not
         # what this stage is (no device grant, no accelerator nodes, unreadable topology).
-        fill = None
-        by_device = False
-        # A fleet of unequal machines is tiled per node rather than by one grant every node
-        # can host — see `_heterogeneous_fill`. `None` on a homogeneous or unreadable cluster,
-        # which then takes the uniform path below exactly as before.
-        slots = None
-        if num_workers is None:
-            fill = _accelerator_fill_workers(num_gpus)
-            by_device = fill is not None
-            if fill is None:
-                slots = _heterogeneous_fill()
-                # The scalar `num_cpus` stays the fleet's SMALLEST grant, so every bound that
-                # reads it (placement, oversubscription, the clamp) keeps reading a figure no
-                # worker exceeds; the per-worker tuple carries what each actually gets.
-                fill = (
-                    (len(slots), min(slot.cpus for slot in slots))
-                    if slots
-                    else _cluster_fill_workers()
-                )
+        fill, by_device, slots = _choose_fill(num_gpus, num_workers)
         if fill is not None:
             # The uniform fill carries a third figure — the grant before its scheduling
             # headroom was taken off — and the accelerator/heterogeneous fills do not; unpack
@@ -278,6 +261,8 @@ def execute_distributed(
             )
         elif num_workers is not None:
             trace.step("explicit", workers, "num_workers was passed by the caller")
+        elif num_gpus > 0:
+            trace.step("device_grant", workers, "no readable accelerator topology")
         else:
             trace.step("single_node", workers, "one node, or topology unreadable")
         # Ray is up, so the live topology is readable: give each worker an EVEN SHARE of
@@ -519,10 +504,18 @@ def _accelerator_fill_workers(num_gpus: float) -> tuple[int, float] | None:
         num_gpus: Devices one worker holds. `0` or less means this is not an accelerator
             stage and the core-shaped fill is the right one.
 
+    A single healthy slot is a fill of one worker. Declining it, as this did, handed the stage
+    to the core-shaped fill, which tiles by nodes: one healthy device of four beside three CPU
+    nodes dispatched four workers, each asking for a device, where one device could take work.
+
     Returns:
-        `(workers, num_cpus)`, or `None` when this is not an accelerator stage, the fleet has
-        no healthy devices, the topology is unreadable, or the answer is a single worker — in
-        every one of those the caller's existing sizing is already correct.
+        `(workers, num_cpus)`, or `None` when this is not an accelerator stage, the topology
+        is unreadable, or no node has enough devices for one worker. The caller then keeps
+        the grant's own fan-out.
+
+    Raises:
+        ResourceError: If nodes have devices enough for a worker but none pass the health
+            checks: the fleet's own known zero, read on the devices that would run the stage.
     """
     if num_gpus <= 0:
         return None
@@ -537,14 +530,16 @@ def _accelerator_fill_workers(num_gpus: float) -> tuple[int, float] | None:
         ]
         hosts = [(cores, held) for cores, held in nodes if held > 0]
         if not hosts:
+            if _device_slots(classes, num_gpus) > 0:
+                raise _unhealthy_pin(num_gpus, None, 0)
             return None
         workers = _within_power_budget(sum(held for _, held in hosts), num_gpus, classes)
-        if workers <= 1:
-            return None
         # Floored to a whole core so the grant is a number Ray can actually reserve, and at
         # least one so a device-dense node cannot ask for a fractional-core worker.
         num_cpus = max(1.0, float(int(min(cores / held for cores, held in hosts))))
         return workers, num_cpus
+    except ResourceError:
+        raise
     except Exception as exc:
         # Silence here is expensive: the caller falls back to the data-driven sizing, which on
         # a device-dense fleet is far narrower, and "the job used a quarter of the GPUs" is
@@ -552,6 +547,73 @@ def _accelerator_fill_workers(num_gpus: float) -> tuple[int, float] | None:
         # that ran; this is the one that did not.
         note_suppressed("dist", "read the accelerator topology for the fan-out", exc)
         return None
+
+
+def _choose_fill(
+    num_gpus: float, num_workers: int | None
+) -> tuple[tuple | None, bool, list[WorkerSlot] | None]:
+    """The cluster fill for this stage, as `(fill, by_device, slots)`.
+
+    A stage that holds devices is tiled by devices or not at all. The core-shaped fills tile
+    by nodes, which for a device stage puts a device request on nodes with no healthy device
+    to give, so when there is no device fill the grant's own fan-out stands. An explicit
+    `num_workers` is checked against the healthy devices instead (`_check_device_pin`).
+
+    A CPU stage keeps the core fills: per node on a fleet of unequal machines
+    (`_heterogeneous_fill`), else one grant every node can host. The scalar `num_cpus` stays
+    the fleet's SMALLEST grant, so every bound that reads it (placement, oversubscription,
+    the clamp) keeps reading a figure no worker exceeds; the per-worker tuple carries what
+    each actually gets.
+    """
+    if num_gpus > 0:
+        if num_workers is not None:
+            _check_device_pin(num_workers, num_gpus)
+            return None, False, None
+        fill = _accelerator_fill_workers(num_gpus)
+        return fill, fill is not None, None
+    if num_workers is not None:
+        return None, False, None
+    slots = _heterogeneous_fill()
+    fill = (len(slots), min(slot.cpus for slot in slots)) if slots else _cluster_fill_workers()
+    return fill, False, slots
+
+
+def _device_slots(classes: list[dict], num_gpus: float, *, healthy: bool = False) -> int:
+    """Workers of `num_gpus` the nodes' devices can hold: all of them, or only the healthy."""
+    count = _schedulable_devices if healthy else (lambda n: float(n.get("gpus") or 0.0))
+    return sum(int(count(n) // num_gpus) for n in classes)
+
+
+def _check_device_pin(num_workers: int, num_gpus: float) -> None:
+    """Refuse an explicit `num_workers` the healthy devices cannot hold.
+
+    Only where the health checks excluded devices. A count above the devices that exist, with
+    every one of them healthy, is what an autoscaling cluster grows into, and dispatching it
+    asks the autoscaler for the rest; that was already the behaviour and stays it. An
+    unreadable census proves nothing either way, so it refuses nothing.
+    """
+    try:
+        from batcher.dist.executors.ray_runtime.scaling import node_classes
+
+        classes = node_classes()
+    except Exception as exc:
+        note_suppressed("dist", "read the accelerator topology for an explicit fan-out", exc)
+        return
+    healthy = _device_slots(classes, num_gpus, healthy=True)
+    if healthy < _device_slots(classes, num_gpus) and num_workers > healthy:
+        raise _unhealthy_pin(num_gpus, num_workers, healthy)
+
+
+def _unhealthy_pin(num_gpus: float, num_workers: int | None, healthy: int) -> ResourceError:
+    """The refusal for a device fan-out above what the healthy devices hold."""
+    asked = f"num_workers={num_workers} at" if num_workers is not None else "A stage asking"
+    lower = "Lower num_workers, repair" if num_workers is not None else "Repair"
+    return ResourceError(
+        f"{asked} num_gpus={num_gpus:g} per worker cannot be placed: the devices that pass "
+        f"the health checks (accelerator.health) hold {healthy} such worker(s). {lower} or "
+        "drain the failing devices, or set accelerator.health.enabled=False to schedule on "
+        "them regardless."
+    )
 
 
 def _cluster_fill_workers() -> tuple[int, float, float] | None:
