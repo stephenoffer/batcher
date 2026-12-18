@@ -33,7 +33,9 @@ use parquet::arrow::arrow_reader::{ArrowReaderOptions, RowSelection, RowSelector
 use parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use parquet::file::page_index::column_index::{ColumnIndexMetaData, PrimitiveColumnIndex};
 
-use crate::predicate::{float_range_survives, is_unsigned_int, range_survives, CmpOp, Lit, Pred};
+use crate::predicate::{
+    float_range_survives, is_unsigned_int, physical_literal, range_survives, CmpOp, Lit, Pred,
+};
 
 /// Whether a footer read under `options` must load the page index.
 ///
@@ -88,12 +90,25 @@ fn eval(meta: &ParquetMetaData, pred: &Pred, rg: usize) -> Option<RowSelection> 
             Some(eval(meta, left, rg)?.union(&eval(meta, right, rg)?))
         }
         Pred::Cmp { col, op, lit } => {
-            column_selection(meta, rg, col, |page| cmp_page(page, *op, lit))
+            // The page bounds are in the column's physical units, which a DECIMAL's are not.
+            let lit = leaf_literal(meta, rg, col, lit)?;
+            column_selection(meta, rg, col, |page| cmp_page(page, *op, &lit))
         }
         Pred::IsNull { col, negated } => {
             column_selection(meta, rg, col, |page| isnull_page(page, *negated))
         }
     }
+}
+
+/// `lit` in the physical units of top-level column `col` in row group `rg`
+/// (`predicate::physical_literal`), or `None` when it cannot be stated in them exactly.
+fn leaf_literal(meta: &ParquetMetaData, rg: usize, col: &str, lit: &Lit) -> Option<Lit> {
+    let group = meta.row_group(rg);
+    let leaf = (0..group.num_columns()).find(|&i| {
+        let parts = group.column(i).column_path().parts();
+        parts.len() == 1 && parts[0] == col
+    })?;
+    physical_literal(group.column(leaf).column_descr(), lit)
 }
 
 /// One page's bounds, normalized out of the typed `ColumnIndexMetaData` so the predicate

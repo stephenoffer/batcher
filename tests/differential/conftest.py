@@ -25,3 +25,21 @@ def duck():
     con = duckdb.connect()
     yield con
     con.close()
+
+
+@pytest.fixture
+def engine_read(monkeypatch):
+    """Force the engine's row-group read on small inputs; a list that grows by one per read."""
+    import batcher.core as core
+    from batcher.api.orchestration import chunked
+
+    monkeypatch.setattr(chunked, "units_worthy", lambda _bytes: True)
+    calls: list[int] = []
+    real = core.execute_local_parquet
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(core, "execute_local_parquet", spy)
+    return calls

@@ -107,7 +107,8 @@ fn rg_survives(rg: &RowGroupMetaData, pred: &Pred, index: &ColumnIndex) -> bool 
 /// enumerates is exactly the column-chunk order every row group uses, and it exists even for a
 /// file with no row groups at all.
 pub(crate) struct ColumnIndex {
-    by_name: std::collections::HashMap<String, (usize, bool)>,
+    /// Each column's leaf index, whether it is unsigned, and its decimal scale if it has one.
+    by_name: std::collections::HashMap<String, (usize, bool, Option<i32>)>,
 }
 
 impl ColumnIndex {
@@ -125,7 +126,8 @@ impl ColumnIndex {
             let c = descr.column(i);
             let parts = c.path().parts();
             if parts.len() == 1 {
-                by_name.insert(parts[0].clone(), (i, is_unsigned_int(c.as_ref())));
+                let column = (i, is_unsigned_int(c.as_ref()), decimal_scale(c.as_ref()));
+                by_name.insert(parts[0].clone(), column);
             }
         }
         Self { by_name }
@@ -143,7 +145,7 @@ impl ColumnIndex {
         rg: &'a RowGroupMetaData,
         col: &str,
     ) -> Option<(&'a Statistics, bool)> {
-        let &(i, unsigned) = self.by_name.get(col)?;
+        let &(i, unsigned, _) = self.by_name.get(col)?;
         // A row group with fewer chunks than the schema has leaves is malformed; decline
         // rather than index into it, so pruning stays conservative instead of panicking.
         if i >= rg.num_columns() {
@@ -151,6 +153,49 @@ impl ColumnIndex {
         }
         rg.column(i).statistics().map(|s| (s, unsigned))
     }
+
+    /// `lit` in `col`'s physical units ([`physical_literal`]), or `None` when it cannot be
+    /// stated in them exactly, which keeps the group.
+    fn literal(&self, col: &str, lit: &Lit) -> Option<Lit> {
+        let &(_, _, scale) = self.by_name.get(col)?;
+        scaled(lit, scale)
+    }
+}
+
+/// A DECIMAL column's scale, or `None` for any other column.
+pub(crate) fn decimal_scale(descr: &parquet::schema::types::ColumnDescriptor) -> Option<i32> {
+    use parquet::basic::{ConvertedType, LogicalType};
+    match descr.logical_type_ref() {
+        Some(LogicalType::Decimal(decimal)) => Some(decimal.scale),
+        _ => (descr.converted_type() == ConvertedType::DECIMAL).then(|| descr.type_scale()),
+    }
+}
+
+/// `lit` in the physical units `descr` stores, for comparing with its values and statistics;
+/// `None` when it cannot be stated in them exactly, which keeps every block.
+///
+/// A DECIMAL column stores its value unscaled (`-5.00` at scale 2 is the integer `-500`), and
+/// a pushed predicate's literal is the logical value, so comparing the two directly prunes
+/// blocks that hold the value: TPC-DS's `ca_gmt_offset = -5` read no row of `customer_address`.
+/// An integer literal is scaled by `10^scale`; a float literal cannot be scaled exactly, and
+/// neither can one whose scaled value overflows `i64`, so both decline. Every other column is
+/// compared as it is.
+pub(crate) fn physical_literal(
+    descr: &parquet::schema::types::ColumnDescriptor,
+    lit: &Lit,
+) -> Option<Lit> {
+    scaled(lit, decimal_scale(descr))
+}
+
+fn scaled(lit: &Lit, scale: Option<i32>) -> Option<Lit> {
+    let Some(scale) = scale else {
+        return Some(lit.clone());
+    };
+    let Lit::Int(v) = lit else {
+        return None;
+    };
+    let factor = 10_i64.checked_pow(u32::try_from(scale).ok()?)?;
+    v.checked_mul(factor).map(Lit::Int)
 }
 
 /// Whether a column's logical/converted type is an *unsigned* integer, so its signed
@@ -196,7 +241,11 @@ fn cmp_survives(
     let Some((stats, unsigned)) = index.stats(rg, col) else {
         return true; // no stats for this column → cannot prune
     };
-    match (stats, lit) {
+    // The statistics are in the column's physical units, which a DECIMAL's are not.
+    let Some(lit) = index.literal(col, lit) else {
+        return true;
+    };
+    match (stats, &lit) {
         // Exact integer arithmetic for integer columns vs an integer literal. Comparisons
         // run in `i128` so an unsigned column's full range (up to `u64::MAX`) and a signed
         // `i64` literal both fit losslessly. Unsigned stats are reinterpreted from their

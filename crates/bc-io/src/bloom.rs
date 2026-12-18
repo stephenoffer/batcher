@@ -32,7 +32,7 @@ use parquet::arrow::ParquetRecordBatchStreamBuilder;
 use parquet::basic::Type as PhysicalType;
 use parquet::file::metadata::ParquetMetaData;
 
-use crate::predicate::{CmpOp, Lit, Pred};
+use crate::predicate::{decimal_scale, CmpOp, Lit, Pred};
 
 /// One `col == lit` term that a bloom filter could decide, with its leaf column resolved.
 struct EqTerm<'a> {
@@ -119,7 +119,8 @@ fn eq_term<'a>(meta: &ParquetMetaData, rg: usize, col: &str, lit: &'a Lit) -> Op
     (0..group.num_columns()).find_map(|i| {
         let descr = group.column(i).column_descr();
         let parts = descr.path().parts();
-        (parts.len() == 1 && parts[0] == col).then(|| EqTerm {
+        // A DECIMAL's bloom hashes its unscaled value, which the literal is not; decline.
+        (parts.len() == 1 && parts[0] == col && decimal_scale(descr).is_none()).then(|| EqTerm {
             column: i,
             physical: descr.physical_type(),
             lit,

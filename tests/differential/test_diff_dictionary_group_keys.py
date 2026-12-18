@@ -80,30 +80,12 @@ def table_root(tmp_path_factory):
     return root, pa.concat_tables(_part(p) for p in range(_FILES))
 
 
-@pytest.fixture
-def row_group_reads(monkeypatch):
-    """Force the engine's row-group read on these small files; count the reads it took."""
-    import batcher.core as core
-    from batcher.api.orchestration import chunked
-
-    monkeypatch.setattr(chunked, "units_worthy", lambda _bytes: True)
-    seen: list[int] = []
-    real = core.execute_local_parquet
-
-    def spy(*args, **kwargs):
-        seen.append(1)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(core, "execute_local_parquet", spy)
-    return seen
-
-
 @pytest.mark.parametrize("query", _QUERIES)
-def test_grouping_on_dictionary_codes_matches_duckdb(duck, table_root, row_group_reads, query):
+def test_grouping_on_dictionary_codes_matches_duckdb(duck, table_root, engine_read, query):
     root, whole = table_root
     duck.register("t", whole)
     session = bt.Session()
     session.register("t", bt.read.parquet(str(root / "t" / "*.parquet")))
     got = session.sql(query).collect()
-    assert row_group_reads, "the query did not take the engine's row-group read"
+    assert engine_read, "the query did not take the engine's row-group read"
     assert_same_for_query(got, duck.sql(query), query)
