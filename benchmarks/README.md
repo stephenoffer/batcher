@@ -361,6 +361,7 @@ benchmarks/
     report.py    the aligned table, per-case subprocess isolation, the `n/c` rule
   registry.py    the benchmark registry, the suite(...) decorator, and sql_case
   envinfo.py     refuse a debug build or a contended box; the machine fingerprint
+  manifest.py    a run record's inputs, plans and cost; `board` draws a board citing them
   sources/       established public parquet sources; job.py fetches the IMDb database
   datagen/       the two datasets with no public corpus: h2o_tables.py  json_events.py
   context.py     loads a benchmark's tables once, serves every engine

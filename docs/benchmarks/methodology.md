@@ -131,6 +131,8 @@ python benchmarks/scenarios/scaling/ladder.py --rungs 1,2,4
 
 [`benchmarks/BENCHMARK_RESULTS.md`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/BENCHMARK_RESULTS.md) is the complete record of every run, and [`benchmarks/results/`](https://github.com/stephenoffer/batcher/tree/main/benchmarks/results) holds the standalone boards.
 
+A run started with `--json-out <file>` also writes a run record: every case of every repeat with its samples, checks and errors, the commit and a digest of any uncommitted changes, the SHA-256 of every local input file, the plan Batcher chose for each SQL case, every registered case the run left out, and the run's wall time and cluster shape. `python benchmarks/manifest.py board <record>...` draws a board from such records, one row per record, with every number a link to the record it came from. A case that failed, errored, went unverified or never ran stays in its row's denominator.
+
 ## See also
 
 - {doc}`/benchmarks/results/analytics` and {doc}`/benchmarks/results/ai-and-gpu`: the two halves of the measurement.

@@ -154,27 +154,57 @@ def require_quiet_box(*, threshold: float = QUIET_LOAD_PER_CORE, allow_busy: boo
     )
 
 
-def _git_sha() -> str:
-    """The working tree's commit, suffixed ``-dirty`` when it has uncommitted changes."""
+def source_identity(root: str | None = None) -> dict[str, str | None]:
+    """The code a run ran: its commit, and a digest of any uncommitted changes on top of it.
+
+    A short SHA marked ``-dirty`` says that changes existed, not which, so two runs of
+    different uncommitted code read as the same code. ``dirty_digest`` is a SHA-256 over every
+    modified, deleted and untracked (non-ignored) file and its content, ``None`` when the tree
+    is clean. A cluster job runs a staged copy with no ``.git``, which used to record the
+    commit as ``unknown``; ``submit.py`` now computes both here and passes them as
+    ``BT_SOURCE_SHA`` and ``BT_SOURCE_DIRTY_DIGEST``. `root` is the repository to read,
+    this one by default.
+    """
+    if os.environ.get("BT_SOURCE_SHA"):
+        digest = os.environ.get("BT_SOURCE_DIRTY_DIGEST") or None
+        return {"sha": os.environ["BT_SOURCE_SHA"], "dirty_digest": digest}
+    root = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        sha = subprocess.run(
-            ["git", "-C", root, "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=True,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "-C", root, "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=True,
-        ).stdout.strip()
+        sha = _git(root, "rev-parse", "HEAD").strip()
+        status = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
     except (OSError, subprocess.SubprocessError):
-        return "unknown"
-    return f"{sha}-dirty" if dirty else sha
+        return {"sha": "unknown", "dirty_digest": None}
+    paths: set[str] = set()
+    fields = iter(status.split("\0"))
+    for entry in fields:
+        if entry:
+            paths.add(entry[3:])
+            if entry[0] in "RC":  # a rename or copy names its source path next
+                paths.add(next(fields))
+    files = sorted(p for p in paths if not os.path.isdir(os.path.join(root, p)))
+    if not files:
+        return {"sha": sha, "dirty_digest": None}
+    digest = hashlib.sha256()
+    for rel in files:
+        full = os.path.join(root, rel)
+        if os.path.isfile(full):
+            with open(full, "rb") as fh:
+                content = hashlib.sha256(fh.read()).hexdigest()
+        else:
+            content = "deleted"
+        digest.update(f"{rel}\0{content}\n".encode())
+    return {"sha": sha, "dirty_digest": digest.hexdigest()}
+
+
+def _git(root: str, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", root, *args], capture_output=True, text=True, timeout=10, check=True
+    ).stdout
+
+
+def short_source(source: dict[str, str | None]) -> str:
+    """`source` as the short form a header prints: ``abc12345``, or ``abc12345-dirty``."""
+    return str(source["sha"])[:8] + ("-dirty" if source["dirty_digest"] else "")
 
 
 def _cpu_model() -> str:
@@ -240,6 +270,7 @@ def machine_fingerprint() -> dict[str, object]:
     from batcher.api.session.versions import versions
 
     vers = versions()
+    source = source_identity()
     return {
         "host": platform.node(),
         "cpu_model": _cpu_model(),
@@ -251,7 +282,8 @@ def machine_fingerprint() -> dict[str, object]:
         "batcher": vers["batcher"],
         "engine": vers["engine"],
         "engine_profile": vers["engine_profile"],
-        "git_sha": _git_sha(),
+        "git_sha": short_source(source),
+        "source": source,
         "packages": package_versions(),
         "environment_sha256": environment_digest(),
         "load_per_core_at_start": load_per_core(),

@@ -20,12 +20,17 @@ from __future__ import annotations
 import argparse
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "benchmarks"))
+
+from envinfo import short_source, source_identity  # noqa: E402
+
 CLOUD = "anyscale_v2_default_cloud"
 CPU_IMAGE = "anyscale/ray:2.58.0-py311"
 GPU_IMAGE = "anyscale/ray:2.58.0-py311-cu128"
@@ -140,15 +145,18 @@ def main() -> None:
     p.add_argument("--dry-run", action="store_true", help="write the config and print it")
     args = p.parse_args()
 
-    sha = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True
-    ).stdout.strip()
-    dirty = subprocess.run(
-        ["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True
-    ).stdout.strip()
-    run_name = f"{args.name}-{sha}{'-dirty' if dirty else ''}"
+    # The staged copy has no `.git`, so the job learns which code it runs from here.
+    source = source_identity()
+    run_name = f"{args.name}-{short_source(source)}"
     shape = SHAPES[args.shape]
-    env = {"BT_RUN": run_name, "BT_PLAN": "\n".join(args.step), "BT_EXTRA_PIP": args.pip}
+    env = {
+        "BT_RUN": run_name,
+        "BT_PLAN": "\n".join(args.step),
+        "BT_EXTRA_PIP": args.pip,
+        "BT_SHAPE": args.shape,
+        "BT_SOURCE_SHA": str(source["sha"]),
+        "BT_SOURCE_DIRTY_DIGEST": source["dirty_digest"] or "",
+    }
     env.update(kv.split("=", 1) for kv in args.env)
 
     work = Path(tempfile.mkdtemp(prefix="bt-job-"))

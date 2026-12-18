@@ -83,6 +83,8 @@ class Summary:
     batcher_total_ms: float = 0.0
     engine_total_ms: float = 0.0
     worst: tuple[str, float] | None = None
+    #: Included cases where Batcher took less time than this comparator.
+    wins: int = 0
 
     def weight(self) -> str:
         """Ratio of totals and the worst single case, or ``""`` with nothing included."""
@@ -149,7 +151,10 @@ def summarize(results: list[CompareResult], engines: list[str]) -> list[Summary]
             totals[1] += c.ms
             if worst is None or ratio > worst[1]:
                 worst = (r.name, ratio)
-        out.append(Summary(engine, geomean(ratios), len(ratios), excluded, *totals, worst=worst))
+        wins = sum(r < 1 for r in ratios)
+        out.append(
+            Summary(engine, geomean(ratios), len(ratios), excluded, *totals, worst=worst, wins=wins)
+        )
     return out
 
 

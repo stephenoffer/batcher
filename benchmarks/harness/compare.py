@@ -275,6 +275,7 @@ class EngineResult:
     # in a way nothing has explained, and `type_differences` lists each one with its policy.
     checks: dict[str, str] = field(default_factory=dict)
     type_differences: list[str] = field(default_factory=list)
+    plan: str | None = None  # the plan Batcher chose, recorded after timing; see `manifest`
 
     @property
     def median_ms(self) -> float | None:

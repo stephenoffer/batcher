@@ -64,7 +64,8 @@ class Case:
     ``ordered_by`` carries the query's outermost ``ORDER BY`` terms so the harness can check
     that an engine claiming a sort actually performed one — the correctness gate compares row
     *multisets*, which cannot see order at all (see ``sort_order``). Empty for a case that
-    asked for no order, and for a native (non-SQL) case that did not declare one.
+    asked for no order, and for a native (non-SQL) case that did not declare one. ``sql`` is
+    the statement a SQL case runs, kept so its run record can carry the plan Batcher chose.
     """
 
     family: str
@@ -72,6 +73,7 @@ class Case:
     dataset: str
     build: CaseBuilder
     ordered_by: tuple[tuple[str | int, bool], ...] = ()
+    sql: str | None = None
 
 
 class Registry:
@@ -167,6 +169,7 @@ class Suite:
                 dataset=self.dataset,
                 build=sql_case(query),
                 ordered_by=_keys(query),
+                sql=query,
             )
         )
 
@@ -197,6 +200,7 @@ class Suite:
                 dataset=self.dataset,
                 build=build,
                 ordered_by=_keys(query),
+                sql=query,
             )
         )
 

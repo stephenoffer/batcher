@@ -10,6 +10,7 @@ report with it.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import signal
@@ -295,6 +296,7 @@ def case_payload(result: CompareResult) -> dict[str, Any]:
                 "cpu_ms": er.cpu_ms,
                 "checks": er.checks,
                 "type_differences": er.type_differences,
+                "plan": er.plan,
             }
             for name, er in result.engines.items()
         },
@@ -313,6 +315,7 @@ def write_run_record(
     args: dict[str, Any],
     runs: list[list[CompareResult]],
     summaries: list[list[Summary]],
+    manifest: dict[str, Any] | None = None,
 ) -> None:
     """Write a whole run -- machine, arguments, and every case of every repeat -- as JSON.
 
@@ -321,11 +324,22 @@ def write_run_record(
     each repeat's cases with their per-sample timings, *including* the ``FAILED``, ``ERROR``
     and ``KILLED`` rows a geomean leaves out, because a denominator nobody can see is the
     thing a published ratio is most often wrong about.
+
+    `manifest` is what else a reader needs to reproduce the run (see ``manifest.py``). A
+    plan is stored once under ``plans``, keyed by its SHA-256, and each case names its plan
+    by that key: repeats and recurring plans would otherwise copy the same text many times.
     """
+    plans: dict[str, str] = {}
+    cases = [[case_payload(r) for r in run] for run in runs]
+    for engine in (e for run in cases for case in run for e in case["engines"].values()):
+        if engine["plan"] is not None:
+            key = hashlib.sha256(engine["plan"].encode()).hexdigest()
+            plans[key], engine["plan"] = engine["plan"], key
     record = {
         "fingerprint": fingerprint,
         "args": args,
-        "runs": [[case_payload(r) for r in run] for run in runs],
+        "manifest": {**(manifest or {}), "plans": plans},
+        "runs": cases,
         "summaries": [[dataclasses.asdict(s) for s in run] for run in summaries],
     }
     with open(path, "w", encoding="utf-8") as fh:
@@ -351,6 +365,7 @@ def _parse_result(line: str) -> CompareResult:
             cpu_ms=er.get("cpu_ms"),
             checks=dict(er.get("checks") or {}),
             type_differences=list(er.get("type_differences") or []),
+            plan=er.get("plan"),
         )
     return result
 

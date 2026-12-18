@@ -53,6 +53,7 @@ from harness import (
     summarize,
     write_run_record,
 )
+from manifest import build_manifest, record_plans
 from registry import REGISTRY
 
 _SIZE_UNITS = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
@@ -333,6 +334,7 @@ def _run_dataset(benchmark: str, args: argparse.Namespace, engines: list) -> lis
         results.append(
             compare(case.name, case.build(ctx), names, runs=runs, ordered_by=case.ordered_by)
         )
+        record_plans(results[-1], case, ctx)
     if args.isolate_case is not None:
         for result in results:
             emit_result(result)
@@ -427,6 +429,7 @@ def main() -> int:
     all_results = []
     per_run = []
     per_run_results = []
+    started = time.perf_counter()
     for i in range(max(1, args.repeat)):
         if args.repeat > 1:
             print(f"--- repeat {i + 1} of {args.repeat} ---")
@@ -445,6 +448,9 @@ def main() -> int:
             args=vars(args),
             runs=per_run_results,
             summaries=per_run,
+            manifest=build_manifest(
+                list(datasets), args, per_run_results, time.perf_counter() - started
+            ),
         )
         print(f"wrote the run record to {args.json_out}")
     # The spread, not another decimal place. A geomean from one run carries no evidence
