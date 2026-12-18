@@ -120,6 +120,14 @@ def pytest_terminal_summary(terminalreporter):
         )
         for nodeid in _CONVERTED_SKIPS:
             terminalreporter.write_line(nodeid)
+    if ray_cluster := sys.modules.get("_ray_cluster"):  # imported only if a test used Ray
+        ray_cluster.report_ray_infrastructure(terminalreporter)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Fail the run when Ray never came up, even though its dependents only skipped."""
+    if ray_cluster := sys.modules.get("_ray_cluster"):
+        ray_cluster.fail_session_on_ray_infrastructure(session)
 
 
 def pytest_configure(config):
