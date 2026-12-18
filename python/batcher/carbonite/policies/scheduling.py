@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from batcher._internal.errors import ResourceError
 from batcher._internal.hardware import available_cpu_count
 from batcher.carbonite.memory.estimator import learned_plan_peak
 from batcher.plan.resource import CAPACITY_ANY, CAPACITY_ON_DEMAND, SchedulingEnvelope
@@ -44,19 +45,32 @@ __all__ = ["DefaultSchedulingPolicy"]
 _MAX_TASK_FANOUT = 100_000
 
 
-def _healthy_devices(gpu_count: int) -> int:
-    """Devices that passed the health verdicts, or `gpu_count` when health checking is off.
+def _healthy_devices() -> int | None:
+    """Devices that passed the health verdicts, or `None` when that is not known.
 
-    Absent telemetry reports `None` and is treated as "no opinion" rather than as an unhealthy
-    fleet: the alternative takes a cluster offline the day `pynvml` stops being installed.
+    `None` when health checking is off or no telemetry could be read, and the caller keeps the
+    inventory it had: an absent probe is "no opinion" rather than an unhealthy fleet, and
+    reading it as one takes a cluster offline the day `pynvml` stops being installed.
+
+    A known count is kept as it is, zero included. Flooring it at one granted a GPU task to a
+    host whose every device had failed its verdicts, on one of the devices just excluded.
     """
     from batcher.carbonite.accel.health import schedulable_device_count
     from batcher.config import active_config
 
     if not active_config().accelerator.health.enabled:
-        return gpu_count
-    healthy = schedulable_device_count()
-    return gpu_count if healthy is None else max(1, healthy)
+        return None
+    return schedulable_device_count()
+
+
+def _no_healthy_device(num_gpus: float, gpu_count: int, healthy: int) -> ResourceError:
+    """The refusal for a GPU stage the healthy devices cannot hold one task of."""
+    return ResourceError(
+        f"A GPU stage asking num_gpus={num_gpus:g} per task cannot be placed: {gpu_count} "
+        f"device(s) are visible and {healthy} pass the health checks (accelerator.health). "
+        "Repair or drain the failing devices, run the stage without num_gpus, or set "
+        "accelerator.health.enabled=False to schedule on them regardless."
+    )
 
 
 class DefaultSchedulingPolicy:
@@ -95,7 +109,15 @@ class DefaultSchedulingPolicy:
         With `accelerator.health` enabled the grant is also clamped to the devices that are
         *schedulable*: one reporting uncorrectable ECC errors returns wrong tensors, and one
         the driver has clamped contributes a fraction of a healthy device while drawing most
-        of its power. Granting against the raw count places work on both.
+        of its power. Granting against the raw count places work on both. When the healthy
+        devices cannot hold even one task, nothing is granted: the stage is refused before
+        dispatch rather than placed on a device the verdicts excluded. Telemetry that could
+        not be read is not a zero, and keeps the inventory.
+
+        The health reading is this host's (`schedulable_device_count`). It describes the same
+        devices as `gpu_count` on a single host; on a multi-node cluster it covers the
+        driver's devices only, so a driver whose own devices all fail is refused even where
+        the workers' would pass.
 
         Where a power budget is configured (`accelerator.energy.power_budget_watts`) it is
         frequently the tighter one: a rack of sixteen 700 W devices needs more than eleven
@@ -120,6 +142,10 @@ class DefaultSchedulingPolicy:
         Returns:
             A `SchedulingEnvelope` whose GPU grant is feasible against the inventory and,
             where one is configured, against the power budget.
+
+        Raises:
+            ResourceError: If health checking is on and the healthy devices cannot hold one
+                task of `num_gpus`.
         """
         if num_gpus <= 0 or gpu_count <= 0:
             # No GPU visible (or none asked for): grant none. Asking for a GPU the
@@ -128,7 +154,11 @@ class DefaultSchedulingPolicy:
         from batcher.carbonite.accel.power import devices_within_budget
 
         devices = min(gpu_count, devices_within_budget(accelerator_type, gpu_count))
-        devices = min(devices, _healthy_devices(gpu_count))
+        healthy = _healthy_devices()
+        if healthy is not None:
+            if healthy < num_gpus:
+                raise _no_healthy_device(num_gpus, gpu_count, healthy)
+            devices = min(devices, healthy)
         concurrent = max(1, int(devices / num_gpus))
         return SchedulingEnvelope(
             num_gpus=num_gpus,
