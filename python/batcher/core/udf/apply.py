@@ -372,7 +372,7 @@ def _apply_udf_autobatch(op: MapBatches, batches: list[pa.RecordBatch]) -> list[
     Input order is preserved (a relation-level no-op vs a fixed size), and the model is
     built once and shared across the dispatch slots.
 
-    Two things are taken from the streaming path rather than re-invented, so the same model
+    Three things are taken from the streaming path rather than re-invented, so the same model
     behaves the same way whichever path a plan's shape routes it to. The **seed batch size** is
     the model's learned VRAM-safe size (`sizing.learned_gpu_cap`), not a hardcoded 256
     that cold-started the two paths differently and discarded what the last run measured; the
@@ -381,8 +381,10 @@ def _apply_udf_autobatch(op: MapBatches, batches: list[pa.RecordBatch]) -> list[
     this pool with one slot and no intra-worker overlap, so the device idled through each
     batch's host-side tensorize and copy while the streaming path overlapped exactly that. The
     slots share one built model and one CUDA context, so this buys overlap, not a second load.
+    And the **byte budget** per batch is the streaming path's `_GPU_STREAM_BATCH_BYTES`: a seed
+    in rows alone handed wide rows, such as decoded frames, to the model by the gigabyte.
     """
-    from batcher.core.udf.sizing import learned_gpu_cap
+    from batcher.core.udf.sizing import _GPU_STREAM_BATCH_BYTES, learned_gpu_cap
     from batcher.core.udf.stream import _GPU_SOLO_PIPELINE_DEPTH, declared_pipeline_depth
     from batcher.ml.gpu import autocast_call, inference_mode_call
     from batcher.ml.inference import InferencePool
@@ -406,6 +408,7 @@ def _apply_udf_autobatch(op: MapBatches, batches: list[pa.RecordBatch]) -> list[
         lambda: worker,
         num_workers=max(op.num_workers, _GPU_SOLO_PIPELINE_DEPTH, declared_pipeline_depth(op.fn)),
         target_batch_rows=learned_gpu_cap(op),
+        max_batch_bytes=_GPU_STREAM_BATCH_BYTES,
         objective="throughput",
     )
     try:

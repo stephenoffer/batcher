@@ -13,13 +13,34 @@ import time
 import pyarrow as pa
 import pytest
 
-from batcher.ml.inference.pool import InferencePool, _prefetched
+from batcher.ml.inference.pool import InferencePool, _DynamicBatcher, _prefetched
 
 pytestmark = pytest.mark.unit
 
 
 def _batch(values: list[int]) -> pa.RecordBatch:
     return pa.RecordBatch.from_arrays([pa.array(values, type=pa.int64())], names=["x"])
+
+
+def _push(batcher: _DynamicBatcher, batch: pa.RecordBatch) -> list[pa.RecordBatch]:
+    """Add `batch` and cut every whole batch now held, as `InferencePool.run` does."""
+    batcher.add(batch)
+    return _cut(batcher, final=False)
+
+
+def _flush(batcher: _DynamicBatcher) -> list[pa.RecordBatch]:
+    """Cut whatever is left once the input has ended."""
+    return _cut(batcher, final=True)
+
+
+def _cut(batcher: _DynamicBatcher, final: bool) -> list[pa.RecordBatch]:
+    out: list[pa.RecordBatch] = []
+    while batcher.ready(final):
+        pieces = batcher.take(final)
+        if not pieces:  # the target rose between the two reads; the pool reads more input
+            break
+        out += pieces
+    return out
 
 
 def test_zero_depth_passes_the_source_straight_through():
@@ -147,8 +168,6 @@ class TestDynamicBatcherRetargetRace:
         return [v for b in batches for v in b.column(0).to_pylist()]
 
     def test_a_retarget_during_a_drain_cannot_change_the_row_sequence(self):
-        from batcher.ml.inference.pool import _DynamicBatcher
-
         for _ in range(40):
             batcher = _DynamicBatcher(256)
             stop = threading.Event()
@@ -164,8 +183,8 @@ class TestDynamicBatcherRetargetRace:
             try:
                 emitted: list[int] = []
                 for i in range(40):
-                    emitted += self._rows(batcher.push(_batch(list(range(i * 64, i * 64 + 64)))))
-                emitted += self._rows(batcher.flush())
+                    emitted += self._rows(_push(batcher, _batch(list(range(i * 64, i * 64 + 64)))))
+                emitted += self._rows(_flush(batcher))
             finally:
                 stop.set()
                 churner.join(timeout=2)
@@ -174,19 +193,15 @@ class TestDynamicBatcherRetargetRace:
     def test_a_retarget_still_takes_effect_on_the_next_drain(self):
         # The snapshot must not turn the retarget into a no-op: it is what stops the next
         # batch walking into the out-of-memory that caused it.
-        from batcher.ml.inference.pool import _DynamicBatcher
-
         batcher = _DynamicBatcher(64)
-        assert [b.num_rows for b in batcher.push(_batch(list(range(64))))] == [64]
+        assert [b.num_rows for b in _push(batcher, _batch(list(range(64))))] == [64]
         batcher.set_target(16)
-        assert [b.num_rows for b in batcher.push(_batch(list(range(64))))] == [16, 16, 16, 16]
+        assert [b.num_rows for b in _push(batcher, _batch(list(range(64))))] == [16, 16, 16, 16]
 
     def test_every_row_survives_a_target_that_never_divides_evenly(self):
-        from batcher.ml.inference.pool import _DynamicBatcher
-
         batcher = _DynamicBatcher(7)
         emitted: list[int] = []
         for i in range(10):
-            emitted += self._rows(batcher.push(_batch(list(range(i * 10, i * 10 + 10)))))
-        emitted += self._rows(batcher.flush())
+            emitted += self._rows(_push(batcher, _batch(list(range(i * 10, i * 10 + 10)))))
+        emitted += self._rows(_flush(batcher))
         assert emitted == list(range(100))

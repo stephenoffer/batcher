@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from batcher._internal.errors import PlanError
 from batcher._internal.mathx import clamp
 from batcher.config import active_config
+from batcher.plan.types import logical_bytes
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -194,75 +195,84 @@ def _report_oom(on_oom: Callable[[int], None] | None, failed: list[int]) -> None
 
 
 class _DynamicBatcher:
-    """Coalesce/split incoming batches to ~`target` rows (whole-batch Arrow ops).
+    """Hold the rows not yet sent, and cut each batch from them only when it is about to be sent.
 
     The buffer is touched only by the consumer thread that drives `run`, but **`target` is
     written by whichever worker thread hit an out-of-memory** (`InferencePool._note_oom` lowers
     it so the next batch is built smaller). That single cross-thread field is enough to corrupt
-    the output if it is read more than once inside one drain, so every read of it is snapshotted
-    into a local — see `_drain`.
+    the output if it is read more than once inside one cut, so `_cut_rows` reads it once.
+
+    A batch is cut **lazily**: `run` waits for a free slot first and only then calls `take`, so
+    the cut uses the target as it stands when the batch leaves. Cutting every whole batch the
+    buffer held the moment an input arrived meant that a batch cut before an out-of-memory was
+    sent afterwards at the size that had just failed, however long it had waited for its slot.
+
+    `max_bytes` bounds a batch by its bytes as well as its rows, so a target sized for narrow
+    rows does not buffer and send wide ones by the hundred megabytes. The width is the buffered
+    rows' *logical* size, not what their slices retain: the batch the worker receives is a
+    combined copy of exactly those rows, while the parent an input slice pins would otherwise
+    be charged again on every cut and shrink each one toward a single row.
     """
 
-    def __init__(self, target: int) -> None:
+    def __init__(self, target: int, *, min_rows: int = 1, max_bytes: int | None = None) -> None:
         import pyarrow as pa
 
         self._pa = pa
         self._target = max(1, target)
+        self._min_rows = max(1, min_rows)
+        self._max_bytes = max_bytes
         self._buf: list[pa.RecordBatch] = []
         self._rows = 0
+        self._bytes = 0
 
     def set_target(self, target: int) -> None:
-        """Retarget the coalescing. Called from a worker thread after a device OOM."""
+        """Retarget the cutting. Called from a worker thread after a device OOM."""
         self._target = max(1, target)
 
-    def push(self, batch: pa.RecordBatch) -> list[pa.RecordBatch]:
+    def add(self, batch: pa.RecordBatch) -> None:
+        """Buffer an input batch. Nothing is cut until `take`."""
         if batch.num_rows == 0:
-            return []
+            return
         self._buf.append(batch)
         self._rows += batch.num_rows
-        if self._rows < self._target:
-            return []
-        return self._drain()
+        if self._max_bytes is not None:
+            self._bytes += logical_bytes(batch)
 
-    def _drain(self) -> list[pa.RecordBatch]:
-        # ONE read of the shared target for the whole drain. It was read afresh by the loop
-        # condition, by the slice, and by the offset advance — three reads of a field another
-        # thread writes — so a `set_target` landing mid-drain advanced `offset` by a different
-        # number than the slice had just consumed. That does not raise: it **duplicates or
-        # drops rows**, silently, and only when a device out-of-memory happens to coincide with
-        # a drain. Reproduced at 4 in 40 trials against an unmodified tree; the rows simply
-        # came out wrong.
-        #
-        # A snapshot is enough because the buffer itself is single-threaded: a retarget that
-        # lands mid-drain takes effect on the next one, which is the intended meaning anyway.
-        target = max(1, self._target)
+    def ready(self, final: bool) -> bool:
+        """Whether a whole batch is buffered, or, once the input has ended, any rows at all."""
+        return self._rows > 0 and (final or self._cut_rows() <= self._rows)
+
+    def take(self, final: bool) -> list[pa.RecordBatch]:
+        """Cut the next batch at the target as it stands now.
+
+        Returns:
+            The batch, as one piece unless it crosses Arrow's 32-bit offset limit. Empty
+            when the target rose past what is buffered while the caller waited, and the
+            input has not ended: the caller then reads more input before cutting.
+        """
+        rows = self._cut_rows()
+        if rows > self._rows:
+            if not final:
+                return []
+            rows = self._rows
         table = self._pa.Table.from_batches(self._buf)
-        self._buf = []
-        self._rows = 0
-        out: list[pa.RecordBatch] = []
-        offset = 0
-        while table.num_rows - offset >= target:
-            # `combine_chunks()` splits into MULTIPLE batches at the 32-bit offset limit,
-            # so a target-row slice of large binary/string/list data is not always one
-            # batch. Keep every piece: taking `[0]` here silently dropped rows for exactly
-            # the wide inference outputs `_run_with_oom_retry` documents at the top of
-            # this module.
-            out.extend(table.slice(offset, target).combine_chunks().to_batches())
-            offset += target
-        remainder = table.slice(offset).combine_chunks().to_batches()
-        if remainder:
-            self._buf = remainder
-            self._rows = sum(b.num_rows for b in remainder)
-        return out
+        self._buf = [b for b in table.slice(rows).to_batches() if b.num_rows]
+        self._rows -= rows
+        if self._max_bytes is not None:
+            self._bytes = sum(logical_bytes(b) for b in self._buf)
+        # `combine_chunks()` splits into MULTIPLE batches at the 32-bit offset limit, so a
+        # target-row slice of large binary/string/list data is not always one batch. Keep
+        # every piece: taking `[0]` here silently dropped rows for exactly the wide inference
+        # outputs `_run_with_oom_retry` documents at the top of this module.
+        return table.slice(0, rows).combine_chunks().to_batches()
 
-    def flush(self) -> list[pa.RecordBatch]:
-        """Emit everything still buffered, as one batch per 2 GiB offset span."""
-        if self._rows == 0:
-            return []
-        batches = self._pa.Table.from_batches(self._buf).combine_chunks().to_batches()
-        self._buf = []
-        self._rows = 0
-        return batches
+    def _cut_rows(self) -> int:
+        """Rows in the next batch: the target, fewer if that many would pass `max_bytes`."""
+        rows = max(1, self._target)  # ONE read of the field another thread writes
+        if self._max_bytes is not None and self._bytes > 0:
+            by_bytes = self._max_bytes * self._rows // self._bytes
+            rows = max(self._min_rows, min(rows, by_bytes))
+        return rows
 
 
 class _LatencyController:
@@ -328,6 +338,9 @@ class InferencePool:
         min_batch_rows / max_batch_rows: bounds on every dispatched batch, from the first,
             under every objective. A batch that runs out of device memory sets a lower
             ceiling for the rest of the run, which never goes below `min_batch_rows`.
+        max_batch_bytes: if set, also cut a batch short of its row target once its rows
+            reach this many bytes, never below `min_batch_rows`. For wide rows, such as
+            decoded images, whose width a row target alone cannot see. None bounds by rows only.
         max_inflight: cap on submitted-but-unyielded batches, which bounds resident
             memory to the pool rather than the dataset. Defaults to ``num_workers * 4``.
         prefetch: how many source batches to pull ahead on a background thread, so the
@@ -339,7 +352,8 @@ class InferencePool:
             instead of cold-climbing again. Both default to None (the pure hill-climb).
 
     Raises:
-        PlanError: If `min_batch_rows` is below 1 or above `max_batch_rows`.
+        PlanError: If `min_batch_rows` is below 1 or above `max_batch_rows`, or
+            `max_batch_bytes` is below 1.
     """
 
     def __init__(
@@ -353,6 +367,7 @@ class InferencePool:
         vram_sampler: Callable[[], float | None] | None = None,
         min_batch_rows: int = 1,
         max_batch_rows: int = 65_536,
+        max_batch_bytes: int | None = None,
         max_inflight: int | None = None,
         prefetch: int = 2,
         learned_hub: Any = None,
@@ -363,6 +378,8 @@ class InferencePool:
                 f"InferencePool needs 1 <= min_batch_rows <= max_batch_rows, got "
                 f"min_batch_rows={min_batch_rows}, max_batch_rows={max_batch_rows}"
             )
+        if max_batch_bytes is not None and max_batch_bytes < 1:
+            raise PlanError(f"InferencePool needs max_batch_bytes >= 1, got {max_batch_bytes}")
         self._factory = worker_factory
         self._num_workers = max(1, num_workers)
         # Bound the submitted-but-unyielded batches. Without a bound, `run` submits the
@@ -425,7 +442,11 @@ class InferencePool:
         # `target_batch_rows`, the first batches ignored the bounds and any learned seed,
         # because a controller's size reaches the batcher only after a result comes back.
         ctl = self._latency_ctl or self._throughput_ctl
-        self._batcher = _DynamicBatcher(ctl.current() if ctl is not None else target_rows)
+        self._batcher = _DynamicBatcher(
+            ctl.current() if ctl is not None else target_rows,
+            min_rows=min_batch_rows,
+            max_bytes=max_batch_bytes,
+        )
 
     def _note_oom(self, rows: int) -> None:
         """Lower the batch-size target after a batch ran out of device memory.
@@ -580,22 +601,34 @@ class InferencePool:
                     while pending and (block or pending[0].done()):
                         yield pop_head()
 
-                def submit(rebatched: pa.RecordBatch) -> Iterator[pa.RecordBatch]:
-                    """Submit one batch, first yielding results down to the in-flight bound.
+                def make_room() -> Iterator[pa.RecordBatch]:
+                    """Yield results until a slot is free for one more batch.
 
                     Blocking on the head here is what applies backpressure all the way to the
                     source iterator: `run` stops pulling input while the pool is saturated."""
                     while len(pending) >= self._max_inflight:
                         yield pop_head()
-                    pending.append(pool.submit(dispatch, rebatched))
+
+                def send(final: bool) -> Iterator[pa.RecordBatch]:
+                    """Send the buffered rows while a whole batch is held, or any once `final`.
+
+                    Each batch is cut only after a slot is free for it, so a size lowered while
+                    this waited, by an out-of-memory in a running batch, applies to it."""
+                    while self._batcher.ready(final):
+                        yield from make_room()
+                        pieces = self._batcher.take(final)
+                        if not pieces:
+                            return  # the target rose while this waited: read more input first
+                        for piece in pieces:
+                            yield from make_room()
+                            pending.append(pool.submit(dispatch, piece))
+                        yield from drain(block=False)
 
                 try:
                     for batch in _prefetched(batches, self._prefetch):
-                        for rebatched in self._batcher.push(batch):
-                            yield from submit(rebatched)
-                            yield from drain(block=False)
-                    for tail in self._batcher.flush():
-                        yield from submit(tail)
+                        self._batcher.add(batch)
+                        yield from send(final=False)
+                    yield from send(final=True)
                     yield from drain(block=True)
                 finally:
                     # A consumer that stops early — a `limit`, a `break`, an exception — leaves

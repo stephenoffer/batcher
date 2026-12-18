@@ -336,3 +336,19 @@ def test_autobatch_gets_the_same_forward_overlap_as_the_streaming_path(monkeypat
     udf_apply._apply_udf_autobatch(op, [pa.record_batch({"x": [1]}, schema=_SCHEMA)])
 
     assert _RecordingPool.last["num_workers"] == udf_stream._GPU_SOLO_PIPELINE_DEPTH > 1
+
+
+def test_autobatch_caps_each_batch_at_the_streaming_paths_byte_budget(monkeypatch):
+    """The streaming GPU path caps a sub-batch by bytes as well as rows; this path did not.
+
+    So the same wide-row model was handed a batch sized for narrow rows whenever the plan's
+    shape routed it here.
+    """
+    import batcher.ml.inference as inference
+
+    monkeypatch.setattr(inference, "InferencePool", _RecordingPool)
+
+    op = MapBatches(input=Scan(0, SchemaRef.from_arrow(_SCHEMA)), fn=_autobatch_fn, num_gpus=1)
+    udf_apply._apply_udf_autobatch(op, [pa.record_batch({"x": [1]}, schema=_SCHEMA)])
+
+    assert _RecordingPool.last["max_batch_bytes"] == udf_sizing._GPU_STREAM_BATCH_BYTES
