@@ -15,6 +15,12 @@ same commit as the matching Rust change), run::
     BATCHER_REGEN_IR_SNAPSHOT=1 pytest tests/unit/test_ir_snapshot.py
 
 and review the diff to ``ir_snapshot_golden.json``.
+
+This is the Python half of the contract. ``crates/bc-ir/tests/golden_wire.rs`` is the Rust
+half: it decodes every entry of the same file, so a shape no Rust variant accepts, or a field
+whose type changed on either side, fails ``just test-rust``, which the release gate runs. A
+representative must therefore be one a real path emits: ``_ELEM`` once spelled its operator
+``"multiply"``, which no Python path produces and Rust rejects, and the golden pinned it.
 """
 
 from __future__ import annotations
@@ -98,7 +104,7 @@ GOLDEN = Path(__file__).parent / "data" / "ir_snapshot_golden.json"
 
 _X = Col("x")
 _Y = Col("y")
-_ELEM = Binary("multiply", Col("x"), Lit(2))
+_ELEM = Binary("mul", Col("x"), Lit(2))
 _PRED = Binary("gt", Col("x"), Lit(0))
 
 
