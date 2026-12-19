@@ -20,6 +20,7 @@ use serde::Deserialize;
 mod depth;
 mod engine_config;
 mod error;
+mod shape;
 mod window_opts;
 pub use depth::{json_max_depth, MAX_PLAN_DEPTH};
 pub use engine_config::EngineConfig;

@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1659 Python modules across 238 packages and 357 Rust files across 14 crates.
+Covering 1659 Python modules across 238 packages and 358 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -3312,7 +3312,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/sample_sort/lowcard.rs` | 197 | Rank-routing for a **single low-cardinality string sort key**. |
 | `ops/sample_sort/mod.rs` | 772 | Single-node parallel full sort by **sample-sort**. |
 | `ops/window_stream.rs` | 687 | Bounded-memory window execution for a partition that does not fit the envelope. |
-| `par.rs` | 3741 | The multi-core executor. |
+| `par.rs` | 3747 | The multi-core executor. |
 | `rusage.rs` | 192 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
 | `stream/breaker.rs` | 663 | The breakers: operators that must see all of their input before they can emit any output. |
@@ -3441,7 +3441,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `depth.rs` | 120 | How deep a plan document is, measured without recursing into it. |
 | `engine_config.rs` | 224 | Execution tunables shipped from the Python control plane alongside the plan. |
 | `error.rs` | 26 | The crate's error type: how a malformed plan IR is rejected at the wire boundary. |
-| `lib.rs` | 973 | `bc-ir` — the query intermediate representation. |
+| `lib.rs` | 974 | `bc-ir` — the query intermediate representation. |
+| `shape.rs` | 32 | Scheduling signals read off a plan's shape, beside [`RelOp::multiplies_rows`]. |
 | `window_opts.rs` | 69 | Options of the series window functions (`ewm_*`, `interpolate`) and of `qcut`. |
 
 ### `bc-expr`

@@ -458,9 +458,15 @@ pub fn auto_width(opts: &ExecOptions, sources: &[Vec<RecordBatch>], plan: &RelOp
     // and abandoned: `max_useful_workers` is byte-aware, so a wide table clears any threshold
     // that a narrow one does, and it selected the wide width for TPC-H and TPC-DS too
     // (0.838x / 1.154x — the 96 column, exactly).
-    bc_arrow::operator_cores()
-        .min(max_useful_workers(opts, sources))
-        .max(1)
+    //
+    // A plan that only groups one relation is the exception (`RelOp::is_join_free_aggregate`):
+    // H2O's groupby queries ran 8-13% faster on every logical CPU.
+    let width = if plan.is_join_free_aggregate() {
+        cores
+    } else {
+        bc_arrow::operator_cores()
+    };
+    width.min(max_useful_workers(opts, sources)).max(1)
 }
 
 /// An upper bound on workers that could have a morsel to process: the largest number of
