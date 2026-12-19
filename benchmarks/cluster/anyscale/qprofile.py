@@ -61,6 +61,7 @@ _SUITES = {
     "tpch": "suites.standard.tpch",
     "tpcds": "suites.standard.tpcds",
     "clickbench": "suites.standard.clickbench",
+    "h2o-groupby": "suites.h2o.groupby",
 }
 
 

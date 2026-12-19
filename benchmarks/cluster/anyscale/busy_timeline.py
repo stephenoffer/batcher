@@ -12,11 +12,16 @@ threads asleep is waiting on something, where one with many in `D` is waiting on
 
     sh python benchmarks/cluster/anyscale/busy_timeline.py --scale 100 \\
         --source /mnt/local_storage/tpch --query tpch-q17
+
+`--benchmark h2o-groupby` times the H2O groupby queries over the in-memory table the benchmark
+builds (`--source` is then omitted); their runs are tens of milliseconds, so pass a
+`--bucket-ms` and `--interval-ms` to match.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import sys
 import threading
@@ -29,6 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import batcher as bt
 from envinfo import require_release_build
 from sources import tables as src
+
+_SUITES = {"tpch": "suites.standard.tpch", "h2o-groupby": "suites.h2o.groupby"}
 
 
 def _thread_states() -> tuple[Counter[str], Counter[str]]:
@@ -71,27 +78,31 @@ def _timeline(build, interval_s: float, states: bool) -> tuple[float, list[tuple
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--benchmark", choices=sorted(_SUITES), default="tpch")
     p.add_argument("--scale", type=float, required=True)
-    p.add_argument("--source", required=True)
-    p.add_argument("--query", required=True, help="comma-separated TPC-H query names")
+    p.add_argument("--source", default=None, help="the Parquet base; omit for in-memory tables")
+    p.add_argument("--query", required=True, help="comma-separated query names")
     p.add_argument("--bucket-ms", type=float, default=50.0)
     p.add_argument("--interval-ms", type=float, default=5.0)
     p.add_argument("--states", action="store_true", help="also report thread states per bucket")
     args = p.parse_args()
     require_release_build()
-    from suites.standard.tpch import QUERIES
-
-    uris = src.table_uris("tpch", args.scale, args.source)
-    rename = src.scan_rename("tpch", uris)
+    queries = importlib.import_module(_SUITES[args.benchmark]).QUERIES
     sess = bt.Session()
-    for name, uri in uris.items():
-        scan = bt.read.parquet(uri)
-        if rename.get(name):
-            scan = scan.rename(rename[name])
-        sess.register(name, scan)
+    if args.source is None:
+        for name, table in src.load_tables(args.benchmark, args.scale).items():
+            sess.register(name, bt.from_arrow(table))
+    else:
+        uris = src.table_uris(args.benchmark, args.scale, args.source)
+        rename = src.scan_rename(args.benchmark, uris)
+        for name, uri in uris.items():
+            scan = bt.read.parquet(uri)
+            if rename.get(name):
+                scan = scan.rename(rename[name])
+            sess.register(name, scan)
     for name in args.query.split(","):
 
-        def build(sql: str = QUERIES[name]) -> bt.Dataset:
+        def build(sql: str = queries[name]) -> bt.Dataset:
             return sess.sql(sql)
 
         for _ in range(3):  # cold, then warm-up: the timeline is of a warm run

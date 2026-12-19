@@ -1,6 +1,141 @@
 # Batcher CPU benchmark results
 
-## The adaptive-execution audit's first phase on eight nodes and one A10G (2026-12-19, latest)
+## TPC-DS sf10: 98 of 99 answers right and 1.196x to 1.141x DuckDB; H2O groupby 0.964x (2026-12-19, latest)
+
+One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-DS sf10 from DuckDB's `dsdgen`
+Parquet with `--scan --isolate`. Each A/B ran both arms in one job on one node, alternating, and
+reports the best of two runs per arm; every answer was checked against DuckDB.
+
+| TPC-DS sf10 | vs DuckDB | Answers wrong |
+|---|---:|---|
+| `9d9524da`, before these changes | 1.215 | q33, q43, q44, q56, q60, q61, q91, q78 |
+| `70c2a5a5`, DECIMAL pruning | 1.196 | q44, q78 |
+| `2c5bc61b`, a Parquet table's ascending columns | 1.200 | q44, q78 |
+| `5f67afb3`, exact decimal `avg` | 1.181 | q78 |
+| `36c58576`, row-group skipping | 1.153 | q78 |
+| `4e8209a4`, the pre-aggregation veto | 1.141 | q78 |
+
+The rows come from different jobs and nodes, so they show the direction; each change's own
+A/B below is the measurement, and `36c58576` alone measured 1.153 in one job and 1.138 in the
+next. The first row's geomean covers the 90 queries that matched, the rest 96 or 97. q17 returns
+no rows on either engine and is not compared.
+
+### The TPC-H board on `4e8209a4`
+
+One job (`tpch-board5-rg`), every answer checked, sf100 six times with row-group skipping
+alternately on and off:
+
+| Scale | vs DuckDB | On `9ac5daaf` |
+|---|---:|---:|
+| sf1 in memory | **0.748** | 0.740 |
+| sf10 in memory | **0.942** | 0.959 |
+| sf10 reading Parquet | **0.912** | 0.916 |
+| sf100 reading Parquet, by medians | **1.004** | 0.988 |
+
+The six sf100 runs came to 1.004, 0.993, 0.998, 1.000, 0.999 and 1.002: at parity, where the
+`9ac5daaf` board had all three runs under DuckDB. Skipping is not the cause: with it on and off the
+sf100 medians are 1.004 and 1.003, the same within 0.1%. The worst sf100 queries by medians over
+all six runs are q16 (1.42x), q2 (1.27x), q5 (1.21x), q10 (1.21x) and q1 (1.18x).
+
+Whether anything since `9ac5daaf` regressed sf100 is not settled. A job alternated HEAD with that
+commit's tree on one node, but its swap script restored files with their original timestamps, so
+after the first swap cargo saw nothing to rebuild and later "HEAD" runs used the old engine. The
+runs that are what they claim: HEAD 0.995, `9ac5daaf` 0.981 and 0.999. The old tree alone spreads
+1.8% between runs, more than separates it from HEAD.
+
+### Pruning a DECIMAL column by its value (`70c2a5a5`)
+
+The native reader's statistics, page-index and bloom pruners compared a pushed integer literal
+with a DECIMAL column's stored integer: `ca_gmt_offset = -5` against `-500`. That read no row of
+`customer_address`, and q33, q56 and q60 returned nothing. Scaling the literal by `10^scale` fixed
+q33, q43, q56, q60, q61 and q91 at sf10. An engine built at `692f6cb0` fails the same way, so this
+predates the week's work; why it showed at sf10 only from that board on is not established.
+
+### An exact decimal `avg` (`5f67afb3`)
+
+q44 ranks items by `avg(ss_net_profit)`. Summing the decimals as floats and dividing twice left
+item 91091 at `-759.5600000000001` where DuckDB has `-759.56`, which broke a tie `rank()` keeps.
+A `Decimal128` mean now sums exactly and divides once.
+
+### q78 is DuckDB changing `round`
+
+DuckDB 2.0.1 rounds a double's exact binary value: `round(0.975, 2)` is 0.97, because 0.975 is
+stored as 0.97499999.... DuckDB 1.5.4, which `uv.lock` pins for the test suite, and Batcher scale
+by 100 first and return 0.98. q78's `round(78 / 80, 2)` is that case. Which convention Batcher
+follows is a decision for the project, not a bug fix; nothing was changed.
+
+### A small Parquet table's ascending columns (`2c5bc61b`)
+
+A date dimension is one row group, so its footer cannot show that `d_date_sk` and `d_year` ascend
+together, and the estimator priced `d_year = 1999` as independent of a range on `d_date_sk`:
+`catalog_sales JOIN date_dim` at sf1 estimated 7,137 rows against 285,626. Reading a small
+table's ordered columns once (capped at 2M values) estimates it at 284,234. A/B at sf10: neutral
+overall (1.200 against 1.198), q11 0.66x and q4 0.81x, but q3 2.00x slower. That was the next
+change's to fix. q72 did not change at sf10: it still joins `inventory` to `catalog_sales` on
+`item` alone, 163.5M rows, and filters to 7.9M, though that join is now estimated at 123M. An
+estimate within 1.3x of the actual does not move it, so the estimate alone does not explain q72's
+join order.
+
+A correction to `2c5bc61b`'s commit message: its sf1 "row flow" comparison, which reported ten
+plans changing and q72 dropping 16x, summed operator outputs that include the runtime join filter's
+cut, and that cut adapts to timing and varies run to run. Compared by join shape, q72's sf1 plan is
+the same with and without the change.
+
+### Skipping row groups outside a runtime filter's key range (`36c58576`)
+
+The keyed read tested the build side's keys while decoding every row group. `inventory` is written
+week by week and `catalog_sales` partly by date, so most row groups' footers already rule out the
+build keys' range. Skipping them: 1.181 to 1.153 by geomean, q21 123.5 to 42.7 ms, q26 57.2 to
+36.7, q32 46.1 to 34.6, q40 51.2 to 38.7.
+
+### The pre-aggregation veto (`4e8209a4`)
+
+With the ascending columns, `pre_aggregate_beneath_dimension` pre-aggregated q3's facts by item
+and year, 255,000 groups, beneath a join to 180 items that emits about 7,800 rows. The other
+pushdown rules veto a partial larger than the join it feeds; this one now does too. q3 79.4 to
+40.3 ms, q4 and q11 unchanged, the suite neutral (1.141 against 1.138).
+
+### A file source can be held weakly (`2ffa0c30`), untimed
+
+`api.subplan_reuse` keeps each plan's verdict, and the row filter it learns for the next run, by
+weak reference to the sources, and a `FileSource` could not be weakly referenced. Nothing was
+kept for any Parquet query: the analysis ran on every collect, and q39 aggregated a year of
+`inventory` on every run to read two months back. At sf1 its second run now materializes 6,250
+rows where every run materialized 33,696. Not yet timed on Anyscale.
+
+### H2O groupby, profiled
+
+`--phases` puts the control plane at ~2 ms of each losing query (q2, q3, q4, q7, q9); the rest is
+the engine. q3 and q7 spend 55 ms in one partitioned aggregate over 100,000 string groups with 57%
+of the cores busy, at about DuckDB's CPU time (q3: 0.97 s against 1.16 s). The gap is cores kept
+busy, not work. `busy_timeline.py` (now able to run H2O in memory) sampled once per query on this
+path, so it could not say where. `BATCHER_DEBUG_AGGSPLIT` could: about 30 ms hashing and gathering
+the 10M rows into partitions, then about 15 ms aggregating them, over 30 partitions, because the
+pool held 30 threads. `par::auto_width` gives an in-memory query the physical cores plus a third of
+their SMT siblings, 30 of the 45 CPUs, which its own comment records as costing H2O a few percent.
+
+### Every logical CPU for a join-free aggregate (`c401477a`)
+
+A plan that groups and joins nothing now takes every usable core (`RelOp::is_join_free_aggregate`).
+A/B in one job, best of two per arm: H2O groupby 0.991 to **0.964x** DuckDB, q3, q4, q5, q6 and q7
+10-12% faster; TPC-H sf1 in memory 0.749 to 0.742, q1 and q6 13-14% faster; TPC-H sf10 in memory
+0.969 to 0.961, q6 8% faster, q1 a steady 65 ms where the narrow pool alternated between 57 and
+85.
+
+### q72's join order, and a one-value key (`16096fe3`)
+
+At sf10 the join search over q72's nine inner-joined tables completes within its 1,255-pair budget,
+and an unlimited budget returns the same plan, so the cost model itself prefers the 163.5M-row
+order. A guess that `_composite_pk_fk`'s `max(|L|, |R|)` shortcut priced the better order's two-key
+join at all of `inventory` was tried, scaling it by the key ranges' overlap; the sf10 plan did not
+change and the attempt was dropped. Why the cost model prefers that order is not established.
+
+The probe found a separate estimate bug: a join to a side whose key is one value, constant or
+filtered to `key = v`, was priced at one row, because the overlap of a point with a range was read
+by its width. Flooring each side's matched share at one key fixes it: ten-key facts against a
+constant key estimated 1 row, now 5,000, against 5,000 actual. No TPC-DS join shape changes at sf1.
+
+## The adaptive-execution audit's first phase on eight nodes and one A10G (2026-12-19)
 
 Phase 0 of the adaptive-execution audit changed `dist/`, the distributed streaming runner and the inference pool's out-of-memory handling. Those paths need a recorded cluster run, since CI installs no Ray and no GPU. Two jobs ran on `anyscale/ray:2.58.0-py311`, with `LD_LIBRARY_PATH=/home/ray/anaconda3/lib` for the `sqlite3` import recorded in the section below.
 
