@@ -114,7 +114,11 @@ def _verdict(report: dict) -> list[str]:
 
 
 def main() -> int:
-    ray.init(address="auto")
+    from batcher.dist.executors.ray_runtime import _ensure_ray
+
+    # Batcher's own bring-up rather than a bare `ray.init`: it ships the driver's package to
+    # the workers (`py_modules`), without which the task cannot import `batcher` at all.
+    _ensure_ray(1)
     if ray.cluster_resources().get("GPU", 0) < 1:
         print("no GPU in this cluster", file=sys.stderr)
         return 2
