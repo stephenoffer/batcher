@@ -904,6 +904,22 @@ Read the rows with these conditions:
 
 TPC-DS ran with `--isolate`, so it compares with the 12-15 board's isolated 1.206, not with the 12-16 in-process 1.272.
 
+To reproduce it, check out `7673c194` and submit the same plan; each record's `fingerprint.argv` holds its step's arguments:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name ev05-board --shape single64 --timeout-h 5 \
+  --step "bench --benchmark operators --scale 1 --engines batcher,duckdb,polars" \
+  --step "bench --benchmark h2o-groupby --scale 1 --engines batcher,duckdb,polars" \
+  --step "bench --benchmark h2o-join --scale 1 --engines batcher,duckdb,polars" \
+  --step "sh python tools/mirror_bench_data.py --dataset clickbench --parts 100 --out /mnt/local_storage/mirror" \
+  --step "bench --benchmark clickbench --scan --source /mnt/local_storage/mirror/clickbench --engines batcher,duckdb" \
+  --step "bench --benchmark tpcds --scale 10 --isolate --engines batcher,duckdb"
+python benchmarks/cluster/anyscale/fetch.py <job-id>
+python benchmarks/manifest.py board bt-job-results/<job-id>/step*.json
+```
+
+The job installs DuckDB and Polars from open ranges (`duckdb>=1.0`, `polars>=1.0` in `jobmain.py`), so which releases a later run gets depends on the day and the image: this one got Polars 1.40.0 although 2.2.0 exists. Pin them with `--pip` to compare like for like; the records name the versions each run used.
+
 ## The review's first milestone on eight nodes: spill leases and a streaming restart that acknowledges only what it committed (2026-12-17)
 
 Milestone 1 of the engineering review changed `dist/` and the distributed streaming runner. MM01 and MM02 hold a spilled bucket's memory reservation through the compute over it in the spilling aggregate, sort, window and join. ST03 and ST04 acknowledge a stream's input only after its commit, and replay the recorded epoch after a crash. `CLAUDE.md` asks for a recorded cluster run for either, and CI runs neither path. These are two `dist8` jobs: 8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, image `anyscale/ray:2.58.0-py311`, pyarrow 24.0.0, deltalake 1.6.0, and the engine built in release from the tree submitted.

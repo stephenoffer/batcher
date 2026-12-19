@@ -26,7 +26,7 @@ How every number was gated, and the commands that reproduce it.
 
 ## The single-node board
 
-Lower is better. Each ratio is the suite's geometric mean of `batcher_ms / engine_ms`, so anything below 1.00 is a Batcher win. The sweep ran 2026-09-13 on a 48-core (24 physical plus SMT), 92 GiB box, best of five, one process per case.
+Lower is better. Each ratio is the suite's geometric mean of `batcher_ms / engine_ms`, so anything below 1.00 is a Batcher win. The sweep ran 2026-09-13 on a 48-core (24 physical plus SMT), 92 GiB box, best of five, one process per case. It predates run records and did not record the DuckDB or Polars versions, so read it as a historical run. The latest board, drawn on 2026-12-18 from run records against DuckDB 2.0.1 and Polars 1.40.0 with every number linked to the run behind it, is in [`benchmarks/BENCHMARK_RESULTS.md`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/BENCHMARK_RESULTS.md).
 
 | Suite | DuckDB, native store | DuckDB, same Arrow | Polars |
 |---|---:|---:|---:|
