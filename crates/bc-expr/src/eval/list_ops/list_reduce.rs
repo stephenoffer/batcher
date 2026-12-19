@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use arrow::array::{
     Array, ArrayRef, AsArray, Float64Builder, GenericListArray, Int64Builder, ListBuilder,
+    UInt32Array,
 };
 use arrow::compute::cast;
-use arrow::datatypes::{DataType, Float64Type};
+use arrow::datatypes::{ArrowPrimitiveType, DataType, Float64Type};
 
 use crate::ExprError;
 
@@ -289,17 +290,118 @@ pub(crate) fn order_reduce(
     offsets: &[i32],
     want_min: bool,
 ) -> Result<ArrayRef, ExprError> {
-    use arrow::array::UInt32Array;
-    use arrow::compute::{sort_to_indices, take, SortOptions};
+    use arrow::compute::take;
 
     let child = list.values();
-    // Ascending with nulls last, so non-null values occupy the front in value order: min is
-    // the first non-null, max the last non-null.
+    let take_idx = match scanned_extremes(child, list, offsets, want_min) {
+        Some(idx) => idx,
+        None => sorted_extremes(child, list, offsets, want_min),
+    };
+    super::gather::widened_element(take(child.as_ref(), &take_idx, None)?)
+}
+
+/// Each row's extreme element for a primitive child whose native order is its sort order, read
+/// straight off the value buffer; `None` for any other child, which [`sorted_extremes`] takes.
+///
+/// Sorting every row to read one end of it cost a slice, an index array and a sort per row:
+/// on `list.max()` over TPC-H sf1's 1.5M per-order quantity lists, arrow's sort was 21% of the
+/// samples and the per-row allocations about as much again. A scan picks an element of the same
+/// value, so `take` gathers the same result.
+fn scanned_extremes(
+    child: &ArrayRef,
+    list: &GenericListArray<i32>,
+    offsets: &[i32],
+    want_min: bool,
+) -> Option<UInt32Array> {
+    use arrow::datatypes::{
+        Date32Type, Date64Type, Decimal128Type, DurationMicrosecondType, DurationMillisecondType,
+        DurationNanosecondType, DurationSecondType, Int16Type, Int32Type, Int64Type, Int8Type,
+        Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
+        TimeUnit, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+        TimestampSecondType, UInt16Type, UInt32Type, UInt64Type, UInt8Type,
+    };
+    use TimeUnit::{Microsecond, Millisecond, Nanosecond, Second};
+    macro_rules! scan {
+        ($t:ty) => {
+            Some(scan_extremes::<$t>(child, list, offsets, want_min))
+        };
+    }
+    match child.data_type() {
+        DataType::Int8 => scan!(Int8Type),
+        DataType::Int16 => scan!(Int16Type),
+        DataType::Int32 => scan!(Int32Type),
+        DataType::Int64 => scan!(Int64Type),
+        DataType::UInt8 => scan!(UInt8Type),
+        DataType::UInt16 => scan!(UInt16Type),
+        DataType::UInt32 => scan!(UInt32Type),
+        DataType::UInt64 => scan!(UInt64Type),
+        DataType::Date32 => scan!(Date32Type),
+        DataType::Date64 => scan!(Date64Type),
+        DataType::Decimal128(_, _) => scan!(Decimal128Type),
+        DataType::Timestamp(Second, _) => scan!(TimestampSecondType),
+        DataType::Timestamp(Millisecond, _) => scan!(TimestampMillisecondType),
+        DataType::Timestamp(Microsecond, _) => scan!(TimestampMicrosecondType),
+        DataType::Timestamp(Nanosecond, _) => scan!(TimestampNanosecondType),
+        DataType::Time32(Second) => scan!(Time32SecondType),
+        DataType::Time32(Millisecond) => scan!(Time32MillisecondType),
+        DataType::Time64(Microsecond) => scan!(Time64MicrosecondType),
+        DataType::Time64(Nanosecond) => scan!(Time64NanosecondType),
+        DataType::Duration(Second) => scan!(DurationSecondType),
+        DataType::Duration(Millisecond) => scan!(DurationMillisecondType),
+        DataType::Duration(Microsecond) => scan!(DurationMicrosecondType),
+        DataType::Duration(Nanosecond) => scan!(DurationNanosecondType),
+        _ => None,
+    }
+}
+
+fn scan_extremes<T: ArrowPrimitiveType>(
+    child: &ArrayRef,
+    list: &GenericListArray<i32>,
+    offsets: &[i32],
+    want_min: bool,
+) -> UInt32Array
+where
+    T::Native: Ord,
+{
+    let child = child.as_primitive::<T>();
+    let values = child.values();
+    let nulls = child.nulls();
+    let beats = |a: T::Native, b: T::Native| if want_min { a < b } else { a > b };
+    (0..list.len())
+        .map(|i| {
+            if list.is_null(i) {
+                return None;
+            }
+            let mut best: Option<usize> = None;
+            for k in offsets[i] as usize..offsets[i + 1] as usize {
+                if nulls.is_some_and(|n| n.is_null(k)) {
+                    continue;
+                }
+                if best.is_none_or(|b| beats(values[k], values[b])) {
+                    best = Some(k);
+                }
+            }
+            best.map(|k| k as u32)
+        })
+        .collect()
+}
+
+/// Each row's extreme element for any orderable child, by sorting the row: ascending with
+/// nulls last, so the non-null values occupy the front in value order — min is the first
+/// non-null, max the last.
+fn sorted_extremes(
+    child: &ArrayRef,
+    list: &GenericListArray<i32>,
+    offsets: &[i32],
+    want_min: bool,
+) -> UInt32Array {
+    use arrow::compute::{sort_to_indices, SortOptions};
+
     let opts = SortOptions {
         descending: false,
         nulls_first: false,
     };
-    let take_idx: UInt32Array = (0..list.len())
+    (0..list.len())
         .map(|i| {
             if list.is_null(i) {
                 return None;
@@ -321,6 +423,83 @@ pub(crate) fn order_reduce(
                 valid.next_back()
             }
         })
-        .collect();
-    super::gather::widened_element(take(child.as_ref(), &take_idx, None)?)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{Date32Array, Decimal128Array, Int32Array, Int64Array, UInt64Array};
+    use arrow::buffer::{NullBuffer, OffsetBuffer};
+    use arrow::datatypes::Field;
+
+    /// Lists of 0-6 elements over `child`, some rows null: the shapes both paths must agree on.
+    fn lists_over(child: ArrayRef) -> GenericListArray<i32> {
+        let n = child.len();
+        let mut offsets = vec![0i32];
+        let mut seed = 0x9e37_79b9u32;
+        while (*offsets.last().unwrap() as usize) < n {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let len = (seed >> 24) as usize % 7;
+            offsets.push((*offsets.last().unwrap() as usize + len).min(n) as i32);
+        }
+        let rows = offsets.len() - 1;
+        let valid: NullBuffer = (0..rows).map(|r| r % 9 != 4).collect();
+        let field = Arc::new(Field::new("item", child.data_type().clone(), true));
+        GenericListArray::new(field, OffsetBuffer::new(offsets.into()), child, Some(valid))
+    }
+
+    /// Element `i`: a pseudo-random value, null every seventh, with repeats so rows tie.
+    fn sample(n: usize) -> Vec<Option<i64>> {
+        let mut seed = 12_345u64;
+        (0..n)
+            .map(|i| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (i % 7 != 3).then_some((seed >> 40) as i64 % 41 - 20)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scanning_picks_what_sorting_picks() {
+        let v = sample(4_000);
+        let children: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(v.clone())),
+            Arc::new(Int32Array::from_iter(v.iter().map(|x| x.map(|x| x as i32)))),
+            Arc::new(UInt64Array::from_iter(
+                v.iter().map(|x| x.map(|x| x.unsigned_abs() * 3)),
+            )),
+            Arc::new(Date32Array::from_iter(
+                v.iter().map(|x| x.map(|x| x as i32 + 19_000)),
+            )),
+            Arc::new(
+                Decimal128Array::from_iter(v.iter().map(|x| x.map(|x| i128::from(x) * 1_000)))
+                    .with_precision_and_scale(12, 3)
+                    .unwrap(),
+            ),
+        ];
+        for child in children {
+            let list = lists_over(child.clone());
+            let offsets = list.value_offsets().to_vec();
+            for want_min in [true, false] {
+                let scanned = scanned_extremes(&child, &list, &offsets, want_min).unwrap();
+                let sorted = sorted_extremes(&child, &list, &offsets, want_min);
+                let got = arrow::compute::take(child.as_ref(), &scanned, None).unwrap();
+                let want = arrow::compute::take(child.as_ref(), &sorted, None).unwrap();
+                assert_eq!(&got, &want, "{} min={want_min}", child.data_type());
+                assert!(
+                    want.null_count() > 0,
+                    "the case must hold null and empty rows"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_child_whose_order_is_not_its_native_order_is_sorted() {
+        let child: ArrayRef = Arc::new(arrow::array::StringArray::from(vec!["b", "a"]));
+        let list = lists_over(child.clone());
+        let offsets = list.value_offsets().to_vec();
+        assert!(scanned_extremes(&child, &list, &offsets, true).is_none());
+    }
 }
