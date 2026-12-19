@@ -175,7 +175,9 @@ def test_a_null_row_reaches_the_torch_format_through_the_host_layout():
     from batcher.interop.formats import to_format
 
     got = BatchDecoder((_column(expr),), _CPU).present(_batch(), "torch")
-    assert torch.equal(got["bytes"], to_format(want, "torch")["bytes"])
+    # Exact, with NaN equal only to NaN in the same place: a null row reaches torch as NaN
+    # (QA01), and `torch.equal` holds NaN unequal to itself.
+    assert torch.allclose(got["bytes"], to_format(want, "torch")["bytes"], 0, 0, equal_nan=True)
 
 
 def test_a_jpeg_the_decoder_rejects_sends_the_column_to_the_engine(monkeypatch):
@@ -418,8 +420,15 @@ def test_every_placement_hands_the_model_the_stage_device(monkeypatch):
     column = ImageColumn("bytes", dataclasses.replace(expr, input=col("bytes")))
     on_host = BatchDecoder((column,), _CPU, DecodeSplit(0.0)).present(_batch(), "torch")
     assert moved == ["cpu"], "the host-decoded column did not go to the stage's device"
-    want = _values(_engine(_ROWS, col("b").image.to_tensor(32, 24)))
-    assert (on_host["bytes"].numpy() == want.reshape(on_host["bytes"].shape)).all()
+    engine = _engine(_ROWS, col("b").image.to_tensor(32, 24))
+    got = on_host["bytes"].numpy()
+    want = _values(engine).reshape(got.shape)
+    # The engine's storage zero-fills a null row, and the model is handed NaN there (QA01),
+    # so the decoded rows are compared exactly and the null ones must be NaN throughout.
+    null = engine.is_null().to_numpy(zero_copy_only=False)
+    assert null.any(), "the fixture lost its null rows, so the NaN check tests nothing"
+    assert np.isnan(got[null]).all()
+    assert np.array_equal(got[~null], want[~null])
     on_device = BatchDecoder((column,), _CPU, DecodeSplit(1.0)).present(_batch(), "torch")
     assert on_device["bytes"].shape == on_host["bytes"].shape
 
