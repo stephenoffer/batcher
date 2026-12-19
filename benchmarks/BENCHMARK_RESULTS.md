@@ -354,6 +354,69 @@ alternately): H2O groupby 0.950x to 1.059x DuckDB, TPC-H sf1 in memory 0.733x to
 memory 0.977x to 1.087x, and q9 itself slower. The per-shard cost of a pipeline and a partial
 outweighs the tail it shortens.
 
+## A list's min and max read off its values: `op-list-reduce` 25 -> 7 ms at sf1, ahead of DuckDB (2026-12-19)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Job `list-ab` ran the base engine (`7cd7aede`, from the build cache) and the new one as alternating
+steps on that node, two runs each, and every answer passed the harness's check against DuckDB.
+
+`4296b190`. `list.min()` and `list.max()` over a non-float child sorted every row to read one end
+of it. A `perf` profile of `op-list-reduce` put arrow's sort at 21% of the samples and the per-row
+slice, index array and allocation about as much again. A primitive child whose native order is its
+sort order (integers, dates, decimals, timestamps, times, durations) is now scanned straight off its
+value buffer (`list_reduce::scanned_extremes`); strings and the rest still sort.
+
+| Case (sf1) | Before | After | DuckDB | Polars |
+|---|---:|---:|---:|---:|
+| `op-list-reduce` | 25.6, 23.2 ms | **6.4, 6.9 ms** | 9.1-12.9 ms | 27.7-29.6 ms |
+
+CPU time fell from ~364 ms to ~78. `op-list-reduce` went from 1.98x and 2.07x DuckDB to 0.61x and
+0.76x. The two list cases that call neither function did not move: `op-list-contains` read 5.5-5.9 ms
+in both arms, still 1.4x DuckDB, and `op-list-sort-unique` 28.7-34.1 ms against 28.9-29.7.
+
+## A cube over one table summarizes it once: `op-cube` 58 -> 22 ms, `op-rollup` 18 -> 10 ms at sf1 (2026-12-19)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1. Each job ran the
+base (`9ac5daaf`) and the change as alternating steps on that node, and every answer passed the
+harness's check against DuckDB.
+
+`7cd7aede`. A `CUBE` or `ROLLUP` over a plain table grouped the whole input once per level: eight
+full group-bys for a three-key cube. The levels already shared one finest aggregate of partial
+states above a join or an aggregate (`api.multi_group`); they now share it over a plain input too,
+once its rows times the levels past the first reach 5M (`_MIN_SHARED_ROW_LEVELS`). Below that the
+extra engine run that materializes the shared aggregate, about 6 ms, costs more than the re-reads
+it saves: shared unconditionally, a 600-row cube took 10.7 ms against 4.4 (job `cube-sizes`). The
+reuse analysis in front of that run bounded every column of a fresh in-memory source; it now bounds
+only the columns the plan reads (`build_estimator(..., plan)`).
+
+Job `estimator-ab2`, best of five warm runs. The cube rows are
+`ds.cube("l_returnflag", "l_linestatus", "l_shipmode").agg(rev=col("l_extendedprice").sum())` over
+the first `n` rows of sf1 `lineitem` bound with `bt.from_arrow`, each size in a fresh process whose
+first run is the cold one:
+
+| Case | Before | After | DuckDB |
+|---|---:|---:|---:|
+| `op-cube` | 58.2 ms | **22.0 ms** | 15.6 ms |
+| `op-rollup` | 17.9 ms | **10.1 ms** | 8.3 ms |
+| cube, 6M rows | 58.7 ms | **18.0 ms** | |
+| cube, 2M rows | 23.8 ms | **15.6 ms** | |
+| cube, 600K rows | 14.2 ms | 13.0 ms | |
+| cube, 60K rows | 6.4 ms | 6.8 ms | |
+| cube, 600 rows | 4.4 ms | 4.4 ms | |
+| cube, 6M rows, cold | 261 ms | **230 ms** | |
+
+`op-cube`'s CPU time fell from 1,466 ms to 173. **Both remain slower than DuckDB**, 1.41x and 1.22x.
+The new arm's 600-row cold run read 329 ms. It was the job's first process, and in `cube-gate-ab` a
+second new arm, run later, read 107 ms against the base's 108.
+
+TPC-DS at sf1, two runs per arm: warm geomean 1.016 of the base, best-run totals 1,843 against
+1,822 ms, cold first runs 36.7 against 37.9 s. Queries the change cannot reach moved as far:
+q3 1.17, q96 1.12 and q73 1.09 read each table once and hold no rollup, and the reuse analysis
+builds no estimator for a plan with no repeated subtree. **TPC-DS sf1 is flat within this node's
+noise.** Bounding only the columns `column_bounds_needed` names, an earlier version of the change,
+left a `DISTINCT`'s columns unbounded and ran q87 and q73 10-13% slower in job `cube-gate-ab`; q87
+now reads 0.93 of the base.
+
 ## TPC-DS sf10: 98 of 99 answers right and 1.196x to 1.141x DuckDB; H2O groupby 0.964x (2026-12-19)
 
 One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-DS sf10 from DuckDB's `dsdgen`
