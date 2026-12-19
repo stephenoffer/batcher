@@ -1,6 +1,35 @@
 # Batcher CPU benchmark results
 
-## The review's first milestone on eight nodes: spill leases and a streaming restart that acknowledges only what it committed (2026-12-17, latest)
+## The adaptive-execution audit's first phase on eight nodes and one A10G (2026-12-19, latest)
+
+Phase 0 of the adaptive-execution audit changed `dist/`, the distributed streaming runner and the inference pool's out-of-memory handling. Those paths need a recorded cluster run, since CI installs no Ray and no GPU. Two jobs ran on `anyscale/ray:2.58.0-py311`, with `LD_LIBRARY_PATH=/home/ray/anaconda3/lib` for the `sqlite3` import recorded in the section below.
+
+### Eight nodes: the distributed, shuffle and streaming suites
+
+Job `prodjob_4lfu5cqifvgwd9azx4xd1bnksb`, `dist8` (eight `m5d.4xlarge` workers), code `3462309e`. Two uncommitted benchmark scripts from another session were staged with it, and none of the steps ran them. All four steps passed:
+
+| Step | Result |
+|---|---|
+| The head node's cgroup | `cgroup2fs`, a leaf at `/anyscale/ctr_*/workers/leaf` |
+| `test_hardware`, the zero-healthy-device, device-fill, shuffle-window, execution-record and denied-reservation tests, and the audit's pending contracts | 108 passed, 7 xfailed |
+| `test_distributed`, `test_flight_shuffle`, `test_distributed_spilling`, `test_spill_leases` | 132 passed in 1 min 58 s |
+| `test_distributed_continuous_streaming`, `test_streaming_file_restart`, `test_streaming_epoch_integrity`, `test_streaming_update_diff`, `test_streaming_state_changelog` | 92 passed, 1 skipped |
+
+The first row is the evidence the cgroup v2 work (H1, H2) asked for: the hardware tests ran under the hierarchy they read. The 7 xfails are the strict contracts in `tests/unit/test_reproduced_findings_pending.py`, which hold the five audit findings fixed in a later phase. The one skip is most likely `test_streaming_update_diff`'s DuckDB comparison, the only guard in those files that skips a single test; the step did not pass `-rs`, so the reason was not printed.
+
+### One A10G: a real CUDA out-of-memory through the inference pool
+
+Job `prodjob_hyuq1ycx9s6kggmr9m4dt1whq3`, `gpu4small` (A10G), code `0d214b9b`, running `benchmarks/cluster/anyscale/inference_oom_ladder.py`. A Ray task on one device runs an `InferencePool` whose worker holds a 1 GiB tensor and allocates about 4 GB of device memory per row, so four rows fit and eight do not. Eight inputs of 16 rows:
+
+    calls        16 x, 8 x, 4 ok, 4 ok, 8 x, 4 ok, 4 ok, then 28 more at 4, all ok
+    ladder       one event: 16 rows, failed 8, fit 4, 818.5 ms, reserved 1,073,741,824 bytes
+    rows         all 128, in order
+
+The pool descended once and never failed again at the limit it found (I2, I3). The reserved reading is exactly the 1 GiB the worker held, read from `torch.cuda` at the first failure before the cache was released. No size was attempted twice, so `classify_oom` called a genuine CUDA out-of-memory "too large" rather than fragmentation. An earlier attempt, `prodjob_8y76i4db7vywu19vpmmf5npqnf`, never reached the device: the script started Ray with a bare `ray.init`, which ships no code, and the task could not import `batcher`.
+
+Not run: a `gpu_shadow_verify=True` run. None of these changes is under `core/gpu_plan/`, and this kit installs no cuDF.
+
+## The review's first milestone on eight nodes: spill leases and a streaming restart that acknowledges only what it committed (2026-12-17)
 
 Milestone 1 of the engineering review changed `dist/` and the distributed streaming runner. MM01 and MM02 hold a spilled bucket's memory reservation through the compute over it in the spilling aggregate, sort, window and join. ST03 and ST04 acknowledge a stream's input only after its commit, and replay the recorded epoch after a crash. `CLAUDE.md` asks for a recorded cluster run for either, and CI runs neither path. These are two `dist8` jobs: 8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, image `anyscale/ray:2.58.0-py311`, pyarrow 24.0.0, deltalake 1.6.0, and the engine built in release from the tree submitted.
 
