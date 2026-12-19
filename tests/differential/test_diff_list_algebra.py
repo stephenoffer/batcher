@@ -32,7 +32,7 @@ def test_list_l2_norm_matches_duckdb(duck):
     duck.register("t", t)
     got = bt.from_arrow(t).select(n=col("v").list.l2_norm()).to_pydict()["n"]
     exp = (
-        duck.sql("SELECT sqrt(list_aggregate(list_transform(v, x -> x*x), 'sum')) n FROM t")
+        duck.sql("SELECT sqrt(list_aggregate(list_transform(v, lambda x: x*x), 'sum')) n FROM t")
         .to_arrow_table()
         .to_pydict()["n"]
     )

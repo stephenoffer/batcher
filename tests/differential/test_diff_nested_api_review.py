@@ -203,7 +203,7 @@ def test_set_jaccard_matches_the_duckdb_composition(duck):
 
 # --- list.zip ------------------------------------------------------------------
 
-_ZIP = "list_transform(list_zip(a, b{pad}), x -> {{'left': x[1], 'right': x[2]}})"
+_ZIP = "list_transform(list_zip(a, b{pad}), lambda x: {{'left': x[1], 'right': x[2]}})"
 
 
 def test_zip_of_equal_lengths_matches_list_zip(duck):
@@ -236,28 +236,28 @@ def test_index_lambda_matches_list_transform_with_two_parameters(duck):
     ds = bt.from_pydict({"a": [[10, 20, 30], [], None, [7, None]]})
     duck.register("t", ds.collect())
     out = ds.select(r=col("a").list.transform(element() * (element_index() + 1))).collect()
-    assert_same(out, duck.sql("SELECT list_transform(a, (x, i) -> x * i) AS r FROM t"))
+    assert_same(out, duck.sql("SELECT list_transform(a, lambda x, i: x * i) AS r FROM t"))
 
 
 def test_index_filter_matches_list_filter_with_two_parameters(duck):
     ds = bt.from_pydict({"a": [[5, 6, 7, 8], [1], [], None]})
     duck.register("t", ds.collect())
     out = ds.select(r=col("a").list.filter(element_index() % 2 == 0)).collect()
-    assert_same(out, duck.sql("SELECT list_filter(a, (x, i) -> i % 2 = 1) AS r FROM t"))
+    assert_same(out, duck.sql("SELECT list_filter(a, lambda x, i: i % 2 = 1) AS r FROM t"))
 
 
 def test_an_outer_column_in_a_filter_matches_duckdb(duck):
     ds = bt.from_pydict({"a": [[1, 5, 9], [4, 6], None, [3, 3], []], "th": [4, 5, 1, 3, 0]})
     duck.register("t", ds.collect())
     out = ds.select(r=col("a").list.filter(element() > col("th"))).collect()
-    assert_same(out, duck.sql("SELECT list_filter(a, x -> x > th) AS r FROM t"))
+    assert_same(out, duck.sql("SELECT list_filter(a, lambda x: x > th) AS r FROM t"))
 
 
 def test_an_outer_column_in_a_transform_matches_duckdb(duck):
     ds = bt.from_pydict({"a": [[1, 2], [3], None], "k": [10, None, 2]})
     duck.register("t", ds.collect())
     out = ds.select(r=col("a").list.transform(element() * col("k") + 1)).collect()
-    assert_same(out, duck.sql("SELECT list_transform(a, x -> x * k + 1) AS r FROM t"))
+    assert_same(out, duck.sql("SELECT list_transform(a, lambda x: x * k + 1) AS r FROM t"))
 
 
 def test_an_outer_column_survives_a_rename_below_the_projection():
@@ -275,7 +275,7 @@ def test_an_outer_column_reaches_a_nested_lambda():
 def test_sql_lambda_over_an_outer_column_matches_duckdb(duck):
     ds = bt.from_pydict({"a": [[1, 5, 9], [4, 6]], "th": [4, 5]})
     duck.register("t", ds.collect())
-    query = "SELECT list_filter(a, x -> x > th) AS r FROM t"
+    query = "SELECT list_filter(a, lambda x: x > th) AS r FROM t"
     assert_same(bt.sql(query, t=ds).collect(), duck.sql(query))
 
 

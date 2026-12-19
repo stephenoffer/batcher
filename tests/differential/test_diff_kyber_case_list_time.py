@@ -150,12 +150,12 @@ _CASES = [
     (
         "len_of_transform",
         lambda: ListFunc("len", col("l").list.transform(bt.element() * lit(2))),
-        "len(list_transform(l, x -> x * 2))",
+        "len(list_transform(l, lambda x: x * 2))",
     ),
     (
         "identity_transform",
         lambda: col("l").list.transform(bt.element()),
-        "list_transform(l, x -> x)",
+        "list_transform(l, lambda x: x)",
     ),
     (
         "epoch_ge",

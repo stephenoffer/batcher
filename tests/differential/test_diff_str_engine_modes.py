@@ -145,7 +145,9 @@ def test_extract_all_missing_empty_turns_a_null_element_into_empty(duck):
         duck, f"regexp_extract_all(s, '{pattern}', 1)", data
     )
     assert _values(bt.col("s").str.extract_all(pattern, 1, missing="empty"), data) == _duck(
-        duck, f"list_transform(regexp_extract_all(s, '{pattern}', 1), x -> coalesce(x, ''))", data
+        duck,
+        f"list_transform(regexp_extract_all(s, '{pattern}', 1), lambda x: coalesce(x, ''))",
+        data,
     )
 
 
