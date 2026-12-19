@@ -52,6 +52,7 @@ from batcher.io.filesystem import resolve_filesystem
 from batcher.io.formats.base import SOURCES
 from batcher.io.formats.streaming.seen_store import SeenStore
 from batcher.io.splits import FileSplit, Split
+from batcher.plan.types import one_batch
 
 __all__ = ["IncrementalFileSource"]
 
@@ -589,7 +590,7 @@ class IncrementalFileSource:
                 self._current = self._resume = (path, end)
         if not tables:
             return None
-        return pa.concat_tables(tables, promote_options="default").combine_chunks().to_batches()[0]
+        return one_batch(pa.concat_tables(tables, promote_options="default"))
 
     def _finish(self, path: str) -> None:
         self._current = None
