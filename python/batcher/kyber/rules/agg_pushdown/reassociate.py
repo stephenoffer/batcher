@@ -29,7 +29,7 @@ import pyarrow as pa
 from batcher.kyber.pass_base import OptimizerContext
 from batcher.kyber.registry import rule
 from batcher.kyber.rule import Phase
-from batcher.kyber.rules.agg_pushdown.gates import _OUTER_GROUP_SHARE
+from batcher.kyber.rules.agg_pushdown.gates import _OUTER_GROUP_SHARE, _join_out_reduces_more
 from batcher.kyber.rules.agg_pushdown.rules import _MIN_PREAGG_REDUCTION, _PREAGG_MERGE
 from batcher.plan.expr_ir import AggExpr, Col, referenced_columns, remap_columns
 from batcher.plan.logical import (
@@ -161,9 +161,26 @@ def pre_aggregate_beneath_dimension(node: Aggregate, ctx: OptimizerContext) -> L
     if not isinstance(upper, Join) or upper.join_type != "inner" or not node.aggregates:
         return None
     for rewritten in (_push_under(node, upper), _reassociated(node, upper, facts_only=True)):
-        if rewritten is not None and _partial_reduces(rewritten, node, ctx):
+        if rewritten is None or not _partial_reduces(rewritten, node, ctx):
+            continue
+        # A selective join above is the stronger reducer, as `_join_out_reduces_more` vetoes for
+        # the other pushes: TPC-DS q3's partial grouped every item by year (255,000 groups at
+        # sf10) beneath a join to one manufacturer's 180 items that emits ~7,800 rows, and
+        # took the query from 43 to 87 ms.
+        if not _join_out_reduces_more(ctx, _partial_of(rewritten), upper):
             return rewritten
     return None
+
+
+def _partial_of(rewritten: Aggregate) -> Aggregate:
+    """The partial aggregate `rewritten` pushed down, found by its aggregates' prefix."""
+    from batcher.plan.visitor import walk
+
+    return next(
+        n
+        for n in walk(rewritten.input)
+        if isinstance(n, Aggregate) and any(a.alias.startswith(_PARTIAL) for a in n.aggregates)
+    )
 
 
 def _partial_reduces(rewritten: Aggregate, node: Aggregate, ctx: OptimizerContext) -> bool:
@@ -181,19 +198,13 @@ def _partial_reduces(rewritten: Aggregate, node: Aggregate, ctx: OptimizerContex
     would otherwise take a 1.5M-group partial -- a 4x reduction -- it does not need
     (26 -> 95 ms). A partial the estimator expects to reduce by `_MIN_PREAGG_REDUCTION` or
     more pays at any grain, because its hash table is small: TPC-DS q70's per-state ROLLUP
-    level groups 5.8M fact rows into 51 stores, and q3's `(ss_item_sk, d_year)` over one
-    manufacturer's items and one month is a few hundred groups, which the key product --
-    every item, every year -- overstates by four orders of magnitude. The product stays the
-    test for the first bar, where an overstatement can only refuse. A side the plan has
-    already grouped (another rule's partial) is never grouped again.
+    level groups 5.8M fact rows into 51 stores. The product stays the test for the first bar,
+    where an overstatement can only refuse. A side the plan has already grouped (another
+    rule's partial) is never grouped again.
     """
     from batcher.plan.visitor import walk
 
-    partial = next(
-        n
-        for n in walk(rewritten.input)
-        if isinstance(n, Aggregate) and any(a.alias.startswith(_PARTIAL) for a in n.aggregates)
-    )
+    partial = _partial_of(rewritten)
     if any(isinstance(n, Aggregate) for n in walk(partial.input)):
         return False
     try:

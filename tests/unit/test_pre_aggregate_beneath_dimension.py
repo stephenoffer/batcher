@@ -185,3 +185,42 @@ def test_a_coarse_grouping_refuses_a_marginal_reduction():
     """`lineitem JOIN orders GROUP BY o_orderpriority`: 4-8x into far more groups than kept."""
     ds, ctx = _coarse(60.0)  # 400 rows into 60 partial groups: 6.7x, against 2 outer groups
     assert pre_aggregate_beneath_dimension(ds._plan, ctx) is None
+
+
+def _selective(keep_one: bool):
+    """TPC-DS q3's shape: `(facts JOIN dates) JOIN cust`, the string side cut to one customer.
+
+    4,000 facts over 100 customers and two years: the partial groups them into 200, a 20x
+    reduction. The top join emits 4,000 rows unfiltered and about 40 cut to one customer.
+    """
+    n = 4_000
+    facts = bt.from_pydict(
+        {
+            "f_cust": [i % 100 for i in range(n)],
+            "f_date": [i % 20 for i in range(n)],
+            "f_v": [float(i) for i in range(n)],
+        }
+    )
+    cust = bt.from_pydict({"c_sk": list(range(100)), "c_id": [f"C{i}" for i in range(100)]})
+    if keep_one:
+        cust = cust.filter(col("c_sk") == 3)
+    ds = (
+        facts.join(_dates(), left_on="f_date", right_on="d_sk")
+        .join(cust, left_on="f_cust", right_on="c_sk")
+        .group_by("c_id", "d_year")
+        .agg(tot=col("f_v").sum())
+    )
+    ndv = {"f_cust": 100.0, "d_year": 2.0, "f_date": 20.0, "c_sk": 100.0, "d_sk": 20.0}
+    return ds, _ctx(ds, ndv)
+
+
+def test_no_fire_beneath_a_join_that_reduces_harder():
+    """A partial larger than the join it feeds is work the join would have saved.
+
+    At sf10, q3's partial grouped every item by year (255,000 groups) beneath a join to one
+    manufacturer's 180 items that emits ~7,800 rows: 43 ms became 87 ms.
+    """
+    ds, ctx = _selective(keep_one=False)
+    assert pre_aggregate_beneath_dimension(ds._plan, ctx) is not None, "control: it fires"
+    ds, ctx = _selective(keep_one=True)
+    assert pre_aggregate_beneath_dimension(ds._plan, ctx) is None
