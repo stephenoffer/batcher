@@ -325,3 +325,56 @@ def test_a_crash_between_the_final_flush_and_its_commit_loses_nothing(tmp_path):
     # absorbed, and the open windows were flushed once — not again inside a later flush.
     assert sink.rows() == [1, 2, 3, 4, 103, 107]
     assert sink.dropped == [2]
+
+
+# --------------------------------------------------------------------------
+# A flush of several batches is one epoch (ST07).
+# --------------------------------------------------------------------------
+class _TwoFinalBatches(_EchoAndFlush):
+    """Emits nothing per epoch and, at end of stream, one batch per value it holds — a flush
+    of more open windows than one batch carries. The flush empties the state."""
+
+    def process(self, batch: pa.RecordBatch) -> list[pa.RecordBatch]:
+        self.seen.extend(batch.column("a").to_pylist())
+        return []
+
+    def finalize(self) -> list[pa.RecordBatch]:
+        out = [pa.record_batch({"a": [100 + v]}) for v in self.seen]
+        self.seen = []
+        return out
+
+
+def test_a_flush_of_two_batches_persists_both_under_one_id(tmp_path):
+    """Each final batch was its own `write_batch` under the flush's one id, so the sink's
+    exactly-once check kept the first and dropped the second: half the open windows lost."""
+    sink = _IdempotentSink()
+    engine = _run(
+        sink, _Checkpointable([pa.record_batch({"a": [1, 2]})]), _TwoFinalBatches(), str(tmp_path)
+    )
+    flush_id = engine._batches - 1
+    assert sink.dropped == []
+    assert sink.written[flush_id].column("a").to_pylist() == [101, 102]
+
+
+def test_replaying_a_two_batch_flush_duplicates_neither(tmp_path):
+    sink = _IdempotentSink()
+    location = str(tmp_path / "ckpt")
+    # Batch 0 carries no output, batch 1 is the drain marker, batch 2 is the flush.
+    engine = StreamingQueryEngine(
+        name="two-batch-flush",
+        source=_Checkpointable([pa.record_batch({"a": [1, 2]})]),
+        sink=sink,
+        processor=_TwoFinalBatches(),
+        trigger=Trigger.available_now(),
+        output_mode="append",
+        checkpoint=_CrashOnCommit(location, crash_at=2),
+    )
+    engine.start()
+    with pytest.raises(_Crash):
+        engine.await_termination(30)
+    assert sink.rows() == [101, 102]  # the whole flush reached the sink; its commit did not
+
+    _run(sink, _Checkpointable([pa.record_batch({"a": [1, 2]})]), _TwoFinalBatches(), location)
+    # Recovery re-ran the flush under its own id as one write, which the sink absorbed whole.
+    assert sink.rows() == [101, 102]
+    assert sink.dropped == [2]

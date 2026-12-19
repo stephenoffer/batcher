@@ -274,7 +274,7 @@ class DistributedRunner:
     def emit_final(
         self,
         batch_id: int,  # noqa: ARG002 (protocol signature; this path never runs)
-        rows: pa.RecordBatch,  # noqa: ARG002 (same)
+        rows: list[pa.RecordBatch],  # noqa: ARG002 (same)
     ) -> None:  # pragma: no cover
         raise AssertionError("distributed streaming emits its result each epoch")
 

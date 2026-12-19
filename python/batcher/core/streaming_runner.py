@@ -285,9 +285,13 @@ class LocalRunner:
         )
         return finalize() if finalize is not None else []
 
-    def emit_final(self, batch_id: int, rows: pa.RecordBatch) -> str | None:
-        """Write an end-of-stream flush; return the sink's receipt for it."""
-        return self._sink.write_batch(batch_id, pa.Table.from_batches([rows]))
+    def emit_final(self, batch_id: int, rows: list[pa.RecordBatch]) -> str | None:
+        """Write an end-of-stream flush as one sink write; return the sink's receipt for it.
+
+        One write for every batch of the flush, for the reason `publish` gives: the sink's
+        exactly-once check is keyed on `batch_id`, so a second write under it is dropped.
+        """
+        return self._sink.write_batch(batch_id, pa.Table.from_batches(rows))
 
     def snapshot_state(self) -> pa.RecordBatch | None:
         snap = getattr(self._processor, "snapshot_state", None)

@@ -434,9 +434,10 @@ class StreamingQueryEngine:
             return
         if self._checkpoint is not None and not replay:
             self._checkpoint.record_offsets(self._batches, self._runner.positions(), finalize=True)
-        token = None
-        for rows in flushed:
-            token = self._runner.emit_final(self._batches, rows)
+        # One write for the whole flush, as `publish` makes one for an epoch: the sink's
+        # exactly-once check is keyed on the batch id, so a second write under it was dropped,
+        # and a flush of more open windows than one batch holds lost the rest.
+        token = self._runner.emit_final(self._batches, flushed) if flushed else None
         if self._checkpoint is not None:
             # Same reason as the drain marker: the snapshot must accompany the commit, or
             # recovery restores nothing for the batch it resumes after. The flush commits
