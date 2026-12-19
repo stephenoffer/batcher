@@ -1,0 +1,544 @@
+{
+  "fingerprint": {
+    "host": "ip-10-0-188-109",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+    "cpu_count_logical": 64,
+    "cpu_count_available": 45,
+    "memory_bytes": 193273528320,
+    "kernel": "Linux-6.8.0-1069-aws-x86_64-with-glibc2.35",
+    "python": "3.11.15",
+    "batcher": "0.1.0",
+    "engine": "0.1.0",
+    "engine_profile": "release",
+    "git_sha": "7673c194",
+    "source": {
+      "sha": "7673c194e8ab834dfc61acfafe2a7795dd70d64a",
+      "dirty_digest": null
+    },
+    "packages": {
+      "duckdb": "2.0.1",
+      "polars": "1.40.0",
+      "pyarrow": "24.0.0",
+      "numpy": "2.2.6",
+      "daft": "0.7.26",
+      "pyspark": null,
+      "ray": "2.58.0",
+      "pandas": "2.3.3"
+    },
+    "environment_sha256": "513876e729d40cbae98a0775f5e9b0ff7eef63d83cd6c3243774d94040aca1bd",
+    "load_per_core_at_start": 0.19507378472222223,
+    "argv": [
+      "--benchmark",
+      "h2o-join",
+      "--scale",
+      "1",
+      "--engines",
+      "batcher,duckdb,polars",
+      "--json-out",
+      "/mnt/local_storage/bt-results/ev05-board-7673c194/step02.json"
+    ]
+  },
+  "args": {
+    "benchmark": "h2o-join",
+    "engines": "batcher,duckdb,polars",
+    "tier": "single",
+    "scale": 1.0,
+    "partitions": 8,
+    "source": null,
+    "family": null,
+    "only": null,
+    "skip": null,
+    "memory_bytes": null,
+    "spill_dir": null,
+    "scan": false,
+    "isolate": false,
+    "isolate_case": null,
+    "list": false,
+    "allow_debug_build": false,
+    "repeat": 1,
+    "json_out": "/mnt/local_storage/bt-results/ev05-board-7673c194/step02.json",
+    "allow_busy_box": false
+  },
+  "manifest": {
+    "datasets": {
+      "h2o-join": {
+        "registered": [
+          "h2o-join-q1",
+          "h2o-join-q2",
+          "h2o-join-q3",
+          "h2o-join-q4",
+          "h2o-join-q5"
+        ],
+        "not_run": [],
+        "inputs": {
+          "kind": "generated",
+          "generator": "datagen.build_join",
+          "scale": 1.0
+        }
+      }
+    },
+    "wall_s": 168.987,
+    "shape": "single64",
+    "plans": {
+      "a0e5076ef43374869cef9899695ed2688e903b3f6b94c9439315cb8ad16ea716": "query plan (planned)                        6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                            ESTIMATE  NOTES\nproject                        est\u22488,979,625  (default)\n\u2514\u2500 hash_join  [inner on id1]   est\u22488,979,625  (default)\n   \u251c\u2500 project                 est\u224810,000,000  (exact)\n   \u2502  \u2514\u2500 scan  [source 0]     est\u224810,000,000  (exact)\n   \u2514\u2500 project                         est\u224810  (exact)\n      \u2514\u2500 scan  [source 1]             est\u224810  (exact)\n\ndecisions:\n  - [kyber/selection] join build side: left\u224810,000,000 right\u224810 [exact] \u2192 broadcast\n  - [core/io] source read at 9650 MB/s (learned)",
+      "78f1ecfbf2b1a0b87f02ef0e646ddcacef4136b2278c2224f9f3172d8026cc4e": "query plan (planned)                        6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                            ESTIMATE  NOTES\nproject                        est\u22489,939,696  (default)\n\u2514\u2500 hash_join  [inner on id2]   est\u22489,939,696  (default)\n   \u251c\u2500 project                 est\u224810,000,000  (exact)\n   \u2502  \u2514\u2500 scan  [source 0]     est\u224810,000,000  (exact)\n   \u2514\u2500 project                     est\u224810,000  (exact)\n      \u2514\u2500 scan  [source 1]         est\u224810,000  (exact)\n\ndecisions:\n  - [kyber/selection] join build side: left\u224810,000,000 right\u224810,000 [exact] \u2192 broadcast\n  - [core/io] source read at 9650 MB/s (learned)",
+      "73051a8faa14e0abcc0d72a73b9a5443977d65f9c6aa232126c2a45ec8a1ee7a": "query plan (planned)                       6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                           ESTIMATE  NOTES\nproject                      est\u224810,000,000  (default)\n\u2514\u2500 hash_join  [left on id2]  est\u224810,000,000  (default)\n   \u251c\u2500 project                est\u224810,000,000  (exact)\n   \u2502  \u2514\u2500 scan  [source 0]    est\u224810,000,000  (exact)\n   \u2514\u2500 project                    est\u224810,000  (exact)\n      \u2514\u2500 scan  [source 1]        est\u224810,000  (exact)\n\ndecisions:\n  - [kyber/selection] join build side: left\u224810,000,000 right\u224810,000 [exact] \u2192 broadcast\n  - [core/io] source read at 9650 MB/s (learned)",
+      "52662462d68c9cea12b2eb7e713faff4180bba11a908b600d2e40c2c93f529fb": "query plan (planned)                        6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                            ESTIMATE  NOTES\nproject                       est\u224810,000,000  (default)\n\u2514\u2500 hash_join  [inner on id5]  est\u224810,000,000  (default)\n   \u251c\u2500 project                 est\u224810,000,000  (exact)\n   \u2502  \u2514\u2500 scan  [source 0]     est\u224810,000,000  (exact)\n   \u2514\u2500 project                     est\u224810,000  (exact)\n      \u2514\u2500 scan  [source 1]         est\u224810,000  (exact)\n\ndecisions:\n  - [kyber/selection] join build side: left\u224810,000,000 right\u224810,000 [exact] \u2192 broadcast\n  - [core/io] source read at 9650 MB/s (learned)",
+      "16e1be2e51b1c1b6efe2d17d1f34f7d931b38b76139ed151caa8bafbe83f04ee": "query plan (planned)                        6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                            ESTIMATE  NOTES\nproject                        est\u22489,999,931  (default)\n\u2514\u2500 hash_join  [inner on id3]   est\u22489,999,931  (default)\n   \u251c\u2500 project                 est\u224810,000,000  (exact)\n   \u2502  \u2514\u2500 scan  [source 0]     est\u224810,000,000  (exact)\n   \u2514\u2500 project                 est\u224810,000,000  (exact)\n      \u2514\u2500 scan  [source 1]     est\u224810,000,000  (exact)\n\ndecisions:\n  - [kyber/selection] join build side: left\u224810,000,000 right\u224810,000,000 [exact] \u2192 keep\n  - [core/io] source read at 9650 MB/s (learned)\n  - [core/io] source read at 9789 MB/s (learned)"
+    }
+  },
+  "runs": [
+    [
+      {
+        "name": "h2o-join-q1",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 38.29704700001457,
+            "error": null,
+            "correct": true,
+            "first_ms": 296.6090749999921,
+            "samples_ms": [
+              40.66810199998372,
+              38.71536499997319,
+              39.021735999995144,
+              38.29704700001457,
+              39.98158400003149
+            ],
+            "cpu_ms": 546.997145000006,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id1: int32 vs int64 (boundary-widening)",
+              "id2: int32 vs int64 (boundary-widening)",
+              "id3: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "a0e5076ef43374869cef9899695ed2688e903b3f6b94c9439315cb8ad16ea716"
+          },
+          "duckdb": {
+            "ms": 51.9876609999983,
+            "error": null,
+            "correct": true,
+            "first_ms": 59.92562400001589,
+            "samples_ms": [
+              52.21744300001774,
+              52.291486999990866,
+              52.549314000032155,
+              51.9876609999983,
+              52.117553000016414
+            ],
+            "cpu_ms": 1600.1578629999997,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 117.98632199997883,
+            "error": null,
+            "correct": true,
+            "first_ms": 248.4509150000349,
+            "samples_ms": [
+              132.90372799997385,
+              142.33194600001298,
+              132.76785800002244,
+              121.81589199997234,
+              117.98632199997883
+            ],
+            "cpu_ms": 1292.4924349999997,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id4: string vs large_string (unexplained)",
+              "id5: string vs large_string (unexplained)",
+              "id6: string vs large_string (unexplained)",
+              "small_id4: string vs large_string (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-join-q2",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 45.67377500006842,
+            "error": null,
+            "correct": true,
+            "first_ms": 183.5278199999948,
+            "samples_ms": [
+              50.886530999946444,
+              45.836259999987305,
+              46.460810999974456,
+              47.66847999997026,
+              45.67377500006842
+            ],
+            "cpu_ms": 658.7752319999964,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id1: int32 vs int64 (boundary-widening)",
+              "id2: int32 vs int64 (boundary-widening)",
+              "id3: int32 vs int64 (boundary-widening)",
+              "medium_id1: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "78f1ecfbf2b1a0b87f02ef0e646ddcacef4136b2278c2224f9f3172d8026cc4e"
+          },
+          "duckdb": {
+            "ms": 62.02605800001493,
+            "error": null,
+            "correct": true,
+            "first_ms": 62.36645900003168,
+            "samples_ms": [
+              63.54270399992856,
+              62.02605800001493,
+              62.60866699994949,
+              63.19611399999303,
+              63.044926999964446
+            ],
+            "cpu_ms": 1927.214624000001,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 125.73340400001598,
+            "error": null,
+            "correct": true,
+            "first_ms": 167.22155000002203,
+            "samples_ms": [
+              125.73340400001598,
+              141.04735099999743,
+              138.929834999999,
+              155.1554050000732,
+              160.94530300006227
+            ],
+            "cpu_ms": 1447.6243319999894,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id4: string vs large_string (unexplained)",
+              "id5: string vs large_string (unexplained)",
+              "id6: string vs large_string (unexplained)",
+              "medium_id4: string vs large_string (unexplained)",
+              "medium_id5: string vs large_string (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-join-q3",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 38.077837000059844,
+            "error": null,
+            "correct": true,
+            "first_ms": 44.87053399998331,
+            "samples_ms": [
+              38.077837000059844,
+              39.88896799990016,
+              38.46532600005048,
+              39.24319199995807,
+              38.133904000005714
+            ],
+            "cpu_ms": 399.5349790000091,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id1: int32 vs int64 (boundary-widening)",
+              "id2: int32 vs int64 (boundary-widening)",
+              "id3: int32 vs int64 (boundary-widening)",
+              "medium_id1: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "73051a8faa14e0abcc0d72a73b9a5443977d65f9c6aa232126c2a45ec8a1ee7a"
+          },
+          "duckdb": {
+            "ms": 70.42205599998397,
+            "error": null,
+            "correct": true,
+            "first_ms": 71.07985000004646,
+            "samples_ms": [
+              70.57218299996748,
+              70.4938310000216,
+              72.02617300004022,
+              71.38938999992206,
+              70.42205599998397
+            ],
+            "cpu_ms": 2274.131842999992,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 125.67822199991951,
+            "error": null,
+            "correct": true,
+            "first_ms": 136.89948800004004,
+            "samples_ms": [
+              125.67822199991951,
+              157.94893200006754,
+              130.93112800004292,
+              127.61618500007899,
+              126.16738299993813
+            ],
+            "cpu_ms": 746.6998950000061,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id4: string vs large_string (unexplained)",
+              "id5: string vs large_string (unexplained)",
+              "id6: string vs large_string (unexplained)",
+              "medium_id4: string vs large_string (unexplained)",
+              "medium_id5: string vs large_string (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-join-q4",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 52.514843000039946,
+            "error": null,
+            "correct": true,
+            "first_ms": 206.18710999997347,
+            "samples_ms": [
+              52.514843000039946,
+              54.14056800009348,
+              54.30492100003903,
+              53.02825100000064,
+              52.818935000004785
+            ],
+            "cpu_ms": 813.4457669999904,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id1: int32 vs int64 (boundary-widening)",
+              "id2: int32 vs int64 (boundary-widening)",
+              "id3: int32 vs int64 (boundary-widening)",
+              "medium_id1: int32 vs int64 (boundary-widening)",
+              "medium_id2: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "52662462d68c9cea12b2eb7e713faff4180bba11a908b600d2e40c2c93f529fb"
+          },
+          "duckdb": {
+            "ms": 62.411236000002646,
+            "error": null,
+            "correct": true,
+            "first_ms": 59.790182000028835,
+            "samples_ms": [
+              64.35407199990095,
+              64.19469899992691,
+              64.35476599995127,
+              62.411236000002646,
+              63.9334659999804
+            ],
+            "cpu_ms": 2047.3658109999917,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 133.36384499996257,
+            "error": null,
+            "correct": true,
+            "first_ms": 153.4421309999061,
+            "samples_ms": [
+              146.218863999934,
+              167.65820199998416,
+              146.02304699997148,
+              138.31009099999392,
+              133.36384499996257
+            ],
+            "cpu_ms": 1884.4384679999848,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id4: string vs large_string (unexplained)",
+              "id5: string vs large_string (unexplained)",
+              "id6: string vs large_string (unexplained)",
+              "medium_id4: string vs large_string (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-join-q5",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 147.32055299998592,
+            "error": null,
+            "correct": true,
+            "first_ms": 509.3927990000111,
+            "samples_ms": [
+              158.49871300008544,
+              154.32571900009862,
+              159.46513200003665,
+              147.32055299998592,
+              148.45993500000532
+            ],
+            "cpu_ms": 2727.801705000047,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "big_id1: int32 vs int64 (boundary-widening)",
+              "big_id2: int32 vs int64 (boundary-widening)",
+              "id1: int32 vs int64 (boundary-widening)",
+              "id2: int32 vs int64 (boundary-widening)",
+              "id3: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "16e1be2e51b1c1b6efe2d17d1f34f7d931b38b76139ed151caa8bafbe83f04ee"
+          },
+          "duckdb": {
+            "ms": 175.1522219999515,
+            "error": null,
+            "correct": true,
+            "first_ms": 183.561305000012,
+            "samples_ms": [
+              176.11946800002443,
+              175.1522219999515,
+              179.67930999998316,
+              176.21387899998808,
+              177.852641999948
+            ],
+            "cpu_ms": 5555.681924999988,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 260.3385419999995,
+            "error": null,
+            "correct": true,
+            "first_ms": 308.65468499996496,
+            "samples_ms": [
+              285.1991720000342,
+              280.50870799995664,
+              276.0386530000005,
+              261.6483210000524,
+              260.3385419999995
+            ],
+            "cpu_ms": 5518.693648999999,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "big_id4: string vs large_string (unexplained)",
+              "big_id5: string vs large_string (unexplained)",
+              "big_id6: string vs large_string (unexplained)",
+              "id4: string vs large_string (unexplained)",
+              "id5: string vs large_string (unexplained)",
+              "id6: string vs large_string (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      }
+    ]
+  ],
+  "summaries": [
+    [
+      {
+        "engine": "duckdb",
+        "value": 0.7301929857442564,
+        "included": 5,
+        "excluded": {},
+        "batcher_total_ms": 321.8840550001687,
+        "engine_total_ms": 421.99923299995135,
+        "worst": [
+          "h2o-join-q4",
+          0.8414325106466041
+        ],
+        "wins": 5
+      },
+      {
+        "engine": "polars",
+        "value": 0.38035242320357054,
+        "included": 5,
+        "excluded": {},
+        "batcher_total_ms": 321.8840550001687,
+        "engine_total_ms": 763.1003349998764,
+        "worst": [
+          "h2o-join-q5",
+          0.5658806870017202
+        ],
+        "wins": 5
+      }
+    ]
+  ]
+}

@@ -1,0 +1,3384 @@
+{
+  "fingerprint": {
+    "host": "ip-10-0-188-109",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+    "cpu_count_logical": 64,
+    "cpu_count_available": 45,
+    "memory_bytes": 193273528320,
+    "kernel": "Linux-6.8.0-1069-aws-x86_64-with-glibc2.35",
+    "python": "3.11.15",
+    "batcher": "0.1.0",
+    "engine": "0.1.0",
+    "engine_profile": "release",
+    "git_sha": "7673c194",
+    "source": {
+      "sha": "7673c194e8ab834dfc61acfafe2a7795dd70d64a",
+      "dirty_digest": null
+    },
+    "packages": {
+      "duckdb": "2.0.1",
+      "polars": "1.40.0",
+      "pyarrow": "24.0.0",
+      "numpy": "2.2.6",
+      "daft": "0.7.26",
+      "pyspark": null,
+      "ray": "2.58.0",
+      "pandas": "2.3.3"
+    },
+    "environment_sha256": "513876e729d40cbae98a0775f5e9b0ff7eef63d83cd6c3243774d94040aca1bd",
+    "load_per_core_at_start": 0.049967447916666664,
+    "argv": [
+      "--benchmark",
+      "clickbench",
+      "--scan",
+      "--source",
+      "/mnt/local_storage/mirror/clickbench",
+      "--engines",
+      "batcher,duckdb",
+      "--json-out",
+      "/mnt/local_storage/bt-results/ev05-board-7673c194/step04.json"
+    ]
+  },
+  "args": {
+    "benchmark": "clickbench",
+    "engines": "batcher,duckdb",
+    "tier": "single",
+    "scale": 1.0,
+    "partitions": 8,
+    "source": "/mnt/local_storage/mirror/clickbench",
+    "family": null,
+    "only": null,
+    "skip": null,
+    "memory_bytes": null,
+    "spill_dir": null,
+    "scan": true,
+    "isolate": false,
+    "isolate_case": null,
+    "list": false,
+    "allow_debug_build": false,
+    "repeat": 1,
+    "json_out": "/mnt/local_storage/bt-results/ev05-board-7673c194/step04.json",
+    "allow_busy_box": false
+  },
+  "manifest": {
+    "datasets": {
+      "clickbench": {
+        "registered": [
+          "cb-q00",
+          "cb-q01",
+          "cb-q02",
+          "cb-q03",
+          "cb-q04",
+          "cb-q05",
+          "cb-q06",
+          "cb-q07",
+          "cb-q08",
+          "cb-q09",
+          "cb-q10",
+          "cb-q11",
+          "cb-q12",
+          "cb-q13",
+          "cb-q14",
+          "cb-q15",
+          "cb-q16",
+          "cb-q17",
+          "cb-q18",
+          "cb-q19",
+          "cb-q20",
+          "cb-q21",
+          "cb-q22",
+          "cb-q23",
+          "cb-q24",
+          "cb-q25",
+          "cb-q26",
+          "cb-q27",
+          "cb-q28",
+          "cb-q29",
+          "cb-q30",
+          "cb-q31",
+          "cb-q32",
+          "cb-q33",
+          "cb-q34",
+          "cb-q35",
+          "cb-q36",
+          "cb-q37",
+          "cb-q38",
+          "cb-q39",
+          "cb-q40",
+          "cb-q41",
+          "cb-q42"
+        ],
+        "not_run": [],
+        "inputs": {
+          "kind": "files",
+          "tables": {
+            "hits": {
+              "uri": "/mnt/local_storage/mirror/clickbench/hits/*.parquet",
+              "files": [
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_000.parquet",
+                  "bytes": 83371166,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "055e45b62e9573168aae1829c5e8314d55a9c6fe074e87b902d2f544125ab1fc"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_001.parquet",
+                  "bytes": 123297934,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "a48d5454719b207f5cfcd1e4af6eef244fa662c6c64a7aa7fd9f2a9df3ff01cc"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_002.parquet",
+                  "bytes": 197917852,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "99038884a5a21adac1a9df99a07c95ee06d66d45eb0e8a511e4631904cea697b"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_003.parquet",
+                  "bytes": 130760025,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "a0125cc34e1c91f4452c5e6c5415135b23254ca84f3c6aceb6cc3c20ccc70a06"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_004.parquet",
+                  "bytes": 109265469,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "f4f177b681967b22d24ecf56189bd45f303354818f6f625069e4e940b8e8c363"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_005.parquet",
+                  "bytes": 100964112,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "3de14796cbeec4e55fda4175f07a82a6e74e2d80cd82bf51cd9a5470676796f1"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_006.parquet",
+                  "bytes": 101280638,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "323702ef642d98b5f7b10a8a284eb0887edc43c567d526f80026c8ed90982483"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_007.parquet",
+                  "bytes": 102541374,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "42c2e1f2c2ab97b800719c62004e19be14cfe54014aaa083524719ebb622db4c"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_008.parquet",
+                  "bytes": 101121794,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "f2307572db0b387b6f78dc1fc23c99b7c9a5055f9f248daa143c6226a06531e8"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_009.parquet",
+                  "bytes": 100231853,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "2aac30c0085311bf9db7fa3bf67ac46e31935c0a6501366df4a03bf4050beddf"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_010.parquet",
+                  "bytes": 74418403,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "3e84e5ac092b85d4ff0687367c77de4be905615a45f6b1b51de38aa06b88aece"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_011.parquet",
+                  "bytes": 80996830,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "212bdfee3a682c72bc4f576afa542e515df5ad050ad7db94d788d13d42ff031f"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_012.parquet",
+                  "bytes": 116657777,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "ce863116a5bd3ecd41ac32b674b8aea404f89478e3b5a31905cc579c88c8fbfc"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_013.parquet",
+                  "bytes": 107298489,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "3bc48d29438077ff2735d73c0e577bf97f4914e35a5428478530ec75400a7819"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_014.parquet",
+                  "bytes": 117893408,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "7af865c08ddb0c2dbb9b8689c2073840cb3b422e414f18bb8e98109b5bd29582"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_015.parquet",
+                  "bytes": 70291189,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "3e62af1228e38cf820bf24a6c794ad6bc8cf1e2da1f6aeb54e525f81ec4d37d7"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_016.parquet",
+                  "bytes": 68890359,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "ba5e6fa3ed62b2eda2bd30ab100705b4870d3bd5dbb6677070119e437e01b691"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_017.parquet",
+                  "bytes": 87931689,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "dc06622c696f9df625f8752de8ebcd9a5f2ec0539e31c26f31c682c5ec416497"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_018.parquet",
+                  "bytes": 98840817,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "3a798e7a19aed2b820af6c83c45dad8874ae5b73b64a0296cc0305c83fc6f694"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_019.parquet",
+                  "bytes": 69451971,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "abcac7f474dd8b7eb883b1c2e2a801c1ad18236c21cef3f3725a6de82830f638"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_020.parquet",
+                  "bytes": 62293084,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "afa702a581735a05298872e2f07d0331e6982016a9cb1dc485fc820cab7598ed"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_021.parquet",
+                  "bytes": 74605367,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "af4084ff2662c757dbf53799a7a05a8bc33795542fde654807d286b65d5901fb"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_022.parquet",
+                  "bytes": 65652879,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "66e44417ce800dfc474ea95cd243e51e29e8156b0bdba9e2a02a8cff1a0b90de"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_023.parquet",
+                  "bytes": 64957310,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "eb27e14967ff648e2da1c6575cef0bb5626b7dd94b3a44302e9cdd16ee7f78db"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_024.parquet",
+                  "bytes": 63977525,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "8bcd58ead2e87fdc2c01fef69cd99339622de7036688bc04c91cb359504f5ff8"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_025.parquet",
+                  "bytes": 105759952,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "e062ef5b7143a30ecec1b804a4ca7f7509b8bff96dfe5cc33eabaa196d988044"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_026.parquet",
+                  "bytes": 102845907,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "5b704f2f35943023a6696e161b0fd3972630186b1e5f68f179ec72a97bb1f13c"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_027.parquet",
+                  "bytes": 107125496,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "60cc446c69b7a3a0350b4b7b433e0ff57ed08891371e47affa14d29f621357fe"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_028.parquet",
+                  "bytes": 108267993,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "6b7125d8e742e948bcf218ae603d2c8a18e7af3a4532f4bfe85731bf0ebfe7e3"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_029.parquet",
+                  "bytes": 57252648,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "106931a38b1a933dc990b6cb609ee34a129f940d6b070b56e515268f4b979fab"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_030.parquet",
+                  "bytes": 92857887,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "9a75fa5e15550f09f110897aa4e43fa7f11fbe3d391942b6f40acadccd97febf"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_031.parquet",
+                  "bytes": 81475217,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "b02efb4055caff81dab5a0ab447e1d4311a4d742223cfc851401452b5d15adee"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_032.parquet",
+                  "bytes": 67168977,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "2a5ee9bb7b498b7141a204144d189306cba3c3a443b1fcd0bcafe76536ac1e5f"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_033.parquet",
+                  "bytes": 56395901,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "8e0866f6027d4a5c001f41d8de44bb17e8a89d05b42cd59ceaa59b36f8dbc139"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_034.parquet",
+                  "bytes": 85474911,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "78a031142c175b9a49f0fe885b6ea9b4164ba597a81fea5305b6c9b69391aeb7"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_035.parquet",
+                  "bytes": 104943998,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "adadddbf8f8e800dc517b2e1f4e87e23ed5170100c2f26e7c52e6e6465d5e2f8"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_036.parquet",
+                  "bytes": 71872108,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "c7ef446c99331f4ba5bf6d8ee6d94379b323f6a6d31a508805261a795759fcf6"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_037.parquet",
+                  "bytes": 79261685,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "41ab2c04694ecc880b40a279f60317f59264d5df4b77abea8ae9f2865cab40ba"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_038.parquet",
+                  "bytes": 92185435,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "e4278a43e6f162826c131801350c35f2fe6efb04bdba8d4d26fe5dcafeaf3599"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_039.parquet",
+                  "bytes": 73603648,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "37fc056cb51125055b681f04f0b9d18828fa233e47da718b4ede791addeccb6c"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_040.parquet",
+                  "bytes": 108357813,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "ef2aefec2ea3e9a007f647f786e8a6672fea341b67b4e70212a52441d440c252"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_041.parquet",
+                  "bytes": 221538950,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "4b7da1b303f08824bad15f8e7c95506cc9dd282f6b816013d831cb1e00c572c3"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_042.parquet",
+                  "bytes": 218748302,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "2eced031c9de3abd6cc2f8de47bad3275f2f91a015e8a17d3e7e141ceb151cab"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_043.parquet",
+                  "bytes": 225601337,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "aac14d67c298a46dc96d2f3e41042da0aa82d855914e68f250af4754211c47c7"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_044.parquet",
+                  "bytes": 178486634,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "83d1cb511a807e04e162c5eae1dc2a69e580b65f85075d433e1ce0e3a0ad0aa9"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_045.parquet",
+                  "bytes": 109998945,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "29f70fd4f5b4a6bfa9a19a0fb7d9a960782df8087a5a73aed7f5ee1a29677eee"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_046.parquet",
+                  "bytes": 61419853,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "33b2882d3be35a5696f127b8819c67b00d92abcbd2ef7ac05f314f069f101536"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_047.parquet",
+                  "bytes": 30630179,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "56014c323df03f9145885c1629500fbac209c7f60a22c65d3075c222c104574f"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_048.parquet",
+                  "bytes": 30130420,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "0f605f722a82544d756da5428fdb1dd1cb2f8a1806b302ba0ce5a1aefce83741"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_049.parquet",
+                  "bytes": 74121138,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "b6356c685537ae1791ef90344f6806d2e6d3ff7af6728df0eb8675ba8cb57271"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_050.parquet",
+                  "bytes": 147069417,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "06d682ca2be63aef7cc2964f2cea215ee7dde9ed55a838d5d1daffb18bfd6fff"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_051.parquet",
+                  "bytes": 194823371,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "e6976fc06b8ce5953651a3316d5cc644bd92c2d655a12b95315e94bc2bdb6405"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_052.parquet",
+                  "bytes": 93235827,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "1b5fa009c361a015cfd8fd234f35b18a92492b8bd46929f92909b03dcdb2697e"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_053.parquet",
+                  "bytes": 82046612,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "4cd973c2eeac9d5d4c02352dd73ec22905b2caa6d213032df4d84ee73a875b3d"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_054.parquet",
+                  "bytes": 137002244,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "90eddb160fb7fb524220c390971f49fe87e2582964ea3723efe4e8f2389a5fa6"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_055.parquet",
+                  "bytes": 124899737,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "5ed134539e7788cb43df2895c2b1c8795484b4ad609c4e7957298883ae7e0176"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_056.parquet",
+                  "bytes": 120068327,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "40b6d7098e8ae62049a112164c19ffc11c42685d08fead10369ac35028816abc"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_057.parquet",
+                  "bytes": 122301165,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "875d22220ffef2cf0d74de4163bb273bd2cf318af2897dfbbd0cc92361480796"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_058.parquet",
+                  "bytes": 95258903,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "bc9b66a6d714c181c86d4217e9bca48138a6912feee474e2b2d2ec3e64de3e81"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_059.parquet",
+                  "bytes": 105007270,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "d197215ce355547184800908e9e065991b36d513e2a0793931e4a7cb3b95bea3"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_060.parquet",
+                  "bytes": 95238468,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "f2760de632c359a56c1554d1c5c6abd14a4fc0291479d2db263c432e685b079d"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_061.parquet",
+                  "bytes": 82387708,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "397d51d25fd9c4de8b347880f24638f7d1744e6d4acc5ac9648662ee0a171d58"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_062.parquet",
+                  "bytes": 108886808,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "2283fc7b50431bc727e2640d25146a55d6d6ea5b9ee5d8111aa036b3d0f4ffd5"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_063.parquet",
+                  "bytes": 74065918,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "6609ab26f9df71d944b54ee6dfbfe9ed1cb04e468fa5701232b0e028361d6f94"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_064.parquet",
+                  "bytes": 79793111,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "7f256a53f4ea692e0a62aedbc4d8de040ef36ce5b69ad0d58a646854e7f322b5"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_065.parquet",
+                  "bytes": 174487875,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "25dfe23d7207da5a0cd64d918855bcba52645f97d7b947774e5a3b603546abfd"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_066.parquet",
+                  "bytes": 74994781,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "dc482d696e8a89f5234f7f117cfca0a2d817833e01cd574a8d8afcf91596b343"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_067.parquet",
+                  "bytes": 140428325,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "f27f779ba89c4ae7aac8192d5e68d28f2c1aded992218e0c37c2485a12b9c341"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_068.parquet",
+                  "bytes": 103002713,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "f9fd34d30193700b0ef3d210296aa42dfd13cb6d23015b3f52cec0a79ca171fa"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_069.parquet",
+                  "bytes": 118778094,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "6649e31e7db7ce9d761166cffe0cf60201504cc93ca32922543807cd3e948b2d"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_070.parquet",
+                  "bytes": 95525613,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "1c3225f95f60d49b17cd507b2d00a3df3016174da2b783c33658d01b07cf4fea"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_071.parquet",
+                  "bytes": 110021420,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "d3960c5c56555c0ca7882aa6192fd89676ef6a305eda5c4293e75f0600ee24c0"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_072.parquet",
+                  "bytes": 77260403,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "bcb0fc8c68e5de02b17e1c936b3ef68c01469b922ad89c3fc6496192828ed650"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_073.parquet",
+                  "bytes": 101668047,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "afd654e306839df75db4f3281464b1ff8e7d904e5f20ddb3a33f9afc88e3fc16"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_074.parquet",
+                  "bytes": 106441178,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "28bf548f0179e363438bb1dc789100ac6e74b264174e51e4c0016e123a71c801"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_075.parquet",
+                  "bytes": 65230800,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "f9e9b6410f026f02923cca8a27c035bce2c37774cc9099317a58b2af4893ab21"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_076.parquet",
+                  "bytes": 107398451,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "382212ccad1173fa5ddf56c0524e74e07e076ec41b59d43a949ba0c6a8e87082"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_077.parquet",
+                  "bytes": 162091228,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "37bd11fb89a14e49e15e93a4a67cfc5580a700bb6ff6a41adc147dbb2bc04d76"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_078.parquet",
+                  "bytes": 118250305,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "faa889fdf3fb05dd93597a6522734c150ba11639af4a3c113f28ed7b9c98dbc4"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_079.parquet",
+                  "bytes": 107858762,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "b6b8807bbb65fe6f38875ac5d653866179e55f54559a58460c3c333e01d261ca"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_080.parquet",
+                  "bytes": 98626211,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "6e288cb8d0c3bf0bf0422e5f78ce0fb83367a65cb838639b0b500969664336bb"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_081.parquet",
+                  "bytes": 102515481,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "14b4fa509f733950a0f52796f0822109f84db027e0fc70a0529f355d3eae94c9"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_082.parquet",
+                  "bytes": 106076973,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "f68e2767c9f7d2e1d6591f1c65ed17f3e15b9be6b2196a2646f89369922390fb"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_083.parquet",
+                  "bytes": 78048750,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "0e8bed798b0c41770ba23b7fa58e52c9bab6a5ec65459d0e405d510ae1b0a12c"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_084.parquet",
+                  "bytes": 106349385,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "56a2dfbbcbe44ebd4774c9c2e6f5cc40ca16862d1e261bcc112f274c63949d0b"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_085.parquet",
+                  "bytes": 74051120,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "7d0eaa465f6a34c0ee1eb3ffd224c18f16d9e4b8780d7c4fd63c424faf1cd2b6"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_086.parquet",
+                  "bytes": 71266078,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "612c96ef72202a0a37cfdc1ce175384c7354dd7b786360c08f3515a3b87ae565"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_087.parquet",
+                  "bytes": 161784487,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "ed48ea4f87f31db4427031fd9286cbcfb1006a990323ae9092e457147c6c34f0"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_088.parquet",
+                  "bytes": 102678716,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "417272a4428287cdfbb82167280c7b98895bcdb4a3feaf63597727f8e4f58a1c"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_089.parquet",
+                  "bytes": 137989418,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "78ddbe1a333e0347a163e76ad96d9c3e2d200d9483d9e7821064809054bfe1e8"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_090.parquet",
+                  "bytes": 111015860,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "aaa813b130f28aee4897d4e7269b2a28fedf7b568571549491ec21c348306bcb"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_091.parquet",
+                  "bytes": 91844106,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "3ff7c462dd0aabce618756474e84898222350276065dd7df034c9ce23735ec39"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_092.parquet",
+                  "bytes": 131783386,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "32b45d2278230dc9bb7efe178d5d6a830d35ca8b19d1bac39061dcbdd6b01a5d"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_093.parquet",
+                  "bytes": 87402631,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "8b492ad41d81733606569c03a40d519216f45031635d1dad68a961207abae043"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_094.parquet",
+                  "bytes": 126667710,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "bccdd8784baf0efbf761c84e69c03777bd6a5e278edba291850da407917e7d17"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_095.parquet",
+                  "bytes": 86582327,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "25a1862f50e4c0943a45c62bc93c865df7c14b7f09276ede7481caeab98d10cd"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_096.parquet",
+                  "bytes": 129843612,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "8bbe9095579645e71ff753f93d97374e77f4fc293d5f6679e8df3a0750507782"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_097.parquet",
+                  "bytes": 101434236,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "06e0430fc4b6dbc7e093017f46d48d0fad077df3105106652b2f7222438ee253"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_098.parquet",
+                  "bytes": 106045737,
+                  "rows": 1000000,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "bf85fcb26b36788368dfdbdf0d6cf608196fe9edb79380e3b6234072cc79995a"
+                },
+                {
+                  "path": "/mnt/local_storage/mirror/clickbench/hits/hits_099.parquet",
+                  "bytes": 109665846,
+                  "rows": 997497,
+                  "row_groups": 9,
+                  "codec": "ZSTD",
+                  "sha256": "a4f80e56fac814d2f966dd76dbfc2432159e92547a89d5ec8cfefcb8ca91f0ab"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "wall_s": 302.267,
+    "shape": "single64",
+    "plans": {
+      "c45aefb45c82bae4089c569dde8bd59cc68aaf6805b79a49bb8794a4b49ef57d": "query plan (planned)                                    3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                      ESTIMATE  NOTES\nproject                          est\u22481  (exact)\n\u2514\u2500 limit  [n = 1]                est\u22481  (exact)\n   \u2514\u2500 scan  [source 0]  est\u224899,997,497  (exact)  pushed[max 1 rows]",
+      "a77d0a4cd26e8ea033a5126b67129ebc46599d1cc6382799acfdba02bd65f177": "query plan (planned)                                              2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                           ESTIMATE  NOTES\naggregate  [global \u00b7 count]           est\u22481  (exact)\n\u2514\u2500 scan  [source 0]          est\u224899,997,497  (exact)  pushed[AdvEngineID \u2260 0]",
+      "875df341a62f2e0093305f43925e6a777433941b0b2a8ad2e54b62c16fa131df": "query plan (planned)                            3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                  ESTIMATE  NOTES\nproject                                      est\u22481  (exact)\n\u2514\u2500 aggregate  [global \u00b7 sum, mean]           est\u22481  (exact)\n   \u2514\u2500 scan  [source 0]              est\u224899,997,497  (exact)",
+      "9b1050bda00ef4caf2e92cc3f7409e674d5d09ffbbd5ad372d6dabd6653e3cce": "query plan (planned)                    2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                          ESTIMATE  NOTES\naggregate  [global \u00b7 mean]           est\u22481  (exact)\n\u2514\u2500 scan  [source 0]         est\u224899,997,497  (exact)",
+      "6d9d1d19ee29ea153f112758e1b50612c63cc0a2978530f21510f26873aa118b": "query plan (planned)                            4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                ESTIMATE  NOTES\naggregate  [global \u00b7 count_star]           est\u22481  (exact)\n\u2514\u2500 distinct                       est\u224849,998,748  (default)\n   \u2514\u2500 project                     est\u224899,997,497  (exact)\n      \u2514\u2500 scan  [source 0]         est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 20222 MB/s (learned)",
+      "9b3e8d81dc9f27c9e4ef0527a37e9644e7d2289f7d65786c3696a8c8aa54b726": "query plan (planned)                       4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                           ESTIMATE  NOTES\naggregate  [global \u00b7 count]           est\u22481  (exact)\n\u2514\u2500 distinct                  est\u224815,627,584  (default)\n   \u2514\u2500 project                est\u224899,997,497  (exact)\n      \u2514\u2500 scan  [source 0]    est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "845de5bd8229854f2ead3b431e52ad4805b05a9c660e1d3c3bd06b13a88f8a7d": "query plan (planned)                                    3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                      ESTIMATE  NOTES\nproject                          est\u22481  (exact)\n\u2514\u2500 limit  [n = 1]                est\u22481  (exact)\n   \u2514\u2500 scan  [source 0]  est\u224899,997,497  (exact)  pushed[max 1 rows]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "45ee463ec1625fdd0c11c37f94317b05e090a5dedd6d056a57e6775e93340c60": "query plan (planned)                                                              4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                           ESTIMATE  NOTES\nsort  [c, AdvEngineID]                               est\u224818  (default)\n\u2514\u2500 aggregate  [by AdvEngineID \u00b7 count_star]          est\u224818  (default)\n   \u2514\u2500 filter  [AdvEngineID \u2260 0]                 est\u2248788,396  (learned)\n      \u2514\u2500 scan  [source 0]                    est\u224899,997,497  (exact)  pushed[AdvEngineID \u2260 0]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "0d565639d7a520528538f8f43da01f1f49fd45aeabeb9fa13b0eb35eead93b0b": "query plan (planned)                                        3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                            ESTIMATE  NOTES\nsort  [top 10 by u, RegionID]                         est\u224810  (default)\n\u2514\u2500 aggregate  [by RegionID \u00b7 count_distinct]       est\u22489,040  (default)\n   \u2514\u2500 scan  [source 0]                        est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "b454ad7a5670d79a2f189a28bbf5bbd975577497aee1f55842f2eb306be5c5e4": "query plan (planned)                                                               3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                                   ESTIMATE  NOTES\nsort  [top 10 by c, RegionID]                                                est\u224810  (default)\n\u2514\u2500 aggregate  [by RegionID \u00b7 sum, count_star, mean, count_distinct]       est\u22489,040  (default)\n   \u2514\u2500 scan  [source 0]                                               est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "fbcf965ba642ca94bb3d2bd1825a2cc3c1d188082deb92aed276e3d39374ccdc": "query plan (planned)                                                                           4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                    ESTIMATE  NOTES\nsort  [top 10 by u, MobilePhoneModel]                         est\u224810  (default)\n\u2514\u2500 aggregate  [by MobilePhoneModel \u00b7 count_distinct]      est\u224817,385  (default)\n   \u2514\u2500 filter  [MobilePhoneModel \u2260 ]                    est\u22485,563,212  (learned)\n      \u2514\u2500 scan  [source 0]                             est\u224899,997,497  (exact)  pushed[MobilePhoneModel \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "2246e53d4883ff263ba88dadabc85e75dd977ee345bece0d3945ccc094cc23e6": "query plan (planned)                                                                           4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                    ESTIMATE  NOTES\nsort  [top 10 by u, MobilePhone, MobilePhoneModel]            est\u224810  (default)\n\u2514\u2500 aggregate  [by MobilePhone, MobilePhoneModel \u00b7 c\u2026     est\u2248556,321  (default)\n   \u2514\u2500 filter  [MobilePhoneModel \u2260 ]                    est\u22485,563,212  (learned)\n      \u2514\u2500 scan  [source 0]                             est\u224899,997,497  (exact)  pushed[MobilePhoneModel \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "ac500596c8cd198dbdaa62cf3c52baef4fc8dde9fed974f7b1eca0d4e4fe13a9": "query plan (planned)                                                               4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                            ESTIMATE  NOTES\nsort  [top 10 by c, SearchPhrase]                     est\u224810  (default)\n\u2514\u2500 aggregate  [by SearchPhrase \u00b7 count_star]     est\u2248881,917  (default)\n   \u2514\u2500 filter  [SearchPhrase \u2260 ]               est\u224813,186,435  (learned)\n      \u2514\u2500 scan  [source 0]                     est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "754e2bb0ea7544546184918cddfeaf1c6bc2571f299285aede49361ca7abb533": "query plan (planned)                                                                   4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                ESTIMATE  NOTES\nsort  [top 10 by u, SearchPhrase]                         est\u224810  (default)\n\u2514\u2500 aggregate  [by SearchPhrase \u00b7 count_distinct]   est\u22481,318,644  (default)\n   \u2514\u2500 filter  [SearchPhrase \u2260 ]                   est\u224813,186,435  (learned)\n      \u2514\u2500 scan  [source 0]                         est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "19b1c32234a79adeaeb3724023cf3b448666b08c5837c4d7fb126317c62dfdb6": "query plan (planned)                                                                           4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                        ESTIMATE  NOTES\nsort  [top 10 by c, SearchEngineID, SearchPhrase]                 est\u224810  (default)\n\u2514\u2500 aggregate  [by SearchEngineID, SearchPhrase \u00b7 count_\u2026   est\u22481,318,644  (default)\n   \u2514\u2500 filter  [SearchPhrase \u2260 ]                           est\u224813,186,435  (learned)\n      \u2514\u2500 scan  [source 0]                                 est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "f330440be4bd661ce56e088cd8d7dfede6ce74ce0614ca451e6ca1287c376559": "query plan (planned)                                  3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                      ESTIMATE  NOTES\nsort  [top 10 by c, UserID]                     est\u224810  (default)\n\u2514\u2500 aggregate  [by UserID \u00b7 count_star]  est\u224817,630,976  (default)\n   \u2514\u2500 scan  [source 0]                  est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "a61d4f31e629cad9691b3d260f1a14bd410e3101289c9b3057ceedae9959d9c1": "query plan (planned)                                                3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                    ESTIMATE  NOTES\nsort  [top 10 by c, UserID, SearchPhrase]                     est\u224810  (default)\n\u2514\u2500 aggregate  [by UserID, SearchPhrase \u00b7 count_star]   est\u22489,999,750  (default)\n   \u2514\u2500 scan  [source 0]                                est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "3e8330fb913e9dc9c0be595133101268d8f50079320bd4c73a2d21881c337327": "query plan (planned)                                                3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                    ESTIMATE  NOTES\nsort  [top 10 by UserID, SearchPhrase]                        est\u224810  (default)\n\u2514\u2500 aggregate  [by UserID, SearchPhrase \u00b7 count_star]  est\u224824,070,560  (default)\n   \u2514\u2500 scan  [source 0]                                est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "4a85139edcefd42761e385e35e5f8f17dc0ac71515edf9fde37db75a8601cf47": "query plan (planned)                                                          4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                              ESTIMATE  NOTES\nproject                                                                 est\u224810  (default)\n\u2514\u2500 sort  [top 10 by c, UserID, __gk1, SearchPhrase]                     est\u224810  (default)\n   \u2514\u2500 aggregate  [by UserID, SearchPhrase, __gk1 \u00b7 count_star]   est\u22489,999,750  (default)\n      \u2514\u2500 scan  [source 0]                                       est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "3067e0e37cfc4c1677cda4fde8ebbdeeec04131c99f6da45dbe034bfee043cf4": "query plan (planned)                                                                       3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                        ESTIMATE  NOTES\nproject                                            est\u22484  (learned)\n\u2514\u2500 filter  [UserID = 435090932899640449]           est\u22484  (learned)\n   \u2514\u2500 scan  [source 0]                    est\u224899,997,497  (exact)  pushed[UserID = 435090932899640449]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "8c973ef6ac48fa4269acb84c6b9a9f9dc0ae92cc469c48683797ba2474a97791": "query plan (planned)                                                      2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                           ESTIMATE  NOTES\naggregate  [global \u00b7 count]           est\u22481  (exact)\n\u2514\u2500 scan  [source 0]          est\u224899,997,497  (exact)  pushed[contains(URL, 'google')]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "8313fff63c8fb1ec71d25dd2c12861dd0bc2e0e95747e2707330e2b681d3d403": "query plan (planned)                                                                                               4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                ESTIMATE  NOTES\nsort  [top 10 by c, SearchPhrase]                          est\u22483  (default)\n\u2514\u2500 aggregate  [by SearchPhrase \u00b7 min, count_sta\u2026           est\u22483  (default)\n   \u2514\u2500 filter  [SearchPhrase \u2260  AND contains(URL\u2026       est\u22481,039  (learned)\n      \u2514\u2500 scan  [source 0]                         est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260  AND contains(URL, 'google')]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "3db11320f80504356275ca8bbad64c5d88f516b9d58ea4576a131f4f658e0d3f": "query plan (planned)                                                                                                                                     5 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                ESTIMATE  NOTES\nsort  [top 10 by c, SearchPhrase]                         est\u224810  (default)\n\u2514\u2500 aggregate  [by SearchPhrase \u00b7 min, min, coun\u2026      est\u224814,082  (default)\n   \u2514\u2500 filter  [NOT (contains(URL, '.google.'))]    est\u22484,506,133  (default)\n      \u2514\u2500 filter  [SearchPhrase \u2260  AND contains(\u2026   est\u22484,743,298  (default)\n         \u2514\u2500 scan  [source 0]                      est\u224899,997,497  (exact)  pushed[NOT (contains(URL, '.google.')) AND SearchPhrase \u2260  AND contains(Title, 'Google')]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "bbf129bba30295c34a53462d6f14d205f811e68da111786a8e5166d2d26f010e": "query plan (planned)                                                               3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                    ESTIMATE  NOTES\nsort  [top 10 by EventTime, WatchID]          est\u224810  (learned)\n\u2514\u2500 filter  [contains(URL, 'google')]      est\u224815,911  (learned)\n   \u2514\u2500 scan  [source 0]                est\u224899,997,497  (exact)  pushed[contains(URL, 'google')]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "2de21f1ff63158157275eff8e52a8533784de99af41d9ac914f02a8e8a3007dc": "query plan (planned)                                                          4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                       ESTIMATE  NOTES\nproject                                          est\u224810  (learned)\n\u2514\u2500 sort  [top 10 by EventTime, WatchID]          est\u224810  (learned)\n   \u2514\u2500 filter  [SearchPhrase \u2260 ]          est\u224813,186,435  (learned)\n      \u2514\u2500 scan  [source 0]                est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "4604682bcfb1165eae439dbe191dcff163456b578672051e9458111e6fa75e66": "query plan (planned)                                                    4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                 ESTIMATE  NOTES\nproject                                    est\u224810  (learned)\n\u2514\u2500 sort  [top 10 by SearchPhrase]          est\u224810  (learned)\n   \u2514\u2500 filter  [SearchPhrase \u2260 ]    est\u224813,186,435  (learned)\n      \u2514\u2500 scan  [source 0]          est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "f1144dcd94276530df8cc20eaeca059e3b357bcd6bd993bcfed2f3006e13ab2f": "query plan (planned)                                                               4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                            ESTIMATE  NOTES\nproject                                               est\u224810  (learned)\n\u2514\u2500 sort  [top 10 by EventTime, SearchPhrase]          est\u224810  (learned)\n   \u2514\u2500 filter  [SearchPhrase \u2260 ]               est\u224813,186,435  (learned)\n      \u2514\u2500 scan  [source 0]                     est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "f9ef532397f4e51bdacfea1c8b58ca2e58f3dac1ae5abedebebb6cfeb708fab1": "query plan (planned)                                                            5 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                  ESTIMATE  NOTES\nsort  [top 25 by l, CounterID]                              est\u224825  (default)\n\u2514\u2500 filter  [c > 100000]                                    est\u2248126  (default)\n   \u2514\u2500 aggregate  [by CounterID \u00b7 mean, count_star]       est\u22488,191  (default)\n      \u2514\u2500 filter  [URL \u2260 ]                           est\u224899,929,734  (learned)\n         \u2514\u2500 scan  [source 0]                        est\u224899,997,497  (exact)  pushed[URL \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "071f14e47de6fe2c301707b7305148a4378c212bcabb8d342ca875be3c2f317f": "query plan (planned)                                                                    6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                      ESTIMATE  NOTES\nproject                                                         est\u224825  (default)\n\u2514\u2500 sort  [top 25 by l, __gk0]                                   est\u224825  (default)\n   \u2514\u2500 filter  [c > 100000]                                      est\u224869  (default)\n      \u2514\u2500 aggregate  [by __gk0 \u00b7 mean, count_star, min]   est\u22482,708,349  (default)\n         \u2514\u2500 filter  [Referer \u2260 ]                        est\u224881,032,736  (learned)\n            \u2514\u2500 scan  [source 0]                         est\u224899,997,497  (exact)  pushed[Referer \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "7ff4e909a04bc38d7a19816809148fefcc857201444deef884cfabf56389ba3f": "query plan (planned)                         4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                               ESTIMATE  NOTES\nproject                                   est\u22481  (exact)\n\u2514\u2500 project                                est\u22481  (exact)\n   \u2514\u2500 aggregate  [global \u00b7 sum]           est\u22481  (exact)\n      \u2514\u2500 scan  [source 0]        est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "0203fed10213adb300c7a76f608219b26614c76d31a7361b3064f970f2aeef1f": "query plan (planned)                                                                           4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                        ESTIMATE  NOTES\nsort  [top 10 by c, SearchEngineID, ClientIP]                     est\u224810  (default)\n\u2514\u2500 aggregate  [by SearchEngineID, ClientIP \u00b7 count_star\u2026   est\u22481,318,644  (default)\n   \u2514\u2500 filter  [SearchPhrase \u2260 ]                           est\u224813,186,435  (learned)\n      \u2514\u2500 scan  [source 0]                                 est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "f64678ae4d3e45319e5a77feb82c6d26b72e65e2617c027d13b662757c58a26b": "query plan (planned)                                                                           4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                        ESTIMATE  NOTES\nsort  [top 10 by c, WatchID, ClientIP]                            est\u224810  (default)\n\u2514\u2500 aggregate  [by WatchID, ClientIP \u00b7 count_star, sum, \u2026   est\u22481,318,644  (default)\n   \u2514\u2500 filter  [SearchPhrase \u2260 ]                           est\u224813,186,435  (learned)\n      \u2514\u2500 scan  [source 0]                                 est\u224899,997,497  (exact)  pushed[SearchPhrase \u2260 ]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "75ba55ae4635532e63e3f5ca84a2869a39b599769cd14119a538f6e7076136e9": "query plan (planned)                                                        3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                            ESTIMATE  NOTES\nsort  [top 10 by c, WatchID, ClientIP]                                est\u224810  (default)\n\u2514\u2500 aggregate  [by WatchID, ClientIP \u00b7 count_star, sum, mean]   est\u22489,999,750  (default)\n   \u2514\u2500 scan  [source 0]                                        est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "718a0452b1a99947eaf19843e2ae330a833ff303e6bed8527168fe6268219e0e": "query plan (planned)                               3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                   ESTIMATE  NOTES\nsort  [top 10 by c, URL]                     est\u224810  (default)\n\u2514\u2500 aggregate  [by URL \u00b7 count_star]   est\u22489,999,750  (default)\n   \u2514\u2500 scan  [source 0]               est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "54616cce3efca2afb44e9b1316ad590be9a5549adfe827236368ca354ff1ca0a": "query plan (planned)                                  4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                      ESTIMATE  NOTES\nproject                                         est\u224810  (default)\n\u2514\u2500 sort  [top 10 by c, URL]                     est\u224810  (default)\n   \u2514\u2500 aggregate  [by URL \u00b7 count_star]  est\u224818,342,019  (default)\n      \u2514\u2500 scan  [source 0]               est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "35a04f056dbe992ca3193e71fb8935b2156ede49f016c299505f93aa2dfb688e": "query plan (planned)                                                            4 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                                ESTIMATE  NOTES\nproject                                                                   est\u224810  (default)\n\u2514\u2500 sort  [top 10 by c, ClientIP]                                          est\u224810  (default)\n   \u2514\u2500 aggregate  [by ClientIP, __gk1, __gk2, __gk3 \u00b7 count_star]   est\u22489,762,046  (default)\n      \u2514\u2500 scan  [source 0]                                         est\u224899,997,497  (exact)\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "bf8a83ea8c40b68400bc36078f6cb123e73c801350ecbe5bbc57ad787232e547": "query plan (planned)                                                                                                                                             5 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                               ESTIMATE  NOTES\nsort  [top 10 by PageViews, URL]                         est\u224810  (default)\n\u2514\u2500 aggregate  [by URL \u00b7 count_star]             est\u2248219,079,480  (default)\n   \u2514\u2500 filter  [\u2026 AND \u2026 AND \u2026 AND \u2026 AND URL \u2260 ]   est\u224868,462,338  (learned)\n      \u2514\u2500 filter  [IsRefresh = 0]                 est\u224897,743,303  (learned)\n         \u2514\u2500 scan  [source 0]                     est\u224899,997,497  (exact)  pushed[DontCountHits = 0 AND CounterID = 62 AND EventDate \u2264 2013-07-31 AND EventDate \u2265 2013-07-0\u2026]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "dcdba4b4af59807275baa6877aded27d0c9ef5ac76eaa8425ba9bd9ddb33502c": "query plan (planned)                                                                                                                                               5 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                 ESTIMATE  NOTES\nsort  [top 10 by PageViews, Title]                         est\u224810  (default)\n\u2514\u2500 aggregate  [by Title \u00b7 count_star]             est\u2248215,437,862  (default)\n   \u2514\u2500 filter  [\u2026 AND \u2026 AND \u2026 AND \u2026 AND Title \u2260 ]   est\u224867,324,332  (learned)\n      \u2514\u2500 filter  [IsRefresh = 0]                   est\u224897,743,303  (learned)\n         \u2514\u2500 scan  [source 0]                       est\u224899,997,497  (exact)  pushed[DontCountHits = 0 AND CounterID = 62 AND EventDate \u2264 2013-07-31 AND EventDate \u2265 2013-07-0\u2026]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "3fbf8374a61e912ca06ad3ba701bc2d434a1d046f7d365cad8034cd28661d749": "query plan (planned)                                                                                                                                              6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                ESTIMATE  NOTES\nlimit  [n = 10]                                           est\u224810  (default)\n\u2514\u2500 sort  [top 1010 by PageViews, URL]                    est\u2248235  (default)\n   \u2514\u2500 aggregate  [by URL \u00b7 count_star]                   est\u2248235  (default)\n      \u2514\u2500 filter  [\u2026 AND \u2026 AND \u2026 AND \u2026 AND IsLin\u2026          est\u224873  (default)\n         \u2514\u2500 filter  [IsDownload = 0]              est\u224849,998,748  (default)\n            \u2514\u2500 scan  [source 0]                   est\u224899,997,497  (exact)  pushed[IsRefresh = 0 AND CounterID = 62 AND EventDate \u2264 2013-07-31 AND EventDate \u2265 2013-07-01 AN\u2026]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "34441f4a682bea0f5a33f13d971960d46b45d6cd02f33cd09fe787b0a924e2c3": "query plan (planned)                                                                                                                                          8 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                ESTIMATE  NOTES\nproject                                                   est\u224810  (default)\n\u2514\u2500 limit  [n = 10]                                        est\u224810  (default)\n   \u2514\u2500 project                                            est\u2248164  (default)\n      \u2514\u2500 sort  [top 1010 by PageViews, TraficSo\u2026         est\u2248164  (default)\n         \u2514\u2500 aggregate  [by TraficSourceID, Sear\u2026         est\u2248164  (default)\n            \u2514\u2500 filter  [\u2026 = \u2026 AND \u2026 \u2264 \u2026 AND Eve\u2026         est\u2248164  (default)\n               \u2514\u2500 filter  [IsRefresh = 0]         est\u224897,743,303  (learned)\n                  \u2514\u2500 scan  [source 0]             est\u224899,997,497  (exact)  pushed[CounterID = 62 AND EventDate \u2264 2013-07-31 AND EventDate \u2265 2013-07-01 AND IsRefresh = 0]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "1360c6d9531d3da479b9e5529481f6bf78cef8bdc04cb841c5d06ecc788861e5": "query plan (planned)                                                                                                                                              6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                ESTIMATE  NOTES\nlimit  [n = 10]                                           est\u224810  (default)\n\u2514\u2500 sort  [top 110 by PageViews, URLHash, EventD\u2026         est\u2248110  (default)\n   \u2514\u2500 aggregate  [by URLHash, EventDate \u00b7 count\u2026         est\u2248185  (default)\n      \u2514\u2500 filter  [\u2026 AND \u2026 AND \u2026 AND \u2026 AND Trafi\u2026           est\u22487  (default)\n         \u2514\u2500 filter  [RefererHash = 359412000017\u2026   est\u22487,070,891  (default)\n            \u2514\u2500 scan  [source 0]                   est\u224899,997,497  (exact)  pushed[CounterID = 62 AND TraficSourceID \u2264 6 AND EventDate \u2264 2013-07-31 AND EventDate \u2265 2013-07-\u2026]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "69c4af6a76cb2985bd5b663d3700460452bcf8014333b264709f8d795ea20806": "query plan (planned)                                                                                                                                              6 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                ESTIMATE  NOTES\nlimit  [n = 10]                                           est\u224810  (default)\n\u2514\u2500 sort  [top 10010 by PageViews, WindowClientW\u2026          est\u224815  (default)\n   \u2514\u2500 aggregate  [by WindowClientWidth, WindowC\u2026          est\u224815  (default)\n      \u2514\u2500 filter  [\u2026 AND \u2026 AND \u2026 AND \u2026 AND Event\u2026          est\u224815  (default)\n         \u2514\u2500 filter  [URLHash = 2868770270353813\u2026   est\u22489,999,750  (default)\n            \u2514\u2500 scan  [source 0]                   est\u224899,997,497  (exact)  pushed[DontCountHits = 0 AND IsRefresh = 0 AND CounterID = 62 AND EventDate \u2264 2013-07-31 AND Eve\u2026]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)",
+      "c9fa50fdf2b92a9b7c9b1f33bfaa466ab2042696eeb57939a3c2148ed020f044": "query plan (planned)                                                                                                                                              8 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                ESTIMATE  NOTES\nproject                                                    est\u22488  (default)\n\u2514\u2500 limit  [n = 10]                                         est\u22488  (default)\n   \u2514\u2500 project                                              est\u22488  (default)\n      \u2514\u2500 sort  [top 1010 by __gk0]                         est\u22488  (default)\n         \u2514\u2500 aggregate  [by __gk0 \u00b7 count_star]             est\u22488  (default)\n            \u2514\u2500 filter  [\u2026 = \u2026 AND \u2026 = \u2026 AND \u2026 \u2264\u2026          est\u224877  (default)\n               \u2514\u2500 filter  [DontCountHits = 0]     est\u224849,998,748  (default)\n                  \u2514\u2500 scan  [source 0]             est\u224899,997,497  (exact)  pushed[IsRefresh = 0 AND CounterID = 62 AND EventDate \u2264 2013-07-15 AND EventDate \u2265 2013-07-14 AN\u2026]\n\ndecisions:\n  - [core/io] source read at 17060 MB/s (learned)"
+    }
+  },
+  "runs": [
+    [
+      {
+        "name": "cb-q00",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 0.16751099997236452,
+            "error": null,
+            "correct": true,
+            "first_ms": 72.96594900003583,
+            "samples_ms": [
+              0.22666600000320614,
+              0.1899469999671055,
+              0.17516700006581232,
+              0.16751099997236452,
+              0.18544400006703654
+            ],
+            "cpu_ms": 0.18078799999976525,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": "c45aefb45c82bae4089c569dde8bd59cc68aaf6805b79a49bb8794a4b49ef57d"
+          },
+          "duckdb": {
+            "ms": 24.388042999930803,
+            "error": null,
+            "correct": true,
+            "first_ms": 50.17529600002035,
+            "samples_ms": [
+              33.098064000000704,
+              25.065174000019397,
+              25.893638999946234,
+              24.586102999933246,
+              24.388042999930803
+            ],
+            "cpu_ms": 545.0745909999997,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q01",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 15.555476000031376,
+            "error": null,
+            "correct": true,
+            "first_ms": 295.2368270000534,
+            "samples_ms": [
+              19.338646999926823,
+              15.555476000031376,
+              16.83819400000175,
+              16.627728000003117,
+              15.955078000047251
+            ],
+            "cpu_ms": 470.0214710000008,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": "a77d0a4cd26e8ea033a5126b67129ebc46599d1cc6382799acfdba02bd65f177"
+          },
+          "duckdb": {
+            "ms": 31.80158999998639,
+            "error": null,
+            "correct": true,
+            "first_ms": 42.061264000039955,
+            "samples_ms": [
+              39.09678799993799,
+              40.0392850000344,
+              31.80158999998639,
+              38.170100000002094,
+              36.97283700000753
+            ],
+            "cpu_ms": 607.5993059999992,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q02",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 45.80135700007304,
+            "error": null,
+            "correct": true,
+            "first_ms": 54.18930899998031,
+            "samples_ms": [
+              46.26224000003276,
+              45.80135700007304,
+              46.295787999952154,
+              47.71595299996534,
+              49.59874400003628
+            ],
+            "cpu_ms": 1683.143918999999,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "s: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "875df341a62f2e0093305f43925e6a777433941b0b2a8ad2e54b62c16fa131df"
+          },
+          "duckdb": {
+            "ms": 36.628871000061736,
+            "error": null,
+            "correct": true,
+            "first_ms": 37.76970599994911,
+            "samples_ms": [
+              36.628871000061736,
+              39.24429599999257,
+              38.06612200003201,
+              37.33320699996057,
+              37.670678000040425
+            ],
+            "cpu_ms": 1001.099602,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q03",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 24.762232999933076,
+            "error": null,
+            "correct": true,
+            "first_ms": 33.29353100002663,
+            "samples_ms": [
+              24.762232999933076,
+              28.922181999973873,
+              24.84507700000904,
+              27.652608000039436,
+              26.801226000088718
+            ],
+            "cpu_ms": 887.287759000003,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": "9b1050bda00ef4caf2e92cc3f7409e674d5d09ffbbd5ad372d6dabd6653e3cce"
+          },
+          "duckdb": {
+            "ms": 47.870406000015464,
+            "error": null,
+            "correct": true,
+            "first_ms": 59.11083299997699,
+            "samples_ms": [
+              50.714434000042274,
+              47.870406000015464,
+              48.3874740000374,
+              50.74978599998303,
+              52.490314000010585
+            ],
+            "cpu_ms": 1586.2226439999959,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q04",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 244.00397400006568,
+            "error": null,
+            "correct": true,
+            "first_ms": 359.07078299999284,
+            "samples_ms": [
+              257.68610099999023,
+              253.07274399995094,
+              245.81913400004396,
+              244.00397400006568,
+              246.62870099996326
+            ],
+            "cpu_ms": 4471.184054999995,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": "6d9d1d19ee29ea153f112758e1b50612c63cc0a2978530f21510f26873aa118b"
+          },
+          "duckdb": {
+            "ms": 122.80758900010369,
+            "error": null,
+            "correct": true,
+            "first_ms": 143.42750800005888,
+            "samples_ms": [
+              126.77966299997934,
+              126.8957350000619,
+              124.19944299995223,
+              125.18380800008799,
+              122.80758900010369
+            ],
+            "cpu_ms": 4461.3292149999925,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q05",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 606.0310919999665,
+            "error": null,
+            "correct": true,
+            "first_ms": 765.1955449999832,
+            "samples_ms": [
+              643.0447760000106,
+              616.7107070000384,
+              643.2496979999769,
+              606.0310919999665,
+              614.2570760000581
+            ],
+            "cpu_ms": 16593.670135000026,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": "9b3e8d81dc9f27c9e4ef0527a37e9644e7d2289f7d65786c3696a8c8aa54b726"
+          },
+          "duckdb": {
+            "ms": 318.99596499999916,
+            "error": null,
+            "correct": true,
+            "first_ms": 343.7676870000814,
+            "samples_ms": [
+              325.4387650000581,
+              318.99596499999916,
+              327.3816570000463,
+              336.49532000004,
+              338.1131370000503
+            ],
+            "cpu_ms": 12185.977202000004,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q06",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 0.15993099998468097,
+            "error": null,
+            "correct": true,
+            "first_ms": 2.498792000096728,
+            "samples_ms": [
+              0.18432500007747876,
+              0.1647510000566399,
+              0.16061999997418752,
+              0.17342799992547953,
+              0.15993099998468097
+            ],
+            "cpu_ms": 0.1748880000036479,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": "845de5bd8229854f2ead3b431e52ad4805b05a9c660e1d3c3bd06b13a88f8a7d"
+          },
+          "duckdb": {
+            "ms": 35.902670000041326,
+            "error": null,
+            "correct": true,
+            "first_ms": 44.7203509999099,
+            "samples_ms": [
+              38.29799000004641,
+              35.902670000041326,
+              36.83340999998563,
+              42.6266700000042,
+              41.288613999995505
+            ],
+            "cpu_ms": 845.9467710000013,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q07",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 17.952407999928255,
+            "error": null,
+            "correct": true,
+            "first_ms": 29.004995000036615,
+            "samples_ms": [
+              23.022838999963824,
+              18.260691000023144,
+              21.401610999987497,
+              17.952407999928255,
+              17.96340800001417
+            ],
+            "cpu_ms": 487.20506900002647,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "advengineid: int16 vs int64 (boundary-widening)"
+            ],
+            "plan": "45ee463ec1625fdd0c11c37f94317b05e090a5dedd6d056a57e6775e93340c60"
+          },
+          "duckdb": {
+            "ms": 34.60134099998413,
+            "error": null,
+            "correct": true,
+            "first_ms": 43.994492000024366,
+            "samples_ms": [
+              39.55728400001135,
+              39.14961299994957,
+              34.60134099998413,
+              44.63974200007215,
+              36.64714000001368
+            ],
+            "cpu_ms": 626.8175740000288,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q08",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 349.36479899999995,
+            "error": null,
+            "correct": true,
+            "first_ms": 380.17098599993915,
+            "samples_ms": [
+              351.8441600000415,
+              349.36479899999995,
+              349.600174000102,
+              351.1025539999082,
+              356.4551790000223
+            ],
+            "cpu_ms": 8939.386151999997,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "regionid: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "0d565639d7a520528538f8f43da01f1f49fd45aeabeb9fa13b0eb35eead93b0b"
+          },
+          "duckdb": {
+            "ms": 163.29710100001193,
+            "error": null,
+            "correct": true,
+            "first_ms": 172.14348999993945,
+            "samples_ms": [
+              168.5492599999634,
+              163.5669820000203,
+              166.24003299989454,
+              167.7456740000025,
+              163.29710100001193
+            ],
+            "cpu_ms": 5996.956307999994,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q09",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 423.9886080000588,
+            "error": null,
+            "correct": true,
+            "first_ms": 423.2809500000485,
+            "samples_ms": [
+              443.82055500000206,
+              438.31205100002535,
+              431.21954799994455,
+              435.3252309999789,
+              423.9886080000588
+            ],
+            "cpu_ms": 11665.189027999986,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "regionid: int32 vs int64 (boundary-widening)",
+              "s: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "b454ad7a5670d79a2f189a28bbf5bbd975577497aee1f55842f2eb306be5c5e4"
+          },
+          "duckdb": {
+            "ms": 200.74119799994605,
+            "error": null,
+            "correct": true,
+            "first_ms": 214.78547699996398,
+            "samples_ms": [
+              210.5184280000003,
+              202.17200000001867,
+              205.7616429999598,
+              200.74119799994605,
+              201.14399800002047
+            ],
+            "cpu_ms": 7610.07915600004,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q10",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 72.32023799997478,
+            "error": null,
+            "correct": true,
+            "first_ms": 90.24131599994689,
+            "samples_ms": [
+              84.14762300003531,
+              75.6876469999952,
+              80.56347900003402,
+              72.32023799997478,
+              74.58257199994023
+            ],
+            "cpu_ms": 2128.3068269999603,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "fbcf965ba642ca94bb3d2bd1825a2cc3c1d188082deb92aed276e3d39374ccdc"
+          },
+          "duckdb": {
+            "ms": 72.39628799993625,
+            "error": null,
+            "correct": true,
+            "first_ms": 89.30163800005175,
+            "samples_ms": [
+              76.08262700000523,
+              75.31142100003763,
+              82.86017000000356,
+              72.39628799993625,
+              72.45986800000992
+            ],
+            "cpu_ms": 2057.587596000076,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q11",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 79.77401599998757,
+            "error": null,
+            "correct": true,
+            "first_ms": 91.45002000002478,
+            "samples_ms": [
+              82.82587299993338,
+              79.77401599998757,
+              88.3486840000387,
+              86.39230899996164,
+              79.90457000005335
+            ],
+            "cpu_ms": 2449.259383000026,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "mobilephone: int16 vs int64 (boundary-widening)"
+            ],
+            "plan": "2246e53d4883ff263ba88dadabc85e75dd977ee345bece0d3945ccc094cc23e6"
+          },
+          "duckdb": {
+            "ms": 77.10507499996311,
+            "error": null,
+            "correct": true,
+            "first_ms": 80.26733500003047,
+            "samples_ms": [
+              82.7019040000323,
+              81.88928800007034,
+              77.10507499996311,
+              82.53245599996717,
+              79.4491569999991
+            ],
+            "cpu_ms": 2380.6847680000374,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q12",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 681.0492880000538,
+            "error": null,
+            "correct": true,
+            "first_ms": 745.7602370000131,
+            "samples_ms": [
+              688.8515739999548,
+              681.0492880000538,
+              687.6127280000901,
+              699.3820440000036,
+              702.2480250000172
+            ],
+            "cpu_ms": 26573.656794000046,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "ac500596c8cd198dbdaa62cf3c52baef4fc8dde9fed974f7b1eca0d4e4fe13a9"
+          },
+          "duckdb": {
+            "ms": 338.96436999998514,
+            "error": null,
+            "correct": true,
+            "first_ms": 400.54462499995225,
+            "samples_ms": [
+              338.96436999998514,
+              375.3310160000183,
+              348.0913479999117,
+              376.6587810000601,
+              381.6971339999782
+            ],
+            "cpu_ms": 12957.15427999994,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q13",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 804.4153130000495,
+            "error": null,
+            "correct": true,
+            "first_ms": 840.1134670000374,
+            "samples_ms": [
+              810.576861999948,
+              809.2501259999381,
+              804.4153130000495,
+              836.6671979999865,
+              829.278643000066
+            ],
+            "cpu_ms": 32395.461336000153,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "754e2bb0ea7544546184918cddfeaf1c6bc2571f299285aede49361ca7abb533"
+          },
+          "duckdb": {
+            "ms": 585.8588380000356,
+            "error": null,
+            "correct": true,
+            "first_ms": 631.2116270000843,
+            "samples_ms": [
+              585.8588380000356,
+              608.9843400000063,
+              590.4989069999829,
+              613.9358929999617,
+              601.0812569999189
+            ],
+            "cpu_ms": 23178.254082999956,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q14",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 824.6032389999982,
+            "error": null,
+            "correct": true,
+            "first_ms": 866.163709000034,
+            "samples_ms": [
+              842.5302680000186,
+              1052.8058440000905,
+              824.6032389999982,
+              845.065118999969,
+              828.2116909999786
+            ],
+            "cpu_ms": 33207.56250499994,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "searchengineid: int16 vs int64 (boundary-widening)"
+            ],
+            "plan": "19b1c32234a79adeaeb3724023cf3b448666b08c5837c4d7fb126317c62dfdb6"
+          },
+          "duckdb": {
+            "ms": 385.6490590000021,
+            "error": null,
+            "correct": true,
+            "first_ms": 397.0064180000463,
+            "samples_ms": [
+              396.9998250000799,
+              385.6490590000021,
+              395.3485609999916,
+              392.0281210000667,
+              389.5968690000018
+            ],
+            "cpu_ms": 15313.711407000028,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q15",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 222.4851909999188,
+            "error": null,
+            "correct": true,
+            "first_ms": 227.76499799999783,
+            "samples_ms": [
+              223.7588840000626,
+              225.42156400004387,
+              224.26100799998494,
+              225.1072970000223,
+              222.4851909999188
+            ],
+            "cpu_ms": 7885.8809769999425,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "f330440be4bd661ce56e088cd8d7dfede6ce74ce0614ca451e6ca1287c376559"
+          },
+          "duckdb": {
+            "ms": 166.3068469999871,
+            "error": null,
+            "correct": true,
+            "first_ms": 178.15373300004467,
+            "samples_ms": [
+              169.56382399996528,
+              173.26241399996434,
+              176.89787599999818,
+              170.4568500000505,
+              166.3068469999871
+            ],
+            "cpu_ms": 5106.742729999951,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q16",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 1242.5402250000843,
+            "error": null,
+            "correct": true,
+            "first_ms": 1262.7342910000152,
+            "samples_ms": [
+              1264.6943729999975,
+              1291.425385000025,
+              1242.5402250000843,
+              1275.4300470000999,
+              1251.1320390000265
+            ],
+            "cpu_ms": 49151.45447600025,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "a61d4f31e629cad9691b3d260f1a14bd410e3101289c9b3057ceedae9959d9c1"
+          },
+          "duckdb": {
+            "ms": 527.6080610000236,
+            "error": null,
+            "correct": true,
+            "first_ms": 578.3933559999923,
+            "samples_ms": [
+              551.2594790000094,
+              545.8461970000599,
+              534.7200100000009,
+              527.6080610000236,
+              556.7106109999713
+            ],
+            "cpu_ms": 21743.083505000184,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q17",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 1249.0706930000215,
+            "error": null,
+            "correct": true,
+            "first_ms": 1277.2879890000013,
+            "samples_ms": [
+              1299.6590049999668,
+              1281.7479050000884,
+              1273.2792689999997,
+              1283.668589000058,
+              1249.0706930000215
+            ],
+            "cpu_ms": 49941.9506219997,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "3e8330fb913e9dc9c0be595133101268d8f50079320bd4c73a2d21881c337327"
+          },
+          "duckdb": {
+            "ms": 528.2874669999273,
+            "error": null,
+            "correct": true,
+            "first_ms": 569.3349040000157,
+            "samples_ms": [
+              547.6455009999199,
+              548.9286150000225,
+              528.2874669999273,
+              564.8139590000483,
+              551.2199280000232
+            ],
+            "cpu_ms": 21883.79598900019,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q18",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 2006.3469890000079,
+            "error": null,
+            "correct": true,
+            "first_ms": 2114.1403540000283,
+            "samples_ms": [
+              2081.7511319999085,
+              2006.3469890000079,
+              2010.1353979999885,
+              2144.4015820000004,
+              2127.4877930000002
+            ],
+            "cpu_ms": 79586.0040120001,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "4a85139edcefd42761e385e35e5f8f17dc0ac71515edf9fde37db75a8601cf47"
+          },
+          "duckdb": {
+            "ms": 825.4345530000364,
+            "error": null,
+            "correct": true,
+            "first_ms": 890.380481999955,
+            "samples_ms": [
+              857.7621650000538,
+              895.3473080000549,
+              841.0106579999592,
+              862.3948409999684,
+              825.4345530000364
+            ],
+            "cpu_ms": 32965.51671199995,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q19",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 15.143068000043058,
+            "error": null,
+            "correct": true,
+            "first_ms": 21.879401000092003,
+            "samples_ms": [
+              17.814215000043987,
+              16.249950999963403,
+              18.403452000029574,
+              19.17599600005815,
+              15.143068000043058
+            ],
+            "cpu_ms": 428.1607850002729,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": "3067e0e37cfc4c1677cda4fde8ebbdeeec04131c99f6da45dbe034bfee043cf4"
+          },
+          "duckdb": {
+            "ms": 46.11668600000485,
+            "error": null,
+            "correct": true,
+            "first_ms": 47.36691799996606,
+            "samples_ms": [
+              51.58542599997418,
+              47.83850400008305,
+              67.61051199998747,
+              53.033392999964235,
+              46.11668600000485
+            ],
+            "cpu_ms": 766.7282789998353,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q20",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 616.4707030000045,
+            "error": null,
+            "correct": true,
+            "first_ms": 671.493833999989,
+            "samples_ms": [
+              705.5275210000218,
+              616.4707030000045,
+              639.300626000022,
+              700.7700220001425,
+              640.9935260001021
+            ],
+            "cpu_ms": 24575.931811999908,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": "8c973ef6ac48fa4269acb84c6b9a9f9dc0ae92cc469c48683797ba2474a97791"
+          },
+          "duckdb": {
+            "ms": 471.8055280000044,
+            "error": null,
+            "correct": true,
+            "first_ms": 500.0460840000187,
+            "samples_ms": [
+              471.8055280000044,
+              474.678223000069,
+              478.8947519999738,
+              478.47865599999295,
+              487.92598700003964
+            ],
+            "cpu_ms": 19142.311527999937,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q21",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 756.7849600000045,
+            "error": null,
+            "correct": true,
+            "first_ms": 789.3483259999812,
+            "samples_ms": [
+              756.7849600000045,
+              823.8180270000157,
+              763.5953359999803,
+              789.3677639999623,
+              776.4730659998804
+            ],
+            "cpu_ms": 30497.140719000527,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "8313fff63c8fb1ec71d25dd2c12861dd0bc2e0e95747e2707330e2b681d3d403"
+          },
+          "duckdb": {
+            "ms": 573.9820320000035,
+            "error": null,
+            "correct": true,
+            "first_ms": 562.365925999984,
+            "samples_ms": [
+              583.4413029999723,
+              597.712883999975,
+              594.8988479999571,
+              573.9820320000035,
+              587.7207930000168
+            ],
+            "cpu_ms": 23656.279470999834,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q22",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 2400.0561240000025,
+            "error": null,
+            "correct": true,
+            "first_ms": 3023.8627339999766,
+            "samples_ms": [
+              2520.0043209999876,
+              2471.70823700003,
+              2471.7291679999107,
+              2400.0561240000025,
+              2461.2829019999936
+            ],
+            "cpu_ms": 101900.03723399968,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "3db11320f80504356275ca8bbad64c5d88f516b9d58ea4576a131f4f658e0d3f"
+          },
+          "duckdb": {
+            "ms": 1226.0408199999802,
+            "error": null,
+            "correct": true,
+            "first_ms": 1257.5253360000715,
+            "samples_ms": [
+              1226.0408199999802,
+              1249.5906069998455,
+              1279.3601010000657,
+              1243.333734999851,
+              1253.4742039999855
+            ],
+            "cpu_ms": 51238.80577199998,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q23",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 1075.9763849998762,
+            "error": null,
+            "correct": true,
+            "first_ms": 1126.3799749999635,
+            "samples_ms": [
+              1113.9029429998573,
+              1140.8737679998922,
+              1140.098620000117,
+              1131.4938289999645,
+              1075.9763849998762
+            ],
+            "cpu_ms": 27041.950032000386,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "advengineid: int16 vs int64 (boundary-widening)",
+              "age: int16 vs int64 (boundary-widening)",
+              "clid: int32 vs int64 (boundary-widening)",
+              "clientip: int32 vs int64 (boundary-widening)",
+              "clienttimezone: int16 vs int64 (boundary-widening)",
+              "codeversion: int32 vs int64 (boundary-widening)",
+              "connecttiming: int32 vs int64 (boundary-widening)",
+              "cookieenable: int16 vs int64 (boundary-widening)",
+              "counterclass: int16 vs int64 (boundary-widening)",
+              "counterid: int32 vs int64 (boundary-widening)",
+              "dnstiming: int32 vs int64 (boundary-widening)",
+              "dontcounthits: int16 vs int64 (boundary-widening)",
+              "fetchtiming: int32 vs int64 (boundary-widening)",
+              "flashmajor: int16 vs int64 (boundary-widening)",
+              "flashminor: int16 vs int64 (boundary-widening)",
+              "goodevent: int16 vs int64 (boundary-widening)",
+              "hasgclid: int16 vs int64 (boundary-widening)",
+              "hid: int32 vs int64 (boundary-widening)",
+              "historylength: int16 vs int64 (boundary-widening)",
+              "httperror: int16 vs int64 (boundary-widening)",
+              "income: int16 vs int64 (boundary-widening)",
+              "interests: int16 vs int64 (boundary-widening)",
+              "ipnetworkid: int32 vs int64 (boundary-widening)",
+              "isartifical: int16 vs int64 (boundary-widening)",
+              "isdownload: int16 vs int64 (boundary-widening)",
+              "isevent: int16 vs int64 (boundary-widening)",
+              "islink: int16 vs int64 (boundary-widening)",
+              "ismobile: int16 vs int64 (boundary-widening)",
+              "isnotbounce: int16 vs int64 (boundary-widening)",
+              "isoldcounter: int16 vs int64 (boundary-widening)",
+              "isparameter: int16 vs int64 (boundary-widening)",
+              "isrefresh: int16 vs int64 (boundary-widening)",
+              "javaenable: int16 vs int64 (boundary-widening)",
+              "javascriptenable: int16 vs int64 (boundary-widening)",
+              "mobilephone: int16 vs int64 (boundary-widening)",
+              "netmajor: int16 vs int64 (boundary-widening)",
+              "netminor: int16 vs int64 (boundary-widening)",
+              "openername: int32 vs int64 (boundary-widening)",
+              "os: int16 vs int64 (boundary-widening)",
+              "paramcurrencyid: int16 vs int64 (boundary-widening)",
+              "referercategoryid: int16 vs int64 (boundary-widening)",
+              "refererregionid: int32 vs int64 (boundary-widening)",
+              "regionid: int32 vs int64 (boundary-widening)",
+              "remoteip: int32 vs int64 (boundary-widening)",
+              "resolutiondepth: int16 vs int64 (boundary-widening)",
+              "resolutionheight: int16 vs int64 (boundary-widening)",
+              "resolutionwidth: int16 vs int64 (boundary-widening)",
+              "responseendtiming: int32 vs int64 (boundary-widening)",
+              "responsestarttiming: int32 vs int64 (boundary-widening)",
+              "robotness: int16 vs int64 (boundary-widening)",
+              "searchengineid: int16 vs int64 (boundary-widening)",
+              "sendtiming: int32 vs int64 (boundary-widening)",
+              "sex: int16 vs int64 (boundary-widening)",
+              "silverlightversion1: int16 vs int64 (boundary-widening)",
+              "silverlightversion2: int16 vs int64 (boundary-widening)",
+              "silverlightversion3: int32 vs int64 (boundary-widening)",
+              "silverlightversion4: int16 vs int64 (boundary-widening)",
+              "socialsourcenetworkid: int16 vs int64 (boundary-widening)",
+              "traficsourceid: int16 vs int64 (boundary-widening)",
+              "urlcategoryid: int16 vs int64 (boundary-widening)",
+              "urlregionid: int32 vs int64 (boundary-widening)",
+              "useragent: int16 vs int64 (boundary-widening)",
+              "useragentmajor: int16 vs int64 (boundary-widening)",
+              "windowclientheight: int16 vs int64 (boundary-widening)",
+              "windowclientwidth: int16 vs int64 (boundary-widening)",
+              "windowname: int32 vs int64 (boundary-widening)",
+              "withhash: int16 vs int64 (boundary-widening)"
+            ],
+            "plan": "bbf129bba30295c34a53462d6f14d205f811e68da111786a8e5166d2d26f010e"
+          },
+          "duckdb": {
+            "ms": 306.46294600001056,
+            "error": null,
+            "correct": true,
+            "first_ms": 382.2207329999401,
+            "samples_ms": [
+              339.30988199995227,
+              306.46294600001056,
+              307.4726100001044,
+              323.0912189999344,
+              318.84985900001084
+            ],
+            "cpu_ms": 7618.651040999794,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q24",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 401.1089200000697,
+            "error": null,
+            "correct": true,
+            "first_ms": 428.6858180000763,
+            "samples_ms": [
+              429.34139700014384,
+              481.1803709999367,
+              406.4970370000083,
+              407.7569220000896,
+              401.1089200000697
+            ],
+            "cpu_ms": 13958.977947000676,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "2de21f1ff63158157275eff8e52a8533784de99af41d9ac914f02a8e8a3007dc"
+          },
+          "duckdb": {
+            "ms": 94.66572499991344,
+            "error": null,
+            "correct": true,
+            "first_ms": 114.36755199997606,
+            "samples_ms": [
+              99.42549800007328,
+              99.1781230000015,
+              103.02328100010527,
+              94.66572499991344,
+              105.28699299993605
+            ],
+            "cpu_ms": 2653.5723650004,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q25",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 355.97707400006584,
+            "error": null,
+            "correct": true,
+            "first_ms": 379.3079919998945,
+            "samples_ms": [
+              370.50044600005094,
+              361.5399170000728,
+              355.97707400006584,
+              424.714399000095,
+              360.12632400002076
+            ],
+            "cpu_ms": 10582.245229000364,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "4604682bcfb1165eae439dbe191dcff163456b578672051e9458111e6fa75e66"
+          },
+          "duckdb": {
+            "ms": 181.20835299987448,
+            "error": null,
+            "correct": true,
+            "first_ms": 187.88744699986637,
+            "samples_ms": [
+              194.69001900006333,
+              184.39340300005824,
+              182.31036600013795,
+              188.43930699995326,
+              181.20835299987448
+            ],
+            "cpu_ms": 6903.120560999923,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q26",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 345.70325599997886,
+            "error": null,
+            "correct": true,
+            "first_ms": 403.7234620000163,
+            "samples_ms": [
+              345.70325599997886,
+              372.3770159999731,
+              357.7505130001555,
+              367.4857339999562,
+              379.4232790000933
+            ],
+            "cpu_ms": 12953.926893000244,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "f1144dcd94276530df8cc20eaeca059e3b357bcd6bd993bcfed2f3006e13ab2f"
+          },
+          "duckdb": {
+            "ms": 90.18091600000844,
+            "error": null,
+            "correct": true,
+            "first_ms": 105.36337400003504,
+            "samples_ms": [
+              91.33008499998141,
+              90.18091600000844,
+              94.53168400000322,
+              107.99104000011539,
+              94.32611600004748
+            ],
+            "cpu_ms": 2504.299710999476,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q27",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 649.1096869999637,
+            "error": null,
+            "correct": true,
+            "first_ms": 790.1849130000755,
+            "samples_ms": [
+              698.5971330000211,
+              744.2404549999537,
+              649.1096869999637,
+              709.8851329999434,
+              697.1469889999753
+            ],
+            "cpu_ms": 26737.97198000011,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "counterid: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "f9ef532397f4e51bdacfea1c8b58ca2e58f3dac1ae5abedebebb6cfeb708fab1"
+          },
+          "duckdb": {
+            "ms": 482.48719000002893,
+            "error": null,
+            "correct": true,
+            "first_ms": 537.8036289998818,
+            "samples_ms": [
+              518.8929070000086,
+              493.6780349999026,
+              482.48719000002893,
+              507.9692819999764,
+              507.5603499999488
+            ],
+            "cpu_ms": 20085.607926000193,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q28",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 3331.5041500000007,
+            "error": null,
+            "correct": true,
+            "first_ms": 3550.5479349999405,
+            "samples_ms": [
+              3331.5041500000007,
+              3395.420771999852,
+              3347.4181340000086,
+              3408.2019039999523,
+              3396.9389490000594
+            ],
+            "cpu_ms": 134485.17695100053,
+            "checks": {
+              "names": "spelling",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "071f14e47de6fe2c301707b7305148a4378c212bcabb8d342ca875be3c2f317f"
+          },
+          "duckdb": {
+            "ms": 3666.9383169999037,
+            "error": null,
+            "correct": true,
+            "first_ms": 3773.81091999996,
+            "samples_ms": [
+              3803.3968950001054,
+              3666.9383169999037,
+              3794.440441000006,
+              3791.3231410000208,
+              3776.8631740000274
+            ],
+            "cpu_ms": 157365.94173699996,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q29",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 25.520844999846304,
+            "error": null,
+            "correct": true,
+            "first_ms": 167.94079699980102,
+            "samples_ms": [
+              25.520844999846304,
+              25.53343600015978,
+              35.066832999973485,
+              27.959624000004624,
+              27.34457399992607
+            ],
+            "cpu_ms": 789.4179689992598,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "s0: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s1: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s10: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s11: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s12: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s13: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s14: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s15: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s16: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s17: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s18: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s19: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s2: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s20: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s21: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s22: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s23: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s24: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s25: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s26: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s27: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s28: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s29: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s3: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s30: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s31: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s32: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s33: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s34: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s35: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s36: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s37: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s38: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s39: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s4: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s40: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s41: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s42: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s43: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s44: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s45: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s46: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s47: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s48: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s49: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s5: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s50: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s51: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s52: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s53: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s54: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s55: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s56: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s57: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s58: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s59: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s6: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s60: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s61: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s62: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s63: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s64: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s65: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s66: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s67: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s68: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s69: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s7: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s70: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s71: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s72: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s73: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s74: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s75: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s76: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s77: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s78: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s79: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s8: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s80: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s81: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s82: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s83: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s84: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s85: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s86: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s87: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s88: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s89: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "s9: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "7ff4e909a04bc38d7a19816809148fefcc857201444deef884cfabf56389ba3f"
+          },
+          "duckdb": {
+            "ms": 47.85594200006926,
+            "error": null,
+            "correct": true,
+            "first_ms": 57.557789999918896,
+            "samples_ms": [
+              56.35861499990824,
+              47.85594200006926,
+              57.702566999978444,
+              54.675648999818804,
+              48.5528509998403
+            ],
+            "cpu_ms": 884.8435460004112,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q30",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 505.307810999966,
+            "error": null,
+            "correct": true,
+            "first_ms": 540.3557899999214,
+            "samples_ms": [
+              522.49029099994,
+              604.4572779999271,
+              524.8458690000462,
+              526.4445119998982,
+              505.307810999966
+            ],
+            "cpu_ms": 18796.77004900077,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "clientip: int32 vs int64 (boundary-widening)",
+              "r: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "searchengineid: int16 vs int64 (boundary-widening)"
+            ],
+            "plan": "0203fed10213adb300c7a76f608219b26614c76d31a7361b3064f970f2aeef1f"
+          },
+          "duckdb": {
+            "ms": 276.81242999983624,
+            "error": null,
+            "correct": true,
+            "first_ms": 296.42600799979846,
+            "samples_ms": [
+              283.5740079999596,
+              277.53358900008607,
+              276.81242999983624,
+              279.51886599998943,
+              291.3035349999973
+            ],
+            "cpu_ms": 10583.095472000423,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q31",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 529.5674889998736,
+            "error": null,
+            "correct": true,
+            "first_ms": 545.0157249999847,
+            "samples_ms": [
+              551.2769269998898,
+              538.4485949998634,
+              529.985570000008,
+              529.5674889998736,
+              548.1696080000802
+            ],
+            "cpu_ms": 19092.384402998505,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "clientip: int32 vs int64 (boundary-widening)",
+              "r: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "f64678ae4d3e45319e5a77feb82c6d26b72e65e2617c027d13b662757c58a26b"
+          },
+          "duckdb": {
+            "ms": 353.1609059998573,
+            "error": null,
+            "correct": true,
+            "first_ms": 369.05629400007456,
+            "samples_ms": [
+              353.4375459998955,
+              353.1609059998573,
+              354.3198669999583,
+              374.83623200000693,
+              361.5709949999655
+            ],
+            "cpu_ms": 13418.644670999129,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q32",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 1541.7401439999594,
+            "error": null,
+            "correct": true,
+            "first_ms": 1637.8959189999023,
+            "samples_ms": [
+              1545.202781000171,
+              1565.1065119998293,
+              1585.1246550000724,
+              1582.5575680000838,
+              1541.7401439999594
+            ],
+            "cpu_ms": 50228.69341199839,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "clientip: int32 vs int64 (boundary-widening)",
+              "r: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "75ba55ae4635532e63e3f5ca84a2869a39b599769cd14119a538f6e7076136e9"
+          },
+          "duckdb": {
+            "ms": 778.4584119999636,
+            "error": null,
+            "correct": true,
+            "first_ms": 829.1099519999534,
+            "samples_ms": [
+              778.4584119999636,
+              802.4278960001539,
+              788.7520599999789,
+              809.3990950001171,
+              812.8285910001978
+            ],
+            "cpu_ms": 29239.116536999063,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q33",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 1820.5929419998483,
+            "error": null,
+            "correct": true,
+            "first_ms": 1901.9483780000428,
+            "samples_ms": [
+              1932.96267300002,
+              1820.5929419998483,
+              1927.6364579998244,
+              1849.24946000001,
+              1823.3625259999826
+            ],
+            "cpu_ms": 72894.18659599869,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "718a0452b1a99947eaf19843e2ae330a833ff303e6bed8527168fe6268219e0e"
+          },
+          "duckdb": {
+            "ms": 959.3398710001111,
+            "error": null,
+            "correct": true,
+            "first_ms": 970.4965019998326,
+            "samples_ms": [
+              981.4550959999906,
+              994.8931090000315,
+              1002.9166879999138,
+              1000.3156759999001,
+              959.3398710001111
+            ],
+            "cpu_ms": 39954.13738499883,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q34",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 1798.0666509999992,
+            "error": null,
+            "correct": true,
+            "first_ms": 1842.7221120000468,
+            "samples_ms": [
+              1860.1430270000492,
+              1892.8497760000482,
+              1798.0666509999992,
+              1852.6117359999716,
+              1856.3757719998648
+            ],
+            "cpu_ms": 72658.33883099913,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "one: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "54616cce3efca2afb44e9b1316ad590be9a5549adfe827236368ca354ff1ca0a"
+          },
+          "duckdb": {
+            "ms": 997.924692999959,
+            "error": null,
+            "correct": true,
+            "first_ms": 1037.9455550000785,
+            "samples_ms": [
+              1023.3431680001104,
+              1024.5538540000325,
+              1010.0350399998206,
+              997.924692999959,
+              1000.3200390001439
+            ],
+            "cpu_ms": 41279.8390450007,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q35",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 394.10861700002897,
+            "error": null,
+            "correct": true,
+            "first_ms": 424.7426980000455,
+            "samples_ms": [
+              454.3097499999931,
+              398.26324699993165,
+              396.73111499996594,
+              394.10861700002897,
+              395.2211449998231
+            ],
+            "cpu_ms": 14648.12355399954,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "clientip: int32 vs int64 (boundary-widening)",
+              "ip1: int32 vs int64 (boundary-widening)",
+              "ip2: int32 vs int64 (boundary-widening)",
+              "ip3: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "35a04f056dbe992ca3193e71fb8935b2156ede49f016c299505f93aa2dfb688e"
+          },
+          "duckdb": {
+            "ms": 123.81444000016018,
+            "error": null,
+            "correct": true,
+            "first_ms": 187.2679440000411,
+            "samples_ms": [
+              161.57254600011584,
+              139.67821100004585,
+              123.81444000016018,
+              132.8522690000682,
+              128.34790300007626
+            ],
+            "cpu_ms": 4596.5336360004585,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q36",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 47.72975499986387,
+            "error": null,
+            "correct": true,
+            "first_ms": 62.23960500005887,
+            "samples_ms": [
+              54.71197800011396,
+              47.87288299985448,
+              52.46840100016925,
+              57.465390000061234,
+              47.72975499986387
+            ],
+            "cpu_ms": 588.0002649992093,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "bf8a83ea8c40b68400bc36078f6cb123e73c801350ecbe5bbc57ad787232e547"
+          },
+          "duckdb": {
+            "ms": 55.84859000009601,
+            "error": null,
+            "correct": true,
+            "first_ms": 70.82851499990284,
+            "samples_ms": [
+              75.85682700005236,
+              63.21480600013274,
+              65.98801899986029,
+              55.84859000009601,
+              66.08379699991929
+            ],
+            "cpu_ms": 696.5094830011367,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q37",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 35.37528099991505,
+            "error": null,
+            "correct": true,
+            "first_ms": 51.74824899995656,
+            "samples_ms": [
+              49.56253399996058,
+              37.32825699989917,
+              35.566972999959034,
+              35.37528099991505,
+              40.74503599986201
+            ],
+            "cpu_ms": 251.5502229998674,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "dcdba4b4af59807275baa6877aded27d0c9ef5ac76eaa8425ba9bd9ddb33502c"
+          },
+          "duckdb": {
+            "ms": 36.61154899987196,
+            "error": null,
+            "correct": true,
+            "first_ms": 55.86061400003928,
+            "samples_ms": [
+              58.36553900007857,
+              36.61154899987196,
+              39.33588399991095,
+              43.50984799998514,
+              40.164846000152465
+            ],
+            "cpu_ms": 633.3566440007417,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q38",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 29.289772000083758,
+            "error": null,
+            "correct": true,
+            "first_ms": 62.83685699986563,
+            "samples_ms": [
+              29.289772000083758,
+              34.170226000014736,
+              43.22894999995697,
+              41.82075900007476,
+              31.026313999973354
+            ],
+            "cpu_ms": 184.41175800035126,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "3fbf8374a61e912ca06ad3ba701bc2d434a1d046f7d365cad8034cd28661d749"
+          },
+          "duckdb": {
+            "ms": 44.690768000009484,
+            "error": null,
+            "correct": true,
+            "first_ms": 60.660326000061104,
+            "samples_ms": [
+              50.5205299998579,
+              57.381171000088216,
+              47.27476400012165,
+              70.29496699988158,
+              44.690768000009484
+            ],
+            "cpu_ms": 751.4673630012112,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q39",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 123.61675699980879,
+            "error": null,
+            "correct": true,
+            "first_ms": 172.39529900007255,
+            "samples_ms": [
+              157.90115300001162,
+              123.61675699980879,
+              143.31832500010933,
+              123.87175599997136,
+              136.97696500003076
+            ],
+            "cpu_ms": 1779.4461619996582,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "advengineid: int16 vs int64 (boundary-widening)",
+              "searchengineid: int16 vs int64 (boundary-widening)",
+              "traficsourceid: int16 vs int64 (boundary-widening)"
+            ],
+            "plan": "34441f4a682bea0f5a33f13d971960d46b45d6cd02f33cd09fe787b0a924e2c3"
+          },
+          "duckdb": {
+            "ms": 93.87985299986212,
+            "error": null,
+            "correct": true,
+            "first_ms": 102.2342869998738,
+            "samples_ms": [
+              101.3776570000573,
+              97.67124099994362,
+              122.75707100002364,
+              93.87985299986212,
+              129.90161599987005
+            ],
+            "cpu_ms": 1061.6184270002123,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q40",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 14.755929000102697,
+            "error": null,
+            "correct": true,
+            "first_ms": 39.51974900019195,
+            "samples_ms": [
+              14.910840000084136,
+              14.755929000102697,
+              29.496562999838716,
+              15.079339000067193,
+              15.872225000066464
+            ],
+            "cpu_ms": 73.26267800090136,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "1360c6d9531d3da479b9e5529481f6bf78cef8bdc04cb841c5d06ecc788861e5"
+          },
+          "duckdb": {
+            "ms": 34.235223999985465,
+            "error": null,
+            "correct": true,
+            "first_ms": 56.12171400002808,
+            "samples_ms": [
+              40.73853199997757,
+              40.558927999882144,
+              34.235223999985465,
+              43.13923999984581,
+              38.60988399992493
+            ],
+            "cpu_ms": 592.6943150006991,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q41",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 14.124923000053968,
+            "error": null,
+            "correct": true,
+            "first_ms": 31.240509999861388,
+            "samples_ms": [
+              14.124923000053968,
+              16.358693000029234,
+              15.44466499990449,
+              15.10767200011287,
+              14.467575000026045
+            ],
+            "cpu_ms": 56.358542999078054,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [
+              "windowclientheight: int16 vs int64 (boundary-widening)",
+              "windowclientwidth: int16 vs int64 (boundary-widening)"
+            ],
+            "plan": "69c4af6a76cb2985bd5b663d3700460452bcf8014333b264709f8d795ea20806"
+          },
+          "duckdb": {
+            "ms": 36.3147119999212,
+            "error": null,
+            "correct": true,
+            "first_ms": 38.143626999953995,
+            "samples_ms": [
+              40.19307200019284,
+              41.77509100009047,
+              38.439978000042174,
+              36.3147119999212,
+              50.44835399985459
+            ],
+            "cpu_ms": 589.6103609993588,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "cb-q42",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 17.223105000084615,
+            "error": null,
+            "correct": true,
+            "first_ms": 33.81820200002039,
+            "samples_ms": [
+              18.343466000033004,
+              18.502708999903916,
+              22.606248000101914,
+              17.223105000084615,
+              22.822621999921466
+            ],
+            "cpu_ms": 85.84848000100465,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": "c9fa50fdf2b92a9b7c9b1f33bfaa466ab2042696eeb57939a3c2148ed020f044"
+          },
+          "duckdb": {
+            "ms": 35.41222800004107,
+            "error": null,
+            "correct": true,
+            "first_ms": 57.78302900012022,
+            "samples_ms": [
+              40.47078900021006,
+              52.471823000132645,
+              46.21974499991666,
+              35.41222800004107,
+              41.22928299989326
+            ],
+            "cpu_ms": 632.1762620009395,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "ok"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      }
+    ]
+  ],
+  "summaries": [
+    [
+      {
+        "engine": "duckdb",
+        "value": 1.0226677708532055,
+        "included": 43,
+        "excluded": {},
+        "batcher_total_ms": 25755.24692899955,
+        "engine_total_ms": 15538.893462999455,
+        "worst": [
+          "cb-q24",
+          4.237108203633749
+        ],
+        "wins": 15
+      }
+    ]
+  ]
+}
