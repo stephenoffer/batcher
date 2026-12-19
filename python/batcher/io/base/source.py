@@ -226,6 +226,11 @@ class FileSource(ABC):
     splits_pin_schema: ClassVar[bool] = False
 
     __slots__ = (
+        # The per-instance caches over sources hold them weakly: common-subplan verdicts and
+        # the row filters they learn (`api.subplan_reuse`), and `plan.source_stats` serials.
+        # Without it each silently gave up on every file source, so TPC-DS q39 materialized
+        # a year of its CTE on every run where the second should take the two months it reads.
+        "__weakref__",
         "_columns",
         "_errors",
         "_files_cache",

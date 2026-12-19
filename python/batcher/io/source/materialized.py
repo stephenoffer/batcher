@@ -27,7 +27,7 @@ class MaterializedSource:
     longer needs the intermediate.
     """
 
-    __slots__ = ("_files", "_schema", "_work_dir")
+    __slots__ = ("__weakref__", "_files", "_schema", "_work_dir")  # see `FileSource`
     bounded = True
 
     #: The disk twin of `dist.fleet.FlightMaterializedSource`, and ephemeral for the same

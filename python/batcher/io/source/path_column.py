@@ -206,7 +206,7 @@ class PathColumnSource:
         column: The name of the path column.
     """
 
-    __slots__ = ("_column", "_inner")
+    __slots__ = ("__weakref__", "_column", "_inner")  # see `FileSource`
 
     def __init__(self, inner: FileSource, column: str) -> None:
         self._inner = inner

@@ -38,7 +38,7 @@ class IteratorSource:
             1
     """
 
-    __slots__ = ("_bounded", "_factory", "_schema")
+    __slots__ = ("__weakref__", "_bounded", "_factory", "_schema")  # see `FileSource`
 
     def __init__(
         self,
