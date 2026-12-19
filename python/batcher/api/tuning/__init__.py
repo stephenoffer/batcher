@@ -15,7 +15,6 @@ from batcher.api.tuning.decisions import (
     record_distributed,
     record_join_outcomes,
     record_run_feedback,
-    record_shuffle_outcome,
     spill_compression_scope,
     total_source_rows,
 )
@@ -29,7 +28,6 @@ __all__ = [
     "record_distributed",
     "record_join_outcomes",
     "record_run_feedback",
-    "record_shuffle_outcome",
     "spill_compression_scope",
     "total_source_rows",
 ]

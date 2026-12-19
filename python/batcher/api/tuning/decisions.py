@@ -45,7 +45,6 @@ __all__ = [
     "record_distributed",
     "record_join_outcomes",
     "record_run_feedback",
-    "record_shuffle_outcome",
     "spill_compression_scope",
     "total_source_rows",
 ]
@@ -329,35 +328,21 @@ def record_join_outcomes(
         note_suppressed("api", "record join outcomes", exc)
 
 
-def record_shuffle_outcome(hub: MetadataHub | None, plan: LogicalPlan, credits: int) -> None:
-    """Persist the credit window a distributed shuffle converged on, keyed by signature.
-
-    Warm-starts the next run of this shape via ``ResourceManager.grant_credits(signature=)`` (the
-    AIMD law still governs the window it actually uses, so only the *starting* point moves — the
-    result is unchanged). Best-effort; a non-positive window records nothing.
-    """
-    if hub is None or credits <= 0:
-        return
-    try:
-        from batcher.carbonite.policies import record_shuffle_window
-        from batcher.kyber.signature import plan_signature
-
-        record_shuffle_window(hub, plan_signature(plan), int(credits))
-    except Exception as exc:  # pragma: no cover - recording must never break a query
-        note_suppressed("api", "record shuffle outcome", exc)
-        return
-
-
 def record_distributed(
     hub: MetadataHub | None,
-    plan: LogicalPlan,
     logical_opt: LogicalPlan,
     decisions: list[BuildSideDecision],
-    credits: int,
     wall_ms: float,
 ) -> None:
-    """Close a distributed run's loops: persist its shuffle window and feed the join bandit."""
-    record_shuffle_outcome(hub, plan, credits)
+    """Close a distributed run's learning loops: feed the join bandit its outcome.
+
+    The shuffle credit window is deliberately not recorded here. The driver holds only the
+    *grant*, which is the warm start read back and clamped, and recording it taught the next
+    run its own starting point: after a congested run took an opening 8 down to 1, the store
+    learned 8. The window a channel converged on is measured on the workers, and a recorded
+    window should come from that evidence or not at all, so the stored prior is left as it
+    was (`carbonite.policies.record_shuffle_window` is the recorder for that evidence).
+    """
     record_join_outcomes(hub, logical_opt, decisions, wall_ms, distributed=True)
 
 

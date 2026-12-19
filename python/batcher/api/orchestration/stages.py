@@ -130,14 +130,7 @@ def execute_distributed(
     collect_source_metadata(ctx.hub, sources, plan)
     phase("collect_source_metadata", time.perf_counter() - mark)
 
-    record_distributed(
-        ctx.hub,
-        plan,
-        logical_opt,
-        decisions,
-        envelope.credits,
-        (time.perf_counter() - started) * 1000.0,
-    )
+    record_distributed(ctx.hub, logical_opt, decisions, (time.perf_counter() - started) * 1000.0)
     _record_distributed_cardinality(ctx.hub, plan, sources, result)
     return result
 
@@ -260,8 +253,8 @@ def _run_staged(plan: LogicalPlan, sources: list[Source], ctx: ExecutionContext)
 def _record_distributed_cardinality(hub, plan: LogicalPlan, sources: list[Source], result) -> None:
     """Close the *cardinality* loop for a distributed run, as the single-node path does.
 
-    `record_distributed` above learns the scheduling knobs — worker fan-out, credit window.
-    The plan-level learned state is a different loop and was single-node only: this path
+    `record_distributed` above feeds the join bandit. The plan-level learned state is a
+    different loop and was single-node only: this path
     never reached `record_cardinality_outcome`, so a distributed query measured its own
     output on every run and learned nothing from it, while the identical query on one node
     learned. That is backwards. A distributed workload is the long-running, repeatedly-issued

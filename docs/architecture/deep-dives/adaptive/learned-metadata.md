@@ -164,7 +164,7 @@ Four families, across three subsystems, all reading the same hub.
 
 - **Kyber, cardinality and cost.** The per-signature q-error correction, per-column NDV, quantiles, most-common-values and average byte width, and recalibrated cost coefficients. See {doc}`Cost model </architecture/deep-dives/adaptive/cost-model>`.
 - **Kyber, physical strategy** (`kyber/learned_tuning/`). A UCB1 bandit over `("hash", "broadcast", "sort_merge")`, plus OLS crossover fits for `broadcast_max_bytes` and the sort-merge threshold, learned build sides, and a verdict on whether partial pre-aggregation pays.
-- **Carbonite, memory and flow control.** `LearnedMemoryModel` fits bytes per input row per operator family from measured peaks, which feeds admission, `should_spill`, spill partitioning and compression, and the morsel row cap. The converged shuffle credit window is persisted per channel, so a recurring shuffle skips slow-start.
+- **Carbonite, memory and flow control.** `LearnedMemoryModel` fits bytes per input row per operator family from measured peaks, which feeds admission, `should_spill`, spill partitioning and compression, and the morsel row cap. A shuffle credit window recorded per channel lets a recurring shuffle skip slow-start; a distributed run records none, because the converged window is measured on the workers and not reported back.
 - **Dist, scheduling.** Partition rows, actor-pool size, per-task CPU weight, shuffle fan-out, the straggler-speculation factor, and join hot keys.
 
 The bandit's reward is **milliseconds per million input rows**, not wall time, because the same signature may run over 1M rows today and 50M tomorrow. Selection is a deterministic lower confidence bound scaled by the arm's measured spread, so a plan is reproducible.

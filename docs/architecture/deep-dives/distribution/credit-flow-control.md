@@ -149,7 +149,9 @@ Only the *starting* window moves; the control law and the ceiling are unchanged,
 
 ## Warm-starting a recurring channel
 
-The converged window is persisted per shuffle signature under the `carbonite.shuffle_window` namespace, exponentially smoothed, and `grant_credits(signature=...)` starts the next run from it. AIMD still governs the window from live pressure, and since a credit window bounds in-flight batches and nothing else, learning can't change a result.
+A window recorded for a shuffle signature under the `carbonite.shuffle_window` namespace, exponentially smoothed, is where `grant_credits(signature=...)` starts the next run. AIMD still governs the window from live pressure, and since a credit window bounds in-flight batches and nothing else, learning can't change a result.
+
+A distributed run records no window. The window a channel converges on is measured on the workers, which don't report it to the driver, and the grant the driver holds isn't a measurement: recording it taught the next run its own starting point, so a congested run that took an opening 8 down to 1 stored 8. A stored window is kept as it is until a run reports real evidence.
 
 :::{dropdown} Stability and bounded influence
 Slow start is skipped only for a window past runs agreed on. `metadata.smoothed` tracks an exponentially weighted variance alongside the mean, and `shuffle_window_is_stable` asks whether the coefficient of variation is inside the band; an unstable window still supplies the starting point but keeps its ramp.

@@ -237,19 +237,6 @@ def test_record_join_outcomes_skips_multi_join_ambiguity():
     assert hub.load_keyed_params("tuning.join_arm") == {}
 
 
-# --- 10 + 11. shuffle-window record ⇄ warm-start credit grant --------------------------------
-def test_record_shuffle_outcome_warm_starts_the_credit_window():
-    from batcher.api.tuning import record_shuffle_outcome
-    from batcher.carbonite.policies import load_shuffle_window
-
-    ds = bt.from_arrow(pa.table({"k": [1, 2], "v": [1, 2]})).group_by("k").agg(s=col("v").sum())
-    hub = _hub()
-    sig = plan_signature(ds._plan)
-    assert load_shuffle_window(hub, sig) is None  # cold
-    record_shuffle_outcome(hub, ds._plan, 48)
-    assert load_shuffle_window(hub, sig) == 48
-
-
 # --- 13. group-reduction recording feeds learned pre-aggregation -----------------------------
 def test_record_run_feedback_records_group_reduction():
     from batcher.api.tuning import record_run_feedback
