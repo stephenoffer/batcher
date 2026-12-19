@@ -538,7 +538,7 @@ def _analyze(
     canonical = one_id_per_source(plan, sources)
     targets = common_subplans(
         canonical,
-        lambda: build_estimator(sources, ctx.hub),
+        lambda: build_estimator(sources, ctx.hub, canonical),
         max_bytes=budget,
         row_bytes=cfg.row_bytes,
         normalize=lambda node: _as_run(node, sources, ctx),
