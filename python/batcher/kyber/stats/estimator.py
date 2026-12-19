@@ -2017,12 +2017,16 @@ def _matched_key_factor(
     if hi < lo:
         return 0.0
 
-    def share(stat: ColumnStat, support: tuple[float, float]) -> float:
+    def share(stat: ColumnStat, support: tuple[float, float], distinct: float) -> float:
         if not stat.provenance.is_exact:
             return 1.0
-        return overlap_fraction(support, (lo, hi)) or 0.0
+        # A non-empty intersection holds at least one of the side's keys. Measured by width
+        # alone, a one-value side (a constant key, or `key = v`) met the other side in a point
+        # of zero width, matched none of its keys, and priced the join at one row: 5,000 rows
+        # of a ten-key fact table against a constant key came out as 1.
+        return max(overlap_fraction(support, (lo, hi)) or 0.0, 1.0 / distinct)
 
-    matched = min(d_l * share(lstat, l_support), d_r * share(rstat, r_support))
+    matched = min(d_l * share(lstat, l_support, d_l), d_r * share(rstat, r_support, d_r))
     return max(0.0, min(1.0, matched / min(d_l, d_r)))
 
 

@@ -317,3 +317,27 @@ def test_a_unique_key_caps_the_join_estimate_at_the_other_sides_rows():
     assert _unique_key_row_cap(rel(597), rel(29_997), None, 16.0) == float("inf")
     # Nothing measured proves nothing.
     assert _unique_key_row_cap(rel(10), rel(20), None, None) == float("inf")
+
+
+def _estimated(ds, ndv=None) -> float:
+    """The join's estimate as the optimizer makes it, from the sources' statistics."""
+    from batcher.api.source_stats import collect_source_stats
+    from batcher.kyber.stats.estimator import StatsEstimator
+
+    stats = collect_source_stats(ds._sources, None)
+    learned = {"__column_ndv__": ndv} if ndv else {}
+    return StatsEstimator(ds._sources, learned, source_stats=stats).estimate(ds._plan).rows
+
+
+def test_a_join_to_a_one_value_key_counts_the_rows_that_hold_it():
+    """A side whose key is one value, constant or filtered to `key = v`, matches every fact row
+    holding that value. Its range is a point with no width, and reading the overlap by width
+    matched none of the facts' keys and priced the join at one row."""
+    facts = bt.from_pydict({"k": [i // 1000 for i in range(10_000)], "v": list(range(10_000))})
+    spread = bt.from_pydict({"r": list(range(10)), "w": list(range(10))})
+    # Control: a side holding every key value.
+    assert _estimated(facts.join(spread, left_on="k", right_on="r")) == 10_000
+    constant = bt.from_pydict({"r": [0] * 5, "w": list(range(5))})
+    assert _estimated(facts.join(constant, left_on="k", right_on="r")) == 5_000
+    one = spread.filter(col("r") == 3)
+    assert _estimated(facts.join(one, left_on="k", right_on="r")) == 1_000
