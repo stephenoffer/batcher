@@ -149,12 +149,12 @@ def test_a_dictionary_column_compares_by_value():
     assert _rows_not_in(current, previous).column("x").to_pylist() == ["c"]
 
 
-def test_the_first_trigger_after_a_restart_sends_the_whole_result():
-    """The documented limit: the last emission is not checkpointed, only the fold's state.
-
-    Re-sending is the safe direction, since an upsert sink absorbs a repeat and could not
-    absorb a missed update, so this pins the direction rather than an accident.
-    """
+@pytest.mark.parametrize("restore", ["snapshot", "chain"])
+def test_the_first_trigger_after_a_restart_sends_only_what_changed(restore):
+    """A restart used to compare its first trigger against nothing and re-send every group,
+    rows the sink had already committed. The last emission is recomputed from the restored
+    fold instead, through both ways recovery restores one (a snapshot, or a snapshot and
+    its deltas)."""
     from batcher.core.streaming_query import AggregateProcessor
 
     ds = bt.from_pydict({"k": ["a", "b"], "v": [1.0, 2.0]})
@@ -164,9 +164,42 @@ def test_the_first_trigger_after_a_restart_sends_the_whole_result():
     before = AggregateProcessor(plan, update_only=True)
     before.process(epoch(["a", "b"], [1.0, 2.0]))
     restarted = AggregateProcessor(plan, update_only=True)
-    restarted.restore_state(before.snapshot_state())
+    state = before.snapshot_state()
+    if restore == "snapshot":
+        restarted.restore_state(state)
+    else:
+        restarted.restore_state_chain([state])
     (emitted,) = restarted.process(epoch(["a"], [1.0]))
-    assert sorted(emitted.column("k").to_pylist()) == ["a", "b"]
-    # The control: without a restart, the same epoch sends only the group it changed.
+    assert emitted.column("k").to_pylist() == ["a"]
+    # The control: without a restart, the same epoch sends the same one group.
     (changed,) = before.process(epoch(["a"], [1.0]))
     assert changed.column("k").to_pylist() == ["a"]
+
+
+def test_an_unchanged_result_after_a_restart_sends_nothing():
+    from batcher.core.streaming_query import AggregateProcessor
+
+    plan = bt.from_pydict({"k": ["a"], "v": [1.0]}).group_by("k").agg(s=bt.col("v").sum())._plan
+    before = AggregateProcessor(plan, update_only=True)
+    before.process(pa.record_batch({"k": ["a"], "v": [1.0]}, schema=_SCHEMA))
+    restarted = AggregateProcessor(plan, update_only=True)
+    restarted.restore_state(before.snapshot_state())
+    empty = pa.record_batch({"k": pa.array([], pa.string()), "v": pa.array([], pa.float64())})
+    assert restarted.process(empty) == []
+
+
+@pytest.mark.parametrize("update_only", [True, False])
+def test_a_restarted_keyless_aggregate_does_not_flush_its_empty_input_row(update_only):
+    """A global aggregate owes the one `0`/NULL row only to a stream that never produced a
+    result. Restored from a run that did, and stopped with no new rows, it flushed that row
+    anyway, which an upsert sink takes as the latest value of the one row it holds."""
+    from batcher.core.streaming_query import AggregateProcessor
+
+    plan = bt.from_pydict({"k": ["a"], "v": [1.0]}).agg(s=bt.col("v").sum())._plan
+    before = AggregateProcessor(plan, update_only=update_only)
+    before.process(pa.record_batch({"k": ["a"], "v": [4.0]}, schema=_SCHEMA))
+    restarted = AggregateProcessor(plan, update_only=update_only)
+    restarted.restore_state(before.snapshot_state())
+    assert restarted.finalize() == []
+    # The control: a stream that never produced a result is still owed the row.
+    assert len(AggregateProcessor(plan, update_only=update_only).finalize()) == 1

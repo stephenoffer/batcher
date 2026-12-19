@@ -80,10 +80,10 @@ class AggregateProcessor:
     The comparison is null-safe (`_rows_not_in`): a NULL equals a NULL, every NaN equals
     every NaN, and -0.0 equals 0.0, so an unchanged row is never re-sent, while a NULL still
     differs from any value. A nested output column (a list, struct or map aggregate) cannot
-    be compared that way, so then the whole result is emitted, as `complete` would. The
-    previous result is not checkpointed either, so the first trigger after a restart emits
-    the whole result too. Both err toward re-sending, which an upsert sink absorbs and a
-    missed update would not be.
+    be compared that way, so then the whole result is emitted, as `complete` would, erring
+    toward re-sending, which an upsert sink absorbs and a missed update would not be. After a
+    restart the previous result is recomputed from the restored fold (`_resume`), so the
+    first trigger sends only what changed, as any other does.
 
     A `map_batches` input is handled by `run_batch`, which runs the map and hands back the
     mapped batches for the fold to consume. The fold is then built lazily against the
@@ -310,6 +310,7 @@ class AggregateProcessor:
             states: The base snapshot followed by each recorded delta, oldest first.
         """
         self._fold.restore_chain(states)
+        self._resume()
 
     def restore_state(self, state: pa.RecordBatch) -> None:
         """Resume from a checkpointed running partial state.
@@ -319,6 +320,27 @@ class AggregateProcessor:
         for that shape at `start()` rather than silently resuming from an empty aggregate.
         """
         self._fold.restore(state)
+        self._resume()
+
+    def _resume(self) -> None:
+        """Recover what the last committed epoch emitted, from the fold just restored.
+
+        Recovery restores the fold as of the last committed epoch, and that epoch's emission
+        was the tail over the fold's result, so it is recomputed rather than checkpointed.
+        Without it, `update` diffed the first trigger after a restart against nothing and
+        re-sent rows the sink had already committed. A keyless aggregate also forgot that it
+        had answered, and one stopped with no new rows flushed its empty-input row (`0`,
+        NULL) over the result it had emitted, which an upsert sink takes as the latest value.
+        When the tail filtered every row away, there is nothing to diff against, and the
+        next trigger sends its whole result, as it did before.
+        """
+        result = self._fold.finalize()
+        if result is None:
+            return
+        self._emitted = True
+        if self._update_only:
+            shown = self._tail.apply(result)
+            self._previous = None if shown is None else pa.Table.from_batches([shown])
 
 
 class WindowedAggregateProcessor:

@@ -1857,7 +1857,7 @@ The streaming-query engine — the micro-batch loop behind a unified `ds.write`.
 | module | lines | what it is |
 |---|---|---|
 | `engine.py` | 698 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
-| `processors.py` | 628 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
+| `processors.py` | 650 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
 | `state_policy.py` | 98 | How much of a streaming query's state to persist on any one micro-batch. |
 
 ### `batcher/core/udf/` — 3 · subsystem

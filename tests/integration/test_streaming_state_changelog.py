@@ -45,7 +45,12 @@ def never_delta():
 
 
 def _run(
-    ckpt: str, rows: int, *, per_batch: int = 4, buckets: int | None = 3
+    ckpt: str,
+    rows: int,
+    *,
+    per_batch: int = 4,
+    buckets: int | None = 3,
+    sink: dict[int, tuple[int, int]] | None = None,
 ) -> list[tuple[int, int, int]]:
     """Fold `rows` of the rate source into a keyed running aggregate against `ckpt`.
 
@@ -62,11 +67,14 @@ def _run(
         buckets: How many distinct group keys the stream has, or None for one per row —
             the high-cardinality shape where a delta is genuinely smaller than the state,
             and so the only shape the size rule lets a delta be written for.
+        sink: The upsert target each emission is applied to. Pass one dict to every run of
+            a checkpoint to hold them to the sink's view, which outlives a restart; a fresh
+            one when omitted.
 
     Returns:
         The last emitted value per bucket, as sorted ``(bucket, total, n)`` triples.
     """
-    latest: dict[int, tuple[int, int]] = {}
+    latest: dict[int, tuple[int, int]] = {} if sink is None else sink
 
     def collect(table: pa.Table, _batch_id: int) -> None:
         emitted = table.to_pydict()
@@ -199,10 +207,16 @@ def test_the_high_cardinality_chain_also_recovers_to_the_uninterrupted_answer(
     tmp_path, always_delta
 ):
     """Deltas are only actually exercised at high cardinality, so the recovery invariant
-    has to be checked there too and not only where the size rule declines them."""
+    has to be checked there too and not only where the size rule declines them.
+
+    Compared as the sink sees it, across both runs. `update` mode sends a restarted run only
+    the groups that changed, and here every group the first run emitted is unchanged after
+    the restart, so the second run's own emissions are not the whole answer. They used to
+    be, only because a restart re-sent every group the sink had already committed (S2)."""
     ckpt = str(tmp_path / "ckpt")
-    _run(ckpt, rows=100, per_batch=4, buckets=None)
-    restarted = _run(ckpt, rows=200, per_batch=4, buckets=None)
+    sink: dict[int, tuple[int, int]] = {}
+    _run(ckpt, rows=100, per_batch=4, buckets=None, sink=sink)
+    restarted = _run(ckpt, rows=200, per_batch=4, buckets=None, sink=sink)
 
     assert restarted == _run(str(tmp_path / "straight"), rows=200, per_batch=4, buckets=None)
 
