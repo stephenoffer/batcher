@@ -61,9 +61,13 @@ def vllm_engine(
     adds headroom and the generation's reserve, and rounds up. When the tokenizer cannot be
     loaded it keeps the model's own window and warns, and if the model refuses the result it
     falls back to its own window with a warning. Because it defers the engine build to the
-    first batch, it changes *when* the model loads on that path only.
+    first batch, it changes *when* the model loads on that path only. A later request too long
+    for the sized window but within the model's own is not cut: before it is sent, the engine
+    is rebuilt once at the model's own window, with a warning, which reloads the model. An
+    image request cannot be priced from its text, so it counts as too long, and a first batch
+    with one keeps the model's own window.
 
-    Whatever the window ends up being, a prompt that would overflow it is handled by the
+    Past the model's own window, a prompt that would overflow it is handled by the
     `truncation` policy, using the worker's own tokenizer. The default, ``"head"``, keeps
     the first tokens and cuts the tail (with a warning naming how many rows were cut),
     rather than failing the whole request over one long row. ``"tail"`` keeps the last
@@ -167,21 +171,64 @@ def vllm_engine(
             del kwargs["max_model_len"]
         built: dict = {}
 
-        def _build(prompts: list) -> None:
+        def _build(prompts: list, *, sized: bool = True) -> None:
             kw = dict(kwargs)
             # On the GPU worker, with the model's real footprint read from repository metadata
             # rather than by downloading it. Without those numbers the branch that matters —
             # "this degree cannot hold this model" — could only fire as an allocation error.
             advise_tensor_parallelism(model, int(kw.get("tensor_parallel_size", 1) or 1))
-            if auto_window:
-                sized = _auto_window(model, kw, prompts, sampling_kwargs, chat=chat, system=system)
-                if sized is not None:
-                    kw["max_model_len"] = sized
+            if auto_window and sized:
+                window = _auto_window(model, kw, prompts, sampling_kwargs, chat=chat, system=system)
+                if window is not None:
+                    kw["max_model_len"] = window
             built["llm"] = _construct(LLM, model, enable_lora, kw)
             built["tokenizer"] = _worker_tokenizer(built["llm"])
-            if chat is None:
+            if chat is None and sized:
                 warn_if_chat_template_unused(built["tokenizer"], model)
             built["window"] = prompt_window(built["llm"], kw, sampling_kwargs.get("max_tokens"))
+            # A window sized from the data, which a later request can outgrow. `_construct`
+            # drops it when the model refuses it, and the model's own window is never outgrown.
+            built["sized"] = auto_window and "max_model_len" in kw
+
+        def _rebuild_if_outgrown(prompts: list) -> None:
+            """Rebuild once at the model's own window when a request outgrows the sized one.
+
+            The window was sized from the first batch, so a later request too long for it is
+            the sizing's shortfall, not a cut anyone asked for: under the default `truncation`
+            it lost three quarters of a prompt the model could hold. Each request is priced as
+            the engine will run it (`_request_tokens`), and one that cannot be priced, an
+            image, counts as too long. Past the model's own window, `truncation` still decides.
+            """
+            counts = _request_tokens(prompts, built["tokenizer"], chat=chat, system=system)
+            over = [i for i, n in enumerate(counts) if n is None or n > built["window"]]
+            if not over:
+                return
+            window = built.pop("window")
+            del built["llm"]
+            from batcher._internal.hardware.devices import release_device_cache
+
+            release_device_cache()  # the old engine's memory, before the new one loads
+            try:
+                _build(prompts, sized=False)
+            except Exception as exc:
+                from batcher._internal.errors import ExecutionError
+
+                raise ExecutionError(
+                    f"vllm_engine(max_model_len='auto') sized {model}'s window from the first "
+                    f"batch, and rows {over} of this batch need more than its {window} prompt "
+                    f"tokens. Rebuilding at the model's own window failed "
+                    f"({type(exc).__name__}: {exc}). Pass an explicit max_model_len."
+                ) from exc
+            import warnings
+
+            warnings.warn(
+                f"vllm_engine(max_model_len='auto') rebuilt the engine at {model}'s own window: "
+                f"rows {over} of this batch need more than the {window} prompt tokens the "
+                f"first batch was sized for. Pass max_model_len to size it for the whole corpus "
+                f"and avoid reloading the model.",
+                UserWarning,
+                stacklevel=3,
+            )
 
         if not auto_window:
             _build([])
@@ -189,6 +236,8 @@ def vllm_engine(
         def engine(prompts: list) -> list[str]:
             if "llm" not in built:
                 _build(prompts)
+            elif built["sized"] and built["tokenizer"] is not None:
+                _rebuild_if_outgrown(prompts)
             llm = built["llm"]
             # Route per-row by adapter (a request may carry an "adapter" tag), co-batching
             # the adapters where vLLM supports it; usage + order are preserved.
@@ -231,16 +280,11 @@ def _auto_window(
     discovered by building the engine: the weights load, the allocation happens, and the error
     arrives minutes later, after which the fallback build pays for all of it again.
     """
-    from batcher.ml.llm.tokens import encode_texts
-
     try:
         tokenizer = _engine_tokenizer(model, kwargs)
-        counts = [
-            len(ids)
-            for ids in encode_texts(
-                tokenizer, _as_tokenized(prompts, tokenizer, chat=chat, system=system)
-            )
-        ]
+        counts = _request_tokens(prompts, tokenizer, chat=chat, system=system)
+        if None in counts:
+            raise ValueError("an image request's tokens are counted by the model's processor")
     except Exception as exc:
         import warnings
 
@@ -258,6 +302,30 @@ def _auto_window(
         max_gen_tokens=int(budget) if budget else 0,
         model_default=declared_context(model),
     )
+
+
+def _request_tokens(
+    prompts: list, tokenizer: object, *, chat: bool | None, system: str | None
+) -> list[int | None]:
+    """Each request's tokens as the engine will run it, or `None` where that cannot be counted.
+
+    An image request is `None`: the tokens an image costs are counted by the model's
+    processor, which a text tokenizer does not have, so its text alone would under-price it.
+    The rest are rendered as `_as_tokenized` renders them and counted with `encode_texts`.
+    """
+    from batcher.ml.llm.tokens import encode_texts
+
+    priced = [i for i, p in enumerate(prompts) if not _has_image(p)]
+    texts = _as_tokenized([prompts[i] for i in priced], tokenizer, chat=chat, system=system)
+    counts: list[int | None] = [None] * len(prompts)
+    for i, ids in zip(priced, encode_texts(tokenizer, texts), strict=True):
+        counts[i] = len(ids)
+    return counts
+
+
+def _has_image(prompt: object) -> bool:
+    """Whether a request carries an image (a ``{prompt, image}`` dict with one set)."""
+    return isinstance(prompt, dict) and prompt.get("image") is not None
 
 
 def _engine_tokenizer(model: str, kwargs: dict) -> object:

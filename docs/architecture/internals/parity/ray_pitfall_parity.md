@@ -356,8 +356,11 @@ while an undersized window truncates a prompt and degrades output silently. It u
 convert characters at half a token each, which is not a bound: 2,048 characters of one emoji
 are 6,144 tokens under cl100k_base, and that prompt was cut to a quarter. When the tokenizer
 cannot be loaded the model's own window is kept, with a warning, and if the model refuses the
-proposal, the run falls back to its own window with a warning rather than failing. A prompt
-longer than any in the first batch, beyond the headroom, is still subject to `truncation`. It stays opt-in: it defers the engine build to the first batch, which
+proposal, the run falls back to its own window with a warning rather than failing. A later
+request too long for that window but within the model's own is priced before it is sent,
+chat template included, and the engine is rebuilt once at the model's own window rather than
+cutting it; an image request, which its text cannot price, counts as too long. `truncation`
+applies only past the model's own window. It stays opt-in: it defers the engine build to the first batch, which
 is a real change in when the model loads, and it should be chosen rather than inherited.
 
 **The one place automatic projection pushdown stops working now says so.** Pushdown is the

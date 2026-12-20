@@ -96,7 +96,7 @@ print(trimmed.startswith("START"), trimmed.endswith("END"))
 # True True
 ```
 
-A row that still overflows reaches the engine, and {py:func}`vllm_engine <batcher.ml.vllm_engine>` applies its `truncation` policy with the worker's own tokenizer. `truncation="head"`, the default, keeps the first tokens and warns with the number of rows it cut. `"tail"` keeps the last tokens, for a long document followed by the question. `"error"` cuts nothing and raises `DataQualityError` naming how many prompts didn't fit, so no input is ever shortened without a visible policy. When no tokenizer is reachable the engine measures nothing, so neither the cut nor the `"error"` check happens.
+A row that still overflows reaches the engine, and {py:func}`vllm_engine <batcher.ml.vllm_engine>` applies its `truncation` policy with the worker's own tokenizer. `truncation="head"`, the default, keeps the first tokens and warns with the number of rows it cut. `"tail"` keeps the last tokens, for a long document followed by the question. `"error"` cuts nothing and raises `DataQualityError` naming how many prompts didn't fit, so no input is ever shortened without a visible policy. When no tokenizer is reachable the engine measures nothing, so neither the cut nor the `"error"` check happens. With `max_model_len="auto"`, a row too long for the window sized from the first batch but within the model's own isn't cut: the engine is rebuilt once at the model's own window, which reloads the model, and the policy applies only past that.
 
 ```python
 # docs: skip

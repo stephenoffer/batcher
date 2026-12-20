@@ -100,11 +100,15 @@ class _FakeLLM:
     constructed: ClassVar[list[dict]] = []
     max_supported = 131072
 
+    refuse_unsized = False
+
     def __init__(self, **kwargs):
         type(self).constructed.append(dict(kwargs))
         window = kwargs.get("max_model_len")
         if window is not None and window > type(self).max_supported:
             raise ValueError(f"max_model_len {window} exceeds model maximum")
+        if window is None and type(self).refuse_unsized:
+            raise RuntimeError("CUDA out of memory while loading the model")
 
     def generate(self, requests, *args, **kwargs):
         return [_FakeOutput() for _ in requests]
@@ -162,6 +166,7 @@ def _install_fake_vllm(monkeypatch, tokenizer=None):
     omitted), recording how it was asked for."""
     _FakeLLM.constructed = []
     _FakeLLM.max_supported = 131072
+    _FakeLLM.refuse_unsized = False
     tokenizer = _Tokenizer() if tokenizer is None else tokenizer
     loads: list[tuple[tuple, dict]] = []
 
@@ -248,11 +253,12 @@ def test_the_engine_is_built_once_across_many_batches(monkeypatch):
 
 
 def test_a_dict_request_is_measured_by_its_prompt_text(monkeypatch):
-    """A vision request is a ``{prompt, image}`` dict; sizing must read the text, not the
-    dict's repr, or an image would inflate the window it asks for."""
+    """A request can be a dict (an adapter tag, a per-row budget); sizing must read its text,
+    not the dict's repr, which would inflate the window it asks for. A dict that carries an
+    image is not priced from its text at all (L2): see the image tests below."""
     fake = _install_fake_vllm(monkeypatch)
     engine = vllm_engine_mod.vllm_engine("m", max_model_len="auto")()
-    engine([{"prompt": "hi", "image": object()}])
+    engine([{"prompt": "hi", "adapter": "a" * 4000}])
     assert fake.constructed[0]["max_model_len"] == 2048  # the floor, not an inflated window
 
 
@@ -358,3 +364,92 @@ def test_without_the_engines_tokenizer_auto_keeps_the_models_window(monkeypatch)
     with pytest.warns(UserWarning, match="model's own window"):
         engine(["a" * 64])
     assert "max_model_len" not in llm.constructed[0]
+
+
+# --- a request longer than the first batch's, after the engine is built (L2) -------------
+
+
+def _auto(monkeypatch, **options):
+    """An auto-sized engine whose first batch was short, so its window is the 2,048 floor."""
+    llm = _serving(monkeypatch)
+    engine = vllm_engine_mod.vllm_engine(
+        "m", max_model_len="auto", sampling={"max_tokens": 256}, **options
+    )()
+    engine(["a" * 64])
+    assert llm.constructed[-1]["max_model_len"] == 2048
+    return llm, engine
+
+
+def _cut(record) -> list[str]:
+    return [str(w.message) for w in record if "truncated" in str(w.message)]
+
+
+def test_a_long_prompt_after_a_short_first_batch_is_served_whole(monkeypatch):
+    # The window was sized for the first batch; a later 6,144-token prompt fits the model,
+    # so it is the sizing that was short, and the user never asked for a cut.
+    llm, engine = _auto(monkeypatch)
+    long = _Tokenizer._TUBE * 2048
+    with pytest.warns(UserWarning, match="rebuilt") as record:
+        engine([long, "a" * 8])
+    assert llm.served[-2:] == [long, "a" * 8]
+    assert not _cut(record)
+    assert "max_model_len" not in llm.constructed[-1], "not rebuilt at the model's window"
+    # Once at the model's own window, a later long prompt needs no second rebuild.
+    engine([long])
+    assert len(llm.constructed) == 2
+
+
+def test_a_chat_request_is_priced_with_its_template_before_it_is_sent(monkeypatch):
+    # 1,500 characters fit the 1,536-token prompt window as raw text; rendered with the system
+    # turn and the template's markers they do not, and that is what the engine would run.
+    llm, engine = _auto(monkeypatch, chat=True, system="Answer in one word, please.")
+    llm.chat = lambda self, requests, *a, **k: [_FakeOutput() for _ in requests]
+    with pytest.warns(UserWarning, match="rebuilt"):
+        engine(["x" * 1500])
+    assert len(llm.constructed) == 2
+    assert "max_model_len" not in llm.constructed[-1]
+
+
+def test_an_image_request_is_not_priced_by_its_text_alone(monkeypatch):
+    # An image's tokens are counted by the model's processor, which the sizing does not have,
+    # so a window sized from text cannot be known to hold one.
+    llm, engine = _auto(monkeypatch)
+    with pytest.warns(UserWarning, match="rebuilt"):
+        engine([{"prompt": "describe it", "image": object()}])
+    assert "max_model_len" not in llm.constructed[-1]
+
+
+def test_a_first_batch_with_an_image_keeps_the_models_window(monkeypatch):
+    llm = _serving(monkeypatch)
+    engine = vllm_engine_mod.vllm_engine("m", max_model_len="auto")()
+    with pytest.warns(UserWarning, match="model's own window"):
+        engine([{"prompt": "describe it", "image": object()}])
+    assert "max_model_len" not in llm.constructed[0]
+
+
+def test_past_the_models_own_window_the_truncation_policy_still_decides(monkeypatch):
+    llm, engine = _auto(monkeypatch)
+    too_long = "b" * 30_000  # 10,000 tokens against an 8,192-token model
+    with pytest.warns(UserWarning) as record:
+        engine([too_long])
+    assert _cut(record), "a prompt the model cannot hold was neither cut nor refused"
+    assert len(llm.served[-1]) < len(too_long)
+
+
+def test_an_explicit_window_keeps_its_truncation_and_is_never_rebuilt(monkeypatch):
+    llm = _serving(monkeypatch)
+    engine = vllm_engine_mod.vllm_engine("m", max_model_len=2048)()
+    with pytest.warns(UserWarning) as record:
+        engine([_Tokenizer._TUBE * 2048])
+    assert _cut(record)
+    assert len(llm.constructed) == 1
+
+
+def test_a_failed_rebuild_names_the_rows_that_needed_it(monkeypatch):
+    from batcher._internal.errors import ExecutionError
+
+    llm, engine = _auto(monkeypatch)
+    llm.max_supported = 0  # the model's own window cannot be built either
+    llm.refuse_unsized = True
+    with pytest.raises(ExecutionError, match=r"rows \[1\]"):
+        engine(["a" * 8, _Tokenizer._TUBE * 2048])
