@@ -1,6 +1,6 @@
 # Batcher CPU benchmark results
 
-## TPC-DS sf10 at 1.024x DuckDB with q72 a win; TPC-H q2 30% faster at every scale (2026-12-20, latest)
+## TPC-DS sf10 at 1.008x DuckDB with q72 a win; TPC-H q2 30% faster at every scale (2026-12-20, latest)
 
 One m6id.16xlarge per job, DuckDB 2.0.1. Each A/B ran both arms in one job on one node,
 alternating, best of two runs per arm, and every answer was checked against DuckDB.
@@ -62,6 +62,31 @@ One query lost: q9 at sf10 in memory, 148 to 174 ms (1.21x to 1.40x DuckDB). `pa
 joins before `orders`, the build-side rule swaps that join to build the 3.26M-row lineitem side
 instead of `partsupp`'s 8M rows, and the join takes 603 ms against 286. q9 does not move at sf1,
 sf10 Parquet or sf100.
+
+### An outer join strengthened once pushdown reaches it (`20b5d237`)
+
+q49 writes `store_sales LEFT JOIN store_returns ..., date_dim WHERE sr_return_amt > 10000`. The
+`WHERE` reaches the outer join only through pushdown, after the rule that turns a null-rejected
+outer join inner had run, so the join stayed `LEFT` and ran over all 28.8M `store_sales` rows
+before the one-month date filter. The rule now runs again after pushdown. TPC-DS sf10 (job
+`ab-outer-after-pushdown`): geomean **1.029x to 1.008x**, q49 247.7 to 158.8 ms (2.02x to 1.27x
+DuckDB). No other query has the shape. TPC-H has no `WHERE` over an outer join and was not run.
+
+### A key proved unique by its ascent: measured, not landed
+
+A footer carries no distinct count, so a Parquet dimension's surrogate key cannot prove itself
+unique, and `pre_aggregation_through_join` declines every join to one. Reading a small table's
+ordered columns (`2c5bc61b`) can also show a key strictly ascending, which is that proof. With it
+(job `ab-unique-from-ascent`): TPC-DS sf10 1.026x to 1.019x, q2 149.1 to 63.7 ms, at DuckDB's 63.
+But q59 went from 299.1 to 865.2 ms. Its weekly CTE now sums `store_sales` by store and date
+beneath the join to `date_dim`; the build-side rule, seeing 18,270 estimated groups against an
+unfiltered 73,049-row `date_dim` (actual: 94,796 against 1,827), builds the aggregate. That puts
+`store_sales` under a build side, which the Parquet executor reads whole before the plan runs
+(`bc-py/src/chunked/resident.rs`) instead of streaming it, and the `IS NOT NULL` filter over it
+took 4,940 ms of CPU against 404 ms (`diag-wss`). Why that filter costs 12x more there is not
+established. TPC-H moved within noise (sf1 0.734 to
+0.745, sf10 0.955 to 0.949, sf10 Parquet 0.896 both, sf100 0.984 to 0.973). The change is held
+until q59 is understood.
 
 ## TPC-DS sf10: 98 of 99 answers right and 1.196x to 1.141x DuckDB; H2O groupby 0.964x (2026-12-19)
 
