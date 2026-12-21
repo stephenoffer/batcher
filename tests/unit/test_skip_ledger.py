@@ -121,6 +121,8 @@ def test_the_ledger_records_every_skip_and_why(tmp_path: Path) -> None:
     run = _run(tmp_path, backend, BATCHER_SKIP_LEDGER=str(ledger))
     assert run.returncode == pytest.ExitCode.OK, run.stdout + run.stderr
     assert "3 skip(s), by missing module:" in run.stdout
+    for counted in (f"{_ABSENT}: 1", f"{backend}: 1", "none named: 1"):
+        assert counted in run.stdout
     recorded = json.loads(ledger.read_text())
     skips = {Path(s["nodeid"]).name: s for s in recorded["skips"]}
     assert set(skips) == {
@@ -132,5 +134,6 @@ def test_the_ledger_records_every_skip_and_why(tmp_path: Path) -> None:
     assert (collected["when"], collected["missing_module"]) == ("collect", _ABSENT)
     itself = skips["test_runtime.py::test_skips_itself"]
     assert "not on this host" in itself["reason"] and not itself["converted"]
-    assert skips["test_runtime.py::test_reaches_an_absent_backend"]["converted"]
+    converted = skips["test_runtime.py::test_reaches_an_absent_backend"]
+    assert (converted["converted"], converted["missing_module"]) == (True, backend)
     assert recorded["environment"]["optional_backends"][backend] is False

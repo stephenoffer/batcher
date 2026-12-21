@@ -27,7 +27,10 @@ from collections import Counter
 import pytest
 
 #: The missing module a skip reason names: `importorskip`'s wording, and a bare import's.
-_MISSING = re.compile(r"(?:could not import|No module named) '([\w.]+)'")
+# `importorskip`'s and Python's spellings, then the one `conftest.py` gives a converted failure.
+_MISSING = re.compile(
+    r"(?:could not import|No module named) '([\w.]+)'|optional backend not installed \(([\w.]+)\)"
+)
 
 _SKIPS: list[dict[str, object]] = []
 
@@ -68,7 +71,7 @@ def record(report: pytest.TestReport | pytest.CollectReport, converted: bool = F
             "nodeid": report.nodeid,
             "when": getattr(report, "when", "collect"),
             "reason": reason,
-            "missing_module": found.group(1) if found else None,
+            "missing_module": (found.group(1) or found.group(2)) if found else None,
             "converted": converted,
         }
     )
@@ -78,8 +81,8 @@ def summary(terminalreporter) -> None:
     """One line counting the skips by the module each says is missing."""
     if not _SKIPS:
         return
-    counts = Counter(str(skip["missing_module"] or "no module named") for skip in _SKIPS)
-    by_module = ", ".join(f"{name} {n}" for name, n in counts.most_common())
+    counts = Counter(str(skip["missing_module"] or "none named") for skip in _SKIPS)
+    by_module = ", ".join(f"{name}: {n}" for name, n in counts.most_common())
     terminalreporter.write_line(f"{len(_SKIPS)} skip(s), by missing module: {by_module}")
 
 

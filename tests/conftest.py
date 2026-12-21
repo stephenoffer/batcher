@@ -60,8 +60,8 @@ _BACKENDS = {b: b not in _MISSING_BACKENDS for b in _OPTIONAL_BACKENDS}
 _CONVERTED_SKIPS: list[str] = []
 
 
-def _is_absent_backend_error(exc: BaseException | None) -> bool:
-    """True if `exc`, or an error it wraps, is "an absent optional backend is not installed".
+def _absent_backend(exc: BaseException | None) -> str | None:
+    """The absent optional backend `exc`, or an error it wraps, says is not installed, if any.
 
     Three shapes reach here: a bare ``import torch``/``import ray`` raises
     ``ModuleNotFoundError`` (``.name`` set by the import system); ``collect(distributed=True)``
@@ -77,15 +77,16 @@ def _is_absent_backend_error(exc: BaseException | None) -> bool:
         if isinstance(exc, ModuleNotFoundError):
             root = (exc.name or "").split(".")[0]
             if root in _MISSING_BACKENDS:
-                return True
+                return root
         if type(exc).__name__ in {"BackendError", "MissingDependencyError"}:
             # Whole words only: as a substring, "ray" matched every "array" and "ndarray",
             # and "torch" matched a `torch_predictor` usage error, skipping real failures.
             msg = str(exc).lower()
-            if any(re.search(rf"\b{b}\b", msg) for b in _MISSING_BACKENDS):
-                return True
+            for backend in _OPTIONAL_BACKENDS:
+                if backend in _MISSING_BACKENDS and re.search(rf"\b{backend}\b", msg):
+                    return backend
         exc = exc.__cause__ or exc.__context__
-    return False
+    return None
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -106,13 +107,13 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     if not _MISSING_BACKENDS or call.excinfo is None:
         return
-    if not _is_absent_backend_error(call.excinfo.value):
+    backend = _absent_backend(call.excinfo.value)
+    if backend is None:
         return
     report = outcome.get_result()
     if report.outcome == "failed":
         report.outcome = "skipped"
-        absent = ", ".join(sorted(_MISSING_BACKENDS))
-        reason = f"Skipped: optional backend not installed ({absent})"
+        reason = f"Skipped: optional backend not installed ({backend})"
         report.longrepr = (str(item.fspath), item.location[1] or 0, reason)
         _CONVERTED_SKIPS.append(item.nodeid)
 

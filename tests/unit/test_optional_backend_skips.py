@@ -45,24 +45,27 @@ def skips(monkeypatch):
     ],
 )
 def test_a_word_containing_a_backend_name_is_a_real_failure(skips, message):
-    assert not skips._is_absent_backend_error(BackendError(message))
+    assert skips._absent_backend(BackendError(message)) is None
 
 
 @pytest.mark.parametrize(
-    "error",
+    ("error", "backend"),
     [
-        BackendError("distributed execution requires Ray: pip install 'batcher-engine[ray]'"),
-        BackendError("gpu_groupby_agg needs a CUDA-capable torch on a GPU device"),
-        MissingDependencyError("ray.data interop requires ray, which is not installed"),
+        (
+            BackendError("distributed execution requires Ray: pip install 'batcher-engine[ray]'"),
+            "ray",
+        ),
+        (BackendError("gpu_groupby_agg needs a CUDA-capable torch on a GPU device"), "torch"),
+        (MissingDependencyError("ray.data interop requires ray, which is not installed"), "ray"),
     ],
 )
-def test_an_error_naming_an_absent_backend_is_skipped(skips, error):
-    assert skips._is_absent_backend_error(error)
+def test_an_error_naming_an_absent_backend_is_skipped_as_that_backend(skips, error, backend):
+    assert skips._absent_backend(error) == backend
 
 
 def test_a_missing_module_is_matched_by_its_import_name(skips):
-    assert skips._is_absent_backend_error(ModuleNotFoundError("no ray", name="ray.util"))
-    assert not skips._is_absent_backend_error(ModuleNotFoundError("no rayon", name="rayon"))
+    assert skips._absent_backend(ModuleNotFoundError("no ray", name="ray.util")) == "ray"
+    assert skips._absent_backend(ModuleNotFoundError("no rayon", name="rayon")) is None
 
 
 def test_a_backend_error_wrapping_the_missing_import_is_skipped(skips):
@@ -72,7 +75,7 @@ def test_a_backend_error_wrapping_the_missing_import_is_skipped(skips):
         except ImportError as missing:
             raise BackendError("distributed execution is unavailable") from missing
     except BackendError as wrapped:
-        assert skips._is_absent_backend_error(wrapped)
+        assert skips._absent_backend(wrapped) == "ray"
 
 
 def test_cuda_is_present_wherever_the_gpu_driver_is(skips, monkeypatch):
