@@ -354,7 +354,9 @@ print(AcceleratorConfig(health=health).health.quarantine_on_ecc)
 
 A clamped device is derated rather than removed, because the clamp is often your own power cap
 working as intended and a power-bound fleet cannot afford to drop the slot. A device reporting
-uncorrectable ECC errors is quarantined outright, whatever it costs in throughput.
+uncorrectable ECC errors is quarantined outright, whatever it costs in throughput. When a stage
+gets fewer workers than the fleet's devices hold, Batcher logs a warning that says how many
+slots failed the health checks or were held back by the power budget, and which setting changes it.
 
 Health checking needs `pynvml` on every worker, which is why it is off by default.
 {doc}`Running on unstable nodes <unstable-nodes>` covers the fault detection and quarantine that

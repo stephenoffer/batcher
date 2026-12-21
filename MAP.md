@@ -987,7 +987,7 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3374 | The distributed executor — the dispatcher. |
+| `executor.py` | 3382 | The distributed executor — the dispatcher. |
 | `flight_aggregate.py` | 903 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
 | `flight_broadcast.py` | 666 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
 | `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
@@ -1072,7 +1072,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `reducers.py` | 331 | How finely a shuffle divides its work — on both sides of the exchange. |
 | `scaling.py` | 796 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 811 | The metadata-driven scheduling envelope and placement-group machinery. |
-| `trace.py` | 133 | Why this query got the fan-out it got. |
+| `trace.py` | 198 | Why this query got the fan-out it got. |
 
 ### `batcher/dist/executors/ray_runtime/fabric/` — 4 · backend
 
@@ -1636,7 +1636,7 @@ EXACT-gated metadata shortcuts (façade) — the answers that need no scan.
 | `constants.py` | 76 | When a *computed* column is provably a constant — the one projection that keeps EXACT. |
 | `derived.py` | 270 | Bounds through a monotonic arithmetic projection — the one *non-constant* computed |
 | `distribution.py` | 497 | Distributional primitives shared by the cardinality and selectivity estimators. |
-| `estimator.py` | 2444 | `StatsEstimator` — propagate `RelStats` (rows + column stats) through a plan. |
+| `estimator.py` | 2488 | `StatsEstimator` — propagate `RelStats` (rows + column stats) through a plan. |
 | `group_bound.py` | 87 | An upper bound on a group-by's output from where its keys come from, not what they hold. |
 | `join_columns.py` | 202 | Join column-statistics propagation. |
 | `predicate_bounds.py` | 178 | Tighten a filtered column's bounds to the values its own predicate admits. |
@@ -1664,7 +1664,7 @@ Carbonite — the resource manager. **Resources, memory, and flow control only.*
 | `base.py` | 117 | Policy seams for the Carbonite resource manager. |
 | `cache.py` | 681 | The result cache — a memory-bounded, cost-aware store of materialized query results. |
 | `cache_disk.py` | 382 | The result cache's disk tier — where an evicted result goes instead of nowhere. |
-| `manager.py` | 770 | The Carbonite resource manager entry point. |
+| `manager.py` | 798 | The Carbonite resource manager entry point. |
 
 ### `batcher/carbonite/accel/` — 3 · subsystem
 

@@ -349,7 +349,7 @@ def _run_relational_scoped(
             # denial into permission; only an estimate that rests on a guess does, by the
             # admission contract.
             if not rm.estimate_is_advisory(opt):
-                raise _reservation_denied(rm.estimated_bytes(opt))
+                raise _reservation_denied(rm.denial_report(opt))
         resolved = resolve_sources(sources, opt, ctx)
         # The phase a reader came for: everything above it is planning (`orchestration.phases`).
         phases.begin("core.execute")
@@ -374,12 +374,12 @@ def _run_relational_scoped(
     return table, decisions
 
 
-def _reservation_denied(estimated: int) -> Exception:
+def _reservation_denied(why: str) -> Exception:
     """The refusal for a denied reservation whose plan has no out-of-core path to take."""
     from batcher._internal.errors import MemoryBudgetExceededError
 
     return MemoryBudgetExceededError(
-        f"the memory reservation for this plan's estimated {estimated:,} bytes was denied and "
-        "the plan has no out-of-core path; raise memory.max_memory_bytes, wait for concurrent "
-        "queries to finish, or run it distributed"
+        f"the memory reservation for this plan was denied: {why}. The plan has no out-of-core "
+        "path; raise memory.max_memory_bytes, wait for concurrent queries to finish, or run it "
+        "distributed"
     )

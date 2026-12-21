@@ -21,7 +21,9 @@ window or a lower parallelism, rather than a flat rejection. `reserve(bytes)` ac
 allocation against the process-wide buffer pool and reports whether it fit, without waiting,
 so concurrent queries cannot collectively overshoot the envelope. A query whose reservation
 is denied goes out-of-core, and one with no out-of-core path is refused before its sources
-are read, unless its estimate rests on a guess. `should_spill(plan)`
+are read, unless its estimate rests on a guess. The refusal names what the plan needed, the
+operator that binds it and the statistics it was sized from, and the budget with how much of it
+other work held. `should_spill(plan)`
 compares a plan's estimated footprint against live memory, sending a query that will
 not fit out-of-core instead of letting it die. And `grant_credits(requested)` hands a
 shuffle channel its credit window, clamped so no single channel can starve the rest.

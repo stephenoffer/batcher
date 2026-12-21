@@ -39,7 +39,7 @@ from batcher._internal import events
 from batcher._internal.logging import get_logger, log_kv, note_suppressed
 from batcher.plan.profile import Decision
 
-__all__ = ["FanoutTrace"]
+__all__ = ["FanoutTrace", "report_device_shortfall"]
 
 
 class FanoutTrace:
@@ -131,3 +131,68 @@ class FanoutTrace:
             events.publish(events.DECISION, **self.to_decision().to_dict())
         except Exception as exc:  # observation must never fail a query
             note_suppressed("dist", "report the fan-out trace", exc)
+
+
+def report_device_shortfall(
+    num_gpus: float, *, slots: int, healthy: int, hosted: int, placed: int
+) -> None:
+    """Warn, and record a decision, when a device stage gets fewer workers than devices hold.
+
+    Placing a stage on the devices that pass the health checks and fit the power budget is
+    right, and the fan-out trace records the count, at INFO. That is below the default log
+    level, so with profiling off a stage that ran on one device of four said nothing about the
+    other three. A shortfall is a degraded fleet the user can usually fix, so it is reported at
+    WARNING with how many slots each cause removed and the setting that governs it. Nothing is
+    reported when the stage holds every slot. Never raises.
+
+    Args:
+        num_gpus: Devices one worker holds.
+        slots: Workers the fleet's devices hold by nameplate.
+        healthy: Of those, the workers the devices passing the health checks hold.
+        hosted: Of those, the workers on nodes with cores to give them.
+        placed: The workers the stage was given after the power budget.
+    """
+    if placed >= slots:
+        return
+    unhealthy, coreless, unpowered = slots - healthy, healthy - hosted, hosted - placed
+    causes = [
+        f"{unhealthy} failed the health checks (accelerator.health)" if unhealthy > 0 else "",
+        f"{coreless} are on nodes with no cores to give a worker" if coreless > 0 else "",
+        (
+            f"{unpowered} were held back by the power budget (energy.power_budget_watts)"
+            if unpowered > 0
+            else ""
+        ),
+    ]
+    fixes = [
+        "repair or drain the failing devices, or set accelerator.health.enabled=False to "
+        "schedule on them regardless"
+        if unhealthy > 0
+        else "",
+        "raise energy.power_budget_watts if the rack can draw more" if unpowered > 0 else "",
+    ]
+    summary = (
+        f"the num_gpus={num_gpus:g} stage runs {placed} worker(s) where the fleet's devices "
+        f"hold {slots}: {'; '.join(c for c in causes if c)}"
+    )
+    remedy = "; ".join(f for f in fixes if f)
+    try:
+        get_logger("dist").warning(summary + (f". To use them, {remedy}" if remedy else ""))
+        events.publish(
+            events.DECISION,
+            **Decision(
+                subsystem="core",
+                category="device_shortfall",
+                summary=summary,
+                detail={
+                    "num_gpus": num_gpus,
+                    "slots": slots,
+                    "placed": placed,
+                    "unhealthy": unhealthy,
+                    "coreless": coreless,
+                    "unpowered": unpowered,
+                },
+            ).to_dict(),
+        )
+    except Exception as exc:  # observation must never fail a query
+        note_suppressed("dist", "report a device shortfall", exc)

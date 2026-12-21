@@ -62,7 +62,7 @@ from batcher.dist.executors.ray_runtime import (
     topology_scope,
     worker_node_memory_bytes,
 )
-from batcher.dist.executors.ray_runtime.trace import FanoutTrace
+from batcher.dist.executors.ray_runtime.trace import FanoutTrace, report_device_shortfall
 from batcher.dist.fleet.plan_id import with_query_shuffle_scope
 
 # The *predicate* only, imported eagerly: `global_window.offsets` sees nothing but `plan`,
@@ -533,7 +533,15 @@ def _accelerator_fill_workers(num_gpus: float) -> tuple[int, float] | None:
             if _device_slots(classes, num_gpus) > 0:
                 raise _unhealthy_pin(num_gpus, None, 0)
             return None
-        workers = _within_power_budget(sum(held for _, held in hosts), num_gpus, classes)
+        hosted = sum(held for _, held in hosts)
+        workers = _within_power_budget(hosted, num_gpus, classes)
+        report_device_shortfall(
+            num_gpus,
+            slots=_device_slots(classes, num_gpus),
+            healthy=_device_slots(classes, num_gpus, healthy=True),
+            hosted=hosted,
+            placed=workers,
+        )
         # Floored to a whole core so the grant is a number Ray can actually reserve, and at
         # least one so a device-dense node cannot ask for a fractional-core worker.
         num_cpus = max(1.0, float(int(min(cores / held for cores, held in hosts))))

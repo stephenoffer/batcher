@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import re
 
 import pytest
 
@@ -65,6 +66,21 @@ def test_a_denied_reservation_is_refused_rather_than_run_resident(denied, monkey
     assert denied["reserved"] == 1, "the run never reached the reservation it is about"
     assert denied["executed"] == 0, "the plan ran resident with the reservation denied"
     assert denied["resolved"] == 0, "the sources were read before the reservation was decided"
+
+
+def test_the_refusal_says_what_was_needed_where_and_against_what(denied, monkeypatch):
+    # A6: the refusal is the one report a user has when profiling is off, so it carries what
+    # the plan needed, the operator that binds that figure and what it was sized from, the
+    # budget it was refused against and how much of it other work held, and the settings that
+    # change the outcome.
+    monkeypatch.setattr(carbonite.ResourceManager, "estimate_is_advisory", lambda self, p: False)
+    with pytest.raises(MemoryBudgetExceededError) as refused:
+        _sort().collect(distributed=False)
+    text = str(refused.value)
+    assert re.search(r"needs an estimated [\d,]+ bytes", text), text
+    assert re.search(r"the largest share at Sort#\d+, sized from \w+ statistics", text), text
+    assert re.search(r"budget is [\d,]+ bytes, of which [\d,]+ (was|were) held", text), text
+    assert "memory.max_memory_bytes" in text
 
 
 def test_a_guessed_estimate_still_runs_as_before(denied, monkeypatch):

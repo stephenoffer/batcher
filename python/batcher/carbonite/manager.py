@@ -378,6 +378,34 @@ class ResourceManager:
 
         return _rests_on_a_guess(plan, binding_operator(plan))
 
+    def denial_report(self, plan: PhysicalPlan) -> str:
+        """Why the shared pool refused `plan`'s reservation, in terms a user can act on.
+
+        What the plan needs, the operator that binds that figure and the statistics it was
+        sized from, and the budget it was refused against with what other work held of it.
+        Read when the refusal happens, so a user has the facts without a profile running.
+
+        Args:
+            plan: The plan whose reservation `reserve` just refused.
+
+        Returns:
+            A clause for the refusal's message.
+        """
+        from batcher.carbonite.memory import binding_operator
+
+        text = f"it needs an estimated {self.estimated_bytes(plan):,} bytes"
+        binding = binding_operator(plan)
+        if binding is not None:
+            evidence = binding.properties.provenance.name.lower()
+            text += (
+                f", the largest share at {binding.kind}#{int(binding.op_id)}, "
+                f"sized from {evidence} statistics"
+            )
+        pool = current_process_pool()
+        limit = pool.limit if pool is not None else self._pool_budget()
+        held = pool.used if pool is not None else 0
+        return text + f"; the process-wide budget is {limit:,} bytes, of which {held:,} were held"
+
     def should_spill(self, plan: PhysicalPlan) -> bool:
         """Whether `plan` should run out-of-core rather than in memory.
 
