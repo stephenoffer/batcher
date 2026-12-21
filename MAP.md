@@ -1664,7 +1664,7 @@ Carbonite — the resource manager. **Resources, memory, and flow control only.*
 | `base.py` | 117 | Policy seams for the Carbonite resource manager. |
 | `cache.py` | 681 | The result cache — a memory-bounded, cost-aware store of materialized query results. |
 | `cache_disk.py` | 382 | The result cache's disk tier — where an evicted result goes instead of nowhere. |
-| `manager.py` | 798 | The Carbonite resource manager entry point. |
+| `manager.py` | 801 | The Carbonite resource manager entry point. |
 
 ### `batcher/carbonite/accel/` — 3 · subsystem
 

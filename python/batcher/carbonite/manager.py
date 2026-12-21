@@ -404,7 +404,10 @@ class ResourceManager:
         pool = current_process_pool()
         limit = pool.limit if pool is not None else self._pool_budget()
         held = pool.used if pool is not None else 0
-        return text + f"; the process-wide budget is {limit:,} bytes, of which {held:,} were held"
+        return (
+            text + f"; the process-wide budget is {limit:,} bytes, "
+            f"of which {held:,} were held by other work"
+        )
 
     def should_spill(self, plan: PhysicalPlan) -> bool:
         """Whether `plan` should run out-of-core rather than in memory.

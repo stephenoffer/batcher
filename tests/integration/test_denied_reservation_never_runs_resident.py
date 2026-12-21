@@ -79,7 +79,7 @@ def test_the_refusal_says_what_was_needed_where_and_against_what(denied, monkeyp
     text = str(refused.value)
     assert re.search(r"needs an estimated [\d,]+ bytes", text), text
     assert re.search(r"the largest share at Sort#\d+, sized from \w+ statistics", text), text
-    assert re.search(r"budget is [\d,]+ bytes, of which [\d,]+ (was|were) held", text), text
+    assert re.search(r"budget is [\d,]+ bytes, of which [\d,]+ were held by other work", text), text
     assert "memory.max_memory_bytes" in text
 
 
