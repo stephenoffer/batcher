@@ -1063,7 +1063,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `autoscale_request.py` | 200 | The autoscaler request lifecycle: scale a cluster up for a query, reclaim after. |
 | `capacity.py` | 636 | How many workers a cluster can actually *place*, as opposed to afford. |
 | `fleet_health.py` | 340 | Live device health across the fleet — every accelerator node, never cached. |
-| `hardware_probe.py` | 568 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
+| `hardware_probe.py` | 574 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
 | `lifecycle.py` | 724 | Ray lifecycle + single-node fallback for the distributed executor. |
 | `metering.py` | 233 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
 | `node_markers.py` | 95 | Which custom resource names a cluster's node *classes*. |
@@ -1518,7 +1518,7 @@ The join rule family — every rewrite that reshapes a join, in one package.
 | `outer_float.py` | 255 | Float a left/semi/anti join above the inner joins that only read its preserved side. |
 | `projection.py` | 191 | Push a derived projection through a join onto the side it reads, so the join |
 | `range_join.py` | 365 | Rewrite a cartesian join plus an inequality filter into a `RangeJoin`. |
-| `rewrites.py` | 579 | Join rewrites — change a join's type, push aggregates below it, and prune a side. |
+| `rewrites.py` | 589 | Join rewrites — change a join's type, push aggregates below it, and prune a side. |
 | `runtime_range.py` | 227 | Runtime join filters — the key range one side of a join implies about the other. |
 
 ### `batcher/kyber/rules/math_algebra/` — 3 · subsystem
@@ -2348,7 +2348,7 @@ Source connectors — the façade over the source implementation modules.
 | `imported.py` | 102 | An in-memory source's batches, with their import into the engine made once and reused. |
 | `inmemory.py` | 709 | `InMemorySource` — a relation already materialized as Arrow record batches. |
 | `inmemory_aggregates.py` | 285 | Exact aggregate answers over an immutable in-memory Arrow relation. |
-| `inmemory_stats.py` | 522 | Lazy EXACT column statistics over an immutable in-memory Arrow relation. |
+| `inmemory_stats.py` | 529 | Lazy EXACT column statistics over an immutable in-memory Arrow relation. |
 | `iterator.py` | 213 | `IteratorSource` — a streaming relation backed by a re-iterable batch factory. |
 | `materialized.py` | 76 | `MaterializedSource` — a distributed stage's result, left partitioned on disk. |
 | `path_column.py` | 320 | `include_path=` — a file read that also says which file each row came from. |
@@ -2378,7 +2378,7 @@ Splits — independently-readable, picklable slices of a source.
 
 | module | lines | what it is |
 |---|---|---|
-| `columnar_footer.py` | 511 | Footer-derived statistics for columnar formats (Parquet, ORC, Arrow IPC). |
+| `columnar_footer.py` | 528 | Footer-derived statistics for columnar formats (Parquet, ORC, Arrow IPC). |
 | `file_identity.py` | 215 | A cheap identity token for a file, so a metadata cache cannot serve a stale answer. |
 | `file_listing.py` | 60 | Statistics for a source where one row *is* one file, read from the listing alone. |
 | `file_skipping.py` | 415 | Manifest-driven file skipping — turn a pushed predicate into a surviving-file set. |
@@ -2816,7 +2816,7 @@ Resource contracts between Kyber (optimizer), Carbonite (resource manager), and 
 | `cluster.py` | 444 | The *shape* of the fleet a plan is optimized for — nodes, devices, and the wires between. |
 | `constraints.py` | 136 | What binds a query's resources, who set each bound, and how long it holds. |
 | `fleet_plan.py` | 210 | How a fleet of unequal machines is cut into worker slots — the pure sizing, no Ray. |
-| `hardware.py` | 282 | The machine Kyber is planning *for* — the binding node, and the fleet it sits in. |
+| `hardware.py` | 281 | The machine Kyber is planning *for* — the binding node, and the fleet it sits in. |
 | `locality.py` | 288 | How workers land on the fleet's nodes, and how much of an exchange each tier carries. |
 | `storage.py` | 139 | Where a cached result is allowed to live — the `StorageLevel` contract. |
 
@@ -2984,9 +2984,9 @@ Effective hardware detection — what this process's machine really is and reall
 | `isa.py` | 215 | CPU identity and instruction-set features — what this silicon can actually execute. |
 | `memory.py` | 212 | The memory ceiling and page geometry this process runs under. |
 | `mig.py` | 162 | Multi-Instance GPU profiles — which partitionings a device model actually offers. |
-| `nvml.py` | 536 | Live device telemetry through NVML — what a GPU is *doing*, not what it is. |
+| `nvml.py` | 593 | Live device telemetry through NVML — what a GPU is *doing*, not what it is. |
 | `probes.py` | 114 | The one hook that clears every memoized hardware reading. |
-| `profile.py` | 386 | The machine's identity — one record of what this hardware is, and a key that names it. |
+| `profile.py` | 405 | The machine's identity — one record of what this hardware is, and a key that names it. |
 | `storage.py` | 286 | The block device behind a directory — what spilling to it will actually cost. |
 | `sysfs.py` | 237 | Reading a kernel pseudo-file, where "absent" means "unknown" rather than "error". |
 | `topology.py` | 188 | NUMA and SMT topology — which cores are really independent, and where memory is cheap. |

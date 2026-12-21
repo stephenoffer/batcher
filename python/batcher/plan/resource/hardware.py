@@ -210,11 +210,10 @@ class HardwareProfile:
 
         `accelerator_type` is the model every GPU node shares, or `""` on a mixed fleet — the
         same rule `cluster_accelerator_type()` follows, because there is no honest single
-        answer when the models differ. `fingerprint` follows that rule exactly: the
-        hardware-scoping key every probed worker shares, `""` when they differ or none could be
-        probed. A caller reading a machine-scoped learned value then gets the workers' key on a
-        uniform fleet and falls back to its own on a mixed one, which is the pre-existing
-        behavior and errs toward the model it already had rather than toward a blend.
+        answer when the models differ. `fingerprint` does not follow that rule: it is the
+        hardware-scoping key every probed worker shares, a key of its own for a mixed fleet,
+        and `""` only when none could be probed. Falling back to the caller's own key on a
+        mixed fleet filed what was learned about the workers under the driver's machine.
 
         `cluster` is the fleet's shape. `None` — what a caller that cannot read per-node
         topology passes, and what every existing caller passed before it existed — leaves it

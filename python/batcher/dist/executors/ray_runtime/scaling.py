@@ -669,7 +669,7 @@ def _cluster_hardware_profile() -> HardwareProfile | None:
         # The machine class anything learned in machine units about this fleet is keyed by.
         # Kyber runs here on the driver, which executes none of the work, so without this the
         # cost coefficients and CPU shares it reads back describe the driver's machine and every
-        # worker's measurement is dropped at the reader. `""` on a mixed fleet.
+        # worker's measurement is dropped at the reader. A mixed fleet has a class of its own.
         fingerprint=probe.cluster_worker_fingerprint(),
         # The volume the *workers* spill to. Priced from the driver's own disk, an
         # out-of-core plan on a fleet with network-attached scratch was costed as though it

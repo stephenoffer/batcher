@@ -38,12 +38,14 @@ as "not reported" and callers keep whatever default they had.
 from __future__ import annotations
 
 import functools
+import os
 from dataclasses import dataclass
 
 __all__ = [
     "DeviceTelemetry",
     "device_processes",
     "device_telemetry",
+    "driver_version",
     "host_pid",
     "nvml_available",
     "nvml_session",
@@ -52,6 +54,7 @@ __all__ = [
     "reset_nvml_probe",
     "throttled_devices",
     "total_power_watts",
+    "visible_partition",
 ]
 
 
@@ -174,6 +177,60 @@ def _nvml():
 #: one memo left the other holding a stale module. Bound to the function object rather than
 #: wrapping it, so the memo is shared too and `reset_nvml_probe()` clears both views at once.
 nvml_session = _nvml
+
+
+def driver_version() -> str:
+    """The accelerator driver's major version (``"550"``), or `""` when NVML cannot say.
+
+    Part of the machine class (`HardwareProfile.fingerprint`): a timing learned under one
+    driver is not evidence about another. Keyed by the major version, so a patch release does
+    not discard every timing learned under the driver it patches.
+
+    Returns:
+        The major version, or `""` without NVML.
+    """
+    nv = _nvml()
+    if nv is None:
+        return ""
+    return _decode(_read(nv.nvmlSystemGetDriverVersion, "")).split(".", 1)[0]
+
+
+#: Where a process is handed its devices: CUDA's own variable, and the NVIDIA container
+#: runtime's. A MIG slice appears in either by its ``MIG-`` UUID.
+_VISIBLE_DEVICES = ("CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES")
+
+
+def visible_partition() -> str:
+    """The MIG profile of the device slices this process was handed, or `""` for whole devices.
+
+    A slice reports its parent board's model, so without this a seventh of a board shared
+    every learned timing with the whole board. NVML names a slice by its UUID (for example
+    ``"... MIG 1g.5gb"``); when it cannot, ``"mig"`` still keeps the slice apart from the board.
+    Not yet exercised on MIG hardware.
+
+    Returns:
+        The slices' profiles, comma-joined and sorted, ``"mig"`` when NVML cannot name them,
+        or `""` when the process holds whole devices.
+    """
+    uuids = sorted(
+        {
+            device.strip()
+            for variable in _VISIBLE_DEVICES
+            for device in os.environ.get(variable, "").split(",")
+            if device.strip().startswith("MIG-")
+        }
+    )
+    if not uuids:
+        return ""
+    nv = _nvml()
+    if nv is None:
+        return "mig"
+    names = {
+        _decode(_read(lambda u=uuid: nv.nvmlDeviceGetName(nv.nvmlDeviceGetHandleByUUID(u)), ""))
+        for uuid in uuids
+    }
+    profiles = sorted({name.rsplit(" MIG ", 1)[1] for name in names if " MIG " in name})
+    return ",".join(profiles) or "mig"
 
 
 def nvml_available() -> bool:

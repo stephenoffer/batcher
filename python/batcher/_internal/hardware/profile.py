@@ -44,6 +44,7 @@ from batcher._internal.hardware.isa import (
     vendor_display_name,
 )
 from batcher._internal.hardware.memory import machine_memory_bytes, page_size_bytes
+from batcher._internal.hardware.nvml import driver_version, visible_partition
 from batcher._internal.hardware.storage import device_class
 from batcher._internal.hardware.topology import numa_node_count, physical_core_count
 
@@ -115,6 +116,12 @@ class HardwareProfile:
     fabric_class: str = ""
     #: Operating system name, since the same silicon behaves differently across kernels.
     platform_system: str = ""
+    #: The accelerator driver's major version (`nvml.driver_version`), or `""` on a machine
+    #: with no accelerator or no driver reading.
+    driver: str = ""
+    #: The MIG profile of the device slices this process holds (`nvml.visible_partition`), or
+    #: `""` for whole devices.
+    device_partition: str = ""
 
     @property
     def total_cache_bytes(self) -> int:
@@ -210,6 +217,13 @@ class HardwareProfile:
             # on shuffle windows and spill thresholds an order of magnitude apart — blending
             # them is exactly what this key exists to prevent.
             material = f"{material}|fabric={self.fabric_class}"
+        # The driver and a device partition, appended on the same terms as the fabric: only
+        # where there is one, so a machine without either keeps the class, and the timings,
+        # it always had. A timing learned under one driver is not evidence about another,
+        # and a MIG slice reports its parent board's model.
+        for name, value in (("driver", self.driver), ("partition", self.device_partition)):
+            if value:
+                material = f"{material}|{name}={value}"
         return hashlib.sha256(material.encode()).hexdigest()[:_DIGEST_CHARS]
 
     def to_dict(self) -> dict[str, Any]:
@@ -235,6 +249,8 @@ class HardwareProfile:
             "fabric_class": self.fabric_class,
             "accelerators": list(self.accelerators),
             "platform_system": self.platform_system,
+            "driver": self.driver,
+            "device_partition": self.device_partition,
         }
 
 
@@ -294,6 +310,7 @@ def hardware_profile() -> HardwareProfile:
     """
     global _PROFILE
     if _PROFILE is None:
+        accelerators = _accelerator_names()
         _PROFILE = HardwareProfile(
             logical_cpus=available_cpu_count(),
             physical_cores=physical_core_count(),
@@ -305,9 +322,11 @@ def hardware_profile() -> HardwareProfile:
             model=cpu_model_name(),
             page_bytes=page_size_bytes(),
             storage_class=device_class(_scratch_dir()),
-            accelerators=_accelerator_names(),
+            accelerators=accelerators,
             fabric_class=_fabric_class(),
             platform_system=platform.system(),
+            driver=driver_version() if accelerators else "",
+            device_partition=visible_partition() if accelerators else "",
         )
     return _PROFILE
 

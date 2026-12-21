@@ -24,6 +24,7 @@ exact value the field held before, so a cluster that can't be probed plans as it
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import time
 
 from batcher._internal.logging import get_logger, note_suppressed
@@ -331,7 +332,7 @@ def cluster_measured_gpu_memory_bytes() -> int:
 
 
 def cluster_worker_fingerprint() -> str:
-    """The hardware-scoping key every probed worker shares, or `""` when they differ.
+    """The hardware-scoping key of the probed workers: their shared class, or one for the mix.
 
     The key under which anything learned in *machine units* about this fleet is stored: a cost
     coefficient in nanoseconds per row, a measured CPU utilization, a spill threshold. Kyber
@@ -339,17 +340,22 @@ def cluster_worker_fingerprint() -> str:
     under the driver's own key describes the wrong machine — and on a fat head node beside small
     workers it is wrong by the whole reason the scoping exists.
 
-    `""` on a mixed fleet, following the same rule as `accelerator_type`: there is no single
-    honest answer, and every consumer then falls back to its local key. A mixed fleet is
-    *reported* by `warn_once_if_fleet_is_mixed`, so the condition is visible rather than
-    silently degrading.
+    A mixed fleet is a class of its own: a digest of the distinct worker classes, in any
+    order. It used to be `""`, and every consumer then fell back to its local key, which is
+    the driver's: everything learned about a mixed fleet's workers was filed under a machine
+    that ran none of the work. A mix shares learned timings with neither of its members nor
+    the driver, so its cost calibration, read from feedback rows filed under each worker's own
+    class, starts from the defaults. A mixed fleet is still *reported* by
+    `warn_once_if_fleet_is_mixed`.
 
     Returns:
-        The shared worker fingerprint, or `""` when the fleet is mixed or unprobeable.
+        The shared worker fingerprint, the mix's, or `""` when the fleet is unprobeable.
     """
     keys = {str(p.get("fingerprint", "") or "") for p in cluster_hardware_profiles()}
     keys.discard("")
-    return keys.pop() if len(keys) == 1 else ""
+    if len(keys) <= 1:
+        return keys.pop() if keys else ""
+    return hashlib.sha256(("mix|" + ",".join(sorted(keys))).encode()).hexdigest()[:12]
 
 
 #: Granularity the node memory figure is bucketed to before it keys a node shape. Nodes of one
