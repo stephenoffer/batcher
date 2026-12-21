@@ -29,9 +29,11 @@ from batcher._internal.hardware.memory import machine_memory_bytes
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
 from batcher.config.env import env_float, env_int
+from batcher.io.filesystem import resolve_filesystem
 from batcher.io.source.readahead import native_read_depth, projected_rg_bytes
 from batcher.io.source.readahead import ordered_concurrent as _ordered_concurrent
 from batcher.io.splits import Split
+from batcher.io.stats.file_identity import files_version
 from batcher.plan.types import retained_bytes
 
 # Splits a worker reads ahead concurrently while folding the current one. A distributed
@@ -274,13 +276,23 @@ def _scannable_fragments(splits):
     return frags or None
 
 
-def _scan_cache_key(splits, projection, predicate) -> tuple:
+def _scan_cache_key(splits, projection, predicate) -> tuple | None:
     """A stable key for a partition's decoded batches: which row-groups, which columns,
-    which pushed predicate. `identity()` encodes file + row-groups; the projection and
-    predicate are part of the result, so they must be part of the key."""
+    which pushed predicate, and which version of each file.
+
+    `identity()` encodes file + row-groups; the projection and predicate are part of the
+    result, so they must be part of the key. So is the version: `FileSink` writes
+    deterministic names, so an overwrite reuses every path, and a key without it served a
+    rewritten file's previous rows from any worker that had read the old one. `None` when a
+    file cannot be identified, because nothing could then tell a later rewrite apart; the
+    caller reads uncached."""
+    paths = sorted({path for path, _ in _scannable_fragments(splits) or ()})
+    version = files_version(paths, resolve_filesystem(paths[0])) if paths else None
+    if version is None:
+        return None
     ids = tuple(sorted(s.identity() for s in splits))
     proj = tuple(projection) if projection is not None else ()
-    return (ids, proj, repr(predicate))
+    return (ids, version, proj, repr(predicate))
 
 
 _SCAN_CACHE_HITS = 0
@@ -336,10 +348,11 @@ def _read_split_batches(splits, projection, predicate, on_read_error="error"):
     (the split→worker assignment is deterministic), so the first read decodes from object
     storage and caches the result and later reads of the same data + projection +
     predicate skip S3 and decode entirely — the warm path runs at compute speed, where
-    Batcher beats the read-bound competition. Parquet files are immutable, so a cached
-    decode is byte-identical to a fresh one. Falls through to a normal (uncached) read
-    when caching is off, the splits aren't cacheable row-groups, or the partition exceeds
-    the cache budget (then it just streams).
+    Batcher beats the read-bound competition. A Parquet file is *not* immutable under its
+    name (an overwrite reuses `part-00000.parquet`), so the key carries each file's size and
+    mtime and a rewrite misses. Falls through to a normal (uncached) read when caching is
+    off, the splits aren't cacheable row-groups, a file cannot be stat-ed, or the partition
+    exceeds the cache budget (then it just streams).
 
     Under ``on_read_error="skip"`` the read bypasses the cache and the coalesced bulk
     scans for the per-split reader, so an unreadable split is skipped in isolation without
@@ -350,6 +363,9 @@ def _read_split_batches(splits, projection, predicate, on_read_error="error"):
         yield from _read_split_batches_uncached(splits, projection, predicate, on_read_error)
         return
     key = _scan_cache_key(splits, projection, predicate)
+    if key is None:
+        yield from _read_split_batches_uncached(splits, projection, predicate)
+        return
     cached = _scan_cache_get(key)
     if cached is not None:
         yield from cached
