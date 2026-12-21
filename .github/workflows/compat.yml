@@ -108,7 +108,16 @@ jobs:
           path: ${{ runner.temp }}/resolved-requirements.txt
 
       - name: Run the deterministic suite
+        env:
+          BATCHER_SKIP_LEDGER: ${{ runner.temp }}/skip-ledger.json
         run: pytest $(just --evaluate COV_PATHS) -q --junitxml="$RUNNER_TEMP/junit.xml"
+
+      - name: Upload the skip ledger
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: skip-ledger-${{ matrix.package }}-${{ matrix.bound }}
+          path: ${{ runner.temp }}/skip-ledger.json
 
       - name: Say what broke
         if: ${{ !cancelled() }}

@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+import _skip_ledger
+
 _DOCS_TESTS = Path(__file__).parent / "docs"
 
 # The heavy optional backends `ci.yml` deliberately does NOT install (it runs `.[dev]`):
@@ -50,6 +52,9 @@ def _backend_available(name: str) -> bool:
 
 
 _MISSING_BACKENDS = frozenset(b for b in _OPTIONAL_BACKENDS if not _backend_available(b))
+
+#: Which optional backends this environment has, as the skip ledger records it (`_skip_ledger`).
+_BACKENDS = {b: b not in _MISSING_BACKENDS for b in _OPTIONAL_BACKENDS}
 
 #: Node ids of the failures `pytest_runtest_makereport` turned into skips this session.
 _CONVERTED_SKIPS: list[str] = []
@@ -112,8 +117,24 @@ def pytest_runtest_makereport(item, call):
         _CONVERTED_SKIPS.append(item.nodeid)
 
 
+def pytest_sessionstart(session):
+    """Stop a lane whose expected backend is missing before it can skip its way to green."""
+    _skip_ledger.require_expected_backends(_BACKENDS)
+
+
+def pytest_runtest_logreport(report):
+    """Record every skipped test for the ledger, marking those this file converted."""
+    _skip_ledger.record(report, converted=report.nodeid in _CONVERTED_SKIPS)
+
+
+def pytest_collectreport(report):
+    """Record a module skipped whole at collection, such as by a top-level `importorskip`."""
+    _skip_ledger.record(report)
+
+
 def pytest_terminal_summary(terminalreporter):
     """Say how many failures became skips, so a converted failure is never silent."""
+    _skip_ledger.summary(terminalreporter)
     if _CONVERTED_SKIPS:
         terminalreporter.write_sep(
             "-", f"{len(_CONVERTED_SKIPS)} failure(s) skipped: an optional backend is absent"
@@ -125,7 +146,8 @@ def pytest_terminal_summary(terminalreporter):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """Fail the run when Ray never came up, even though its dependents only skipped."""
+    """Write the skip ledger, and fail the run when Ray never came up."""
+    _skip_ledger.write(_BACKENDS)
     if ray_cluster := sys.modules.get("_ray_cluster"):
         ray_cluster.fail_session_on_ray_infrastructure(session)
 
