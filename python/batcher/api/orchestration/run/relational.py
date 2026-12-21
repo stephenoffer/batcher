@@ -87,17 +87,46 @@ def run_relational(
     Raises:
         PlanError: Carbonite's admission policy rejected the plan.
     """
-    import contextlib
-
     from batcher import carbonite
 
-    scope: contextlib.AbstractContextManager = contextlib.nullcontext()
     # One manager for the whole query, not one per question. It carries a `PressureMonitor`
     # whose hysteresis average is documented as "per-`ResourceManager` and therefore
     # per-query" — constructing a second one here to ask a second question gave that monitor
     # a fresh, immediately-discarded average, which is the opposite of what the smoothing is
-    # for. Sharing it is both the cheaper and the more faithful reading.
+    # for. Sharing it is both the cheaper and the more faithful reading. It also holds the
+    # query's memory grant, which every manager the run builds copies.
     rm = carbonite.ResourceManager(hub=ctx.hub)
+    # Hold an execution slot for the whole run, and narrow this query's pool to its share
+    # of the machine. Both are no-ops when `execution.max_concurrent_queries` is 0, which
+    # is the default — so an unconfigured deployment executes exactly as before.
+    #
+    # The grant is threaded through the SAME `config_context` the adaptive morsel sizing
+    # already uses rather than a second mechanism: one scoped-config path means one place
+    # where "what does this query think the machine looks like" is answered.
+    #
+    # `query_scope` wraps the whole thing so the execution has a cancellable id and Ctrl-C
+    # reaches it. It is outermost of the three because a query queued for an admission slot
+    # should be interruptible too — a user waiting on a full queue is exactly who reaches
+    # for Ctrl-C, and a scope inside `admit()` would not have been entered yet.
+    #
+    # The memory grant is revalidated once the slot is granted, and the query is sized only
+    # then: sized before it queued, it ran against memory read before the wait.
+    with query_scope(), rm.admit() as grant:
+        rm.revalidate()
+        with _with_grant(_adapted_sizing(rm, plan), grant):
+            return run_seeded_topn(
+                plan,
+                sources,
+                ctx,
+                lambda target: _run_relational(
+                    target, sources, ctx, rm, distributed=distributed, materialize=materialize
+                ),
+                materialize=materialize,
+            )
+
+
+def _adapted_sizing(rm, plan: LogicalPlan) -> contextlib.AbstractContextManager:
+    """The config scope that applies Carbonite's morsel sizing for this plan, or a no-op."""
     if active_config().execution.adaptive_morsel_sizing:
         # Pass the hub so the morsel target reflects the *learned* per-family peak memory
         # (Carbonite's `LearnedMemoryModel` over recorded `m_peak_bytes`), not just live
@@ -112,33 +141,8 @@ def run_relational(
         # `available_schema` over-states what flows — see that function.
         adapted = rm.recommended_config(families, plan, carried_columns(plan))
         if adapted is not None:
-            scope = config_context(adapted)
-    # Hold an execution slot for the whole run, and narrow this query's pool to its share
-    # of the machine. Both are no-ops when `execution.max_concurrent_queries` is 0, which
-    # is the default — so an unconfigured deployment executes exactly as before.
-    #
-    # The grant is threaded through the SAME `config_context` the adaptive morsel sizing
-    # already uses rather than a second mechanism: one scoped-config path means one place
-    # where "what does this query think the machine looks like" is answered.
-    #
-    # `query_scope` wraps the whole thing so the execution has a cancellable id and Ctrl-C
-    # reaches it. It is outermost of the three because a query queued for an admission slot
-    # should be interruptible too — a user waiting on a full queue is exactly who reaches
-    # for Ctrl-C, and a scope inside `admit()` would not have been entered yet.
-    with (
-        query_scope(),
-        rm.admit() as grant,
-        _with_grant(scope, grant),
-    ):
-        return run_seeded_topn(
-            plan,
-            sources,
-            ctx,
-            lambda target: _run_relational(
-                target, sources, ctx, rm, distributed=distributed, materialize=materialize
-            ),
-            materialize=materialize,
-        )
+            return config_context(adapted)
+    return contextlib.nullcontext()
 
 
 @contextlib.contextmanager
@@ -326,7 +330,12 @@ def _run_relational_scoped(
     # is only real if a `False` actually changes behavior. The sources are read only once the
     # reservation is decided: resolving them first held every one in memory before the
     # budget had been asked.
-    with rm.reserve(rm.estimated_bytes(opt)) as granted:
+    #
+    # The charge is the total the in-memory route was chosen on, the resident input with the
+    # plan's working state, not the state alone: deciding on one figure and reserving another
+    # let two queries that saw the same free bytes both read their input resident.
+    need = max(rm.estimated_bytes(opt), rm.resident_total_bytes(input_bytes, opt, held_bytes=held))
+    with rm.reserve(rm.in_memory_charge(need, opt)) as granted:
         if not granted:
             from batcher.plan.profile.usage import UsageStopwatch
 
@@ -349,7 +358,7 @@ def _run_relational_scoped(
             # denial into permission; only an estimate that rests on a guess does, by the
             # admission contract.
             if not rm.estimate_is_advisory(opt):
-                raise _reservation_denied(rm.denial_report(opt))
+                raise _reservation_denied(rm.denial_report(opt, need))
         resolved = resolve_sources(sources, opt, ctx)
         # The phase a reader came for: everything above it is planning (`orchestration.phases`).
         phases.begin("core.execute")

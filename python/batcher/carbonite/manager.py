@@ -122,28 +122,36 @@ class ResourceManager:
         # a channel that has been observed to oscillate); the static default on a cold store.
         # A manager built for the same query as `owner` shares its monitor rather than
         # starting a second sampler with its own hysteresis and flap count.
+        #
+        # The envelope is the query's memory grant, sampled ONCE so sizing, admission, spill
+        # and reserve all reason about one figure. A manager built for the same query copies
+        # the owner's grant and its revision rather than sampling again: each manager taking
+        # its own reading sized a query against one figure and admitted it against another.
         if owner is not None:
             self._pressure = owner._pressure
+            self._envelope, self._revision = owner._envelope, owner._revision
         else:
             alpha = hysteresis_alpha_from_flap(load_flap_rate(hub))
             self._pressure = PressureMonitor(self._config, hysteresis_alpha=alpha)
-        # Sample the query's memory envelope ONCE so admission, spill, and reserve
-        # all reason about the same figure (no live-RAM drift between decisions).
-        self._envelope = self._pressure.envelope_bytes()
+            self._envelope, self._revision = self._pressure.envelope_bytes(), 0
         # And divide it by the queries actually running, the way the concurrency limiter
         # already divides the cores. Without this, N concurrent queries each size their
         # spill decision against the whole envelope and all N take the in-memory path.
         # `1.0` — and therefore no change at all — whenever concurrency is unbounded, which
         # is the default. See `policies.concurrency.query_memory_share`.
         self._share = _memory_share(self._config)
-        self._query_envelope = int(self._envelope * self._share)
-        self._ctx = ResourceContext(
-            config=self._config, envelope_bytes=self._query_envelope, memory_model=self._mem_model
-        )
         self._admission = admission or BudgetingAdmission()
         self._flow_control = flow_control or StaticCreditFlowControl()
         self._memory = memory or OperatorMemoryEstimator()
         self._scheduling = scheduling or DefaultSchedulingPolicy()
+        self._size_to_grant()
+
+    def _size_to_grant(self) -> None:
+        """Derive every budget from the current grant, `_envelope`."""
+        self._query_envelope = int(self._envelope * self._share)
+        self._ctx = ResourceContext(
+            config=self._config, envelope_bytes=self._query_envelope, memory_model=self._mem_model
+        )
         # Every out-of-core decision, sized off one peak (cached per plan) and one budget.
         self._spill = SpillAdvisor(
             self._config,
@@ -154,6 +162,28 @@ class ResourceManager:
             self._envelope,
             self._share,
         )
+
+    @property
+    def revision(self) -> int:
+        """The revision of this query's memory grant: bumped each time `revalidate` narrows it."""
+        return self._revision
+
+    def revalidate(self) -> int:
+        """Re-read the envelope once the query holds its execution slot, narrowing the grant.
+
+        A query sized against memory read before it queued for a slot was sized against what
+        the box had then. Called when the slot is granted, this narrows the grant to what is
+        there now and bumps its revision. It never widens it: memory that came back while the
+        query waited may be gone again before it runs, and a grant only ever shrinks.
+
+        Returns:
+            The grant revision now in force.
+        """
+        now = self._pressure.envelope_bytes()
+        if now < self._envelope:
+            self._envelope, self._revision = now, self._revision + 1
+            self._size_to_grant()
+        return self._revision
 
     def validate(self, plan: PhysicalPlan) -> FeasibilityVerdict:
         """Check whether `plan` can run within available resources.
@@ -378,7 +408,7 @@ class ResourceManager:
 
         return _rests_on_a_guess(plan, binding_operator(plan))
 
-    def denial_report(self, plan: PhysicalPlan) -> str:
+    def denial_report(self, plan: PhysicalPlan, needed: int) -> str:
         """Why the shared pool refused `plan`'s reservation, in terms a user can act on.
 
         What the plan needs, the operator that binds that figure and the statistics it was
@@ -387,13 +417,14 @@ class ResourceManager:
 
         Args:
             plan: The plan whose reservation `reserve` just refused.
+            needed: The bytes that reservation asked for.
 
         Returns:
             A clause for the refusal's message.
         """
         from batcher.carbonite.memory import binding_operator
 
-        text = f"it needs an estimated {self.estimated_bytes(plan):,} bytes"
+        text = f"it needs an estimated {needed:,} bytes"
         binding = binding_operator(plan)
         if binding is not None:
             evidence = binding.properties.provenance.name.lower()
@@ -582,6 +613,35 @@ class ResourceManager:
         separately. See `policies.spill_advice.SpillAdvisor.resident_total_exceeds_budget`.
         """
         return self._spill.resident_total_exceeds_budget(input_bytes, plan, held_bytes=held_bytes)
+
+    def resident_total_bytes(
+        self, input_bytes: int, plan: PhysicalPlan, *, held_bytes: int = 0
+    ) -> int:
+        """The bytes the in-memory path holds: the figure `resident_total_exceeds_budget` weighs.
+
+        `0` when the input is unsized. See `in_memory_charge` for what is reserved against it.
+        """
+        return self._spill.resident_total_bytes(input_bytes, plan, held_bytes=held_bytes)
+
+    def in_memory_charge(self, need: int, plan: PhysicalPlan) -> int:
+        """What the in-memory path reserves for a run that holds `need` bytes resident.
+
+        `need` itself, so the bytes a query decided it could hold are the bytes it takes from
+        the pool: deciding on the resident total and reserving only the plan's state let two
+        queries that saw the same free bytes both read their input resident. Capped at the
+        whole pool, but never below the plan's own state. A plan that needs more than the pool
+        and has no out-of-core path runs resident as the last resort; capped, it still does so
+        alone, and claims every byte while it runs, so concurrent work is not admitted into
+        memory it is already over.
+
+        Args:
+            need: The resident total the in-memory route was chosen on.
+            plan: The plan about to run.
+
+        Returns:
+            The bytes to pass to `reserve`.
+        """
+        return max(self.estimated_bytes(plan), min(need, self._pool_budget()))
 
     def recommend_spill_partitions(self, plan: PhysicalPlan) -> int | None:
         """Out-of-core buckets to shard `plan`'s spilled state into, or `None` to keep the

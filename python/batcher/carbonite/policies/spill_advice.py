@@ -248,8 +248,27 @@ class SpillAdvisor:
         Returns:
             True when the two together do not fit, so the query should go out of core.
         """
+        total = self.resident_total_bytes(input_bytes, plan, held_bytes=held_bytes)
+        return total > 0 and total > self.hard_budget()
+
+    def resident_total_bytes(
+        self, input_bytes: int, plan: PhysicalPlan, *, held_bytes: int = 0
+    ) -> int:
+        """The bytes the in-memory path holds resident; `resident_total_exceeds_budget` weighs it.
+
+        Also what that path reserves, so the bytes a query decided it could hold are the bytes
+        it takes from the pool.
+
+        Args:
+            input_bytes: Metadata-only estimate of the resident input, or `0` for unknown.
+            plan: The physical plan about to run.
+            held_bytes: The share of `input_bytes` already held before the query began.
+
+        Returns:
+            The total, or `0` when the input is unsized.
+        """
         if input_bytes <= 0:
-            return False
+            return 0
         widest = self._widest_intermediate(input_bytes, plan)
         # `2 *`, because the materializing path holds two of these at once, and for the same
         # reason on both terms. A mergeable operator holds its partials *and* the merged
@@ -274,7 +293,7 @@ class SpillAdvisor:
         # over-estimating costs latency, under-estimating costs the process -- taken
         # deliberately rather than by accident.
         added = max(0, input_bytes - held_bytes)
-        return added + 2 * max(0, self.peak_bytes(plan), widest) > self.hard_budget()
+        return added + 2 * max(0, self.peak_bytes(plan), widest)
 
     def _widest_intermediate(self, input_bytes: int, plan: PhysicalPlan) -> int:
         """Bytes of the largest operator *output* the materializing path holds resident.
