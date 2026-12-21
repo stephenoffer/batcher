@@ -53,7 +53,7 @@ from batcher.kyber.learned_tuning.crossover import (
 )
 from batcher.kyber.learned_tuning.priors import (
     learned_partial_agg,
-    learned_partition_count,
+    learned_shuffle_rows,
     learned_signature_rows,
     record_group_reduction,
     record_partition_rows,
@@ -66,7 +66,7 @@ __all__ = [
     "learned_broadcast_max_bytes",
     "learned_join_strategy",
     "learned_partial_agg",
-    "learned_partition_count",
+    "learned_shuffle_rows",
     "learned_signature_rows",
     "learned_sort_merge_min_rows",
     "record_adaptive_route",

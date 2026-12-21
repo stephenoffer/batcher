@@ -51,6 +51,35 @@ def test_auto_num_partitions_falls_back_when_unknown(monkeypatch):
     assert auto_num_partitions(plan, sources, hub=None) == DEFAULT_PARTITIONS
 
 
+@pytest.mark.parametrize("columns", [1, 2, 8, 64])
+def test_a_learned_row_count_keeps_the_byte_floor(columns):
+    """The measured rows replace the estimate inside the sizing rule, not the rule (M4).
+
+    The seed used to be a partition count from rows alone, so once 8,192 rows of two int64
+    columns were learned, the 16 partitions their 128 KiB asked of an 8 KiB target became 4.
+    Across 1 to 64 columns the warm count holds the cold one's payload floor.
+    """
+    import batcher as bt
+    from batcher.config import option_context
+    from batcher.kyber.learned_tuning.priors import record_partition_rows
+    from batcher.kyber.signature import plan_signature
+    from batcher.metadata.backends.in_process import InProcessBackend
+    from batcher.metadata.hub import MetadataHub
+
+    table = pa.table({f"c{i}": pa.array(range(8192), pa.int64()) for i in range(columns)})
+    ds = bt.from_arrow(table).sort("c0")
+    hub = MetadataHub(InProcessBackend())
+    with (
+        option_context("optimizer.target_rows_per_task", 2048),
+        option_context("optimizer.target_bytes_per_task", 8192),
+    ):
+        cold = auto_num_partitions(ds._plan, ds._sources, hub)
+        record_partition_rows(hub, plan_signature(ds._plan), 8192)
+        warm = auto_num_partitions(ds._plan, ds._sources, hub)
+    assert cold == min(max(4, 8 * columns), _MAX_PARTITIONS)  # rows give 4; bytes give 8 a column
+    assert warm == cold
+
+
 def test_resolve_auto_config_fills_memory_budget():
     # An unset memory cap (the default) is auto-sensed and frozen, so the data-plane
     # spill budget becomes positive — a zero-config query spills instead of OOMing.

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "learned_partial_agg",
-    "learned_partition_count",
+    "learned_shuffle_rows",
     "learned_signature_rows",
     "record_group_reduction",
     "record_partition_rows",
@@ -83,23 +83,22 @@ def record_partition_rows(hub: MetadataHub | None, signature: str, rows: float) 
     _record_scalar(hub, _NS_PART, signature, "rows", rows)
 
 
-def learned_partition_count(
-    hub: MetadataHub | None, signature: str, target_rows: int
-) -> int | None:
-    """A partition prior from measured shuffle rows (`ceil(rows / target_rows)`), or `None`.
+def learned_shuffle_rows(hub: MetadataHub | None, signature: str) -> float | None:
+    """The rows this breaker measured itself shuffling, or `None` before any were recorded.
 
-    Fan-out from the *measured* volume this breaker actually shuffled, not a cold estimate, so a
-    recurring stage shards to fit memory on the first re-run. A partition count only shards data,
-    so any value produces the identical result.
+    The measured volume, not a partition count derived from it. A count is rows over a row
+    target, and a breaker's partitions are sized by bytes as well as rows, so the caller needs
+    the rows to apply both: a seed that was already a row count skipped the byte half, and a
+    wide relation that sized to 16 partitions cold sized to 4 once its rows were learned (M4).
     """
-    if hub is None or target_rows <= 0:
+    if hub is None:
         return None
     try:
         entry = hub.get_keyed_param(_NS_PART, signature) or {}
         rows = entry.get("rows")
         if rows is None or float(rows) <= 0.0:
             return None
-        return max(1, math.ceil(float(rows) / target_rows))
+        return float(rows)
     except Exception as exc:  # pragma: no cover - best-effort learned prior
         note_suppressed("kyber", "read partition rows", exc)
         return None

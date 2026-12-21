@@ -18,7 +18,7 @@ import pytest
 
 from batcher.kyber.learned_tuning.priors import (
     learned_partial_agg,
-    learned_partition_count,
+    learned_shuffle_rows,
     record_group_reduction,
     record_partition_rows,
 )
@@ -37,10 +37,10 @@ def test_measured_shuffle_rows_are_visible_from_another_machine_class() -> None:
     hub = _hub()
     for _ in range(8):  # clear the reader's confidence gate
         record_partition_rows(hub, "sig", 8_000_000.0)
-    local = learned_partition_count(hub, "sig", target_rows=1_000_000)
+    local = learned_shuffle_rows(hub, "sig")
     assert local is not None, "the writer's own reader must see it"
     with planning_for("worker-class"):
-        assert learned_partition_count(hub, "sig", target_rows=1_000_000) == local
+        assert learned_shuffle_rows(hub, "sig") == local
 
 
 def test_a_measured_group_reduction_is_visible_from_another_machine_class() -> None:

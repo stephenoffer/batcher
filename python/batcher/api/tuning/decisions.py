@@ -41,7 +41,6 @@ __all__ = [
     "distributed_grant",
     "learned_num_workers",
     "learned_output_rows",
-    "learned_partition_seed",
     "record_distributed",
     "record_join_outcomes",
     "record_run_feedback",
@@ -114,23 +113,24 @@ def learned_num_workers(
 def auto_num_partitions(plan: LogicalPlan, sources: list[Source], hub: MetadataHub | None) -> int:
     """Data-sized spill/shuffle partition count for `plan` (used when the user gives none).
 
-    Prefers the count implied by the *measured* rows this breaker last shuffled (``learned_
-    partition_seed``); else estimates the plan's input cardinality with Kyber's estimator and
-    targets ~``target_rows_per_task`` rows (and ``target_bytes_per_task`` bytes) per partition —
-    the same sizing rule Kyber uses for breaker parallelism. Falls back to ``DEFAULT_PARTITIONS``
-    when the size is unknown. A partition count only shards — the merged result is identical.
+    Targets ~``target_rows_per_task`` rows and ``target_bytes_per_task`` bytes per partition,
+    taking the larger count — the same sizing rule Kyber uses for breaker parallelism — over
+    the rows this breaker was *measured* shuffling last time (``learned_shuffle_rows``), else
+    over Kyber's estimate of them. The measurement replaces the estimate inside the rule, not
+    the rule: seeding the count from rows alone skipped the byte half, and a wide relation
+    sized to 16 partitions cold sized to 4 once its rows were learned (M4). Falls back to
+    ``DEFAULT_PARTITIONS`` when the size is unknown. A partition count only shards — the merged
+    result is identical.
     """
     from batcher.api.orchestration import DEFAULT_PARTITIONS, _clamp_partitions
     from batcher.kyber import load_learned_stats
     from batcher.kyber.cardinality import CardinalityEstimator
 
-    seed = learned_partition_seed(hub, plan)
-    if seed is not None:
-        return _clamp_partitions(seed)
+    measured = _learned_shuffle_rows(hub, plan)
     try:
         learned = load_learned_stats(hub) if hub is not None else None
         est = CardinalityEstimator(sources=sources, learned=learned)
-        rows = est.estimate(plan).rows
+        rows = measured if measured is not None else est.estimate(plan).rows
         opt = active_config().optimizer
         target = opt.target_rows_per_task
         if rows <= 0 or target <= 0:
@@ -146,23 +146,21 @@ def auto_num_partitions(plan: LogicalPlan, sources: list[Source], hub: MetadataH
         return DEFAULT_PARTITIONS
 
 
-def learned_partition_seed(hub: MetadataHub | None, plan: LogicalPlan) -> int | None:
-    """Spill/shuffle partition count implied by the measured rows this breaker last shuffled.
+def _learned_shuffle_rows(hub: MetadataHub | None, plan: LogicalPlan) -> float | None:
+    """The rows this breaker was measured shuffling last time (``record_run_feedback``), or None.
 
-    Seeds ``auto_num_partitions`` from the *measured* volume (recorded by ``record_run_feedback``)
-    so a recurring stage shards to fit memory on its first re-run instead of from a cold estimate.
-    A partition count only shards — any value yields the identical result. `None` cold.
+    Lets a recurring stage shard to fit memory on its first re-run instead of from a cold
+    estimate. A partition count only shards — any value yields the identical result.
     """
     if hub is None:
         return None
     try:
-        from batcher.kyber.learned_tuning import learned_partition_count
+        from batcher.kyber.learned_tuning import learned_shuffle_rows
         from batcher.kyber.signature import plan_signature
 
-        target = active_config().optimizer.target_rows_per_task
-        return learned_partition_count(hub, plan_signature(plan), target)
+        return learned_shuffle_rows(hub, plan_signature(plan))
     except Exception as exc:  # pragma: no cover - sizing must never break a query
-        note_suppressed("api", "read learned partition seed", exc)
+        note_suppressed("api", "read learned shuffle rows", exc)
         return None
 
 
@@ -246,7 +244,7 @@ def record_run_feedback(
     """Fold one relational run's measured outcomes into the learned-decision stores.
 
     Closes three loops the read side already consumes: the breaker's shuffled volume
-    (``learned_partition_count`` → spill/shuffle fan-out), a group-by's cardinality reduction
+    (``learned_shuffle_rows`` → spill/shuffle fan-out), a group-by's cardinality reduction
     (``learned_partial_agg``), and — for an unambiguous single-join plan — the join-strategy bandit
     and the hash-vs-sort-merge crossover (``learned_join_strategy`` /
     ``learned_sort_merge_min_rows``). Every write is

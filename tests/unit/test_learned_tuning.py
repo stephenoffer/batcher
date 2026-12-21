@@ -143,14 +143,16 @@ def test_a_failing_crossover_read_is_traced_not_silent(monkeypatch):
 
 
 # --- learned partition/parallelism prior ------------------------------------------------------
-def test_learned_partition_count_cold_is_none():
-    assert lt.learned_partition_count(_hub(), "b1", target_rows=4_000_000) is None
+def test_learned_shuffle_rows_cold_is_none():
+    assert lt.learned_shuffle_rows(_hub(), "b1") is None
 
 
-def test_learned_partition_count_from_measured_rows():
+def test_learned_shuffle_rows_are_the_measured_rows():
+    # The rows themselves, not a count derived from them: sizing applies both its row and its
+    # byte target to them (M4).
     hub = _hub()
     lt.record_partition_rows(hub, "b1", 20_000_000.0)
-    assert lt.learned_partition_count(hub, "b1", target_rows=4_000_000) == 5  # ceil(20M / 4M)
+    assert lt.learned_shuffle_rows(hub, "b1") == 20_000_000.0
 
 
 # --- learned partial-aggregation decision -----------------------------------------------------
@@ -159,11 +161,11 @@ def test_a_non_finite_observation_does_not_poison_a_prior():
     hub = _hub()
     for _ in range(4):
         lt.record_partition_rows(hub, "b-nan", 8_000_000.0)
-    before = lt.learned_partition_count(hub, "b-nan", target_rows=1_000_000)
-    assert before == 8
+    before = lt.learned_shuffle_rows(hub, "b-nan")
+    assert before == 8_000_000.0
     lt.record_partition_rows(hub, "b-nan", float("nan"))
     lt.record_partition_rows(hub, "b-nan", float("inf"))
-    assert lt.learned_partition_count(hub, "b-nan", target_rows=1_000_000) == before
+    assert lt.learned_shuffle_rows(hub, "b-nan") == before
 
 
 def test_learned_partial_agg_cold_is_none():
@@ -517,7 +519,7 @@ def test_none_hub_is_safe_everywhere():
     assert lt.learned_join_strategy(None, "x") is None
     assert lt.learned_broadcast_max_bytes(None) is None
     assert lt.learned_sort_merge_min_rows(None, 1.0) is None
-    assert lt.learned_partition_count(None, "x", 1) is None
+    assert lt.learned_shuffle_rows(None, "x") is None
     assert lt.learned_partial_agg(None, "x") is None
     assert lt.learned_signature_rows(None, "x") is None
     assert lt.learned_adaptive_route(None, "x") is None

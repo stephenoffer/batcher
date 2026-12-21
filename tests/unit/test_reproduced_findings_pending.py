@@ -1,12 +1,11 @@
 """The audit's reproduced findings whose fixes have not landed, held as strict contracts (V2).
 
-The adaptive-execution audit reproduced fifteen defects. Eleven are fixed, each with a test that
-failed before its fix. These are the remaining four, written from the audit's reproductions. Each
+The adaptive-execution audit reproduced fifteen defects. Twelve are fixed, each with a test that
+failed before its fix. These are the remaining three, written from the audit's reproductions. Each
 contract is `xfail(strict=True)` naming the item that owns it, so it fails the suite the moment
 the behaviour changes, and the change has to remove the marker on purpose. Each has a plain
 control beside it, so a broken setup fails loudly instead of hiding inside an expected failure.
 
-- M4: the warm partition seed counted rows only, so a byte-floored 16 became 4.
 - G4: a one-board run's learned device rate fell as idle boards became visible.
 - F2: another thread's memo miss suppressed a warm one-shot sample.
 - M6: a small relational sort built more than one pressure monitor (two in the audit).
@@ -17,12 +16,9 @@ from __future__ import annotations
 import importlib
 import threading
 
-import pyarrow as pa
 import pytest
 
 import batcher as bt
-from batcher.config import option_context
-from batcher.kyber.signature import plan_signature
 from batcher.metadata.backends.in_process import InProcessBackend
 from batcher.metadata.hub import MetadataHub
 
@@ -31,36 +27,6 @@ pytestmark = pytest.mark.unit
 
 def _hub() -> MetadataHub:
     return MetadataHub(InProcessBackend())
-
-
-# --- M4 -------------------------------------------------------------------------------------
-def _partitions_cold_and_warm() -> tuple[int, int]:
-    """Auto partitions for 8,192 rows of two int64 columns, before and after learning them."""
-    from batcher.api.orchestration import auto_num_partitions
-    from batcher.kyber.learned_tuning.priors import record_partition_rows
-
-    table = pa.table({"a": pa.array(range(8192), pa.int64()), "b": pa.array(range(8192))})
-    ds = bt.from_arrow(table).sort("a")
-    hub = _hub()
-    with (
-        option_context("optimizer.target_rows_per_task", 2048),
-        option_context("optimizer.target_bytes_per_task", 8192),
-    ):
-        cold = auto_num_partitions(ds._plan, ds._sources, hub)
-        record_partition_rows(hub, plan_signature(ds._plan), 8192)
-        warm = auto_num_partitions(ds._plan, ds._sources, hub)
-    return cold, warm
-
-
-def test_m4_control_the_cold_count_holds_the_byte_floor():
-    cold, _warm = _partitions_cold_and_warm()
-    assert cold == 16  # 8,192 rows x 16 bytes over an 8 KiB target, above the row-derived 4
-
-
-@pytest.mark.xfail(strict=True, reason="M4: the warm seed counts rows only and drops the floor")
-def test_m4_the_warm_count_keeps_the_byte_floor():
-    cold, warm = _partitions_cold_and_warm()
-    assert warm >= cold
 
 
 # --- G4 -------------------------------------------------------------------------------------
