@@ -380,6 +380,16 @@ def outer_to_inner_join(node: Filter, _ctx: OptimizerContext) -> LogicalPlan | N
     return Filter(dataclasses.replace(projection, input=new_join), node.predicate)
 
 
+# The same rule again once pushdown has run. A `WHERE` over a comma join reaches the outer join
+# it rejects nulls for only when pushdown moves it there, after REWRITE has finished: TPC-DS q49
+# writes `store_sales LEFT JOIN store_returns ..., date_dim WHERE sr_return_amt > 10000`. Left a
+# `LEFT JOIN`, it joined all 28.8M `store_sales` rows (sf10) before the one-month date filter
+# that keeps 126 of them, because join reordering cannot move an outer join past an inner one.
+rule(name="outer_to_inner_join_after_pushdown", phase=Phase.PUSHDOWN, matches=(Filter,))(
+    outer_to_inner_join
+)
+
+
 @rule(name="outer_to_inner_under_join", phase=Phase.PUSHDOWN, matches=(Join,))
 def outer_to_inner_under_join(node: Join, _ctx: OptimizerContext) -> LogicalPlan | None:
     """`Join(Join(L, R, outer), S, inner, keys)` → the same join over a stronger outer join
