@@ -1,6 +1,69 @@
 # Batcher CPU benchmark results
 
-## TPC-DS sf10: 98 of 99 answers right and 1.196x to 1.141x DuckDB; H2O groupby 0.964x (2026-12-19, latest)
+## TPC-DS sf10 at 1.024x DuckDB with q72 a win; TPC-H q2 30% faster at every scale (2026-12-20, latest)
+
+One m6id.16xlarge per job, DuckDB 2.0.1. Each A/B ran both arms in one job on one node,
+alternating, best of two runs per arm, and every answer was checked against DuckDB.
+
+### TPC-H q2's correlated minimum as a window (`feb5196a`)
+
+q2 compares each part's supply cost with `(SELECT min(ps_supplycost) ...)` over the outer
+query's own tables and filters. That subquery is now `min(ps_supplycost) OVER (PARTITION BY
+p_partkey)` over the rows the outer query already joins, rather than a second join of the same
+four tables. `qprofile.py`, best of seven, two runs per arm (job `ab-window-q2`):
+
+| Scale | Before | After | |
+|---|---:|---:|---:|
+| sf1 in memory | 5.7 ms | 4.2 ms | 0.74x |
+| sf10 Parquet | 52.5 ms | 37.0 ms | 0.70x |
+| sf100 Parquet | 319.1 ms | 226.4 ms | 0.71x |
+
+At sf100 that is also 5.1 s of CPU against 11.0 s. The TPC-H board in the same job, on
+`feb5196a`: sf1 in memory **0.753**, sf10 in memory **0.952**, sf10 Parquet **0.906**, sf100
+Parquet **0.989**, every answer right.
+
+### A two-key join to a unique side, priced by the keys it holds (`68e3ced2`)
+
+q72 joins all 133M rows of `inventory` to sales rows on (item, date). The sales side read as
+unique on that pair only because its key count was capped at its row count, and the estimator
+then priced the join at all of `inventory`, 133M against 894K actual: as much as the join on the
+item alone, which emits 163.5M, so the search took that one. The estimate now keeps the share
+of `inventory`'s keys the sales side holds, per key column, and a `key IS NOT NULL` filter no
+longer drops the columns that ascend together.
+
+TPC-DS sf10 (job `ab-containment`), geomean **1.044x to 1.024x** DuckDB:
+
+| Query | Before | After | vs DuckDB |
+|---|---:|---:|---|
+| q72 | 1,022.9 ms | 166.8 ms | 4.19x to **0.65x** |
+| q50 | 116.6 ms | 78.2 ms | 1.34x to **0.89x** |
+| q29 | 153.8 ms | 187.8 ms | 1.11x to 1.32x |
+
+q36, q39 and q46 are 1.13-1.15x faster. q29 is the loss: its two-key join to the returns now
+runs before the date join, estimated at 2.9M rows against 10 actual where the old order's date
+join estimated 8.6M, but its per-operator times under `explain` come to 295 against 285 ms, so
+what makes it slower in the benchmark is not established. q78 fails in both arms, on DuckDB 2.0's
+`round` as recorded below.
+
+The 1.044 before-arm is not comparable with the 1.141 of the entry below: different jobs and
+nodes, with `c401477a`, `2ffa0c30`, `16096fe3`, `feb5196a` and the other branch's commits
+between them, none of them measured separately on TPC-DS.
+
+TPC-H in the same arms (job `ab-containment-tpch`):
+
+| Scale | Before | After |
+|---|---:|---:|
+| sf1 in memory | 0.726 | **0.711** |
+| sf10 in memory | 0.965 | **0.961** |
+| sf10 Parquet | 0.900 | **0.889** |
+| sf100 Parquet | 0.986 | **0.985** |
+
+One query lost: q9 at sf10 in memory, 148 to 174 ms (1.21x to 1.40x DuckDB). `partsupp` now
+joins before `orders`, the build-side rule swaps that join to build the 3.26M-row lineitem side
+instead of `partsupp`'s 8M rows, and the join takes 603 ms against 286. q9 does not move at sf1,
+sf10 Parquet or sf100.
+
+## TPC-DS sf10: 98 of 99 answers right and 1.196x to 1.141x DuckDB; H2O groupby 0.964x (2026-12-19)
 
 One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-DS sf10 from DuckDB's `dsdgen`
 Parquet with `--scan --isolate`. Each A/B ran both arms in one job on one node, alternating, and
