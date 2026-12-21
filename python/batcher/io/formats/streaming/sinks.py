@@ -16,6 +16,7 @@ return value is an opaque *sink token* the checkpoint commit-log records.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
@@ -455,8 +456,16 @@ class FileStreamSink:
     it needs. Without it a batch is one file whatever its size, which on a long-running
     stream is the small-files problem in its purest form — the file size is whatever the
     trigger interval happened to produce, and nothing in the query says otherwise. The
-    chunk index joins the batch id in the name, so every file is still named by position
-    and `resume` still recognises what it already wrote.
+    chunk index joins the batch id in the name, so every file is still named by position.
+
+    **A replayed micro-batch is written whole.** Its chunks are atomic one by one, not as a
+    set, and a replay used to skip each chunk already present. That holds only when the
+    replay cuts its rows at the same places in the same order; a changed cap, or an
+    aggregate whose rows return in another order, left rows twice or not at all. So a
+    micro-batch this sink may not be the first to attempt (the first one it writes, after a
+    restart, or one it wrote before, after an in-process recovery) loses the chunks a dead
+    attempt left before it is written. A complete single file from such an attempt is kept.
+    Only an uncommitted micro-batch is ever replayed, so nothing a commit vouched for goes.
     """
 
     def __init__(
@@ -468,6 +477,7 @@ class FileStreamSink:
         max_rows_per_file: int | None = None,
         **opts: Any,
     ) -> None:
+        from batcher.io.filesystem import resolve_filesystem
         from batcher.io.formats import SINKS
 
         self._path = path.rstrip("/")
@@ -475,6 +485,13 @@ class FileStreamSink:
         self._suffix = getattr(self._sink, "suffix", "")
         self._resume = resume
         self._max_rows_per_file = max_rows_per_file
+        self._fs = resolve_filesystem(
+            self._path,
+            filesystem=opts.get("filesystem"),
+            storage_options=opts.get("storage_options"),
+        )
+        # The highest micro-batch this sink has started; None before its first.
+        self._last: int | None = None
 
     def open(self) -> None:
         pass
@@ -485,16 +502,38 @@ class FileStreamSink:
         Returns the first file's path as the batch's token: the name identifies the batch
         by position, and any further chunks are the same name with a rising chunk index.
         """
+        file_path = f"{self._path}/part-batch{batch_id:05d}{self._suffix}"
+        resume = self._resume
+        if self._last is None or batch_id <= self._last:
+            # Another attempt may have written part of this micro-batch (see the class).
+            self._clear_chunks(batch_id)
+            if resume and self._fs.exists(file_path):
+                return file_path
+            resume = False  # nothing of an earlier attempt is left to keep
+        self._last = batch_id if self._last is None else max(self._last, batch_id)
         cap = self._max_rows_per_file
         if cap is None or table.num_rows <= cap:
-            file_path = f"{self._path}/part-batch{batch_id:05d}{self._suffix}"
-            return self._sink.write(table, file_path, resume=self._resume).path
+            return self._sink.write(table, file_path, resume=resume).path
         first: str | None = None
         for chunk_index, start in enumerate(range(0, table.num_rows, cap)):
             chunk_path = f"{self._path}/part-batch{batch_id:05d}-{chunk_index:05d}{self._suffix}"
-            written = self._sink.write(table.slice(start, cap), chunk_path, resume=self._resume)
+            written = self._sink.write(table.slice(start, cap), chunk_path, resume=resume)
             first = first or written.path
         return first
+
+    def _clear_chunks(self, batch_id: int) -> None:
+        """Delete the chunk files of `batch_id` an earlier attempt left behind.
+
+        Chunks are written in index order, each atomically, so what a dead attempt leaves is
+        always chunks 0 to k-1. Probing upward from 0 finds them with one existence check when
+        there are none, where a listing would read the whole directory, which on a long
+        stream holds a file per micro-batch, every time.
+        """
+        for index in itertools.count():
+            path = f"{self._path}/part-batch{batch_id:05d}-{index:05d}{self._suffix}"
+            if not self._fs.exists(path):
+                return
+            self._fs.remove(path)
 
     def close(self) -> None:
         pass

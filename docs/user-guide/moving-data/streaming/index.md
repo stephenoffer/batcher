@@ -213,7 +213,7 @@ print(
 
 ### Size the files a stream leaves behind
 
-A file-sink stream writes one file per micro-batch, so file size is whatever the trigger interval happened to produce. Over days that is the small-files problem in its purest form. `max_rows_per_file` caps each output file and splits a micro-batch across as many files as it needs. The chunk index joins the batch id in the name, so a replayed epoch still recognizes its own output.
+A file-sink stream writes one file per micro-batch, so file size is whatever the trigger interval happened to produce. Over days that is the small-files problem in its purest form. `max_rows_per_file` caps each output file and splits a micro-batch across as many files as it needs. The chunk index joins the batch id in the name. A micro-batch replayed after a crash is written whole: the chunks a dead attempt left are deleted first, so restarting with a different cap, or replaying rows that come back in another order, can't write a row twice or drop one. A micro-batch's files appear one at a time, so a reader that scans the directory while one is being written can see part of it. [`tests/io/test_streaming_capped_replay.py`](https://github.com/stephenoffer/batcher/blob/main/tests/io/test_streaming_capped_replay.py) kills a write after part 2 of 4 and restarts it with each cap.
 
 ```python
 import glob
