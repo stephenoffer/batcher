@@ -147,14 +147,24 @@ def test_aimd_grant_ignores_request_and_returns_window():
     assert rm.grant_credits(999) == 8  # AIMD owns the window, not the request
 
 
-def test_unset_request_falls_back_to_default_window():
+def _pin_a_large_host(monkeypatch) -> None:
+    # The byte ceiling follows the host's memory, and under about 8 GiB it falls below these
+    # windows, so an unpinned run tests the host rather than the rule (V9).
+    from batcher.carbonite.policies import flow_control
+
+    monkeypatch.setattr(flow_control, "total_memory_bytes", lambda: 1 << 40)
+
+
+def test_unset_request_falls_back_to_default_window(monkeypatch):
     # An operator with no `c_max_credits` estimate (request <= 0) gets the config
     # default window rather than stalling the channel at zero credits.
+    _pin_a_large_host(monkeypatch)
     assert ResourceManager().grant_credits(0) == FlowControlConfig().default_credits
     assert ResourceManager().grant_credits(-7) == FlowControlConfig().default_credits
 
 
-def test_reasonable_request_passes_through():
+def test_reasonable_request_passes_through(monkeypatch):
+    _pin_a_large_host(monkeypatch)
     assert ResourceManager().grant_credits(8) == 8
 
 

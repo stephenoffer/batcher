@@ -11,12 +11,12 @@ running a real shuffle query at two windows and asserting an identical result).
 from __future__ import annotations
 
 import pyarrow as pa
+import pytest
 
 import batcher as bt
 from batcher import Config, col, config_context
 from batcher.carbonite import ResourceManager
 from batcher.carbonite.policies import (
-    credit_ceiling,
     load_shuffle_window,
     record_shuffle_window,
 )
@@ -55,14 +55,42 @@ def test_record_is_best_effort_on_none_hub():
 # --- grant_credits / adaptive warm-start ------------------------------------
 
 
-def test_grant_credits_uses_learned_window():
+# The ceiling depends on the host's memory, so every case below pins it. Asserting
+# `min(learned, credit_ceiling(...))` over the real host computed the expectation with the
+# function under test, and on a small host passed without the learned window ever reaching
+# the grant (V9). At 9.5 GiB the channel byte budget caps a window at 20 credits; at 1 TiB
+# the count ceiling, 16 x 4, binds at 64.
+_SMALL_HOST = 10_200_547_328
+_LARGE_HOST = 1 << 40
+
+
+@pytest.fixture
+def host(monkeypatch):
+    """Pin the memory the credit ceiling is computed from."""
+    from batcher.carbonite.policies import flow_control
+
+    def pin(total: int) -> None:
+        monkeypatch.setattr(flow_control, "total_memory_bytes", lambda: total)
+
+    return pin
+
+
+def test_grant_credits_uses_learned_window(host):
+    host(_LARGE_HOST)
     hub = _hub()
     record_shuffle_window(hub, "s", 40)
     rm = ResourceManager(hub=hub)
     # Cold path (no signature): the static default.
-    assert rm.grant_credits(0) == active_config().flow_control.default_credits
-    # Warm path: the learned window, clamped to the memory-safe ceiling.
-    assert rm.grant_credits(0, signature="s") == min(40, credit_ceiling(active_config()))
+    assert rm.grant_credits(0) == FlowControlConfig().default_credits
+    # Warm path, under the ceiling: the learned window itself.
+    assert rm.grant_credits(0, signature="s") == 40
+
+
+def test_a_small_hosts_ceiling_caps_the_learned_window(host):
+    host(_SMALL_HOST)
+    hub = _hub()
+    record_shuffle_window(hub, "s", 40)
+    assert ResourceManager(hub=hub).grant_credits(0, signature="s") == 20
 
 
 def test_grant_credits_cold_signature_falls_back():
@@ -72,22 +100,24 @@ def test_grant_credits_cold_signature_falls_back():
     )
 
 
-def test_adaptive_flow_control_warm_starts_from_learned():
+@pytest.mark.parametrize(("total", "window"), [(_LARGE_HOST, 30), (_SMALL_HOST, 20)])
+def test_adaptive_flow_control_warm_starts_from_learned(host, total, window):
+    host(total)
     hub = _hub()
     record_shuffle_window(hub, "s", 30)
     rm = ResourceManager(hub=hub)
-    assert rm.adaptive_flow_control(signature="s").window == min(
-        30, credit_ceiling(active_config())
-    )
+    assert rm.adaptive_flow_control(signature="s").window == window
     # Cold: the configured default start.
-    assert rm.adaptive_flow_control().window == active_config().flow_control.default_credits
+    assert rm.adaptive_flow_control().window == FlowControlConfig().default_credits
 
 
-def test_learned_window_clamped_to_ceiling():
+@pytest.mark.parametrize(("total", "ceiling"), [(_LARGE_HOST, 64), (_SMALL_HOST, 20)])
+def test_learned_window_clamped_to_ceiling(host, total, ceiling):
+    host(total)
     hub = _hub()
     record_shuffle_window(hub, "s", 10_000_000)  # absurd
     rm = ResourceManager(hub=hub)
-    assert rm.grant_credits(0, signature="s") == credit_ceiling(active_config())
+    assert rm.grant_credits(0, signature="s") == ceiling
 
 
 # --- result-invariance -------------------------------------------------------
