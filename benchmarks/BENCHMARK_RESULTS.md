@@ -88,6 +88,16 @@ established. TPC-H moved within noise (sf1 0.734 to
 0.745, sf10 0.955 to 0.949, sf10 Parquet 0.896 both, sf100 0.984 to 0.973). The change is held
 until q59 is understood.
 
+### More shards than workers on the in-memory path: measured, not landed
+
+A `perf` timeline of TPC-H q9 at sf10 in memory (frame-pointer engine, 2 ms buckets) shows its
+probe pipeline at 30 cores and then 20 ms at 12 while the last shards finish: the streaming
+executor cuts the driving relation into one fixed shard per worker. Cutting four per worker, so
+idle workers take the next shard, lost everywhere (job `ab-overshard`, both arms rebuilt
+alternately): H2O groupby 0.950x to 1.059x DuckDB, TPC-H sf1 in memory 0.733x to 0.788x, sf10 in
+memory 0.977x to 1.087x, and q9 itself slower. The per-shard cost of a pipeline and a partial
+outweighs the tail it shortens.
+
 ## TPC-DS sf10: 98 of 99 answers right and 1.196x to 1.141x DuckDB; H2O groupby 0.964x (2026-12-19)
 
 One m6id.16xlarge (45 of 64 cores granted), DuckDB 2.0.1, TPC-DS sf10 from DuckDB's `dsdgen`
