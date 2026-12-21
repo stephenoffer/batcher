@@ -166,7 +166,7 @@ A nested query, such as a `collect()` inside a `map_batches` UDF, takes no admis
 ## Practical limits
 
 - **Contention.** The pool is one atomic counter, so reservations are per operator rather than per morsel.
-- **Coverage.** Python-side pyarrow buffers and UDF tensors are invisible to `used`. The footprint floor covers them, and the `memory_ledger` block reports `unaccounted_bytes`, the resident bytes above the accounted figure.
+- **Coverage.** Python-side pyarrow buffers and UDF tensors are invisible to `used`. The footprint floor covers them, and the `memory_ledger` block reports `unaccounted_bytes`, the resident bytes above the accounted figure. That figure contains pyarrow's own buffers and, on Linux, the mapped file pages, which the block reports beside it as `pyarrow_allocated_bytes` and `file_backed_bytes`. `unattributed_bytes` is what is left once both and the reservations are taken out.
 - **Estimates.** The stateful breakers reserve once, at admission, and don't grow the reservation with their state. The learned memory model in {doc}`Learned metadata </architecture/deep-dives/adaptive/learned-metadata>` corrects the estimate across runs.
 - **Over-release.** A release past `used` is clamped and counted as `over_released_bytes`, which is `0` on a run whose reservations balance.
 

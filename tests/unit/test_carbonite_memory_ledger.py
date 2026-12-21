@@ -93,6 +93,8 @@ def test_the_manager_snapshot_carries_the_ledger() -> None:
         "resident_bytes",
         "cgroup_unreclaimable_bytes",
         "unaccounted_bytes",
+        "file_backed_bytes",
+        "unattributed_bytes",
     }
 
 

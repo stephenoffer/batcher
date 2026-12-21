@@ -557,9 +557,11 @@ class InMemorySource:
         Returns:
             The retained size of the resident batches, in bytes.
         """
-        from batcher.plan.types.footprint import retained_bytes
+        from batcher.plan.types.footprint import total_retained_bytes
 
-        return sum(retained_bytes(b) for b in self._batches)
+        # Per buffer, not per batch: slices of one table each pin the whole parent, and
+        # summing per batch charged it once per slice (sixteen slices, sixteen times).
+        return total_retained_bytes(self._batches)
 
     def _widened(self, bi: int, name: str, col: pa.Array) -> pa.Array:
         """The widened (and cached) form of column `name` in batch `bi`, or `col` as-is."""
