@@ -67,7 +67,13 @@ def test_the_divergence_from_duckdb_is_exactly_skewness_and_is_duckdbs_own_incon
     con = duckdb.connect()
     con.register("t", pa.table({"x": pa.array(values, pa.float64())}))
     duck_skew, duck_kurt = one_row(con.sql("SELECT skewness(x), kurtosis(x) FROM t"))
+    batcher_skew, batcher_kurt = _batcher(values)
 
+    if int(duckdb.__version__.split(".")[0]) >= 2:
+        # DuckDB 2.0 made its moments agree: skewness is NULL too, Batcher's answer all along.
+        assert (duck_skew, duck_kurt) == (None, None), f"DuckDB 2.0: {duck_skew!r}, {duck_kurt!r}"
+        assert (batcher_skew, batcher_kurt) == (None, None)
+        return
     assert duck_skew is not None and math.isnan(duck_skew), (
         f"DuckDB's skewness is expected to be NaN here, got {duck_skew!r}"
     )
@@ -75,8 +81,6 @@ def test_the_divergence_from_duckdb_is_exactly_skewness_and_is_duckdbs_own_incon
         f"DuckDB's kurtosis is expected to be NULL here, got {duck_kurt!r} — if this changed, "
         "DuckDB may have made its moments self-consistent and the divergence should be revisited"
     )
-
-    batcher_skew, batcher_kurt = _batcher(values)
     assert batcher_kurt == duck_kurt, "kurtosis must still agree with the oracle"
     assert batcher_skew is None and duck_skew != duck_skew, "the divergence is skewness only"
 

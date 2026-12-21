@@ -117,7 +117,14 @@ def test_division_by_zero(sql) -> None:
     )
     assert _same(polars["q"].to_list(), [math.inf, NAN]) and polars["f"].to_list() == [None, None]
     assert _same(list(one_row(sql.sql("SELECT 1 / 0, 0 / 0"))), [math.inf, NAN])
-    assert one_row(sql.sql("SELECT 1 // 0")) == (None,)
+    if int(duckdb.__version__.split(".")[0]) >= 2:
+        # DuckDB 2.0 raises here unless the expression is wrapped in TRY; Batcher keeps the
+        # 1.x null (decided 2026-12-20), which TRY gives back.
+        with pytest.raises(duckdb.Error, match="Division by zero"):
+            sql.sql("SELECT 1 // 0").fetchall()
+        assert one_row(sql.sql("SELECT TRY(1 // 0)")) == (None,)
+    else:
+        assert one_row(sql.sql("SELECT 1 // 0")) == (None,)
     floor = (pd.Series([1, 0]) // pd.Series([0, 0])).tolist()
     assert _same(floor, [math.inf, NAN])
 

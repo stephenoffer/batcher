@@ -16,6 +16,9 @@ DuckDB's ``~`` and ``!~`` are the same whole-string match, so they are pinned he
 
 from __future__ import annotations
 
+import re
+
+import duckdb
 import pyarrow as pa
 import pytest
 
@@ -61,6 +64,12 @@ def test_similar_to_is_a_whole_string_match(tables):
     assert dict(zip(got["s"], got["r"], strict=True))["abc"] is False
 
 
+def _full_match(query: str) -> str:
+    """`query` with each ``~`` spelled as ``regexp_full_match``, which every DuckDB agrees on."""
+    query = re.sub(r"(\w+) !~ ('[^']*')", r"NOT regexp_full_match(\1, \2)", query)
+    return re.sub(r"(\w+) ~ ('[^']*')", r"regexp_full_match(\1, \2)", query)
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -76,13 +85,17 @@ def test_tilde_is_a_whole_string_match_like_duckdb(tables, duck, query):
     """DuckDB 1.x reads ``~`` as ``regexp_full_match``, the same whole-string match.
 
     sqlglot from 30.30 reads the duckdb dialect as DuckDB 2.0 unless told otherwise, where
-    ``~`` searches; the front end pins the 1.x grammar the oracle has.
+    ``~`` searches; the front end pins the 1.x grammar the oracle has. DuckDB 2.0 itself
+    searches too, and Batcher keeps the 1.x answer (decided 2026-12-20), so the oracle is
+    asked with ``regexp_full_match``, which both DuckDB versions read the same way.
     """
-    assert_same(bt.sql(query, **tables).collect(), duck.sql(query))
+    assert_same(bt.sql(query, **tables).collect(), duck.sql(_full_match(query)))
 
 
 def test_tilde_does_not_match_a_substring(tables, duck):
-    assert one_row(duck.sql("SELECT 'abc' ~ 'b'"))[0] is False, "the oracle's premise"
+    # The oracle's premise, per version: DuckDB 1.x matches the whole string, 2.0 searches.
+    searches = int(duckdb.__version__.split(".")[0]) >= 2
+    assert one_row(duck.sql("SELECT 'abc' ~ 'b'"))[0] is searches
     got = bt.sql("SELECT s, s ~ 'b' AS r, s !~ 'b' AS n FROM t", **tables).collect().to_pydict()
     assert dict(zip(got["s"], got["r"], strict=True))["abc"] is False
     assert dict(zip(got["s"], got["n"], strict=True))["abc"] is True
