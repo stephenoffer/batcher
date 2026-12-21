@@ -135,7 +135,7 @@ def run_relational(
             sources,
             ctx,
             lambda target: _run_relational(
-                target, sources, ctx, distributed=distributed, materialize=materialize
+                target, sources, ctx, rm, distributed=distributed, materialize=materialize
             ),
             materialize=materialize,
         )
@@ -185,11 +185,16 @@ def _run_relational(
     plan: LogicalPlan,
     sources: list[Source],
     ctx: ExecutionContext,
+    owner,
     *,
     distributed: bool = False,
     materialize: bool = True,
 ) -> tuple[pa.Table | Source, list[BuildSideDecision]]:
-    """The Kyber → Carbonite → Core body, run under the (possibly adapted) config."""
+    """The Kyber → Carbonite → Core body, run under the (possibly adapted) config.
+
+    `owner` is the query's resource manager, whose pressure monitor every manager this run
+    builds shares (`carbonite.ResourceManager(owner=...)`).
+    """
     from batcher._internal.logging import ensure_configured
 
     ensure_configured()
@@ -209,7 +214,14 @@ def _run_relational(
     hardware = distributed_hardware() if distributed else None
     with planning_for(getattr(hardware, "fingerprint", "") or ""):
         table, decisions = _run_relational_scoped(
-            plan, sources, ctx, hardware, started, distributed=distributed, materialize=materialize
+            plan,
+            sources,
+            ctx,
+            hardware,
+            started,
+            owner,
+            distributed=distributed,
+            materialize=materialize,
         )
     return _as_declared(plan, table), decisions
 
@@ -220,6 +232,7 @@ def _run_relational_scoped(
     ctx: ExecutionContext,
     hardware,
     started: float,
+    owner,
     *,
     distributed: bool,
     materialize: bool,
@@ -246,7 +259,7 @@ def _run_relational_scoped(
 
     phases.begin("carbonite.validate")
     mark = time.perf_counter()
-    rm, verdict, must_spill = _admit(opt, decisions, ctx, distributed=distributed)
+    rm, verdict, must_spill = _admit(opt, decisions, ctx, owner, distributed=distributed)
     phases.record("carbonite.validate", time.perf_counter() - mark)
 
     if distributed:

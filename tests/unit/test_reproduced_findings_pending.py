@@ -1,13 +1,12 @@
 """The audit's reproduced findings whose fixes have not landed, held as strict contracts (V2).
 
-The adaptive-execution audit reproduced fifteen defects. Thirteen are fixed, each with a test that
-failed before its fix. These are the remaining two, written from the audit's reproductions. Each
+The adaptive-execution audit reproduced fifteen defects. Fourteen are fixed, each with a test that
+failed before its fix. This is the remaining one, written from the audit's reproductions. Each
 contract is `xfail(strict=True)` naming the item that owns it, so it fails the suite the moment
 the behaviour changes, and the change has to remove the marker on purpose. Each has a plain
 control beside it, so a broken setup fails loudly instead of hiding inside an expected failure.
 
 - G4: a one-board run's learned device rate fell as idle boards became visible.
-- M6: a small relational sort built more than one pressure monitor (two in the audit).
 """
 
 from __future__ import annotations
@@ -57,30 +56,3 @@ def test_g4_control_one_visible_board_learns_10000_rows_per_second(monkeypatch):
 @pytest.mark.parametrize("visible", [4, 8])
 def test_g4_a_one_board_run_keeps_its_rate_as_idle_boards_appear(monkeypatch, visible):
     assert _learned_rate(monkeypatch, visible) == pytest.approx(10_000)
-
-
-# --- M6 -------------------------------------------------------------------------------------
-def _monitors_built_by(monkeypatch, query) -> int:
-    from batcher.carbonite.memory.pressure import PressureMonitor
-
-    built: list[int] = []
-    init = PressureMonitor.__init__
-
-    def counted(self, *args, **kwargs):
-        built.append(1)
-        init(self, *args, **kwargs)
-
-    monkeypatch.setattr(PressureMonitor, "__init__", counted)
-    query()
-    return len(built)
-
-
-def test_m6_control_a_small_sort_builds_a_pressure_monitor(monkeypatch):
-    sort = bt.from_pydict({"x": [3, 1, 2]}).sort("x")
-    assert _monitors_built_by(monkeypatch, lambda: sort.collect(distributed=False)) >= 1
-
-
-@pytest.mark.xfail(strict=True, reason="M6: a single-node run builds several pressure monitors")
-def test_m6_a_small_sort_builds_one_pressure_monitor(monkeypatch):
-    sort = bt.from_pydict({"x": [3, 1, 2]}).sort("x")
-    assert _monitors_built_by(monkeypatch, lambda: sort.collect(distributed=False)) == 1

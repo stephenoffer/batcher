@@ -368,8 +368,8 @@ The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata fl
 |---|---|---|
 | `execute.py` | 104 | Run an admitted plan through the local engine, and give the result its declared types. |
 | `learning_loops.py` | 151 | Close the learning loops: what a completed run measured flows back to the learners. |
-| `planning.py` | 123 | Plan and admit: one Kyber run over the plan, then one Carbonite verdict on the result. |
-| `relational.py` | 372 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
+| `planning.py` | 129 | Plan and admit: one Kyber run over the plan, then one Carbonite verdict on the result. |
+| `relational.py` | 385 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 
 ### `batcher/api/security/` — 5 · conductor
 
@@ -1664,7 +1664,7 @@ Carbonite — the resource manager. **Resources, memory, and flow control only.*
 | `base.py` | 117 | Policy seams for the Carbonite resource manager. |
 | `cache.py` | 681 | The result cache — a memory-bounded, cost-aware store of materialized query results. |
 | `cache_disk.py` | 382 | The result cache's disk tier — where an evicted result goes instead of nowhere. |
-| `manager.py` | 764 | The Carbonite resource manager entry point. |
+| `manager.py` | 770 | The Carbonite resource manager entry point. |
 
 ### `batcher/carbonite/accel/` — 3 · subsystem
 

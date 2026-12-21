@@ -86,8 +86,14 @@ def _optimize(plan, sources, ctx, *, hardware=None):
     return result
 
 
-def _admit(opt, decisions, ctx, *, distributed: bool):
+def _admit(opt, decisions, ctx, owner, *, distributed: bool):
     """Ask Carbonite whether the plan fits, and record what it decided.
+
+    The manager it builds reads the run's adapted and narrowed config, which `owner`, built
+    before that config was applied, does not. It shares `owner`'s pressure monitor, so the
+    query keeps one: two monitors per run left each with its own hysteresis state and flap
+    count, so whichever one the end-of-run persistence read had seen only half the readings
+    (the audit's M6).
 
     A memory-binding "infeasible" verdict is a spill-friendly counter-offer rather than a
     hard stop: the plan will not fit memory, so it routes out-of-core. Any *other* binding
@@ -104,7 +110,7 @@ def _admit(opt, decisions, ctx, *, distributed: bool):
     # Hub-backed so admission, spill, and reservation size from the learned per-family peak
     # memory (measured `m_peak_bytes`) rather than the plan estimate alone. Result-invariant:
     # a spill or reservation choice only changes where data lives.
-    rm = carbonite.ResourceManager(hub=ctx.hub)
+    rm = carbonite.ResourceManager(hub=ctx.hub, owner=owner)
     verdict = rm.validate(opt)
     _log_decisions(opt, decisions, verdict, distributed=distributed)
     if ctx.profile is not None:

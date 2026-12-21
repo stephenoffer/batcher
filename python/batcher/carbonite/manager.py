@@ -107,6 +107,7 @@ class ResourceManager:
         flow_control: FlowControlPolicy | None = None,
         memory: MemoryEstimator | None = None,
         scheduling: SchedulingPolicy | None = None,
+        owner: ResourceManager | None = None,
     ) -> None:
         self._config = config or active_config()
         self._hub = hub
@@ -119,8 +120,13 @@ class ResourceManager:
         self._mem_model: LearnedMemoryModel = learned_memory_model(hub, self._config)
         # De-escalation hysteresis adapted from the measured flap rate (stickier level for
         # a channel that has been observed to oscillate); the static default on a cold store.
-        alpha = hysteresis_alpha_from_flap(load_flap_rate(hub))
-        self._pressure = PressureMonitor(self._config, hysteresis_alpha=alpha)
+        # A manager built for the same query as `owner` shares its monitor rather than
+        # starting a second sampler with its own hysteresis and flap count.
+        if owner is not None:
+            self._pressure = owner._pressure
+        else:
+            alpha = hysteresis_alpha_from_flap(load_flap_rate(hub))
+            self._pressure = PressureMonitor(self._config, hysteresis_alpha=alpha)
         # Sample the query's memory envelope ONCE so admission, spill, and reserve
         # all reason about the same figure (no live-RAM drift between decisions).
         self._envelope = self._pressure.envelope_bytes()
