@@ -258,7 +258,9 @@ class ResourceManager:
         # this and every other consumer of "what does this plan want" read one derivation
         # rather than each re-scanning `plan.ops` with its own default.
         max_credits = self._memory.envelope(plan, self._ctx).c_max_credits
-        return dataclasses.replace(env, credits=self.grant_credits(max_credits))
+        return dataclasses.replace(
+            env, credits=self.grant_credits(max_credits), grant_revision=self._revision
+        )
 
     def credit_window_ceiling(self, *, channels: int | None = None) -> int:
         """The maximum credit window a shuffle channel may hold, in batch slots.

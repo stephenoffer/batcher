@@ -1664,7 +1664,7 @@ Carbonite — the resource manager. **Resources, memory, and flow control only.*
 | `base.py` | 117 | Policy seams for the Carbonite resource manager. |
 | `cache.py` | 681 | The result cache — a memory-bounded, cost-aware store of materialized query results. |
 | `cache_disk.py` | 382 | The result cache's disk tier — where an evicted result goes instead of nowhere. |
-| `manager.py` | 861 | The Carbonite resource manager entry point. |
+| `manager.py` | 863 | The Carbonite resource manager entry point. |
 
 ### `batcher/carbonite/accel/` — 3 · subsystem
 
@@ -2812,7 +2812,7 @@ Resource contracts between Kyber (optimizer), Carbonite (resource manager), and 
 
 | module | lines | what it is |
 |---|---|---|
-| `bounds.py` | 264 | The resource contracts Kyber annotates, Carbonite validates, and `dist` schedules against. |
+| `bounds.py` | 269 | The resource contracts Kyber annotates, Carbonite validates, and `dist` schedules against. |
 | `cluster.py` | 444 | The *shape* of the fleet a plan is optimized for — nodes, devices, and the wires between. |
 | `constraints.py` | 136 | What binds a query's resources, who set each bound, and how long it holds. |
 | `fleet_plan.py` | 210 | How a fleet of unequal machines is cut into worker slots — the pure sizing, no Ray. |

@@ -219,6 +219,11 @@ class SchedulingEnvelope:
     # Empty/zero means "no difference", which is every fleet that does not thin.
     compute_cpus: float = 0.0
     worker_compute_cpus: tuple[float, ...] = ()
+    # The revision of the query's memory grant this envelope was derived from
+    # (`carbonite.ResourceManager.revision`). A dispatch sized from it cites the grant it was
+    # sized against, so a grant narrowed after the envelope was drawn is visible as a stale
+    # revision rather than as a silent mismatch. `0` is a grant never narrowed.
+    grant_revision: int = 0
 
     def slot_compute_cpus(self, index: int | None = None) -> float:
         """Cores worker `index` may compute over — its reservation unless one was held back.

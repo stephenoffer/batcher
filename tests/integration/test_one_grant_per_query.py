@@ -104,6 +104,21 @@ def test_the_query_is_sized_and_admitted_after_its_slot_against_one_figure(monke
     assert seen["recommended_config"] == seen["validate"] == (2 * GIB, 1), seen
 
 
+def test_a_dispatch_cites_the_grant_revision_it_was_sized_against(monkeypatch):
+    # The envelope every distributed dispatch is sized from carries the revision of the
+    # query's grant, and an admission manager built after a narrowing cites the new one.
+    _envelopes(monkeypatch, 8 * GIB, 2 * GIB)
+    owner = carbonite.ResourceManager()
+    plan = bt.from_pydict({"k": [1, 2], "v": [3, 4]}).group_by("k").agg(s=bt.col("v").sum())
+    from batcher import kyber
+
+    physical = kyber.optimize(plan._plan, sources=plan._sources)
+    assert owner.scheduling_envelope(physical).grant_revision == 0
+    owner.revalidate()
+    admitted = carbonite.ResourceManager(owner=owner)
+    assert admitted.scheduling_envelope(physical).grant_revision == owner.revision == 1
+
+
 @pytest.fixture
 def parquet_input(tmp_path):
     n = 400_000
