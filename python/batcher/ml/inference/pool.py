@@ -22,7 +22,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from queue import Full, Queue
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from batcher._internal.errors import PlanError
 from batcher._internal.mathx import clamp
@@ -53,13 +53,33 @@ WorkerFactory = Callable[[], Worker]
 _Done = tuple["pa.RecordBatch", float, "OomEvent | None"]
 
 
+class _Cut(NamedTuple):
+    """One batch cut from the buffer, with what its completion may later be credited to."""
+
+    pieces: list[pa.RecordBatch]
+    #: The target version the cut was made under. See `_DynamicBatcher`.
+    version: int
+    #: Cut at the size the batcher chose, in one piece. The stream's short remainder and the
+    #: pieces of a cut split at Arrow's offset limit ran at sizes nobody chose, so their time
+    #: is no measurement of the size the controller holds.
+    whole: bool
+
+
+class _Sent(NamedTuple):
+    """A dispatched batch as it left: the rows it carried and the cut it came from."""
+
+    rows: int
+    version: int
+    whole: bool
+
+
 class _DynamicBatcher:
     """Hold the rows not yet sent, and cut each batch from them only when it is about to be sent.
 
     The buffer is touched only by the consumer thread that drives `run`, but **`target` is
     written by whichever worker thread hit an out-of-memory** (`InferencePool._note_oom` lowers
     it so the next batch is built smaller). That single cross-thread field is enough to corrupt
-    the output if it is read more than once inside one cut, so `_cut_rows` reads it once.
+    the output if it is read more than once inside one cut, so `take` reads it once.
 
     A batch is cut **lazily**: `run` waits for a free slot first and only then calls `take`, so
     the cut uses the target as it stands when the batch leaves. Cutting every whole batch the
@@ -71,22 +91,40 @@ class _DynamicBatcher:
     rows' *logical* size, not what their slices retain: the batch the worker receives is a
     combined copy of exactly those rows, while the parent an input slice pins would otherwise
     be charged again on every cut and shrink each one toward a single row.
+
+    The target carries a **version**, bumped whenever its value changes, and each cut records
+    the version it was made under. With several batches in flight, one cut at an old size can
+    finish after a controller has moved on, and crediting it to the size held now credited a
+    measurement of one size to another. The pair is one field, so a cut can never pair a
+    target with a version from a write that landed between two reads.
     """
 
     def __init__(self, target: int, *, min_rows: int = 1, max_bytes: int | None = None) -> None:
         import pyarrow as pa
 
         self._pa = pa
-        self._target = max(1, target)
+        self._state = (max(1, target), 0)  # (target, version), written as one
         self._min_rows = max(1, min_rows)
         self._max_bytes = max_bytes
         self._buf: list[pa.RecordBatch] = []
         self._rows = 0
         self._bytes = 0
 
+    @property
+    def target(self) -> int:
+        """The size the next cut is made at, before any byte bound."""
+        return self._state[0]
+
+    @property
+    def version(self) -> int:
+        """Bumped each time the target changes value."""
+        return self._state[1]
+
     def set_target(self, target: int) -> None:
-        """Retarget the cutting. Called from a worker thread after a device OOM."""
-        self._target = max(1, target)
+        """Retarget the cutting, under the pool's controller lock (from a worker after an OOM)."""
+        current, version = self._state
+        if max(1, target) != current:
+            self._state = (max(1, target), version + 1)
 
     def add(self, batch: pa.RecordBatch) -> None:
         """Buffer an input batch. Nothing is cut until `take`."""
@@ -99,20 +137,22 @@ class _DynamicBatcher:
 
     def ready(self, final: bool) -> bool:
         """Whether a whole batch is buffered, or, once the input has ended, any rows at all."""
-        return self._rows > 0 and (final or self._cut_rows() <= self._rows)
+        return self._rows > 0 and (final or self._cut_rows(self.target) <= self._rows)
 
-    def take(self, final: bool) -> list[pa.RecordBatch]:
+    def take(self, final: bool) -> _Cut:
         """Cut the next batch at the target as it stands now.
 
         Returns:
-            The batch, as one piece unless it crosses Arrow's 32-bit offset limit. Empty
-            when the target rose past what is buffered while the caller waited, and the
-            input has not ended: the caller then reads more input before cutting.
+            The batch, as one piece unless it crosses Arrow's 32-bit offset limit, and the
+            version it was cut under. No pieces when the target rose past what is buffered
+            while the caller waited and the input has not ended: the caller then reads more
+            input before cutting.
         """
-        rows = self._cut_rows()
+        target, version = self._state  # ONE read of the pair another thread writes
+        chosen = rows = self._cut_rows(target)
         if rows > self._rows:
             if not final:
-                return []
+                return _Cut([], version, whole=False)
             rows = self._rows
         table = self._pa.Table.from_batches(self._buf)
         self._buf = [b for b in table.slice(rows).to_batches() if b.num_rows]
@@ -123,11 +163,12 @@ class _DynamicBatcher:
         # target-row slice of large binary/string/list data is not always one batch. Keep
         # every piece: taking `[0]` here silently dropped rows for exactly the wide inference
         # outputs `_run_with_oom_retry` documents at the top of this module.
-        return table.slice(0, rows).combine_chunks().to_batches()
+        pieces = table.slice(0, rows).combine_chunks().to_batches()
+        return _Cut(pieces, version, whole=rows == chosen and len(pieces) == 1)
 
-    def _cut_rows(self) -> int:
-        """Rows in the next batch: the target, fewer if that many would pass `max_bytes`."""
-        rows = max(1, self._target)  # ONE read of the field another thread writes
+    def _cut_rows(self, target: int) -> int:
+        """Rows in the next batch: `target`, fewer if that many would pass `max_bytes`."""
+        rows = max(1, target)
         if self._max_bytes is not None and self._bytes > 0:
             by_bytes = self._max_bytes * self._rows // self._bytes
             rows = max(self._min_rows, min(rows, by_bytes))
@@ -291,7 +332,7 @@ class InferencePool:
             )
         elif objective != "latency":
             raise ValueError(f"objective must be 'latency' or 'throughput', got {objective!r}")
-        # The controllers are read-modify-written from two threads now: `_next_target` from
+        # The controllers are read-modify-written from two threads now: `_credit` from
         # the consumer as it drains results, and `_note_oom` from whichever worker thread hit
         # the failure. Neither is a hot path — one call per batch — so a plain lock is the
         # right cost, and without it an OOM's ceiling could be overwritten by a concurrent
@@ -343,21 +384,23 @@ class InferencePool:
         high = self._max_rows if self._oom_ceiling is None else self._oom_ceiling
         return max(self._min_rows, min(target, high))
 
-    def _next_target(self, out: pa.RecordBatch, latency_ms: float) -> int | None:
-        """Move the batcher to the active controller's next size and return it.
+    def _credit(self, sent: _Sent, latency_ms: float) -> None:
+        """Feed one completed batch to the active controller and move the batcher to its answer.
 
-        None, with the batcher untouched, when no controller is engaged (a fixed size).
+        Only a whole cut made under the version still held is a sample. One cut before the
+        controller last moved measured a size it has left, and the stream's short remainder
+        measured a size it never chose. Throughput is the rows *sent* over the time they took:
+        a model that filters returns fewer, and counting those read it as slower than it ran.
         """
         with self._ctl_lock:
-            target = self._observe(out, latency_ms)
-            if target is None:
-                return None
-            target = self._bounded(target)
-            self._batcher.set_target(target)
-            return target
+            if not sent.whole or sent.version != self._batcher.version:
+                return
+            target = self._observe(sent.rows, latency_ms)
+            if target is not None:
+                self._batcher.set_target(self._bounded(target))
 
-    def _observe(self, out: pa.RecordBatch, latency_ms: float) -> int | None:
-        """`_next_target`'s body, called with the controller lock already held."""
+    def _observe(self, rows: int, latency_ms: float) -> int | None:
+        """`_credit`'s body, called with the controller lock already held."""
         if self._latency_ctl is not None:
             return self._latency_ctl.update(latency_ms)
         if self._throughput_ctl is not None:
@@ -367,7 +410,7 @@ class InferencePool:
             # controller freezes. Keep the current target until a real reading lands.
             if latency_ms <= 0:
                 return self._throughput_ctl.current()
-            throughput = out.num_rows / (latency_ms / 1000.0)
+            throughput = rows / (latency_ms / 1000.0)
             vram = self._vram_sampler() if self._vram_sampler is not None else None
             return self._throughput_ctl.update(throughput, vram)
         return None
@@ -463,13 +506,13 @@ class InferencePool:
             return out, latency_ms, ladder[0] if ladder else None
 
         numbers = itertools.count()
-        pending: deque[Future[_Done]] = deque()
+        pending: deque[tuple[_Sent, Future[_Done]]] = deque()
         try:
             with ThreadPoolExecutor(max_workers=self._num_workers) as pool:
 
                 def pop_head() -> pa.RecordBatch:
                     blocked = time.perf_counter()
-                    head = pending.popleft()
+                    sent, head = pending.popleft()
                     done = head.done()
                     out, latency_ms, oom = head.result()  # blocks until the head is done
                     # Time the *consumer* spent waiting on this pool, which is what
@@ -482,11 +525,11 @@ class InferencePool:
                         # at sizes no controller chose, and its time includes the attempts
                         # that failed, so as one sample it would credit a size the device
                         # never ran. The ladder's event has already moved the target.
-                        self._next_target(out, latency_ms)
+                        self._credit(sent, latency_ms)
                     return out
 
                 def drain(block: bool) -> Iterator[pa.RecordBatch]:
-                    while pending and (block or pending[0].done()):
+                    while pending and (block or pending[0][1].done()):
                         yield pop_head()
 
                 def make_room() -> Iterator[pa.RecordBatch]:
@@ -504,12 +547,13 @@ class InferencePool:
                     this waited, by an out-of-memory in a running batch, applies to it."""
                     while self._batcher.ready(final):
                         yield from make_room()
-                        pieces = self._batcher.take(final)
-                        if not pieces:
+                        cut = self._batcher.take(final)
+                        if not cut.pieces:
                             return  # the target rose while this waited: read more input first
-                        for piece in pieces:
+                        for piece in cut.pieces:
                             yield from make_room()
-                            pending.append(pool.submit(dispatch, piece, next(numbers)))
+                            sent = _Sent(piece.num_rows, cut.version, cut.whole)
+                            pending.append((sent, pool.submit(dispatch, piece, next(numbers))))
                         yield from drain(block=False)
 
                 try:
@@ -525,7 +569,7 @@ class InferencePool:
                     # streamed inference still paid for the whole in-flight window of forward
                     # passes before returning. Cancelling only affects batches that have not
                     # started; the ones already on a device still finish, as they must.
-                    for future in pending:
+                    for _sent, future in pending:
                         future.cancel()
         finally:
             _close_workers(built)

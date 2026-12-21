@@ -36,7 +36,7 @@ def _flush(batcher: _DynamicBatcher) -> list[pa.RecordBatch]:
 def _cut(batcher: _DynamicBatcher, final: bool) -> list[pa.RecordBatch]:
     out: list[pa.RecordBatch] = []
     while batcher.ready(final):
-        pieces = batcher.take(final)
+        pieces = batcher.take(final).pieces
         if not pieces:  # the target rose between the two reads; the pool reads more input
             break
         out += pieces

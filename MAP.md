@@ -611,7 +611,7 @@ Actor-pool batch inference — the ML data plane's orchestration layer.
 |---|---|---|
 | `oom.py` | 241 | Surviving a device out-of-memory by shrinking the batch, and reporting what that proved. |
 | `pipelines.py` | 367 | HuggingFace ``transformers.pipeline`` placement, precision, and the load-once class UDF. |
-| `pool.py` | 622 | The worker pool itself: dynamic batching, OOM survival, and bounded dispatch. |
+| `pool.py` | 666 | The worker pool itself: dynamic batching, OOM survival, and bounded dispatch. |
 
 ### `batcher/ml/llm/` — 6 · front-end
 

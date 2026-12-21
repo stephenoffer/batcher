@@ -119,7 +119,7 @@ def test_throughput_objective_engages_controller_and_preserves_output(monkeypatc
     # it by design after `stale_limit` readings that do not improve, which a noisy run can end
     # on. And the batch target stayed within the configured bounds throughout.
     assert readings and all(r > 0 for r in readings)
-    assert 4 <= pool._batcher._target <= 256
+    assert 4 <= pool._batcher.target <= 256
 
 
 def test_throughput_objective_respects_vram_cap():
@@ -135,7 +135,7 @@ def test_throughput_objective_respects_vram_cap():
     )
     out = list(pool.run(_batch([i]) for i in range(1000)))
     assert _values(out) == list(range(1000))
-    assert pool._batcher._target <= 64  # never grew past the start under VRAM pressure
+    assert pool._batcher.target <= 64  # never grew past the start under VRAM pressure
 
 
 def test_invalid_objective_rejected():
@@ -157,9 +157,9 @@ def test_throughput_controller_not_frozen_by_zero_latency_reading():
     ctl = pool._throughput_ctl
     assert ctl is not None
     # Simulate the degenerate then a real reading via the pool's own path.
-    b = _batch([1])
-    assert pool._next_target(b, 0.0) == ctl.current()  # zero latency → no-op
-    grown = pool._next_target(b, 1.0)  # a real reading still adapts
+    rows = _batch([1]).num_rows
+    assert pool._observe(rows, 0.0) == ctl.current()  # zero latency → no-op
+    grown = pool._observe(rows, 1.0)  # a real reading still adapts
     assert isinstance(grown, int)
     # best_throughput is finite, so further improvement is still possible (not frozen).
     assert ctl._best_throughput != float("inf")
