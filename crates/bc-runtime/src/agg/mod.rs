@@ -540,18 +540,21 @@ pub fn partial(
     // `RowConverter`, which encodes it natively. Identity (no realloc) when no input is a
     // dictionary, so the common case pays only one `data_type()` check per call.
     with_prepared_calls(calls, |calls| {
-        // Global aggregate (no GROUP BY): every row is one group, so each aggregate's partial
-        // state is the whole-column reduction — computable with arrow's SIMD kernels and, for
-        // those, WITHOUT the `vec![0u32; num_rows]` group-id buffer the grouped path allocates
-        // (and zeroes) per morsel but never reads on the single-group fast paths. That
-        // allocation dominated a global `SUM`/`MIN`/`MAX`/`COUNT` (measured ~2 ms at 6 M rows).
-        if group_keys.is_empty() {
-            return accum::global_partial(calls, num_rows);
-        }
-        let (group_ids, num_groups, group_columns) = assign_groups(group_keys, num_rows)?;
-        Ok(Partial {
-            group_columns,
-            states: accumulate_states(calls, &group_ids, num_groups)?,
+        median::share::sharing_lists(calls, |calls| {
+            // Global aggregate (no GROUP BY): every row is one group, so each aggregate's
+            // partial state is the whole-column reduction — computable with arrow's SIMD kernels
+            // and, for those, WITHOUT the `vec![0u32; num_rows]` group-id buffer the grouped
+            // path allocates (and zeroes) per morsel but never reads on the single-group fast
+            // paths. That allocation dominated a global `SUM`/`MIN`/`MAX`/`COUNT` (measured
+            // ~2 ms at 6 M rows).
+            if group_keys.is_empty() {
+                return accum::global_partial(calls, num_rows);
+            }
+            let (group_ids, num_groups, group_columns) = assign_groups(group_keys, num_rows)?;
+            Ok(Partial {
+                group_columns,
+                states: accumulate_states(calls, &group_ids, num_groups)?,
+            })
         })
     })
 }
@@ -691,22 +694,25 @@ pub fn combine_sized(
         .into_par_iter()
         .map(|i| concat_col(parts.iter().map(|p| &p.group_columns[i])))
         .collect::<Result<_, _>>()?;
-    let state_concats: Vec<Vec<ArrayRef>> = (0..funcs.len())
-        .map(|a| {
-            (0..parts[0].states[a].len())
+    // A value list several aggregates share (`median::share`) is concatenated and merged once,
+    // and the merged arrays stay shared for the next combine up.
+    let twin = median::share::state_twins(parts, funcs);
+    let mut state_concats: Vec<Vec<ArrayRef>> = Vec::with_capacity(funcs.len());
+    for (a, t) in twin.iter().enumerate() {
+        state_concats.push(match t {
+            Some(b) => state_concats[*b].clone(),
+            None => (0..parts[0].states[a].len())
                 .map(|c| concat_col(parts.iter().map(|p| &p.states[a][c])))
-                .collect::<Result<_, _>>()
-        })
-        .collect::<Result<_, _>>()?;
+                .collect::<Result<_, _>>()?,
+        });
+    }
     let (group_ids, num_groups, merged_group_columns) = assign_groups(&group_concat, total_rows)?;
-    let mut states = Vec::with_capacity(funcs.len());
+    let mut states: Vec<Vec<ArrayRef>> = Vec::with_capacity(funcs.len());
     for (a, &func) in funcs.iter().enumerate() {
-        states.push(group::merge_state(
-            func,
-            &state_concats[a],
-            &group_ids,
-            num_groups,
-        )?);
+        states.push(match twin[a] {
+            Some(b) => states[b].clone(),
+            None => group::merge_state(func, &state_concats[a], &group_ids, num_groups)?,
+        });
     }
     Ok(Partial {
         group_columns: merged_group_columns,

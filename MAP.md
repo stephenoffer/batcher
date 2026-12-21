@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1662 Python modules across 238 packages and 358 Rust files across 14 crates.
+Covering 1662 Python modules across 238 packages and 359 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -3352,7 +3352,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/accum.rs` | 800 | Per-type accumulator helpers for `sum`/`min`/`max` and the masked-array and concat utilities they share. |
 | `agg/argextreme.rs` | 263 | ARG_MIN / ARG_MAX — the value at the row with the extreme (min/max) ordering key. |
 | `agg/counted.rs` | 262 | Value-frequency state for the aggregates that only ever ask "how often?". |
-| `agg/dispatch.rs` | 239 | The per-function dispatch: the two steps where the aggregates stop being alike. |
+| `agg/dispatch.rs` | 245 | The per-function dispatch: the two steps where the aggregates stop being alike. |
 | `agg/distinct.rs` | 667 | COUNT(DISTINCT) — exact, mergeable via a per-group value list — plus the `bucket_values_into_list` helper shared with the median path and the single-pass… |
 | `agg/distinct_on.rs` | 321 | `DISTINCT ON` — keep one whole row per distinct key, mergeably. |
 | `agg/fused.rs` | 747 | Fused multi-aggregate accumulation — read `group_ids` once for all simple scalar aggregates instead of once per aggregate. |
@@ -3366,8 +3366,9 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/inputs/mod.rs` | 197 | Bringing an aggregate call's inputs to a type the accumulator kernels read. |
 | `agg/int_sum/mod.rs` | 333 | The partial state of an integer `SUM`: an exact 128-bit total, range-checked only when it is finalized. |
 | `agg/masked.rs` | 109 | [`partial`] over the rows a filter keeps, without gathering them out first. |
-| `agg/median/mod.rs` | 764 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
-| `agg/median/select.rs` | 99 | Order statistics of one large value list, found in parallel without copying it. |
+| `agg/median/mod.rs` | 785 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
+| `agg/median/select.rs` | 171 | Order statistics of one large value list, found in parallel without copying it. |
+| `agg/median/share.rs` | 208 | One value list for every aggregate of the median family that reads the same input. |
 | `agg/mod.rs` | 506 | Hash aggregation — built mergeable so the SAME code runs single-node and distributed. |
 | `agg/ordered_list/mod.rs` | 184 | `array_agg(x ORDER BY k)`: a per-group list whose element order is a property of the rows. |
 | `agg/sketch.rs` | 196 | The sketch-backed aggregates: bounded memory in exchange for a bounded error. |

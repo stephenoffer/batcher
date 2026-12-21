@@ -160,8 +160,14 @@ pub(super) fn accumulate(
 
 /// Step 3: turn merged state into output columns.
 pub fn finalize(funcs: &[AggFunc], p: &Partial) -> Result<Vec<ArrayRef>, RuntimeError> {
+    // Quantiles reading one shared value list are selected from together (`median::share`).
+    let mut shared = median::share::finalize_shared_quantiles(funcs, &p.states)?;
     let mut out = Vec::with_capacity(funcs.len());
     for (a, &func) in funcs.iter().enumerate() {
+        if let Some(column) = shared[a].take() {
+            out.push(column);
+            continue;
+        }
         let state = &p.states[a];
         out.push(match func {
             AggFunc::Mean => finalize_mean(&state[0], &state[1])?,
