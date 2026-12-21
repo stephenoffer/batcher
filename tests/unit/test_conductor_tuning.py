@@ -309,3 +309,42 @@ def test_a_one_shot_run_that_derived_a_plan_teaches_the_route_bandit_nothing():
         assert arms[-1] == (sig, "staged", 280.0)
     finally:
         lt.record_adaptive_route = real
+
+
+def _one_shot_recorded(monkeypatch, plan_elsewhere) -> bool:
+    """Whether a warm one-shot run is recorded after `plan_elsewhere` derives a plan."""
+    from batcher.api.adaptive import gating
+    from batcher.kyber import learned_tuning as lt
+    from batcher.kyber import plan_cache
+
+    arms: list[str] = []
+    monkeypatch.setattr(lt, "record_adaptive_route", lambda h, s, route, ms: arms.append(route))
+    ds = bt.from_pydict({"k": [1, 2]}).join(bt.from_pydict({"k": [1, 2]}), on="k")
+    before = plan_cache.misses()
+    plan_elsewhere(lambda: plan_cache.lookup("L0:|f2-a-key-nothing-stored"))
+    gating.record_adaptive_route(_hub(), ds._plan, False, 105.0, before)
+    return arms == ["one_shot"]
+
+
+def test_another_threads_derived_plan_does_not_discard_a_warm_run(monkeypatch):
+    """The miss count was per process, so a plan any other thread derived made this query's
+    warm run read as cold, and its sample was dropped (F2)."""
+    import threading
+
+    def unrelated(derive):
+        thread = threading.Thread(target=derive)
+        thread.start()
+        thread.join()
+
+    assert _one_shot_recorded(monkeypatch, unrelated)
+
+
+def test_a_plan_derived_on_the_querys_own_helper_thread_still_counts(monkeypatch):
+    """The other direction: work a query hands to a thread carrying its context is its own,
+    and a run that derived a plan there is cold however it was split across threads."""
+    from batcher._internal.concurrency.context import start_context_thread
+
+    def helper(derive):
+        start_context_thread(derive).join()
+
+    assert not _one_shot_recorded(monkeypatch, helper)

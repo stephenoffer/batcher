@@ -1,20 +1,18 @@
 """The audit's reproduced findings whose fixes have not landed, held as strict contracts (V2).
 
-The adaptive-execution audit reproduced fifteen defects. Twelve are fixed, each with a test that
-failed before its fix. These are the remaining three, written from the audit's reproductions. Each
+The adaptive-execution audit reproduced fifteen defects. Thirteen are fixed, each with a test that
+failed before its fix. These are the remaining two, written from the audit's reproductions. Each
 contract is `xfail(strict=True)` naming the item that owns it, so it fails the suite the moment
 the behaviour changes, and the change has to remove the marker on purpose. Each has a plain
 control beside it, so a broken setup fails loudly instead of hiding inside an expected failure.
 
 - G4: a one-board run's learned device rate fell as idle boards became visible.
-- F2: another thread's memo miss suppressed a warm one-shot sample.
 - M6: a small relational sort built more than one pressure monitor (two in the audit).
 """
 
 from __future__ import annotations
 
 import importlib
-import threading
 
 import pytest
 
@@ -59,43 +57,6 @@ def test_g4_control_one_visible_board_learns_10000_rows_per_second(monkeypatch):
 @pytest.mark.parametrize("visible", [4, 8])
 def test_g4_a_one_board_run_keeps_its_rate_as_idle_boards_appear(monkeypatch, visible):
     assert _learned_rate(monkeypatch, visible) == pytest.approx(10_000)
-
-
-# --- F2 -------------------------------------------------------------------------------------
-def _recorded_one_shot(monkeypatch, miss) -> bool:
-    """Whether a warm one-shot sample is recorded after `miss` runs; `miss` may be None."""
-    from batcher.api.adaptive.gating import record_adaptive_route
-    from batcher.kyber import plan_cache
-
-    calls: list[str] = []
-    monkeypatch.setattr(
-        "batcher.kyber.learned_tuning.record_adaptive_route",
-        lambda hub, sig, route, wall_ms: calls.append(route),
-    )
-    plan = bt.from_pydict({"x": [1]}).sort("x")._plan
-    before = plan_cache.misses()
-    if miss is not None:
-        miss(plan_cache)
-    record_adaptive_route(_hub(), plan, staged=False, wall_ms=10.0, misses_before=before)
-    return calls == ["one_shot"]
-
-
-def test_f2_control_a_warm_sample_alone_is_recorded(monkeypatch):
-    assert _recorded_one_shot(monkeypatch, None)
-
-
-def test_f2_control_a_genuine_self_miss_stays_a_cold_sample(monkeypatch):
-    assert not _recorded_one_shot(monkeypatch, lambda cache: cache.lookup("f2-own-miss"))
-
-
-@pytest.mark.xfail(strict=True, reason="F2: memo misses are counted per process, not per query")
-def test_f2_another_threads_miss_does_not_suppress_the_sample(monkeypatch):
-    def elsewhere(cache):
-        thread = threading.Thread(target=cache.lookup, args=("f2-unrelated-miss",))
-        thread.start()
-        thread.join()
-
-    assert _recorded_one_shot(monkeypatch, elsewhere)
 
 
 # --- M6 -------------------------------------------------------------------------------------

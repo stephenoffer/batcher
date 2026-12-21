@@ -320,7 +320,8 @@ def record_adaptive_route(
 ) -> None:
     """Fold one query's measured wall time into the staged-vs-one-shot bandit. Best-effort.
 
-    `misses_before` is `kyber.plan_cache.misses()` read as the run started. A one-shot run
+    `misses_before` is `kyber.plan_cache.misses()` read as the run started, in the run's own
+    context, so only this query's plan derivations count. A one-shot run
     that derived any plan rather than replaying it is not recorded, because it timed learning
     rather than the route: TPC-H q10 at sf10 runs its one-shot plan at 183, 149, 143 ms while
     the plan converges on the 105 ms it keeps, against 125 ms staged, and a bandit fed those

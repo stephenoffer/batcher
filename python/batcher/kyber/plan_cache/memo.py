@@ -19,6 +19,7 @@ monotone in what was measured rather than in what was estimated.
 
 from __future__ import annotations
 
+import contextvars
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -51,9 +52,23 @@ _ROUNDS: dict[str, tuple[int, int]] = {}
 # optimization it is memoizing.
 _LOCK = threading.Lock()
 
-# Keyed lookups that found no entry to serve, ever: a plan was derived rather than replayed.
-# Read by a caller that needs to know whether a run it timed paid for planning (see `misses`).
-_MISSES = 0
+# Keyed lookups that found no entry to serve, counted per execution context: a plan was
+# derived rather than replayed. Read by a caller that needs to know whether a run *it* timed
+# paid for planning (see `misses`). Per context and not per process, because a process-wide
+# count moved whenever any thread planned anything, so one query's warm run was discarded
+# because another thread missed (the audit's F2). The value is a one-element list so that a
+# thread started with a copy of the query's context (`_internal.concurrency`) counts with it.
+_MISSES: contextvars.ContextVar[list[int]] = contextvars.ContextVar("plan_cache_misses")
+
+
+def _counter() -> list[int]:
+    """This context's miss counter, created on first use."""
+    counter = _MISSES.get(None)
+    if counter is None:
+        counter = [0]
+        _MISSES.set(counter)
+    return counter
+
 
 # The regret guard's state (see the module notes), all keyed by exact key and pruned with it.
 _BEST_MS: dict[str, float] = {}  # best measured execution of the plan now cached
@@ -81,15 +96,21 @@ _SETTLE_AFTER = 2
 
 
 def misses() -> int:
-    """How many keyed lookups have returned no plan, a monotonic count for this process.
+    """How many keyed lookups have returned no plan in this context, a monotonic count.
 
     A run during which this does not move served every plan it asked for from the memo, so its
     wall time is the query's steady state rather than one that paid for derivation and
     learning. The adaptive-route bandit (`api.adaptive.gating.record_adaptive_route`) records
     only such runs. A lookup with no key is not counted: a query that can never be memoized
     pays for its planning on every run, so that cost is its steady state.
+
+    Counted in the calling context, which a caller reads before and after its run. Work it
+    hands to a thread that carries its context counts with it; an unrelated thread's misses do
+    not, so another query planning concurrently cannot make this one's warm run read as cold.
+    The first call creates the context's counter, which is why the conductor reads it before
+    it plans rather than only after.
     """
-    return _MISSES
+    return _counter()[0]
 
 
 def clear() -> None:
@@ -139,14 +160,13 @@ def lookup(key: str | None, holds: Callable[[Any, int], bool] | None = None) -> 
     rounds exist for; past them the plan stands, and the regret guard has already reverted any
     of those re-plans that measured slower than the plan before it.
     """
-    global _MISSES
     if key is None:
         return None
     with _LOCK:
         exact, learned_fp = _split(key)
         entry = _CACHE.get(exact)
         if entry is None:
-            _MISSES += 1
+            _counter()[0] += 1
             return None
         _, _, deps, (fp_rounds, dep_rounds), stored_fp = entry
         from batcher.kyber.optimizer.plan_deps import FINGERPRINT_ROUNDS
@@ -174,7 +194,7 @@ def lookup(key: str | None, holds: Callable[[Any, int], bool] | None = None) -> 
                 # Kept so the replacement can be held to what this plan measured.
                 _DISPLACED[exact] = (entry, _BEST_MS.pop(exact))
             _ROUNDS[exact] = (fp_rounds + relearn, dep_rounds + moved)
-            _MISSES += 1
+            _counter()[0] += 1
             return None
         _CACHE.move_to_end(exact)
         return entry[0]
