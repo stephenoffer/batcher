@@ -73,6 +73,8 @@ q = bt.read.files_incremental(
 
 An option the reader doesn't accept is refused when the query is built, not when the file carrying it arrives.
 
+Each pass lists the watched path through the same `filesystem` and `storage_options` the reads use. A listing that finds the path empty or missing is an idle pass: an `available_now()` query ends there, and a processing-time query waits for its next trigger. A listing that fails is not an idle pass. A denied listing fails the query. A throttle or a dropped connection is retried with the same budget as a file read, `BATCHER_READ_RETRY_ATTEMPTS` (3 attempts by default), and fails the query only once that budget is spent. [`tests/integration/test_streaming_listing_failures.py`](https://github.com/stephenoffer/batcher/blob/main/tests/integration/test_streaming_listing_failures.py) covers each case.
+
 Kinesis, Pulsar and Event Hubs share one `starting_position=` option, `"earliest"` or `"latest"`, and map it onto their own vocabulary (Kinesis's `ShardIteratorType`, Pulsar's `InitialPosition`, Event Hubs' offset sentinel). Each connector's native spelling still works. Kafka takes the Spark spelling, `starting_offsets=`, which accepts the same two values or a `{partition: offset}` map.
 
 The `rate` source generates `(value, timestamp)` rows, so you can try the API without external infrastructure. `num_rows` bounds it and `pace=False` removes the one-second cadence:

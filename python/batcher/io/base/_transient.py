@@ -30,7 +30,9 @@ import time
 from collections.abc import Callable
 from typing import TypeVar
 
-__all__ = ["is_transient", "with_retry"]
+from batcher.config.env import env_float, env_int
+
+__all__ = ["is_transient", "with_read_retry", "with_retry"]
 
 _T = TypeVar("_T")
 
@@ -83,6 +85,14 @@ _TRANSIENT_MARKERS = (
     "toomanyrequests",
     "temporaryfailure",
     "connectionerror",
+    # pyarrow's own S3 filesystem, which is what ``s3://`` resolves to here, spells the AWS
+    # SDK's error enum, underscored: ``AWS Error SLOW_DOWN during ListObjectsV2 operation:
+    # Please reduce your request rate.`` Neither the spaced phrases nor the codes above reach
+    # it, and a HEAD response has no body, so the code is often all the message carries.
+    "slow_down",
+    "service_unavailable",
+    "internal_failure",
+    "network_connection",
     # Prose forms two backends use instead of a code.
     "could not connect to the endpoint",
     "try again",
@@ -130,6 +140,18 @@ _PERMANENT_MARKERS = (
     "signature",
     "permission denied",
 )
+
+
+# Attempts (including the first) for a read that fails *transiently* — an object-store
+# throttle, 5xx, or dropped connection. 3 absorbs the blips a cloud SDK would absorb on its
+# own without masking a real outage for long; 1 disables retrying. Non-transient failures
+# (404/403/malformed) never consume an attempt, so a genuine error still fails on the first
+# try. The classification, not the count, is the load-bearing part (see the module docstring).
+_READ_RETRY_ATTEMPTS = env_int("BATCHER_READ_RETRY_ATTEMPTS", 3, floor=1)
+# First retry's backoff ceiling in seconds, doubling per round with equal jitter. Jitter
+# matters more than the base here: a wide scan retries hundreds of files at once, and
+# without decorrelation a single throttle turns into a synchronized stampede.
+_READ_RETRY_BACKOFF_S = env_float("BATCHER_READ_RETRY_BACKOFF_S", 0.5, floor=0.0)
 
 
 def is_transient(exc: BaseException) -> bool:
@@ -197,3 +219,19 @@ def with_retry(
                 half = ceiling / 2.0
                 sleep(half + random.uniform(0.0, half))
     raise AssertionError("unreachable: the loop either returns or raises")  # pragma: no cover
+
+
+def with_read_retry(op: Callable[[], _T]) -> _T:
+    """`with_retry` with the read path's budget, ``BATCHER_READ_RETRY_ATTEMPTS``/``_BACKOFF_S``.
+
+    One budget for everything that reads a source -- a file's bytes and the listing that found
+    it -- so a deployment tunes one idea, and a throttle on either is the same blip.
+
+    Args:
+        op: The read to run. Must be safe to repeat, as a read of an immutable object or a
+            listing is.
+
+    Returns:
+        Whatever `op` returned on the attempt that succeeded.
+    """
+    return with_retry(op, attempts=_READ_RETRY_ATTEMPTS, backoff_base_s=_READ_RETRY_BACKOFF_S)

@@ -48,6 +48,7 @@ from typing import Any
 import pyarrow as pa
 
 from batcher._internal.errors import IOError, PlanError
+from batcher.io.base._transient import with_read_retry
 from batcher.io.filesystem import resolve_filesystem
 from batcher.io.formats.base import SOURCES
 from batcher.io.formats.streaming.seen_store import SeenStore
@@ -195,7 +196,14 @@ class IncrementalFileSource:
 
             raise PlanError(f"max_bytes_per_trigger must be >= 1, got {max_bytes_per_trigger}")
         self._max_bytes = max_bytes_per_trigger
-        self._fs = resolve_filesystem(path)
+        # The store the reads go to, so the listing asks it too: built from the path alone,
+        # a `filesystem=` or `storage_options=` for a private bucket or another endpoint
+        # reached every read and no listing.
+        self._fs = resolve_filesystem(
+            path,
+            filesystem=reader_options.get("filesystem"),
+            storage_options=reader_options.get("storage_options"),
+        )
         self._schema_cache: pa.Schema | None = None
         # Files handed out by `discover()` whose epoch has not been published yet. They
         # are withheld from later passes (so one run does not re-read them) but are *not*
@@ -260,7 +268,9 @@ class IncrementalFileSource:
         them again. The connection is cheap to hold and the store is single-writer by design.
         """
         if self._store_obj is None:
-            self._fs.mkdirs(self._state_dir, exist_ok=True)
+            # Made through the state directory's own filesystem, not the watched path's,
+            # which a `filesystem=` subtree or `storage_options=` endpoint points elsewhere.
+            resolve_filesystem(self._state_dir).mkdirs(self._state_dir, exist_ok=True)
             path = os.path.join(self._state_dir, f"{self._format}_seen.sqlite")
             self._store_obj = SeenStore(path)
         return self._store_obj
@@ -287,10 +297,26 @@ class IncrementalFileSource:
         the candidates rather than a scan of the whole table: the listing itself is
         unchanged, and the probe is O(candidates), not O(files ever seen).
         """
-        try:
-            return self._fs.expand(self._path, suffix=self._suffix)
-        except IOError:
-            return []  # empty / not-yet-populated directory is not an error here.
+        return self._list() or []
+
+    def _list(self) -> list[str] | None:
+        """The listing of the watched path, or None when it proves the path empty or absent.
+
+        Only that proof is idle. A listing that *fails* says nothing about what is there: a
+        denial raises, so an `available_now` job fails instead of finishing as if it had
+        drained everything, and a throttle or a dropped connection gets the retry a file read
+        gets, where it used to end the stream. The empty answer is taken before the retry
+        classifier sees it, because its message carries the path, and a path that happens
+        to contain a word like ``timeout`` would otherwise be retried on every idle poll.
+        """
+
+        def once() -> list[str] | None:
+            try:
+                return self._fs.expand(self._path, suffix=self._suffix)
+            except IOError:  # the backend's "nothing matched" or "does not exist"
+                return None
+
+        return with_read_retry(once)
 
     def discover(self) -> list[str]:
         """Return the new (unseen, not-yet-pending) files for the current pass.
@@ -474,12 +500,10 @@ class IncrementalFileSource:
 
     def _expand_for_schema(self) -> list[str]:
         """The discovery listing, with a missing path told apart from an empty one."""
-        try:
-            return self._fs.expand(self._path, suffix=self._suffix)
-        except IOError as exc:
-            if not self._fs.exists(self._path):
-                raise IOError(f"cannot infer schema: path {self._path!r} does not exist") from exc
-            return []
+        files = self._list()
+        if files is None and not self._fs.exists(self._path):
+            raise IOError(f"cannot infer schema: path {self._path!r} does not exist")
+        return files or []
 
     def read(self, projection: list[str] | None = None) -> list[pa.RecordBatch]:
         return list(self.iter_batches(projection))

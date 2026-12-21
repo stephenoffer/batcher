@@ -24,6 +24,16 @@ TRANSIENT = [
     "An error occurred (RequestTimeout) when calling the PutObject operation",
     "An error occurred (503) when calling GetObject: Service Unavailable",
     'Could not connect to the endpoint URL: "https://s3.amazonaws.com/bucket"',
+    # pyarrow's own S3 filesystem, the default ``s3://`` backend: the AWS SDK's error enum,
+    # underscored. A HEAD response has no body, so the code can be all there is.
+    "When listing objects under key 'k' in bucket 'b': AWS Error SLOW_DOWN during "
+    "ListObjectsV2 operation: Please reduce your request rate.",
+    "When reading information for key 'k' in bucket 'b': AWS Error SERVICE_UNAVAILABLE "
+    "during HeadObject operation: ",
+    "When reading information for key 'k' in bucket 'b': AWS Error INTERNAL_FAILURE "
+    "during HeadObject operation: ",
+    "When listing objects under key 'k' in bucket 'b': AWS Error NETWORK_CONNECTION during "
+    "ListObjectsV2 operation: curlCode: 7, Couldn't connect to server",
     # Google Cloud Storage
     "429 GET https://storage.googleapis.com/x: rateLimitExceeded",
     "503 GET https://storage.googleapis.com/x: backendError",
@@ -43,6 +53,10 @@ PERMANENT = [
     "An error occurred (NoSuchBucket) when calling ListObjects",
     "An error occurred (AccessDenied) when calling GetObject",
     "An error occurred (InvalidAccessKeyId) when calling GetObject",
+    "When listing objects under key 'k' in bucket 'b': AWS Error ACCESS_DENIED during "
+    "ListObjectsV2 operation: Access Denied",
+    "When reading information for key 'k' in bucket 'b': AWS Error NO_SUCH_KEY during "
+    "HeadObject operation: ",
     "HTTP 403 Forbidden",
     "Permission denied: /data/x.parquet",
     "The request signature we calculated does not match the signature you provided",
