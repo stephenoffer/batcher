@@ -32,6 +32,7 @@
     "tests/integration/test_carbonite_recovery_e2e.py",
     "tests/integration/test_cluster_topology.py",
     "tests/integration/test_concurrent_pipelines.py",
+    "tests/integration/test_decode_placement_on_ray.py",
     "tests/integration/test_diff_ml_distributed.py",
     "tests/integration/test_dist_hunt_limit_order.py",
     "tests/integration/test_dist_hunt_sort_buckets.py",

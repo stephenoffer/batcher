@@ -68,7 +68,7 @@ class Constraint:
 
     def __post_init__(self) -> None:
         if self.low > self.high:
-            raise ValueError(f"constraint {self.source!r}: low {self.low} > high {self.high}")
+            raise PlanError(f"constraint {self.source!r}: low {self.low} > high {self.high}")
 
 
 @dataclass(frozen=True, slots=True)
