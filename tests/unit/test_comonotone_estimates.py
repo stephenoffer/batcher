@@ -102,6 +102,20 @@ def test_an_inner_join_confines_the_dimension_to_the_facts_key_range() -> None:
     assert _year_ndv_after_joining(_date_dim(), wide) > 15
 
 
+def test_a_not_null_filter_keeps_the_columns_that_ascend() -> None:
+    """A `key IS NOT NULL` filter keeps the columns that ascend together.
+
+    The optimizer puts this filter on each side of every equi-join, so this is the dimension
+    every join sees. The filter dropped the ascending set, and TPC-DS q72's `d2.d_date_sk`
+    kept all 73,049 dates through a week join that leaves 364.
+    """
+    lo = 1_000 + 5 * 364
+    keys = [lo + (i * 7) % (2 * 364) for i in range(5_000)]
+    not_null = _date_dim().filter(bt.col("sk").is_not_null())
+    ndv = _year_ndv_after_joining(not_null, keys)
+    assert 1.5 <= ndv <= 3.5, f"the facts span two years, estimated {ndv}"
+
+
 def test_control_an_unordered_dimension_is_not_narrowed_by_a_join() -> None:
     lo = 1_000 + 5 * 364
     keys = [lo + (i * 7) % (2 * 364) for i in range(5_000)]

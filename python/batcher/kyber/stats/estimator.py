@@ -874,7 +874,11 @@ class StatsEstimator:
         # whatever it was — a string column keeps its truncatable bounds untrusted, and that is
         # right.
         columns[name] = replace(stat, null_count=0.0)
-        return RelStats(surviving, Provenance.EXACT, columns, child.sorted_by)
+        # A filter reorders nothing, so the columns that ascended together still do. Dropping
+        # them here hid them from every join above, because the optimizer puts this filter on
+        # each side of every equi-join: TPC-DS q72's `d2.d_date_sk` kept all 73,049 dates
+        # through a week join that leaves 364.
+        return RelStats(surviving, Provenance.EXACT, columns, child.sorted_by, child.ascending)
 
     def _estimate_sort(self, node: Sort) -> RelStats:
         child = self.estimate(node.input)
@@ -1396,10 +1400,9 @@ class StatsEstimator:
         composite is a genuine many-to-many join the ratio models well.
         """
         skew = self._skew_matched_rows(node, left, right)
-        if len(node.left_keys) >= 2 and _composite_pk_fk(
-            left.rows, right.rows, left_ndv, right_ndv
-        ):
-            return max(left.rows, right.rows, skew)
+        many_to_one = _composite_many_to_one_rows(node, left, right, left_ndv, right_ndv)
+        if many_to_one is not None:
+            return max(many_to_one, skew)
         # With both sides' key frequencies measured, the join decomposes exactly into the
         # matched-hot-value term plus a uniform estimate over the *residual* mass. That sum is
         # sharper than either part alone: the uniform estimate alone prices a 47%-frequent key
@@ -2343,28 +2346,72 @@ def _unique_key_row_cap(
     return min(caps) if caps else float("inf")
 
 
-def _composite_pk_fk(
-    left_rows: float,
-    right_rows: float,
+def _composite_many_to_one_rows(
+    node: Join,
+    left: RelStats,
+    right: RelStats,
     left_ndv: float | None,
     right_ndv: float | None,
-) -> bool:
-    """Whether a composite-key join is many-to-one (one side's key plausibly unique).
+) -> float | None:
+    """A composite-key join's rows when one side's key is plausibly unique, else None.
 
-    True when either side's (capped) combination ndv saturates its row count — that
-    side's composite key is then ~unique, so each row of the other side matches at most
-    one, and the result is the FK side's rows (the caller uses `max(left, right)`).
+    When a side's (capped) combination ndv saturates its row count, its composite key is
+    taken as unique, so each row of the other side matches at most one: the result is the
+    other side's rows that find a partner, `_contained_share` of them. With both sides
+    saturated the larger candidate stands.
+
+    The share is per key column because each column's ndv is measured directly, while the
+    other side's *combination* ndv is what this path exists to avoid: correlated columns
+    over-state it, and the ratio ``|L||R|/max(ndv)`` put TPC-H Q9's
+    ``lineitem ⋈ partsupp ON (partkey, suppkey)`` 8x low.
+
+    Without the share this returned ``max(|L|, |R|)``, as if every row found its partner, and
+    as if the unique side were never the larger: when it is, its own row count exceeds the
+    most the join can emit, the other side's.
+
+    TPC-DS q72 joins all 133M rows of `inventory` to 448K sales rows on (item, date). The
+    sales side reads as unique only because its key count is capped at its row count, and
+    holds 54K of `inventory`'s 102K items and a year of its five. Priced at 133M against
+    894K actual, that join cost as much as joining on the item alone, which emits 163.5M,
+    and the join search took the item join.
 
     A heuristic, not a key proof. At `_UNIQUE_KEY_NDV_RATIO` a side may still hold one value
     repeated on `(1 - ratio)` of its rows, and a join of two sides hot on the same value emits
     the product of those duplicate counts. The estimator has no declared uniqueness to tell
     the two apart.
     """
+    if len(node.left_keys) < 2:
+        return None
 
     def saturated(ndv: float | None, rows: float) -> bool:
         return ndv is not None and rows > 0 and ndv >= _UNIQUE_KEY_NDV_RATIO * rows
 
-    return saturated(left_ndv, left_rows) or saturated(right_ndv, right_rows)
+    candidates = []
+    if saturated(right_ndv, right.rows):
+        share = _contained_share(node.left_keys, left, node.right_keys, right)
+        candidates.append(left.rows * share)
+    if saturated(left_ndv, left.rows):
+        share = _contained_share(node.right_keys, right, node.left_keys, left)
+        candidates.append(right.rows * share)
+    return max(candidates) if candidates else None
+
+
+def _contained_share(
+    keys: tuple[str, ...], side: RelStats, unique_keys: tuple[str, ...], unique: RelStats
+) -> float:
+    """The share of `side`'s rows whose key `unique` holds, by containment on each column.
+
+    Containment per column: a key column with `d` distinct values here and `u` there keeps
+    ``min(1, u / d)`` of this side's rows. The columns are taken as independent, so the
+    shares multiply. A column without a measured ndv on either side keeps every row.
+    """
+    mine, theirs = _ndvs(side), _ndvs(unique)
+    share = 1.0
+    for key, unique_key in zip(keys, unique_keys, strict=True):
+        d, u = mine.get(key), theirs.get(unique_key)
+        if d and u:
+            share *= min(1.0, u / d)
+    return share
 
 
 def _join_provably_empty(join_type: str, left: RelStats, right: RelStats) -> bool:

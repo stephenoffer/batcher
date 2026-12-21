@@ -177,6 +177,33 @@ def test_composite_join_key_damps_combined_ndv():
     assert _rows(ds) == 200.0
 
 
+def _composite_join_rows(fk: dict, unique: dict) -> float:
+    from batcher.api.source_stats import build_estimator
+
+    ds = bt.from_pydict(fk).join(bt.from_pydict(unique), left_on=["a", "b"], right_on=["c", "d"])
+    return build_estimator(ds._sources, None).estimate(ds._plan).rows
+
+
+def test_a_unique_composite_key_matches_only_the_rows_whose_key_it_holds():
+    """The TPC-DS q72 shape: a side unique on (c, d) holds half of each key column's values.
+
+    Each of the 20,000 rows matches at most one, and by containment on each column a
+    quarter of them find a partner: 5,000. The count used to be all 20,000, as if the
+    unique side held every key, which priced q72's two-key join to `inventory` like its
+    one-key join and let the search pick the one 180x larger.
+    """
+    fk = {"a": [i % 100 for i in range(20_000)], "b": [(i // 100) % 100 for i in range(20_000)]}
+    unique = {"c": list(range(50)), "d": list(range(50))}
+    assert abs(_composite_join_rows(fk, unique) - 20_000 * 0.5 * 0.5) < 1.0
+
+
+def test_control_a_unique_composite_key_holding_every_key_matches_every_row():
+    """TPC-H Q9's shape: `partsupp` holds every (part, supplier) `lineitem` names."""
+    fk = {"a": [i % 1_000 for i in range(20_000)], "b": [i % 1_000 for i in range(20_000)]}
+    unique = {"c": list(range(1_000)), "d": list(range(1_000))}
+    assert _composite_join_rows(fk, unique) == 20_000
+
+
 # --- a fractional sample must not shrink an unknown-size input into a real estimate ---
 
 
