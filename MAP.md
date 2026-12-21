@@ -356,7 +356,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 97 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
-| `sizing.py` | 394 | What the conductor needs to know about a plan's size before it runs it. |
+| `sizing.py` | 401 | What the conductor needs to know about a plan's size before it runs it. |
 | `stages.py` | 594 | The three ways the conductor can execute an admitted plan, plus the source read. |
 | `topn_seeding.py` | 148 | Run a top-N from a bound: remembered from the last run, or proved by the source's footers. |
 
@@ -896,7 +896,7 @@ Translate a SQL query (sqlglot AST) into a Batcher `Dataset`.
 |---|---|---|
 | `agg_rewrites.py` | 523 | Aggregate pre-pass rewrites for the SQL translator. |
 | `ai_functions.py` | 297 | AI table functions: ``AI_GENERATE`` / ``AI_CLASSIFY`` / ``AI_EXTRACT`` / ``AI_EMBED``. |
-| `clauses.py` | 668 | SELECT / FROM / JOIN / ORDER clause building for the SQL translator. |
+| `clauses.py` | 674 | SELECT / FROM / JOIN / ORDER clause building for the SQL translator. |
 | `core_utils.py` | 688 | Small stateless AST helpers shared across translator theme modules. |
 | `from_clause.py` | 658 | FROM / JOIN / UNNEST / VALUES translation for the SQL translator. |
 | `grouping.py` | 560 | Grouping, aggregation, and projection mapping for the SQL translator. |
@@ -965,7 +965,7 @@ Subquery handling and decorrelation for the SQL translator.
 | `neq.py` | 224 | Correlated ``<>``-residual EXISTS/NOT EXISTS decorrelation (TPC-H q21 shape). |
 | `quantified.py` | 189 | Quantified comparison predicates — ``x <op> ANY (SELECT ...)`` and ``x <op> ALL (...)``. |
 | `range.py` | 118 | Correlated **inequality** EXISTS/NOT EXISTS decorrelation — a range semi/anti join. |
-| `scalar_sub.py` | 311 | Correlated scalar subqueries as keyed LEFT JOINs. |
+| `scalar_sub.py` | 501 | Correlated scalar subqueries as keyed LEFT JOINs. |
 | `shape.py` | 245 | The clauses that decide *how many rows per key* a correlated subquery yields. |
 | `specialized.py` | 180 | The correlated `EXISTS` shapes that are not a plain equi-semi-join, and their order. |
 | `uncorrelated.py` | 87 | Uncorrelated scalar subqueries, evaluated once each and inlined as literals. |

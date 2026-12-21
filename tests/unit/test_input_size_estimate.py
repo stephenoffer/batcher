@@ -64,11 +64,15 @@ def test_sizes_sum_across_sources():
     assert _projected_input_bytes(srcs, {}) == 3_000 * 24
 
 
-def test_one_unsizable_source_makes_the_whole_figure_unknown():
-    # A partial sum understates the total, and understating is the direction that OOMs —
-    # so an unknown source yields `0` ("no figure"), never a small number that reads as
-    # "fits". The caller treats 0 as absence of evidence, not as evidence of fitting.
-    assert _projected_input_bytes([_Sized(10**9, _WIDE), _Unsizable()], {}) == 0
+def test_an_unsizable_source_keeps_the_known_sources_bytes():
+    # The known part is a lower bound, and every caller compares it against a budget to pick
+    # the protective path: a lower bound over the budget decides it, and one under it decides
+    # nothing, as 0 did. So zeroing the figure never protected a caller from a small number;
+    # it only hid a known input that alone exceeded the envelope (M3). In both orders.
+    known = 10**9 * 24
+    assert _projected_input_bytes([_Sized(10**9, _WIDE), _Unsizable()], {}) == known
+    assert _projected_input_bytes([_Unsizable(), _Sized(10**9, _WIDE)], {}) == known
+    # With nothing sized there is nothing to keep.
     assert _projected_input_bytes([_Unsizable()], {}) == 0
 
 

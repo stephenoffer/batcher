@@ -1,12 +1,11 @@
 """The audit's reproduced findings whose fixes have not landed, held as strict contracts (V2).
 
-The adaptive-execution audit reproduced fifteen defects. Ten are fixed, each with a test that
-failed before its fix. These are the other five, written from the audit's reproductions. Each
+The adaptive-execution audit reproduced fifteen defects. Eleven are fixed, each with a test that
+failed before its fix. These are the remaining four, written from the audit's reproductions. Each
 contract is `xfail(strict=True)` naming the item that owns it, so it fails the suite the moment
 the behaviour changes, and the change has to remove the marker on purpose. Each has a plain
 control beside it, so a broken setup fails loudly instead of hiding inside an expected failure.
 
-- M3: a known 1 GiB source plus an unknown one projected 0 bytes, in either order.
 - M4: the warm partition seed counted rows only, so a byte-floored 16 became 4.
 - G4: a one-board run's learned device rate fell as idle boards became visible.
 - F2: another thread's memo miss suppressed a warm one-shot sample.
@@ -32,45 +31,6 @@ pytestmark = pytest.mark.unit
 
 def _hub() -> MetadataHub:
     return MetadataHub(InProcessBackend())
-
-
-# --- M3 -------------------------------------------------------------------------------------
-class _Known:
-    """A source declaring 2**27 int64 rows: 1 GiB of projected input."""
-
-    def schema(self) -> pa.Schema:
-        return pa.schema([("x", pa.int64())])
-
-    def row_count(self) -> int:
-        return 1 << 27
-
-
-class _Unknown:
-    """A source that can describe its columns and nothing about its size."""
-
-    def schema(self) -> pa.Schema:
-        return pa.schema([("y", pa.int64())])
-
-    def statistics(self):
-        return None
-
-
-def _projected(sources) -> int:
-    from batcher.api.orchestration.sizing import projected_input_bytes
-
-    return projected_input_bytes(sources, {})
-
-
-def test_m3_control_the_known_source_alone_projects_its_bytes():
-    assert _projected([_Known()]) >= 1 << 30
-
-
-@pytest.mark.xfail(strict=True, reason="M3: an unknown source zeroes the known input's bytes")
-@pytest.mark.parametrize("order", ["known_first", "unknown_first"])
-def test_m3_an_unknown_input_keeps_the_known_1_gib(order):
-    pair = [_Known(), _Unknown()]
-    sources = pair if order == "known_first" else pair[::-1]
-    assert _projected(sources) >= 1 << 30
 
 
 # --- M4 -------------------------------------------------------------------------------------

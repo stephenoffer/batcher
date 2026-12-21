@@ -129,9 +129,16 @@ def projected_input_bytes(
         projections: Pushed column projections, keyed by source index.
         scanned: The source indices the plan reads, or `None` to count them all.
 
+    **A source that cannot be sized contributes nothing, and the rest still count.** The
+    figure is then a lower bound, which every caller compares against a budget to choose the
+    protective path (spill, stream, refuse): a lower bound already over the budget decides it,
+    and one under it decides nothing, exactly as `0` did. Returning `0` whenever any source was
+    unknown hid a known 1 GiB input that alone exceeded the envelope, as soon as a second,
+    unsized input joined it (the audit's M3).
+
     Returns:
-        The total byte estimate, or `0` when any source can offer no row count at all —
-        which is not evidence of fitting, so the caller must fall back to its other signals.
+        The bytes of the sources that could be sized: the total when every one could, a lower
+        bound otherwise, and `0` when none could.
     """
     from batcher.plan.types import projected_row_bytes
 
@@ -143,11 +150,11 @@ def projected_input_bytes(
         if rows is None:
             rows = _estimated_row_count(src)
         if rows is None or rows < 0:
-            return 0
+            continue  # unsized: no bytes from it, and none taken from the rest
         try:
             width = projected_row_bytes(src.schema(), projections.get(i))
         except Exception:  # a source that cannot describe itself
-            return 0
+            continue
         total += rows * width
     return int(total)
 
