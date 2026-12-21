@@ -294,7 +294,9 @@ print(bounded.execution.max_concurrent_queries)
 
 Query five then waits for a slot rather than joining the scrum, and each admitted query
 requests a proportionally narrower pool, so four concurrent queries divide the machine
-instead of each claiming all of it. A single query still gets every core.
+instead of each claiming all of it. A single query still gets every core. The slot covers
+every way `collect()` answers a query, a streaming `limit`, a forced spill and a prepared or
+fast-path answer included, and work a query runs inside its own slot doesn't take a second.
 
 `admission_queue_depth` caps the waiting line. Past it, a query raises `AdmissionTimeout`
 immediately instead of joining a queue nobody is draining, which is an outage that presents

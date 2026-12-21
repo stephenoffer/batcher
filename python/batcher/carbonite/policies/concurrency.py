@@ -38,8 +38,10 @@ cores. It is Spark's `ExecutionMemoryPool` rule (each of N active consumers is e
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from batcher._internal.errors import ResourceError
@@ -48,6 +50,7 @@ __all__ = [
     "AdmissionTimeout",
     "ConcurrencyLimiter",
     "ExecutionGrant",
+    "execution_slot",
     "process_limiter",
     "query_memory_share",
     "reset_process_limiter",
@@ -322,6 +325,30 @@ _LIMITER: ConcurrencyLimiter | None = None
 # message itself recommends — did nothing unless the slot count happened to change too.
 _LIMITER_KEY: tuple[int, int] = (-1, -1)
 _LIMITER_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def execution_slot(config) -> Iterator[ExecutionGrant]:
+    """Hold one of `execution.max_concurrent_queries` slots for the block.
+
+    The one place a query takes its slot, whichever route then answers it. Re-entrant on a
+    thread: work already holding a slot nests inside it rather than taking a second.
+
+    Args:
+        config: The active `Config`.
+
+    Yields:
+        The `ExecutionGrant` for this query.
+
+    Raises:
+        AdmissionTimeout: If the queue is full, or the wait deadline passes.
+    """
+    limiter = process_limiter(config)
+    grant = limiter.acquire(timeout=max(0.0, config.execution.admission_timeout_s))
+    try:
+        yield grant
+    finally:
+        limiter.release()
 
 
 def process_limiter(config) -> ConcurrencyLimiter:

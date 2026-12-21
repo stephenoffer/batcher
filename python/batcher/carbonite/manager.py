@@ -715,20 +715,20 @@ class ResourceManager:
         Raises:
             AdmissionTimeout: If the queue is full or the wait deadline passes.
         """
-        from batcher.carbonite.policies.concurrency import process_limiter
+        from batcher.carbonite.policies.concurrency import execution_slot
 
-        limiter = process_limiter(self._config)
-        grant = limiter.acquire(timeout=max(0.0, self._config.execution.admission_timeout_s))
-        try:
-            yield grant
-        finally:
-            limiter.release()
-            # The query is done, so whatever the allocator still holds beyond the retention
-            # ceiling is pages no running query is using. See `memory.reclaim`. Against the
-            # process's reach, not `_envelope`, which shrinks by everything the process holds.
-            from batcher.carbonite.memory.reclaim import reclaim_if_retaining
+        with execution_slot(self._config) as grant:
+            try:
+                yield grant
+            finally:
+                # The query is done, so whatever the allocator still holds beyond the
+                # retention ceiling is pages no running query is using. Trimmed before the
+                # slot is handed on, so no query admitted after it is running meanwhile. See
+                # `memory.reclaim`. Against the process's reach, not `_envelope`, which
+                # shrinks by everything the process holds.
+                from batcher.carbonite.memory.reclaim import reclaim_if_retaining
 
-            reclaim_if_retaining(self._pressure.reach_bytes())
+                reclaim_if_retaining(self._pressure.reach_bytes())
 
     @contextmanager
     def reserve(self, m_bytes: int) -> Iterator[bool]:

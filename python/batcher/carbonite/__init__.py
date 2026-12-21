@@ -34,6 +34,7 @@ from batcher.carbonite.cache_shared import (
     shared_cache,
 )
 from batcher.carbonite.manager import ResourceManager, reserve_resident
+from batcher.carbonite.policies.concurrency import execution_slot
 
 __all__ = [
     "CacheStore",
@@ -41,6 +42,7 @@ __all__ = [
     "SharedResultCache",
     "current_result_cache",
     "current_shared_cache",
+    "execution_slot",
     "reserve_resident",
     "reset_result_cache",
     "reset_shared_cache",

@@ -445,7 +445,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1606 | Terminal/materialization operations for `Dataset`. |
+| `core.py` | 1639 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 132 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
 | `event_log.py` | 829 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
@@ -1727,7 +1727,7 @@ Carbonite's resource policies — admission, flow control, scheduling, and sizin
 |---|---|---|
 | `admission.py` | 161 | Admission: does this plan fit the memory envelope, and if not, what is the counter-offer? |
 | `bdp.py` | 110 | Sizing a credit window from the path it runs over, instead of probing for it. |
-| `concurrency.py` | 361 | Bounding how many queries run at once, and how wide each one gets. |
+| `concurrency.py` | 388 | Bounding how many queries run at once, and how wide each one gets. |
 | `congestion.py` | 255 | What one round of a data channel actually observed, as a three-state congestion verdict. |
 | `cpu_budget.py` | 108 | How many cores the engine should ask for, given how many it is really getting. |
 | `flow_control.py` | 682 | Credit-window flow control: how many in-flight batch slots a shuffle channel may hold. |

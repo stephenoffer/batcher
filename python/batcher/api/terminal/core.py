@@ -7,9 +7,10 @@ that forward their state (`self._plan`, `self._sources`, `self.columns`) here.
 
 from __future__ import annotations
 
+import functools
 import time
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pyarrow as pa
 
@@ -85,7 +86,39 @@ def _shortcut(plan: LogicalPlan, route: str, rows: int, started: float) -> None:
     report_shortcut(plan, route=route, rows=rows, total_ms=(time.perf_counter() - started) * 1000.0)
 
 
+_Terminal = TypeVar("_Terminal", bound=Callable[..., Any])
+
+
+def _admitted(collect: _Terminal) -> _Terminal:
+    """Run `collect` under one execution slot, whichever route then answers it.
+
+    `execution.max_concurrent_queries` is a hard cap on queries executing at once, and it
+    was taken only by `run_relational` and the `map_batches` executor. A query answered by
+    any other route, the streaming `limit`, an explicit `spill=True`, the fast path or a
+    prepared answer, ran with every slot taken. Taken here instead, it covers every route,
+    and the admissions inside it nest rather than count again. The pool is narrowed to the
+    grant for the same reason.
+
+    Reads one config field and calls straight through when no limit is set, the default, so
+    the small-query routes stay as cheap as they were.
+    """
+
+    @functools.wraps(collect)
+    def admitted(*args: Any, **kwargs: Any) -> Any:
+        config = active_config()
+        if not config.execution.max_concurrent_queries:
+            return collect(*args, **kwargs)
+        from batcher.api.orchestration.run.relational import narrowed_to_grant
+        from batcher.carbonite import execution_slot
+
+        with execution_slot(config) as grant, narrowed_to_grant(grant):
+            return collect(*args, **kwargs)
+
+    return cast(_Terminal, admitted)
+
+
 @with_auto_config
+@_admitted
 def _collect(
     plan: LogicalPlan,
     sources: list[Source],
