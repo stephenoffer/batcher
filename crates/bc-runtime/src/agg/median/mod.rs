@@ -457,9 +457,17 @@ fn interpolate(lo_val: f64, hi_val: f64, frac: f64, interpolation: QuantileInter
 ///
 /// A convex combination, not `lo + (hi - lo) * frac`. The difference of two large
 /// opposite-signed doubles overflows to infinity, so `quantile_cont(x, 0.25)` over
-/// {-1.7e308, 1.7e308} returned **inf** where the answer is -8.5e307 — which is what DuckDB
-/// returns. This form scales each endpoint by a weight in [0, 1] and never forms their
-/// difference, so a finite input cannot produce an infinite quantile.
+/// {-1.7e308, 1.7e308} returned **inf** where the exact answer is -8.5e307. This form scales
+/// each endpoint by a weight in [0, 1] and never forms their difference, so a finite input
+/// cannot produce an infinite quantile.
+///
+/// It is within 2.5 ulp of `max(|lo|, |hi|)` of the exact interpolation of the doubles it is
+/// given: `1 - frac`, both products and the sum each round by at most half an ulp of that
+/// magnitude, and the sum can cross a power of two. `tests/_harness.py`'s
+/// `linear_quantile_error_ulps` checks the bound in rational arithmetic. Over
+/// {-1.7e308, 1.7e308} at 0.25 this returns -8.499999999999999e307, half an ulp of 1.7e308
+/// from the exact value. DuckDB on an arm64 Mac returns -8.5e307, so the two are held to the
+/// bound, not to equality (`tests/differential/test_diff_quantile_interpolation.py`).
 ///
 /// At `frac == 0` the position is exactly an element, which is the answer as-is: the
 /// combination would compute `lo * 1 + lo * 0`, and `inf * 0` is NaN, so `quantile_cont`

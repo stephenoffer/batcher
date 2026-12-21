@@ -3369,7 +3369,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/inputs/mod.rs` | 197 | Bringing an aggregate call's inputs to a type the accumulator kernels read. |
 | `agg/int_sum/mod.rs` | 333 | The partial state of an integer `SUM`: an exact 128-bit total, range-checked only when it is finalized. |
 | `agg/masked.rs` | 109 | [`partial`] over the rows a filter keeps, without gathering them out first. |
-| `agg/median/mod.rs` | 785 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
+| `agg/median/mod.rs` | 793 | Aggregates backed by a per-group **value list** — exact and mergeable, with no dedup (unlike COUNT(DISTINCT)). |
 | `agg/median/select.rs` | 171 | Order statistics of one large value list, found in parallel without copying it. |
 | `agg/median/share.rs` | 208 | One value list for every aggregate of the median family that reads the same input. |
 | `agg/mod.rs` | 506 | Hash aggregation — built mergeable so the SAME code runs single-node and distributed. |
