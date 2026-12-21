@@ -17,7 +17,9 @@ prove nothing.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import sqlite3
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -30,6 +32,7 @@ from batcher.config import option_context
 pytestmark = pytest.mark.integration
 
 _MARKER = "__bc_int64_sum_i128"
+_LINK = b"batcher.state.link"
 
 
 def _run(ckpt: str, rows: int) -> dict[int, int]:
@@ -66,10 +69,18 @@ def _to_legacy(table: pa.Table) -> tuple[pa.Table, int]:
             rewritten += 1
         cols.append(column)
         fields.append(field)
-    return pa.Table.from_arrays(cols, schema=pa.schema(fields, table.schema.metadata)), rewritten
+    # Nor did the old engine link its state files into a chain, so the link goes too.
+    metadata = {k: v for k, v in (table.schema.metadata or {}).items() if k != _LINK}
+    return pa.Table.from_arrays(cols, schema=pa.schema(fields, metadata or None)), rewritten
 
 
 def _rewrite_state_as_legacy(ckpt: str) -> int:
+    # The old engine's commits named no state head, and a head names the bytes it committed,
+    # which the rewrite below replaces. Without this the checkpoint is not a legacy one but a
+    # current one with every state file swapped, which recovery rightly refuses.
+    with contextlib.closing(sqlite3.connect(os.path.join(ckpt, "commits.sqlite"))) as conn:
+        conn.execute("UPDATE commits SET state_head = NULL")
+        conn.commit()
     state_dir = os.path.join(ckpt, "state")
     rewritten = 0
     for name in sorted(os.listdir(state_dir)):

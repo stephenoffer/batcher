@@ -409,6 +409,8 @@ with option_context("streaming.checkpoint_delta_interval", 25):
     )
 ```
 
+Recovery rebuilds the chain the last commit names, or refuses. Each state file records the CRC-32 of the file written before it in the chain, and each commit records the chain's newest file the same way. A restart walks back from that file and stops at the first one that is missing or replaced, with an error naming its micro-batch, before it reads any input. Put the file back and the query resumes where it stopped. The count of changelog entries carries across a restart, so restarting often doesn't lengthen the chain past the interval. [`tests/integration/test_streaming_state_chain_integrity.py`](https://github.com/stephenoffer/batcher/blob/main/tests/integration/test_streaming_state_chain_integrity.py) deletes and replaces files in a chain and checks each case.
+
 A changelog entry is only written when it is genuinely smaller than the state: at least
 twice as small. A stream whose every micro-batch touches every group gets whole snapshots,
 because for that shape a chain would write more, not less. You do not have to know which

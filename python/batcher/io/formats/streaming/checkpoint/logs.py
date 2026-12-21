@@ -142,7 +142,8 @@ class OffsetLog(_LogTable):
 _COMMIT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS commits (
     batch_id     INTEGER PRIMARY KEY,
-    sink_token   TEXT
+    sink_token   TEXT,
+    state_head   TEXT
 )
 """
 
@@ -152,15 +153,41 @@ class CommitLog(_LogTable):
 
     def __init__(self, path: str) -> None:
         super().__init__(path, _COMMIT_SCHEMA)
+        # A log written before commits named their state has no such column. Its rows read
+        # as None, which recovery takes as "find the chain by name", as it always did.
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(commits)")}
+        if "state_head" not in columns:
+            self._conn.execute("ALTER TABLE commits ADD COLUMN state_head TEXT")
+            self._conn.commit()
 
-    def commit(self, batch_id: int, sink_token: str | None = None) -> None:
-        """Mark ``batch_id`` durably committed (idempotent)."""
+    def commit(
+        self,
+        batch_id: int,
+        sink_token: str | None = None,
+        state_head: tuple[int, int] | None = None,
+    ) -> None:
+        """Mark ``batch_id`` durably committed (idempotent), with the state it depends on.
+
+        `state_head` is the newest file of the running state's chain, as ``(batch_id,
+        crc32)``; recovery rebuilds the chain back from it (`StateStore.restore_chain`).
+        """
+        head = json.dumps(list(state_head)) if state_head is not None else None
         self._conn.execute(
-            "INSERT INTO commits(batch_id, sink_token) VALUES(?, ?) "
-            "ON CONFLICT(batch_id) DO UPDATE SET sink_token = excluded.sink_token",
-            (batch_id, sink_token),
+            "INSERT INTO commits(batch_id, sink_token, state_head) VALUES(?, ?, ?) "
+            "ON CONFLICT(batch_id) DO UPDATE SET sink_token = excluded.sink_token, "
+            "state_head = excluded.state_head",
+            (batch_id, sink_token, head),
         )
         self._conn.commit()
+
+    def state_head(self, batch_id: int) -> tuple[int, int] | None:
+        """The state chain's newest file as `batch_id` committed it, or None if it named none."""
+        cur = self._conn.execute("SELECT state_head FROM commits WHERE batch_id = ?", (batch_id,))
+        row = cur.fetchone()
+        if row is None or row[0] is None:
+            return None
+        bid, crc = json.loads(row[0])
+        return int(bid), int(crc)
 
     def last_committed(self) -> int | None:
         """The highest committed batch id, or ``None`` if none committed yet."""

@@ -1,10 +1,11 @@
 """The recovery decision at streaming-query start.
 
-`recover` is a pure function over the checkpoint logs: it returns the batch id to
-resume from, the per-source positions to seek to, and the running-state snapshot to
-restore — so the driver can replay exactly the in-flight (uncommitted) batch with
-restored state and continue. Kept side-effect-free so it is unit-testable without a
-live source.
+`recover` reads the checkpoint logs: it returns the batch id to resume from, the per-source
+positions to seek to, and the running-state snapshot to restore — so the driver can replay
+exactly the in-flight (uncommitted) batch with restored state and continue. It changes
+nothing on disk, so it is unit-testable without a live source. Its one effect is in memory:
+the state store is left positioned at the chain it restored, so the next changelog entry
+links to the committed state rather than to a file an uncommitted epoch wrote.
 """
 
 from __future__ import annotations
@@ -65,13 +66,15 @@ def recover(store: CheckpointStore) -> ResumePlan:
     if last_commit is None:
         # Nothing committed yet → reprocess from the start, finishing a flush first if that
         # is what the first run died inside.
+        store.state.reset()
         pending = _is_finalize(store, 0)
         return ResumePlan(pending_finalize=pending, replay=_replay(store, 0, pending))
     resume_batch = last_commit + 1
     seek = store.offsets.position_at(last_commit)
     pending = _is_finalize(store, resume_batch)
     replay = _replay(store, resume_batch, pending)
-    chain = store.state.restore_chain(last_commit)
+    # Before any seek: a chain that cannot be rebuilt raises here, with no input advanced.
+    chain = store.state.restore_chain(last_commit, head=store.commits.state_head(last_commit))
     if not chain:
         return ResumePlan(
             start_batch=resume_batch, seek=seek, pending_finalize=pending, replay=replay
