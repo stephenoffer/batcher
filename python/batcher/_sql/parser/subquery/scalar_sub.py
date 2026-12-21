@@ -309,3 +309,193 @@ def _ungrouped_aggregate(inner) -> bool:
         return False
     item = inner.expressions[0]
     return item.find(exp.AggFunc) is not None and item.find(exp.Window) is None
+
+
+#: Aggregates a window stands in for without a key being proven unique: a row seen twice, or a
+#: key's rows dropped whole, cannot move a minimum or a maximum. A sum, an average or a count
+#: could be multiplied by an outer table that repeats a key, so they keep the keyed join.
+_EXTREMES = (exp.Min, exp.Max)
+
+_COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+
+
+def window_unnested(tr, ds: Dataset, node, residual):
+    """The residual's one correlated `MIN`/`MAX` subquery as a window over `ds`, or None.
+
+    TPC-H q2 keeps the parts whose supply cost equals ``(SELECT min(ps_supplycost) FROM
+    partsupp, supplier, nation, region WHERE p_partkey = ps_partkey AND ...)``, whose tables and
+    filters are the outer query's own. The keyed LEFT JOIN `_correlated` builds reads those four
+    tables a second time; over the rows the outer query already joins,
+    ``min(ps_supplycost) OVER (PARTITION BY p_partkey)`` is the same value, read once.
+
+    The two agree only when the outer rows sharing a correlation key are the subquery's rows for
+    that key, so everything here checks that, and any doubt returns None for the keyed join:
+
+    - both read plain tables joined by commas, each base table named once, and the subquery's
+      tables are among the outer's;
+    - the subquery's conjuncts, with every column named by its base table, are exactly the
+      outer conjuncts that read any of its tables; its correlation equalities are among them;
+    - inside the subquery an outer column appears only in a ``col = col`` correlation, on a table
+      the subquery does not read, so the outer tables it adds join only through the key;
+    - the subquery is one `MIN` or `MAX` with no grouping, ordering or paging.
+
+    An outer table the subquery does not read can then only drop a key's rows whole or repeat
+    them, and neither moves an extreme. A key's partition always holds the row being compared,
+    so the subquery's empty-set NULL cannot arise.
+
+    Args:
+        tr: The translator.
+        ds: The outer relation, before its WHERE residual.
+        node: The enclosing SELECT.
+        residual: The WHERE conjuncts still to apply.
+
+    Returns:
+        ``(ds, residual)``: `ds` filtered by the other conjuncts with the window column added,
+        and the comparison now reading that column; or None.
+    """
+    if node.args.get("group") or node.args.get("having"):
+        return None
+    conjuncts = _split_and(residual)
+    holding = [c for c in conjuncts if c.find(exp.Subquery) is not None]
+    if len(holding) != 1 or not isinstance(holding[0], _COMPARISONS):
+        return None
+    comparison = holding[0]
+    sides = (comparison.this, comparison.expression)
+    subs = [s for s in sides if isinstance(s, exp.Subquery)]
+    if len(subs) != 1 or any(s.find(exp.Subquery) for s in sides if s is not subs[0]):
+        return None
+    sub = subs[0]
+    shape_ok = _extreme_of(sub.this)
+    outer_tables, inner_tables = _plain_tables(tr, node), _plain_tables(tr, sub.this)
+    if shape_ok is None or outer_tables is None or inner_tables is None:
+        return None
+    inner_bases = set(inner_tables.values())
+    if not inner_bases <= set(outer_tables.values()):
+        return None
+    inner_preds, keys = _subquery_conjuncts(tr, sub.this, inner_tables, outer_tables)
+    if inner_preds is None or not keys:
+        return None
+    rest = [c for c in conjuncts if c is not comparison]
+    matched: set[str] = set()
+    for c in rest:
+        canon = _canonical(tr, c, [outer_tables])
+        if canon is None:
+            return None
+        if canon[1] & inner_bases:
+            if canon[0] not in inner_preds:
+                return None
+            matched.add(canon[0])
+    if matched != inner_preds:
+        return None
+    kind, arg = shape_ok
+    names = {c.name for c in arg.find_all(exp.Column)} | set(keys)
+    if any(n not in ds.columns or _owners(tr, outer_tables, n) != 1 for n in names):
+        return None
+    if arg.find(exp.Column) is None:
+        return None
+    value = tr._scalar(arg.transform(_unqualified))
+    value = (value.min() if kind is exp.Min else value.max()).over(partition_by=keys)
+    if rest:
+        ds, (kept,) = tr._hoist_udfs(ds, [_join_and(rest)])
+        ds = ds.filter(tr._scalar(kept))
+    alias, _, _ = _next_names(tr, 0)
+    ds = ds.with_columns(**{alias: value})
+    sub.replace(exp.column(alias))
+    return ds, comparison
+
+
+def _extreme_of(inner) -> tuple[type, exp.Expression] | None:
+    """``(Min or Max, its argument)`` for a plain one-aggregate SELECT, else None."""
+    if not isinstance(inner, exp.Select) or len(inner.expressions) != 1:
+        return None
+    clauses = ("group", "having", "order", "limit", "offset", "distinct", "qualify", "with")
+    if any(inner.args.get(k) for k in clauses):
+        return None
+    item = inner.expressions[0]
+    item = item.this if isinstance(item, exp.Alias) else item
+    if not isinstance(item, _EXTREMES) or item.this.find(exp.AggFunc, exp.Window, exp.Subquery):
+        return None
+    where = inner.args.get("where")
+    if where is not None and where.find(exp.Subquery) is not None:
+        return None
+    return type(item), item.this
+
+
+def _plain_tables(tr, select) -> dict[str, str] | None:
+    """`{alias or name -> base table}` for a SELECT over comma-joined registered tables."""
+    from_ = select.args.get("from") or select.args.get("from_")
+    joins = select.args.get("joins") or []
+    if from_ is None or any(j.args.get(k) for j in joins for k in ("on", "using", "kind", "side")):
+        return None
+    tables = {}
+    for t in [from_.this, *(j.this for j in joins)]:
+        if not isinstance(t, exp.Table) or t.name not in tr._registry:
+            return None
+        tables[t.alias or t.name] = t.name
+    return tables if len(set(tables.values())) == len(tables) else None
+
+
+def _owners(tr, tables: dict[str, str], name: str) -> int:
+    """How many of `tables` hold a column called `name`."""
+    return sum(name in tr._registry[base].columns for base in set(tables.values()))
+
+
+def _table_of(tr, column, scopes) -> tuple[str, int] | None:
+    """``(base table, scope index)`` a column reads, searching `scopes` innermost first."""
+    for depth, tables in enumerate(scopes):
+        if column.table:
+            if column.table in tables:
+                return tables[column.table], depth
+            continue
+        owners = [b for b in set(tables.values()) if column.name in tr._registry[b].columns]
+        if len(owners) > 1:
+            return None
+        if owners:
+            return owners[0], depth
+    return None
+
+
+def _canonical(tr, pred, scopes) -> tuple[str, frozenset[str], list] | None:
+    """`pred` as SQL with each column named by its base table, the tables it reads, and the
+    columns found only in an enclosing scope."""
+    copy = pred.copy()
+    tables, outer = set(), []
+    for column in list(copy.find_all(exp.Column)):
+        found = _table_of(tr, column, scopes)
+        if found is None:
+            return None
+        base, depth = found
+        tables.add(base)
+        if depth:
+            outer.append((column.name, base))
+        column.replace(exp.column(column.name, table=base))
+    text = copy.sql()
+    if isinstance(copy, exp.EQ):
+        text = " = ".join(sorted((copy.this.sql(), copy.expression.sql())))
+    return text, frozenset(tables), outer
+
+
+def _subquery_conjuncts(tr, inner, inner_tables, outer_tables):
+    """The subquery's conjuncts in canonical form, and the outer columns it correlates on."""
+    where = inner.args.get("where")
+    preds, keys = set(), []
+    inner_bases = set(inner_tables.values())
+    for p in _split_and(where.this) if where is not None else []:
+        canon = _canonical(tr, p, [inner_tables, outer_tables])
+        if canon is None:
+            return None, []
+        text, _, outer = canon
+        if outer:
+            pair = isinstance(p, exp.EQ) and all(
+                isinstance(s, exp.Column) for s in (p.this, p.expression)
+            )
+            if not pair or len(outer) != 1 or outer[0][1] in inner_bases:
+                return None, []
+            keys.append(outer[0][0])
+        preds.add(text)
+    return preds, keys
+
+
+def _unqualified(node):
+    """A column reference by its bare name, as the outer relation's columns are named."""
+    return exp.column(node.name) if isinstance(node, exp.Column) else node

@@ -24,6 +24,7 @@ from batcher._sql.parser.core_utils import (
 )
 from batcher._sql.parser.joins.lateral import select_unnest
 from batcher._sql.parser.subquery import core as subquery
+from batcher._sql.parser.subquery import scalar_sub
 from batcher.api.dataset import Dataset
 from batcher.plan.expr_ir import col
 
@@ -208,6 +209,11 @@ def _select(tr, node) -> Dataset:
         _inline_select_aliases(tr, node, where.this)
         _coerce_numeric_predicates(tr, where)
         ds, residual = tr._apply_subquery_predicates(ds, where.this)
+    if residual is not None:
+        # A MIN/MAX subquery over the outer query's own tables becomes a window over them.
+        unnested = scalar_sub.window_unnested(tr, ds, node, residual)
+        if unnested is not None:
+            ds, residual = unnested
     # Correlated scalar subqueries (SELECT list / HAVING / residual WHERE)
     # decorrelate into LEFT JOINs before the value expressions are built.
     ds = tr._decorrelate_scalar_subqueries(
