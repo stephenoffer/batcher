@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1659 Python modules across 238 packages and 358 Rust files across 14 crates.
+Covering 1660 Python modules across 238 packages and 358 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -465,7 +465,7 @@ The opt-in GPU execution backend for supported relational shapes.
 | `eligibility.py` | 153 | Say whether a plan would translate to the device tier, and name what blocks it if not. |
 | `failure.py` | 62 | Telling a GPU backend that declined from one that is broken. |
 | `fanout.py` | 198 | Grow the cluster to the devices a plan wants, check one is free, and fan the work out. |
-| `route.py` | 342 | Decide whether a plan runs on the GPU, run it, and record what that cost. |
+| `route.py` | 365 | Decide whether a plan runs on the GPU, run it, and record what that cost. |
 | `translate.py` | 456 | Match a plan to a translated GPU execution, from the most specific shape to the general one. |
 | `verify.py` | 331 | Check the device result against the CPU engine — the device tier's two oracles. |
 
@@ -521,7 +521,7 @@ Conductor adaptive-tuning: activate the learned decisions and close the feedback
 
 | module | lines | what it is |
 |---|---|---|
-| `decisions.py` | 369 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
+| `decisions.py` | 377 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
 
 ### `batcher/ml/` — 6 · front-end
 
@@ -1063,7 +1063,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `autoscale_request.py` | 200 | The autoscaler request lifecycle: scale a cluster up for a query, reclaim after. |
 | `capacity.py` | 636 | How many workers a cluster can actually *place*, as opposed to afford. |
 | `fleet_health.py` | 340 | Live device health across the fleet — every accelerator node, never cached. |
-| `hardware_probe.py` | 574 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
+| `hardware_probe.py` | 602 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
 | `lifecycle.py` | 724 | Ray lifecycle + single-node fallback for the distributed executor. |
 | `metering.py` | 233 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
 | `node_markers.py` | 95 | Which custom resource names a cluster's node *classes*. |
@@ -1282,7 +1282,7 @@ GPU decisions — Kyber's cost-based accelerator choices, grouped as one family.
 
 | module | lines | what it is |
 |---|---|---|
-| `adaptive.py` | 259 | Adaptive GPU crossover — learn where the GPU backend starts beating the CPU engine. |
+| `adaptive.py` | 279 | Adaptive GPU crossover — learn where the GPU backend starts beating the CPU engine. |
 | `energy.py` | 398 | Energy-aware accelerator choices — which device, how many, and is it worth the watts. |
 | `exchange.py` | 300 | What a byte costs when the data is on a device, and how wide a stage may fan out before it. |
 | `policy.py` | 628 | GPU-vs-CPU backend policy — Kyber's cost-based decision of *where* a plan runs. |
@@ -1296,8 +1296,8 @@ Learned strategy + parameter tuning — self-tuning physical decisions from meas
 
 | module | lines | what it is |
 |---|---|---|
-| `bandit.py` | 544 | A deterministic UCB-style bandit over a fixed arm set — and the join-strategy choice on it. |
-| `crossover.py` | 244 | An OLS two-line crossover — where one algorithm overtakes another, learned from timings. |
+| `bandit.py` | 608 | A deterministic UCB-style bandit over a fixed arm set — and the join-strategy choice on it. |
+| `crossover.py` | 287 | An OLS two-line crossover — where one algorithm overtakes another, learned from timings. |
 | `priors.py` | 155 | Per-signature learned scalars — the priors that seed sizing and pre-aggregation. |
 | `topn_bound.py` | 333 | Learned top-N bounds: remember the k-th best value a top-N returned, and use it on the |
 | `topn_footer.py` | 206 | First-run top-N bounds, derived from Parquet row-group statistics rather than remembered. |
@@ -1346,7 +1346,7 @@ Kyber rule modules.
 | `ordering.py` | 109 | Ordering rewrites — drop work that the input's known order already provides. |
 | `projections.py` | 909 | Projection rewrites — collapse stacked projections and prune unread columns. |
 | `pushdown.py` | 718 | Predicate pushdown — evaluate filters as early as possible. |
-| `selection.py` | 574 | SELECTION-phase rules — cost-based physical algorithm choice. |
+| `selection.py` | 601 | SELECTION-phase rules — cost-based physical algorithm choice. |
 | `source_limits.py` | 154 | How many rows each source may stop after — the row-cap half of source pushdown. |
 | `zonemap_pruning.py` | 580 | Zone-map predicate pruning — eliminate filters provably empty or always-true. |
 
@@ -2872,9 +2872,10 @@ Per-expression output-type inference — a column's Arrow type before the engine
 
 | module | lines | what it is |
 |---|---|---|
-| `hardware_scope.py` | 154 | Scoping learned parameters to the machine that measured them. |
+| `hardware_scope.py` | 156 | Scoping learned parameters to the machine that measured them. |
 | `hub.py` | 482 | `MetadataHub` — the façade over a `MetadataBackend`. |
-| `io_stats.py` | 249 | Observed per-source I/O throughput — measured on read, captured for prediction. |
+| `io_stats.py` | 259 | Observed per-source I/O throughput — measured on read, captured for prediction. |
+| `outcome_context.py` | 162 | The conditions a learned outcome was measured under, as a bounded key with fallbacks. |
 | `params.py` | 403 | `LearnedParams` — the learned-parameter half of the store, and its parsed-read cache. |
 | `smoothed.py` | 439 | Best-effort read/write of a single learned scalar, exponentially smoothed across runs. |
 | `source_stats_store.py` | 299 | Persisted source statistics — remember what Batcher wrote, for the next read. |

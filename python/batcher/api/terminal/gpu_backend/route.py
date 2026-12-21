@@ -31,6 +31,7 @@ from batcher.api.terminal.gpu_backend.translate import (
     _legacy_groupby,
     _translated,
 )
+from batcher.metadata.hardware_scope import planning_for
 
 
 def try_gpu_collect(
@@ -60,11 +61,6 @@ def try_gpu_collect(
             _note_no_visible_device()
         _decline("no visible device", force)
         return None
-    from batcher.dist.executors.ray_runtime.accelerators import (
-        cluster_accelerator_type,
-        cluster_gpu_memory_gb,
-    )
-    from batcher.kyber.gpu.policy import decide_gpu_backend
 
     # The plan reaching here is the one the user built, before any rewriting. Translating *that*
     # was the largest single cost on this path and the least visible: without predicate pushdown
@@ -83,8 +79,35 @@ def try_gpu_collect(
     # a warm-up that does not happen costs exactly the latency it was going to save.
     _warm_fleet()
 
+    from batcher.dist.executors.ray_runtime.hardware_probe import cluster_device_fingerprint
+
     raw_plan = plan
     plan = _optimized(plan, sources, hub)
+    # Everything the device leg learns or reads is about the GPU workers, so it is keyed by
+    # their class rather than by this process's. That class carries the workers' accelerator
+    # driver, so timings taken under one driver are not read under another; this process's own
+    # class does not, on any cluster whose driver runs on a head node without a GPU. The plan
+    # was optimized above, outside the scope, because those reads describe the CPU engine.
+    with planning_for(cluster_device_fingerprint()):
+        return _on_device(plan, raw_plan, sources, hub, gpu_count, force=force, columns=columns)
+
+
+def _on_device(
+    plan: LogicalPlan,
+    raw_plan: LogicalPlan,
+    sources: list[Source],
+    hub,
+    gpu_count: int,
+    *,
+    force: bool,
+    columns: list[str] | None,
+) -> pa.Table | None:
+    """Route, run, check and record the optimized `plan` on the device, or `None` to decline."""
+    from batcher.dist.executors.ray_runtime.accelerators import (
+        cluster_accelerator_type,
+        cluster_gpu_memory_gb,
+    )
+    from batcher.kyber.gpu.policy import decide_gpu_backend
 
     decision = decide_gpu_backend(
         plan,

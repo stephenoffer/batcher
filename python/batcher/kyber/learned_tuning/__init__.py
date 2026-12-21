@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from batcher.kyber.learned_tuning.bandit import (
     JOIN_ARMS,
+    first_join_run,
     learned_adaptive_route,
     learned_arm,
     learned_join_strategy,
@@ -61,6 +62,7 @@ from batcher.kyber.learned_tuning.priors import (
 
 __all__ = [
     "JOIN_ARMS",
+    "first_join_run",
     "learned_adaptive_route",
     "learned_arm",
     "learned_broadcast_max_bytes",

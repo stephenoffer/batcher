@@ -8,6 +8,12 @@ and the caller keeps that default.
 
 Its two callers are the broadcast byte threshold and the sort-merge row crossover. The family
 contract is in the package docstring.
+
+Each line is keyed by whether the run's inputs were resident or read at query time, backed off
+to both together (`metadata.outcome_context`). The fit is of a whole query's wall time, so a read
+moves the intercept of every run that pays it, and a line through both populations crosses the
+other arm's somewhere that is true of neither. Row width is not a condition here, unlike the join
+bandit: the threshold is read once per plan, before any join's width is known.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from batcher.config import active_config
 from batcher.kyber import plan_cache
 from batcher.kyber.ols import fit_ols, ols_update
 from batcher.metadata.hardware_scope import scoped
+from batcher.metadata.outcome_context import OutcomeContext, outcome_keys
 
 if TYPE_CHECKING:
     from batcher.metadata import MetadataHub
@@ -39,6 +46,13 @@ _NS_SMJ = "tuning.sortmerge_xover"  # OLS buckets: "hash" vs "sort_merge", x = b
 _BAND = 8.0
 
 
+def _levels(below: str, above: str, context: OutcomeContext | None) -> list[tuple[str, str]]:
+    """Each back-off level's `(below, above)` bucket keys, most specific first."""
+    if context is not None:
+        context = OutcomeContext(residency=context.residency)
+    return list(zip(outcome_keys(below, context), outcome_keys(above, context), strict=True))
+
+
 # Reusable primitive 2 — an OLS two-line crossover (generalizing gpu/adaptive.py).
 def _fold_ols(
     hub: MetadataHub,
@@ -47,10 +61,11 @@ def _fold_ols(
     x: float,
     y: float,
     *,
-    below: str = "",
-    above: str = "",
+    below: str,
+    above: str,
+    context: OutcomeContext | None = None,
 ) -> None:
-    """Fold one `(x, y)` observation into a bucket's fitted line. Best-effort.
+    """Fold one `(x, y)` observation into a bucket's fitted line, at every level. Best-effort.
 
     Scoped to the machine class. A crossover is the row count at which one strategy overtakes
     another, and that point is a ratio of two per-row costs — so it moves with the hardware
@@ -62,16 +77,21 @@ def _fold_ols(
     threshold and nothing else, and the accumulators move on every timed join, so the drift
     test invalidated *every memoized plan in the process* — the learned generation is global —
     on a run that changed no decision at all.
+
+    `bucket` must be `below` or `above`; the observation lands on that arm's line at each
+    back-off level of `context`.
     """
-    decides = None
-    if below and above:
+    for below_key, above_key in _levels(below, above, context):
+        key = below_key if bucket == below else above_key
 
-        def decides(candidate: object, _b: str = below, _a: str = above) -> object:
-            return _crossover_step(hub, namespace, bucket, candidate, _b, _a)
+        def decides(
+            candidate: object, _k: str = key, _b: str = below_key, _a: str = above_key
+        ) -> object:
+            return _crossover_step(hub, namespace, _k, candidate, _b, _a)
 
-    plan_cache.record_write(
-        hub, scoped(namespace), bucket, lambda s: ols_update(s or {}, x, y), decides=decides
-    )
+        plan_cache.record_write(
+            hub, scoped(namespace), key, lambda s: ols_update(s or {}, x, y), decides=decides
+        )
 
 
 #: Relative step at which a moved crossover counts as a different decision. The same
@@ -125,24 +145,31 @@ def _solve_crossover(
     cheap_below: str,
     cheap_above: str,
     default: float,
+    context: OutcomeContext | None = None,
 ) -> float | None:
     """The x where `cheap_above` overtakes `cheap_below`, clamped to a band around `default`.
 
     `cheap_below` is the algorithm that wins for small x (lower fixed cost, higher per-x slope);
     `cheap_above` wins for large x. A crossover exists only in that regime — any other shape means
     "no useful threshold in the data", so we return `None` and the caller keeps its default.
+
+    The most specific level of `context` where *both* lines have a fit decides. A level with
+    two fits and no crossover answers `None` rather than backing off: it is evidence that no
+    threshold holds under these conditions, not a lack of evidence.
     """
     if hub is None:
         return None
     try:
-        below = fit_ols(hub.get_keyed_param(scoped(namespace), cheap_below) or {})
-        above = fit_ols(hub.get_keyed_param(scoped(namespace), cheap_above) or {})
+        for below_key, above_key in _levels(cheap_below, cheap_above, context):
+            below = fit_ols(hub.get_keyed_param(scoped(namespace), below_key) or {})
+            above = fit_ols(hub.get_keyed_param(scoped(namespace), above_key) or {})
+            if below is not None and above is not None:
+                return _crossover_of(below, above, default)
     except Exception as exc:  # pragma: no cover - a learned threshold must never break a query
         # Traced for the reason `_crossover_step` gives: a store refusing reads would otherwise
         # pin every threshold to its default with nothing saying why.
         note_suppressed("kyber", "read the learned crossover buckets", exc)
-        return None
-    return _crossover_of(below, above, default)
+    return None
 
 
 def _crossover_of(
@@ -173,7 +200,11 @@ def _crossover_of(
 
 # Decision family — learned broadcast and sort-merge thresholds (OLS crossover).
 def record_broadcast_timing(
-    hub: MetadataHub | None, strategy: str, build_bytes: float, wall_ms: float
+    hub: MetadataHub | None,
+    strategy: str,
+    build_bytes: float,
+    wall_ms: float,
+    context: OutcomeContext | None = None,
 ) -> None:
     """Fold a `(build_bytes, wall_ms)` join run into the broadcast-vs-shuffle crossover buckets."""
     if (
@@ -192,6 +223,7 @@ def record_broadcast_timing(
             float(wall_ms),
             below="broadcast",
             above="shuffle",
+            context=context,
         )
     except Exception as exc:  # a learned write must never break a query
         # Noted, not swallowed. This recorder had *no caller at all* until recently, so
@@ -202,7 +234,11 @@ def record_broadcast_timing(
         note_suppressed("kyber", "record a broadcast-vs-shuffle timing", exc)
 
 
-def learned_broadcast_max_bytes(hub: MetadataHub | None, default: int | None = None) -> int | None:
+def learned_broadcast_max_bytes(
+    hub: MetadataHub | None,
+    default: int | None = None,
+    context: OutcomeContext | None = None,
+) -> int | None:
     """The measured build-byte threshold below which broadcasting beats shuffling, or `None`.
 
     Broadcast wins for a small build (low fixed cost) but its replication cost grows with build
@@ -210,12 +246,16 @@ def learned_broadcast_max_bytes(hub: MetadataHub | None, default: int | None = N
     `broadcast_max_bytes` from real timings instead of the static 10 MiB guess.
     """
     base = float(default if default is not None else active_config().optimizer.broadcast_max_bytes)
-    xover = _solve_crossover(hub, _NS_BCAST, "broadcast", "shuffle", base)
+    xover = _solve_crossover(hub, _NS_BCAST, "broadcast", "shuffle", base, context)
     return int(xover) if xover is not None else None
 
 
 def record_sort_merge_timing(
-    hub: MetadataHub | None, strategy: str, build_rows: float, wall_ms: float
+    hub: MetadataHub | None,
+    strategy: str,
+    build_rows: float,
+    wall_ms: float,
+    context: OutcomeContext | None = None,
 ) -> None:
     """Fold a `(build_rows, wall_ms)` join run into the hash-vs-sort_merge crossover buckets."""
     if hub is None or build_rows <= 0.0 or wall_ms <= 0.0 or strategy not in ("hash", "sort_merge"):
@@ -229,16 +269,19 @@ def record_sort_merge_timing(
             float(wall_ms),
             below="hash",
             above="sort_merge",
+            context=context,
         )
     except Exception as exc:  # a learned write must never break a query
         note_suppressed("kyber", "record a hash-vs-sort-merge timing", exc)
 
 
-def learned_sort_merge_min_rows(hub: MetadataHub | None, default: float) -> float | None:
+def learned_sort_merge_min_rows(
+    hub: MetadataHub | None, default: float, context: OutcomeContext | None = None
+) -> float | None:
     """The measured build-row crossover above which sort-merge beats hash, or `None`.
 
     Hash wins for a small build (cheap hash table) but degrades as the build strains memory, so it
     is the cheaper-below arm; sort-merge's bounded-memory merge is cheaper-above. Solving the
     crossover learns `SORT_MERGE_MIN_ROWS` from real hash-vs-SMJ timings.
     """
-    return _solve_crossover(hub, _NS_SMJ, "hash", "sort_merge", default)
+    return _solve_crossover(hub, _NS_SMJ, "hash", "sort_merge", default, context)

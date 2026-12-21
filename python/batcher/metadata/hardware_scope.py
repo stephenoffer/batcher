@@ -132,7 +132,9 @@ def scoped(namespace: str, hw_fingerprint: str = "") -> str:
     (nothing is dropped, unlike the `op_stats` view this mirrors) but they name the wrong
     machine: a fleet that autoscales from one worker type to another files both under one key,
     and two drivers of different classes against identical workers fragment what should be one
-    model. Such a caller passes the class it is planning *for*.
+    model. Such a caller passes the class it is planning *for*. The device tier's timings are
+    the sharpest case, because the workers' class is the only one that carries their
+    accelerator driver, so the GPU route runs inside `planning_for` the device workers.
 
     Examples:
         .. doctest::

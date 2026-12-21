@@ -297,8 +297,9 @@ def test_a_non_finite_or_non_positive_reward_is_never_recorded(bad):
 
     from batcher.kyber.learned_tuning.bandit import _NS_ARM
     from batcher.metadata.hardware_scope import scoped
+    from batcher.metadata.outcome_context import outcome_keys
 
-    stats = hub.get_keyed_param(scoped(_NS_ARM), "sig")
+    stats = hub.get_keyed_param(scoped(_NS_ARM), outcome_keys("sig")[-1])
     assert set(stats) == {"hash"}, stats
     assert all(math.isfinite(v) for v in stats["hash"].values()), stats
     assert learned_join_strategy(hub, "sig") == before

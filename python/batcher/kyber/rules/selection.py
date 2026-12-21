@@ -31,6 +31,7 @@ from batcher.kyber.learned_tuning import (
 )
 from batcher.kyber.pass_base import OptimizerContext
 from batcher.kyber.signature import plan_signature
+from batcher.metadata.outcome_context import OutcomeContext, residency_of
 from batcher.plan.logical import (
     Join,
     JoinOutputCol,
@@ -129,6 +130,10 @@ class BuildSideDecision:
     # never be found again and the loop silently never closed. Stamping the key here makes
     # read and write the same key by construction, whatever ENFORCE does afterwards.
     signature: str = ""
+    # The conditions this join's learned outcomes are keyed by (`metadata.outcome_context`),
+    # stamped for the reason `signature` is: the conductor records the run under exactly the
+    # conditions the bandit read under, rather than recomputing them from a finished plan.
+    context: OutcomeContext | None = None
 
 
 def adaptive_build_side(
@@ -195,9 +200,13 @@ def build_side_rule(plan: LogicalPlan, ctx: OptimizerContext) -> LogicalPlan:
     # Without this the planner declined every dimension table larger than a quarter of one
     # L3, so the distributed broadcast path was reachable only for the very smallest joins.
     cache_default = _broadcast_max_bytes(ctx.hardware.l3_cache_bytes, ctx.hardware.worker_count)
-    learned_bmax = learned_broadcast_max_bytes(ctx.hub, default=cache_default)
+    # Whether the inputs are already in memory. It moves the fixed cost of every run that the
+    # crossovers fit, so they are learned and read per residency.
+    residency = residency_of(ctx.sources)
+    read_as = OutcomeContext(residency=residency)
+    learned_bmax = learned_broadcast_max_bytes(ctx.hub, default=cache_default, context=read_as)
     max_bytes = learned_bmax if learned_bmax is not None else cache_default
-    learned_smr = learned_sort_merge_min_rows(ctx.hub, SORT_MERGE_MIN_ROWS)
+    learned_smr = learned_sort_merge_min_rows(ctx.hub, SORT_MERGE_MIN_ROWS, context=read_as)
     smr = learned_smr if learned_smr is not None else SORT_MERGE_MIN_ROWS
     # Both sort-merge floors are per-*task* quantities compared against whole-relation
     # estimates, so on a cluster they have to be scaled by the fan-out the join will actually
@@ -223,15 +232,29 @@ def build_side_rule(plan: LogicalPlan, ctx: OptimizerContext) -> LogicalPlan:
         sort_merge_min_rows=smr,
         sort_merge_min_bytes=smb,
     )
+    decisions = [_with_context(d, residency) for d in decisions]
     # Arms the bandit may range over, per join. Sort-merge is withheld from any join whose
     # build side comfortably fits memory, and broadcast from any whose build side is far
     # over the replication budget — see `_admissible_arms`.
     admissible = {
         d.signature: _admissible_arms(d, smb, max_bytes) for d in decisions if d.signature
     }
-    plan = _apply_learned_strategies(plan, ctx.hub, admissible)
+    contexts = {d.signature: d.context for d in decisions if d.signature}
+    plan = _apply_learned_strategies(plan, ctx.hub, admissible, contexts)
     ctx.notes["build_side_decisions"] = decisions
     return plan
+
+
+def _with_context(decision: BuildSideDecision, residency: str) -> BuildSideDecision:
+    """`decision` stamped with its join's conditions: residency, build width, input scale."""
+    build_rows = decision.left_rows if decision.swapped else decision.right_rows
+    row_bytes = decision.build_bytes / build_rows if build_rows > 0 else None
+    context = OutcomeContext.measure(
+        residency=residency,
+        rows=decision.left_rows + decision.right_rows,
+        row_bytes=row_bytes,
+    )
+    return dataclasses.replace(decision, context=context)
 
 
 def _admissible_arms(
@@ -291,7 +314,10 @@ def _admissible_arms(
 
 
 def _apply_learned_strategies(
-    node: LogicalPlan, hub, admissible: dict[str, tuple[str, ...]] | None = None
+    node: LogicalPlan,
+    hub,
+    admissible: dict[str, tuple[str, ...]] | None = None,
+    contexts: dict[str, OutcomeContext | None] | None = None,
 ) -> LogicalPlan:
     """Override each join's strategy with the per-signature bandit arm the hub learned.
 
@@ -304,16 +330,17 @@ def _apply_learned_strategies(
 
     `admissible` narrows the arm set per join signature (see `_admissible_arms`); a
     signature it does not name — or a `None` map, which is what a caller outside the rule
-    passes — keeps all three."""
+    passes — keeps all three. `contexts` names each signature's conditions the same way, and
+    one it does not name is read by signature alone."""
     if hub is None:  # no learned store → skip the per-join signature work entirely
         return node
     node = with_children(
-        node, [_apply_learned_strategies(c, hub, admissible) for c in children(node)]
+        node, [_apply_learned_strategies(c, hub, admissible, contexts) for c in children(node)]
     )
     if isinstance(node, Join):
         sig = plan_signature(node)
         arms = (admissible or {}).get(sig, JOIN_ARMS)
-        arm = learned_join_strategy(hub, sig, arms)
+        arm = learned_join_strategy(hub, sig, arms, (contexts or {}).get(sig))
         if arm is not None and arm != node.strategy:
             return dataclasses.replace(node, strategy=arm)
     return node

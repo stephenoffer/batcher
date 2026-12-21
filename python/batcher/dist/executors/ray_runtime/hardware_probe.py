@@ -26,11 +26,13 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import time
+from collections.abc import Iterable
 
 from batcher._internal.logging import get_logger, note_suppressed
 from batcher.dist.executors.ray_runtime.scheduling import probe_options
 
 __all__ = [
+    "cluster_device_fingerprint",
     "cluster_hardware_profiles",
     "cluster_is_heterogeneous",
     "cluster_l3_cache_bytes",
@@ -351,7 +353,33 @@ def cluster_worker_fingerprint() -> str:
     Returns:
         The shared worker fingerprint, the mix's, or `""` when the fleet is unprobeable.
     """
-    keys = {str(p.get("fingerprint", "") or "") for p in cluster_hardware_profiles()}
+    return _class_of(cluster_hardware_profiles())
+
+
+def cluster_device_fingerprint() -> str:
+    """The hardware-scoping key of the workers that hold an accelerator, or `""`.
+
+    `cluster_worker_fingerprint` restricted to the nodes a device stage can run on. A GPU
+    timing is a statement about those nodes, their device model and the driver loaded on them,
+    and it was filed under the driver process's own class instead: the route that measures it
+    runs on the driver, outside any scope naming the workers. On a cluster whose head has no
+    GPU, that class has no driver version in it, so a driver upgrade on every GPU worker
+    changed nothing the timing was keyed by, and the device kept being planned from timings
+    taken under the old driver.
+
+    Only the device-bearing nodes, because a CPU worker joining the fleet changes nothing
+    about how fast a board runs, and invalidating every device timing whenever the CPU tier
+    autoscales would keep the device line permanently cold.
+
+    Returns:
+        The device workers' shared fingerprint, their mix's, or `""` when none answered.
+    """
+    return _class_of(p for p in cluster_hardware_profiles() if p.get("accelerators"))
+
+
+def _class_of(profiles: Iterable[dict]) -> str:
+    """The one class `profiles` share, a class for their mix, or `""` when there are none."""
+    keys = {str(p.get("fingerprint", "") or "") for p in profiles}
     keys.discard("")
     if len(keys) <= 1:
         return keys.pop() if keys else ""

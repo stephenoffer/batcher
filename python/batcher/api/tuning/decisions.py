@@ -280,11 +280,16 @@ def record_join_outcomes(
     → the engine's default hash) and the measured wall time feed the UCB1 strategy bandit and the
     hash-vs-sort-merge crossover. Each is a choice among equivalent algorithms, so the learning
     changes throughput only.
+
+    A shape's first completed run is not recorded (``first_join_run``): its wall time is mostly
+    sketching and planning, which no strategy pays twice. Each record is keyed by the
+    conditions SELECTION stamped on the decision, the ones the learners were read under.
     """
     if hub is None or wall_ms <= 0.0:
         return
     try:
         from batcher.kyber.learned_tuning import (
+            first_join_run,
             record_broadcast_timing,
             record_join_strategy,
             record_sort_merge_timing,
@@ -302,18 +307,21 @@ def record_join_outcomes(
         # never consulted. `BuildSideDecision.signature` carries the right one; the fallback
         # keeps a decision from an older shape working.
         sig = dec.signature or plan_signature(join)
+        if first_join_run(hub, sig):
+            return
         strategy = join.strategy or "hash"
         # The bandit's reward must not depend on how much data this particular run saw: the
         # same signature runs over 1M rows today and 50M tomorrow, and a raw wall-time reward
         # would permanently condemn whichever arm drew the large input. Hand it the join's
         # total input size so it can price the arms per row.
-        record_join_strategy(hub, sig, strategy, wall_ms, float(dec.left_rows + dec.right_rows))
+        rows = float(dec.left_rows + dec.right_rows)
+        record_join_strategy(hub, sig, strategy, wall_ms, rows, dec.context)
         if strategy in ("hash", "sort_merge"):
             # `BuildSideDecision` records the *pre-swap* orientation, so a swap moves the
             # left side into the build position. This is the x-axis of the hash-vs-sort_merge
             # crossover fit; feeding it `min(l, r)` mislabels every byte-driven swap.
             build_rows = dec.left_rows if dec.swapped else dec.right_rows
-            record_sort_merge_timing(hub, strategy, float(build_rows), wall_ms)
+            record_sort_merge_timing(hub, strategy, float(build_rows), wall_ms, dec.context)
         # Feed the broadcast-vs-shuffle crossover, whose recorder had no caller at all —
         # so `learned_broadcast_max_bytes` always returned `None` and the threshold never
         # moved off its static default. Only on the distributed path: broadcasting is
@@ -321,7 +329,7 @@ def record_join_outcomes(
         # would poison the fit.
         if distributed and dec.build_bytes > 0.0:
             arm = "broadcast" if dec.broadcast else "shuffle"
-            record_broadcast_timing(hub, arm, float(dec.build_bytes), wall_ms)
+            record_broadcast_timing(hub, arm, float(dec.build_bytes), wall_ms, dec.context)
     except Exception as exc:  # pragma: no cover - recording must never break a query
         note_suppressed("api", "record join outcomes", exc)
 

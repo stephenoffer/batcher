@@ -14,12 +14,20 @@ Storage is a per-backend bucket of ordinary least-squares sufficient statistics
 (`n, Σx, Σy, Σxx, Σxy`) under one hub learned-params namespace, updated in place — O(1) per run,
 no history scan. Everything here is best-effort: a malformed bucket or a degenerate fit yields
 `None`, never an exception into execution or planning.
+
+**Each line is keyed by the machine that drew it.** The device line and the per-device throughput
+are measured on the GPU workers, and the route records and reads them inside a `planning_for`
+scope naming those workers' class, which carries their accelerator driver. The CPU line is
+measured by a single-node run of this process, so it is keyed by this process's own class
+explicitly: read inside the device scope, an implicitly scoped CPU bucket would be looked up
+under the workers' class, where nothing ever writes it, and no crossover would ever be learned.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from batcher._internal.hardware import fingerprint
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
 from batcher.kyber.ols import fit_ols, ols_update
@@ -79,6 +87,15 @@ def _bucket(backend: str, accelerator_type: str | None, shape: str | None = None
     return f"{base}@{shape}" if shape else base
 
 
+def _line_namespace(backend: str) -> str:
+    """Where `backend`'s line is stored: the CPU's under this machine, the device's in scope.
+
+    See the module docstring: the two lines are drawn on different machines, so each is keyed
+    by its own, and the crossover reads each from where it was written.
+    """
+    return scoped(_NS, fingerprint()) if backend == "cpu" else scoped(_NS)
+
+
 def shape_key(plan) -> str | None:
     """The bucket key for a plan's workload shape, or `None` when it cannot be taken.
 
@@ -125,7 +142,9 @@ def record_backend_timing(
     try:
         for key in keys:
             hub.update_keyed_param(
-                scoped(_NS), key, lambda s: ols_update(s or {}, float(rows), float(wall_ms))
+                _line_namespace(backend),
+                key,
+                lambda s: ols_update(s or {}, float(rows), float(wall_ms)),
             )
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("kyber", "record backend timing", exc)
@@ -230,19 +249,20 @@ def learned_gpu_min_rows(
     if hub is None:
         return None
     try:
+        gpu_ns, cpu_ns = _line_namespace("gpu"), _line_namespace("cpu")
         gpu = cpu = None
         if shape:
             gpu = fit_ols(
-                hub.get_keyed_param(scoped(_NS), _bucket("gpu", accelerator_type, shape)) or {}
+                hub.get_keyed_param(gpu_ns, _bucket("gpu", accelerator_type, shape)) or {}
             )
-            cpu = fit_ols(hub.get_keyed_param(scoped(_NS), _bucket("cpu", None, shape)) or {})
+            cpu = fit_ols(hub.get_keyed_param(cpu_ns, _bucket("cpu", None, shape)) or {})
             if gpu is None or cpu is None:
                 gpu = cpu = None
         if gpu is None:
-            gpu = fit_ols(hub.get_keyed_param(scoped(_NS), _bucket("gpu", accelerator_type)) or {})
+            gpu = fit_ols(hub.get_keyed_param(gpu_ns, _bucket("gpu", accelerator_type)) or {})
             if gpu is None and accelerator_type:
-                gpu = fit_ols(hub.get_keyed_param(scoped(_NS), "gpu") or {})
-            cpu = fit_ols(hub.get_keyed_param(scoped(_NS), "cpu") or {})
+                gpu = fit_ols(hub.get_keyed_param(gpu_ns, "gpu") or {})
+            cpu = fit_ols(hub.get_keyed_param(cpu_ns, "cpu") or {})
     except Exception as exc:  # pragma: no cover
         note_suppressed("kyber", "fit gpu crossover", exc)
         return None

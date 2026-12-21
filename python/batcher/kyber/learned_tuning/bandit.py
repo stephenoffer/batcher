@@ -22,6 +22,7 @@ docstring.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import math
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from batcher._internal.logging import note_suppressed
 from batcher.kyber import plan_cache
 from batcher.metadata.hardware_scope import scoped
+from batcher.metadata.outcome_context import OutcomeContext, outcome_keys
 from batcher.plan.execution import reported_query_id
 
 if TYPE_CHECKING:
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "JOIN_ARMS",
+    "first_join_run",
     "fold_observation",
     "learned_adaptive_route",
     "learned_arm",
@@ -62,6 +65,10 @@ __all__ = [
 _NS_ARM = "tuning.join_arm_v3"  # per-signature bandit arm statistics
 _NS_ROUTE = "tuning.adaptive_route_v1"  # per-signature staged-vs-one-shot arm statistics
 _NS_ROUTE_COLD = "tuning.adaptive_route_cold_v1"  # which route arms have spent their cold sample
+# Which join shapes have completed a run in this store. Unscoped, because what makes a shape's
+# first run cold is mostly sketching its sources and deriving its plan, and those statistics
+# describe the data and are shared by every machine class.
+_NS_JOIN_COLD = "tuning.join_cold_v1"
 
 # The discrete join-algorithm arms the bandit ranges over — all equivalent relations.
 #
@@ -409,8 +416,50 @@ def _chosen_arm(
 
 
 # Decision family — join strategy (bandit over hash / broadcast / sort_merge).
+def _join_keys(signature: str, context: OutcomeContext | None) -> tuple[str, ...]:
+    """The join bandit's keys: the signature under its width and scale, backed off.
+
+    Residency is dropped, because the signature already implies it: a scan's token is its
+    source's identity, so a shape over files and one over resident batches never share one.
+    """
+    if context is not None:
+        context = dataclasses.replace(context, residency=None)
+    return outcome_keys(signature, context)
+
+
+def first_join_run(hub: MetadataHub | None, signature: str) -> bool:
+    """Mark `signature` as having completed a run; whether this was its first.
+
+    The first run of a join shape pays for sketching its sources and deriving its plan, and
+    `record_adaptive_route` measured that at 25x a warm run on TPC-H q18. Its wall time is
+    therefore not a sample of any strategy, and folding it in condemns whichever arm the cost
+    model happened to pick first. One atomic fold, so of two first runs at once exactly one
+    is the cold one.
+
+    Args:
+        hub: The metadata hub; `None` reports nothing as first.
+        signature: The join's plan signature.
+
+    Returns:
+        True for the shape's first completed run in this store.
+    """
+    if hub is None or not signature:
+        return False
+    try:
+        spent, _ = hub.update_keyed_param(_NS_JOIN_COLD, signature, lambda _: 1)
+    except Exception as exc:  # pragma: no cover - learning must never break a query
+        note_suppressed("kyber", "mark a join shape's first run", exc)
+        return False
+    return not spent
+
+
 def record_join_strategy(
-    hub: MetadataHub | None, signature: str, strategy: str, wall_ms: float, input_rows: float = 0.0
+    hub: MetadataHub | None,
+    signature: str,
+    strategy: str,
+    wall_ms: float,
+    input_rows: float = 0.0,
+    context: OutcomeContext | None = None,
 ) -> None:
     """Record one join run's strategy and its **size-normalized** cost under `signature`.
 
@@ -428,22 +477,37 @@ def record_join_strategy(
         wall_ms: Measured wall time for the run.
         input_rows: Total rows entering the join (both sides). Non-positive falls back to the
             raw `wall_ms`, which is correct when every run of this signature is the same size.
+        context: The join's measured conditions. The run is folded into every back-off key
+            of its width and scale, so a per-row cost learned at one scale serves a new one
+            until the new one has evidence of its own. `None` keys by signature alone.
     """
     mrows = max(0.0, input_rows) / 1e6
     reward = wall_ms / mrows if mrows > 0.0 else wall_ms
-    record_arm(hub, _NS_ARM, signature, strategy, reward, arms=JOIN_ARMS)
+    for key in _join_keys(signature, context):
+        record_arm(hub, _NS_ARM, key, strategy, reward, arms=JOIN_ARMS)
 
 
 def learned_join_strategy(
-    hub: MetadataHub | None, signature: str, arms: tuple[str, ...] = JOIN_ARMS
+    hub: MetadataHub | None,
+    signature: str,
+    arms: tuple[str, ...] = JOIN_ARMS,
+    context: OutcomeContext | None = None,
 ) -> str | None:
     """The measured-fastest join algorithm for this signature, or `None` cold (cost model decides).
 
     A regret-minimizing bandit over the equivalent algorithm arms: it converges to whichever
     strategy is genuinely fastest on *this* hardware/data, correcting a mis-ranked static cost
     guess. Every arm yields the identical relation, so the choice is result-invariant.
+
+    The most specific key of `context` with enough evidence decides, so a join at a scale this
+    shape has run at often is ranked by those runs alone, and one at a new scale by every run
+    of its width.
     """
-    return learned_arm(hub, _NS_ARM, signature, arms)
+    for key in _join_keys(signature, context):
+        arm = learned_arm(hub, _NS_ARM, key, arms)
+        if arm is not None:
+            return arm
+    return None
 
 
 # Decision family — execution route (bandit over staged / one-shot re-optimization).

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from batcher.metadata.hardware_scope import scoped
 from batcher.metadata.hub import MetadataHub
+from batcher.metadata.outcome_context import outcome_keys
 from batcher.metadata.smoothed import load_scalar, record_smoothed_scalar
 from batcher.plan.types import logical_bytes
 
@@ -139,14 +140,23 @@ def record_source_io(
     if not identity or byte_count < _MIN_MEASURED_BYTES or elapsed_ms < _MIN_MEASURED_MS:
         return
     mbps = (byte_count / (1024 * 1024)) / (elapsed_ms / 1000.0)
-    record_smoothed_scalar(hub, scoped(_NAMESPACE), identity, mbps)
+    record_smoothed_scalar(hub, scoped(_NAMESPACE), _key(identity), mbps)
 
 
 def load_source_throughput_mbps(hub: MetadataHub | None, identity: str) -> float | None:
     """The learned read throughput (MB/s) for source `identity`, or `None` (cold/unavailable)."""
     if not identity:
         return None
-    return load_scalar(hub, scoped(_NAMESPACE), identity)
+    return load_scalar(hub, scoped(_NAMESPACE), _key(identity))
+
+
+def _key(identity: str) -> str:
+    """The store key for a source's throughput: a digest, never the identity as written.
+
+    A source identity is a path or a table URI, and a path names things (`customer=acme/`,
+    a user's home directory) a store shared across a fleet should not carry in its keys.
+    """
+    return outcome_keys(identity)[-1]
 
 
 def predicted_read_seconds(hub: MetadataHub | None, identity: str, byte_count: int) -> float | None:

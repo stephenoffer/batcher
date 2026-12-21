@@ -164,11 +164,15 @@ The first run gets no speedup, because it is the run that learns the bound. Two 
 
 Adaptive re-optimization improves one query while it runs. A second loop improves the *next* run: Batcher fits per-row costs, memory per group, batch sizes, and VRAM footprints from what it measured, so a query that runs often is planned better each time.
 
-Each of those numbers describes a workload **on a machine**. A cost fitted on a large server core is wrong on a small ARM core, and a VRAM figure measured on one GPU model is wrong on another. So each is stored under a fingerprint of the machine that measured it: core and cache counts, memory capacity, vector width, NUMA nodes, the scratch device's class, and the attached accelerators.
+Each of those numbers describes a workload **on a machine**. A cost fitted on a large server core is wrong on a small ARM core, and a VRAM figure measured on one GPU model is wrong on another. So each is stored under a fingerprint of the machine that measured it: core and cache counts, memory capacity, vector width, NUMA nodes, the scratch device's class, and the attached accelerators. On a machine with an accelerator, the fingerprint also carries the driver's major version and, under MIG, the slice the process was given.
 
 Machines that are alike share a fingerprint, so a fleet of identical nodes pools everything it learns. Machines that differ don't, so a cluster mixing instance types converges per shape on its own share of the runs. That's slower, and it's the right trade: a model averaged across unlike hardware is wrong everywhere. Batcher logs a line when it notices the cluster mixes machine classes.
 
 Changing the machine resets the learning for that class. Adding memory, attaching a GPU, or moving scratch from a spinning disk to NVMe produces a new fingerprint, and the engine starts from its priors. {py:func}`bt.start_ui() <batcher.start_ui>` shows a node's fingerprint in its system panel.
+
+GPU timings are stored under the fingerprint of the GPU workers that ran them, not the process that planned the query. So upgrading the driver on those workers starts the device's timings over, and switching back finds the old ones again. CPU workers joining or leaving the cluster don't reset them.
+
+The join numbers also record the conditions they were measured under. The thresholds between hash and sort-merge joins and between broadcast and shuffle are kept apart by whether the inputs were already in memory. The join strategy is kept apart by the build side's row width and the join's total size, bucketed by powers of two and ten. A combination the engine hasn't seen yet reads what the broader one learned. These numbers are kept per engine release, and a join shape's first run isn't counted, because its time goes mostly to sketching the sources and planning. The join and read-throughput numbers are stored under digests, so a shared store doesn't hold the paths, column names, or values of the queries that taught them.
 
 Statistics about the *data* are not scoped this way. Distinct counts, quantiles, column widths, and selectivities are the same wherever the data is read, so every machine that touches the dataset shares them.
 

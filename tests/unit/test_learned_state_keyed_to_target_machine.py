@@ -75,8 +75,9 @@ def test_an_explicit_argument_outranks_the_scope():
 def _arm_evidence(hub, signature: str) -> float:
     """Total observations the bandit holds for `signature` under the *current* scope."""
     from batcher.kyber.learned_tuning.bandit import _NS_ARM
+    from batcher.metadata.outcome_context import outcome_keys
 
-    stats = hub.get_keyed_param(scoped(_NS_ARM), signature) or {}
+    stats = hub.get_keyed_param(scoped(_NS_ARM), outcome_keys(signature)[-1]) or {}
     return sum(float(s.get("n", 0.0)) for s in stats.values() if isinstance(s, dict))
 
 
@@ -102,7 +103,9 @@ def test_a_write_and_a_read_inside_one_scope_agree():
 def test_two_worker_classes_do_not_blend():
     """The autoscaling case: one driver, two worker generations, one metadata store."""
     from batcher.kyber.learned_tuning.bandit import _NS_ARM, record_join_strategy
+    from batcher.metadata.outcome_context import outcome_keys
 
+    key = outcome_keys("sig")[-1]
     hub = MetadataHub(InProcessBackend())
     with planning_for(_WORKERS):
         for _ in range(40):
@@ -111,23 +114,25 @@ def test_two_worker_classes_do_not_blend():
         for _ in range(40):
             record_join_strategy(hub, "sig", "sort_merge", wall_ms=5.0, input_rows=1e6)
     with planning_for(_WORKERS):
-        arms = hub.get_keyed_param(scoped(_NS_ARM), "sig") or {}
+        arms = hub.get_keyed_param(scoped(_NS_ARM), key) or {}
         assert set(arms) == {"broadcast"}, "the other class's arm must not be visible here"
     with planning_for(_OTHER):
-        arms = hub.get_keyed_param(scoped(_NS_ARM), "sig") or {}
+        arms = hub.get_keyed_param(scoped(_NS_ARM), key) or {}
         assert set(arms) == {"sort_merge"}
 
 
 def test_the_crossover_loop_is_scoped_too():
     """The bandit is not the only driver-side learner; the crossovers key the same way."""
     from batcher.kyber.learned_tuning.crossover import _NS_BCAST, record_broadcast_timing
+    from batcher.metadata.outcome_context import outcome_keys
 
+    key = outcome_keys("broadcast")[-1]
     hub = MetadataHub(InProcessBackend())
     with planning_for(_WORKERS):
         for i in range(60):
             record_broadcast_timing(hub, "broadcast", float(i) * 1e5, 10.0 + i)
-        assert hub.get_keyed_param(scoped(_NS_BCAST), "broadcast")
-    assert not hub.get_keyed_param(scoped(_NS_BCAST), "broadcast")
+        assert hub.get_keyed_param(scoped(_NS_BCAST), key)
+    assert not hub.get_keyed_param(scoped(_NS_BCAST), key)
 
 
 def test_a_single_node_run_keys_everything_locally():

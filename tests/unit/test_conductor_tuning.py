@@ -217,7 +217,9 @@ def test_record_join_outcomes_feeds_the_bandit():
     sig = plan_signature(join)
 
     assert learned_join_strategy(hub, sig) is None  # cold
-    for _ in range(4):
+    # Five: the shape's first run is not a strategy sample (`first_join_run`), and the bandit
+    # ranks from three discounted observations, which four warm runs reach.
+    for _ in range(5):
         record_join_outcomes(hub, joined._plan, [dec], wall_ms=12.0)
     assert learned_join_strategy(hub, sig) is not None  # the bandit now has an arm
 
