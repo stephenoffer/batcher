@@ -2931,7 +2931,7 @@ Config range/consistency validation, applied at every `Config` entry point.
 
 | module | lines | what it is |
 |---|---|---|
-| `accelerators.py` | 604 | Accelerator model to device memory — the one hardware fact a cluster cannot report. |
+| `accelerators.py` | 606 | Accelerator model to device memory — the one hardware fact a cluster cannot report. |
 | `device_share.py` | 316 | How much of one accelerator a claimant gets — the fractional-scheduling vocabulary. |
 | `events.py` | 563 | The engine's one observability event bus — every subsystem publishes here. |
 | `logging.py` | 376 | Centralized logging for the whole engine — one configured `batcher.*` hierarchy. |

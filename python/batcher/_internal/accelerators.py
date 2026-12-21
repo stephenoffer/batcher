@@ -259,16 +259,18 @@ VISIBLE_DEVICE_ENVS = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISI
 #: not, and then reports a masked-off node as a whole one on exactly one of the two paths.
 NO_DEVICE_TOKENS = frozenset({"", "-1", "none", "void"})
 
-#: The container-runtime variable, which is set *before* the process starts and decides which
-#: devices the NVIDIA container toolkit injects. `none` and `void` are its documented ways of
-#: saying "inject nothing", and a container started that way has no device nodes to find —
-#: reading it lets the cheap negative answer without touching the filesystem.
-_CONTAINER_VISIBLE_VAR = "NVIDIA_VISIBLE_DEVICES"
+# The container runtime's `NVIDIA_VISIBLE_DEVICES` is deliberately not read here. Its `none`
+# and `void` say the NVIDIA container toolkit injected nothing, not that the container has no
+# device: one can reach it another way, and on Anyscale's g5 workers it does, with `void` set,
+# `/dev/nvidia0` present and NVML listing the A10G. Read as a mask, it made every such worker
+# report "definitely no GPU", which dropped the device from its machine class and sent
+# `accelerator_backend` to "cpu". A container that really got nothing has no device nodes, so
+# the node check below still answers it.
 
 
 def _devices_masked_off() -> bool:
-    """Whether an environment variable has definitively hidden every accelerator."""
-    for var in (*VISIBLE_DEVICE_ENVS, _CONTAINER_VISIBLE_VAR):
+    """Whether a framework visibility variable has definitively hidden every accelerator."""
+    for var in VISIBLE_DEVICE_ENVS:
         raw = os.environ.get(var)
         if raw is not None and raw.strip().lower() in NO_DEVICE_TOKENS:
             return True

@@ -14,6 +14,8 @@ answered first.
 
 from __future__ import annotations
 
+from fnmatch import fnmatch
+
 import pytest
 
 from batcher._internal.accelerators import _visible_devices
@@ -126,14 +128,43 @@ def test_a_masked_off_process_sees_no_devices(monkeypatch, masked):
     assert acc._visible_devices(devices) == []
 
 
-@pytest.mark.parametrize("var", ["CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES"])
-def test_the_cheap_negative_honours_a_mask(monkeypatch, var):
+def test_the_cheap_negative_honours_a_mask(monkeypatch):
     """A run told to stay off the GPU must not pay the ~2 s `import torch` to discover that."""
     from batcher._internal import accelerators as acc
 
     for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv(var, "-1" if var == "CUDA_VISIBLE_DEVICES" else "none")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    acc.gpu_devices_absent.cache_clear()
+    assert acc.gpu_devices_absent() is True
+    acc.gpu_devices_absent.cache_clear()
+
+
+def _linux_with_nodes(monkeypatch, acc, nodes: list[str]) -> None:
+    """Present `acc` with a Linux host whose /dev holds exactly `nodes`."""
+    monkeypatch.setattr(acc.sys, "platform", "linux")
+    monkeypatch.setattr(acc.glob, "glob", lambda pattern: [n for n in nodes if fnmatch(n, pattern)])
+    monkeypatch.setattr(acc.os.path, "exists", lambda path: path in nodes)
+
+
+@pytest.mark.parametrize("injected", ["void", "none"])
+def test_a_container_runtime_that_injected_nothing_is_not_proof_of_no_device(monkeypatch, injected):
+    """`NVIDIA_VISIBLE_DEVICES=void` is what Anyscale's g5 workers carry beside a live A10G.
+
+    The container toolkit injected nothing, and the device reached the container another way:
+    `/dev/nvidia0` present, NVML listing the board. Read as a mask, it reported "definitely no
+    GPU" on every such worker. Where nothing reached the container there are no device nodes,
+    and the cheap negative still answers.
+    """
+    from batcher._internal import accelerators as acc
+
+    for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NVIDIA_VISIBLE_DEVICES", injected)
+    _linux_with_nodes(monkeypatch, acc, ["/dev/nvidiactl", "/dev/nvidia0"])
+    acc.gpu_devices_absent.cache_clear()
+    assert acc.gpu_devices_absent() is False
+    _linux_with_nodes(monkeypatch, acc, ["/dev/nvidiactl"])
     acc.gpu_devices_absent.cache_clear()
     assert acc.gpu_devices_absent() is True
     acc.gpu_devices_absent.cache_clear()
