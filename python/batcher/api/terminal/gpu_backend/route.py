@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from batcher.io.source import Source
     from batcher.plan.logical import LogicalPlan
 
+from batcher._internal.hardware import fingerprint
 from batcher.api.terminal.gpu_backend.audit import note_gpu_declined, note_gpu_ran
 from batcher.api.terminal.gpu_backend.failure import note_gpu_failure
 from batcher.api.terminal.gpu_backend.fanout import _cluster_gpu_count
@@ -77,7 +78,7 @@ def try_gpu_collect(
     # of whichever query was first. The driver is about to optimize the plan, read Parquet
     # footers and cut descriptors, so the two overlap. Fire-and-forget: nothing is awaited, and
     # a warm-up that does not happen costs exactly the latency it was going to save.
-    _warm_fleet()
+    cold = _warm_fleet()
 
     from batcher.dist.executors.ray_runtime.hardware_probe import cluster_device_fingerprint
 
@@ -88,8 +89,21 @@ def try_gpu_collect(
     # driver, so timings taken under one driver are not read under another; this process's own
     # class does not, on any cluster whose driver runs on a head node without a GPU. The plan
     # was optimized above, outside the scope, because those reads describe the CPU engine.
-    with planning_for(cluster_device_fingerprint()):
+    with planning_for(_device_scope(cluster_device_fingerprint(), cold)):
         return _on_device(plan, raw_plan, sources, hub, gpu_count, force=force, columns=columns)
+
+
+def _device_scope(device_class: str, cold: bool) -> str:
+    """The class the device leg learns under: the GPU workers', and whether they were cold.
+
+    The query that starts the workers' set-up (`_warm_fleet`) waits for whatever of it the
+    driver's own work did not hide, and on a T4 that is 3.04 s of cuDF import against 0.11 s
+    to read and reduce a shard. It is a sample of a cold fleet; every later query in the
+    process is a sample of a warm one. Kept apart, a single-shot job, whose only query is the
+    cold one, plans with what a cold fleet costs it, and a long session with what a warm one
+    does, instead of both with a blend that is right for neither.
+    """
+    return f"{device_class or fingerprint()}:{'cold' if cold else 'warm'}"
 
 
 def _on_device(
@@ -355,11 +369,16 @@ def record_cpu_crossover(plan, sources, hub, wall_ms: float) -> None:
         return
 
 
-def _warm_fleet() -> None:
-    """Ask the fleet's GPU workers to pay their fixed set-up now. Never raises into a query."""
+def _warm_fleet() -> bool:
+    """Ask the fleet's GPU workers to pay their fixed set-up now; whether this call started it.
+
+    Never raises into a query. `False` when this process had already warmed the fleet, which
+    makes the query a warm one, and when the warm-up could not be started at all.
+    """
     try:
         from batcher.dist.gpu import warm_devices
 
-        warm_devices()
+        return warm_devices() > 0
     except Exception as exc:
         note_suppressed("api", "warm the fleet's GPU workers", exc)
+        return False

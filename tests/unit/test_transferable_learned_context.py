@@ -144,6 +144,16 @@ def test_a_cpu_worker_joining_the_fleet_keeps_the_device_timings(query, device, 
     assert _runs(query, device) > 0.0
 
 
+def test_a_cold_fleet_s_timings_are_kept_apart_from_a_warm_one_s(query, device, fleet, monkeypatch):
+    """The query that starts the workers' set-up waits for it; later ones do not."""
+    fleet.profiles = (_gpu_worker("615"),)
+    monkeypatch.setattr(route, "_warm_fleet", lambda: True)
+    assert _runs(query, device, _MIN_TP_SAMPLES + 1) > 0.0  # cold reads cold
+    monkeypatch.setattr(route, "_warm_fleet", lambda: False)
+    assert _runs(query, device) == 0.0  # warm reads none of it
+    assert _runs(query, device, _MIN_TP_SAMPLES) > 0.0  # and learns its own
+
+
 def test_the_device_class_is_the_gpu_workers_their_mix_or_nothing(fleet):
     gpu = _gpu_worker("615")
     fleet.profiles = (_CPU_WORKER, gpu)

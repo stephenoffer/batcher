@@ -465,7 +465,7 @@ The opt-in GPU execution backend for supported relational shapes.
 | `eligibility.py` | 153 | Say whether a plan would translate to the device tier, and name what blocks it if not. |
 | `failure.py` | 62 | Telling a GPU backend that declined from one that is broken. |
 | `fanout.py` | 198 | Grow the cluster to the devices a plan wants, check one is free, and fan the work out. |
-| `route.py` | 365 | Decide whether a plan runs on the GPU, run it, and record what that cost. |
+| `route.py` | 384 | Decide whether a plan runs on the GPU, run it, and record what that cost. |
 | `translate.py` | 456 | Match a plan to a translated GPU execution, from the most specific shape to the general one. |
 | `verify.py` | 331 | Check the device result against the CPU engine — the device tier's two oracles. |
 
