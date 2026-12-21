@@ -206,6 +206,40 @@ and on q6 the gathers were 37% of the query. Reading the column at the kept indi
 DuckDB's selection vector, made q6 slower: 4.8 to 5.4 ms at sf1 and 17.6 to 19.8 ms at sf10 in
 memory (job `ab-select`), every suite within 1%.
 
+## Quantiles of one column share one value list and one selection: `op-quantile` 61 -> 31 ms at sf1 (2026-12-21)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Jobs `quantile-ab` and `quantile-ab2` ran the base engine (`eb8a787c`) and the change as alternating
+steps on that node, two runs each, and every answer passed the harness's check against DuckDB.
+
+`7470a490`. `op-quantile` asks for the median, p90 and p99 of the 6M `l_extendedprice` values. Each
+fraction is its own aggregate, and each built its own list of the column's values: copied into place
+per morsel, concatenated per shard and again across shards, and merged each time. A `perf` profile
+of the base put about 40% of the samples in those copies (`memmove`, `bucket_values_into_list`) and
+25% in the parallel selection, which read the whole list twice per fraction.
+
+The median family's aggregates over one input array now build and merge one list
+(`agg::median::share`). A single group's list wraps the column instead of scattering it, and a merge
+whose rows already arrive in group order slices the values instead of copying them. Quantiles that
+share a list are then finalized together: one sample, one counting pass and one filtering pass for
+every fraction (`select::select_rank_sets`).
+
+Best of five warm runs:
+
+| Case (sf1) | Before | Shared list only | After | DuckDB | Polars |
+|---|---:|---:|---:|---:|---:|
+| `op-quantile` | 61.2, 61.4 ms | 35.6, 35.0 ms | **31.0, 30.0 ms** | 149-177 ms | 20.5-20.9 ms |
+
+The middle column is job `quantile-ab`, which had the shared list but not the joint selection. CPU
+time per run fell from ~440 ms to ~220 with the shared list and to ~150 with both. `op-quantile` is
+still 1.5x Polars: in the new profile the two parallel passes are 47% of the samples and `memmove`
+12%.
+
+The cases that ask one fraction per column did not move, as nothing in them is shared:
+`op-quantile-grouped` read 28.4-28.6 ms after against 28.2-28.6 before, `op-median-grouped`
+28.4-28.9 against 28.1-28.4, and the `op-stddev-grouped` control 9.3-9.6 against 9.0-9.2. H2O
+groupby q6 (a median over 10,000 groups, 1e7 rows) read 33.6 ms against 35.3 in one round each.
+
 ## TPC-DS sf10 under DuckDB, 0.975x to 0.979x; q37 and q82 4.7x faster (2026-12-21)
 
 One m6id.16xlarge per job, DuckDB 2.0.1. Each change's A/B ran its arms in one job on one node,
