@@ -273,6 +273,27 @@ KNOWN_DIVERGENCES: tuple[Divergence, ...] = _validate(
                 "on polars 1.40.0, sf1, 2026-10-07"
             ),
         ),
+        Divergence(
+            case="tpcds-q78",
+            engine="batcher",
+            versus="duckdb",
+            signature="column 'ratio'",
+            verdict="batcher",
+            reason=(
+                "`ratio` is `round((ss_qty*1.00)/(coalesce(ws_qty,0)+coalesce(cs_qty,0)),2)`, "
+                "a round of a DOUBLE. Batcher keeps DuckDB 1.5's rule: scale by 100 in double "
+                "arithmetic, round half away from zero, scale back, so 71/40, 61/40, 53/40 and "
+                "78/80 give 1.78, 1.53, 1.33 and 0.98. DuckDB 2.0 rounds the double's exact "
+                "binary value, which sits a hair under each tie, and gives 1.77, 1.52, 1.32 "
+                "and 0.97. Every other column agrees. Batcher's rule is the decided policy "
+                "(review action UX10, 2026-12-20); against DuckDB 1.5.4, the version the test "
+                "oracle pins, the two agree and this entry never fires."
+            ),
+            citation=(
+                "tests/differential/test_diff_round_policy.py; DuckDB 2.0.1 on TPC-DS sf10, "
+                "BENCHMARK_RESULTS.md (2026-12-16 and 2026-12-18 boards)"
+            ),
+        ),
     )
 )
 

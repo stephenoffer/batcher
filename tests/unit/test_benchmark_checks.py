@@ -157,3 +157,21 @@ def test_a_suite_wide_divergence_cannot_sign_with_the_comparators_own_prefix() -
     )
     with pytest.raises(ValueError, match="comparator's own prefix"):
         _validate((generic,))
+
+
+def _q78(batcher_ratio: float, duck_ratio: float, duck_sales: float = 5.0):
+    """TPC-DS q78's shape: Batcher's DuckDB-1.5 rounding against DuckDB 2.0's (UX10)."""
+    batcher = pa.table({"ratio": [batcher_ratio, 0.5], "store_sales_price": [5.0, 6.0]})
+    duck = pa.table({"ratio": [duck_ratio, 0.5], "store_sales_price": [duck_sales, 6.0]})
+    fns = {"batcher": lambda: batcher, "duckdb": lambda: duck}
+    return compare("tpcds-q78", fns, ["batcher", "duckdb"], runs=1)
+
+
+def test_q78s_rounding_under_duckdb_2_is_recorded_not_failed() -> None:
+    result = _q78(1.78, 1.77)
+    assert result.status == "DIVERGENT"
+    assert result.engines["batcher"].checks["values"] == "divergent"
+
+
+def test_any_other_difference_on_q78_still_fails() -> None:
+    assert _q78(0.5, 0.5, duck_sales=7.0).status == "FAILED"
