@@ -472,7 +472,7 @@ Batcher validates a config where you install it, not where it's used. Invalid va
 
 `Config` and every section are frozen. Derive a new one with {py:meth}`Config.replace <batcher.Config.replace>` or `dataclasses.replace` rather than assigning to a field.
 
-`execution.query_timeout_s` is cooperative. The engine stops at its next morsel or operator boundary, a `map_batches` stage stops before its next batch, and `iter_batches` checks as each batch arrives, so a query overruns the limit by up to one such step. A distributed query's Ray tasks are not interrupted by it.
+`execution.query_timeout_s` is cooperative. The engine stops at its next morsel or operator boundary, a `map_batches` stage stops before its next batch, an out-of-core operator stops before its next input chunk or spilled bucket, and `iter_batches` checks as each batch arrives, so a query overruns the limit by up to one such step. A distributed query's Ray tasks are not interrupted by it.
 
 The worker fan-out is a terminal-call parameter, {py:meth}`ds.collect(num_workers=...) <batcher.Dataset.collect>`, not a `Config` field. The `distributed` section tunes how the fan-out behaves once chosen, not how wide it is.
 

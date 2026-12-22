@@ -169,10 +169,10 @@ def with_auto_config(fn: Callable[..., _R]) -> Callable[..., _R]:
     where adaptive re-planning and the growing working set would drift it. A no-op
     when the user pinned the memory config or sensing is unavailable.
 
-    Also where `execution.query_timeout_s` starts counting: `timed_terminal` opens the
-    query's cancellable scope here, around the whole operation, when a limit is set.
+    Also where the query becomes cancellable and `execution.query_timeout_s` starts
+    counting: `terminal_scope` opens its scope here, around the whole operation.
     """
-    from batcher.core.runtime import timed_terminal
+    from batcher.core.runtime import terminal_scope
 
     @functools.wraps(fn)
     def wrapper(*args: object, **kwargs: object) -> _R:
@@ -180,9 +180,9 @@ def with_auto_config(fn: Callable[..., _R]) -> Callable[..., _R]:
         resolved = resolve_auto_config()
         try:
             if resolved is active_config():
-                with timed_terminal():
+                with terminal_scope():
                     return fn(*args, **kwargs)
-            with config_context(resolved), timed_terminal():
+            with config_context(resolved), terminal_scope():
                 return fn(*args, **kwargs)
         finally:
             _LAST_END = time.monotonic()  # when the allocator's retention window opens

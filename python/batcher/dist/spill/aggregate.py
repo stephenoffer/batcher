@@ -29,6 +29,7 @@ import pyarrow as pa
 
 from batcher._internal.native import engine
 from batcher.config import active_config
+from batcher.core.runtime import check_cancelled
 from batcher.dist.executor import _relabel_single_source, _single_source
 from batcher.dist.executors.plan_analysis import (
     _empty_agg_table,
@@ -463,6 +464,7 @@ def execute_spilling_aggregate(
             map_predicate(agg, source_id),
             spill_chunk_bytes(),
         ):
+            check_cancelled("aggregating spilled input")  # one engine call per chunk
             partial = nat.execute_plan_aggregated(
                 map_ir, [chunk], group_keys_json, aggregates_json, cfg_json, False
             )

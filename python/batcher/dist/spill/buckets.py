@@ -157,6 +157,9 @@ class BucketWriters:
         Returns:
             None.
         """
+        from batcher.core.runtime import check_cancelled
+
+        check_cancelled("spilling")  # once per partitioned batch, the unit a stage writes in
         for bucket, batches in enumerate(partitions):
             for batch in batches:
                 self.write(bucket, batch)
@@ -382,7 +385,9 @@ def reserved_buckets(
         Each bucket's batches, in order, or `None` for a `None` handle.
     """
     from batcher.carbonite import reserve_resident
+    from batcher.core.runtime import check_cancelled
 
+    check_cancelled("reading spilled buckets")
     with reserve_resident(sum(resident_bytes(h) for h in handles)):
         read = [list(store.read_stream(h)) if h is not None else None for h in handles]
         try:
@@ -418,6 +423,9 @@ def reserved_bucket(
     if handle is None:
         yield None
         return
+    from batcher.core.runtime import check_cancelled
+
+    check_cancelled("reading a spilled bucket")
     with store.read_reserved(handle) as stream:
         batches = list(stream)
         try:

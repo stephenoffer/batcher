@@ -1188,8 +1188,8 @@ Out-of-core execution on one node: scratch plumbing, and the spilling aggregate.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 607 | Single-node out-of-core aggregation via partition-and-spill, plus the spill dispatcher. |
-| `buckets.py` | 426 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
+| `aggregate.py` | 609 | Single-node out-of-core aggregation via partition-and-spill, plus the spill dispatcher. |
+| `buckets.py` | 434 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
 | `scratch.py` | 245 | Spill scratch: where an out-of-core query's bytes go, and how its input is fed in. |
 | `staging.py` | 128 | Which inputs of a spilling breaker are themselves breakers, and how to stage them. |
 
@@ -1797,7 +1797,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 | `executor.py` | 481 | The Core local executor. |
 | `gpu_transform.py` | 312 | GPU-accelerated relational transform kernels (the compute core of a GPU backend). |
 | `mergeable.py` | 190 | The one running fold over the mergeable aggregate algebra. |
-| `runtime.py` | 526 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
+| `runtime.py` | 552 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
 | `scan_only.py` | 162 | A bare scan needs no engine — the reader has already produced the plan's output. |
 | `stats.py` | 256 | Column-statistics measurement — Core's lane. |
 | `streaming_runner.py` | 457 | How one micro-batch gets run — the seam between the loop and where the work happens. |
