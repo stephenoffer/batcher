@@ -267,7 +267,7 @@ These are real, and none of the competitors have all of them:
    `spark.storage.decommission.rddBlocks.enabled` migrating blocks off a decommissioning
    executor; the settings are in Spark 4.2.0's `spark-core`). What differs is the trigger sources and that it is wired to a
    resilience profile, not that Spark cannot do it.
-6. **Adaptive aggregate switching on *measured* reduction ratio** (`bc-interp/src/agg_par.rs`) —
+6. **Adaptive aggregate switching on *measured* reduction ratio** (`bc-interp/src/agg_par/shape.rs`) —
    more principled than a static optimizer estimate.
 7. **Session-warm inference actor pools** — the model loads once per *session*, reused across
    `collect()`s, on the route that runs a chain in one actor pool. Ray Data respawns per

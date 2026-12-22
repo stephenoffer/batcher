@@ -3298,7 +3298,7 @@ fn exec_agg_fused(
     let n = stages.len();
     let threads = rayon::current_num_threads().max(1);
     let sample_n = agg_par::sample_size(threads, base_morsels.len());
-    let sample_chained: Vec<(RecordBatch, Vec<u64>)> = base_morsels[..sample_n]
+    let mut sample_chained: Vec<(RecordBatch, Vec<u64>)> = base_morsels[..sample_n]
         .par_iter()
         .map(|b| run_chain(&stages, b, opts))
         .collect::<Result<Vec<_>, InterpError>>()?;
@@ -3321,19 +3321,36 @@ fn exec_agg_fused(
     // partitioning slightly, which the flat region of `agg_par::GROUPS_PER_PARTITION`
     // absorbs. Running the chain over everything first to get the true figure would cost the
     // whole materialization this branch may then decline.
-    let partition_width = match agg_par::plain_key_columns(group_keys) {
-        Some(keys) if base_morsels.len() >= 2 => {
-            agg_par::width_from_sample(&sample_partials, sample_rows, sample_n, base_rows as usize)
-                .map(|w| (keys, w))
-        }
-        _ => None,
+    //
+    // The shape is `agg_par::shape_from_sample`'s, the rule the unfused aggregate applies: this
+    // path used to partition whenever a *morsel* did not reduce, so a 10,000-group key — 0.5
+    // rows kept per morsel row, 600x reduced over the relation — gathered the whole relation
+    // where one partial per worker serves.
+    let keys = agg_par::plain_key_columns(group_keys).filter(|_| base_morsels.len() >= 2);
+    let total = base_rows as usize;
+    let shape = match keys {
+        Some(_) => agg_par::shape_from_sample(&sample_partials, aggregates, sample_rows, total),
+        None => agg_par::Shape::Morsels(agg_par::groups_from_sample(
+            &sample_partials,
+            sample_rows,
+            sample_n,
+            total,
+        )),
     };
-    if let Some((keys, width)) = partition_width {
+    // The merge below cannot measure its own output size; the sample already taken can.
+    let est_groups = shape.groups();
+    // Partitioning and chunking both gather the chained relation, which the fold never holds,
+    // so the pool decides between them and the fold. Declining costs the sample only.
+    let mut chunked: Option<Vec<agg::Partial>> = None;
+    if matches!(
+        shape,
+        agg_par::Shape::Partition(..) | agg_par::Shape::Chunks(_)
+    ) {
         if let Admit::InMemory(_reservation) =
             admit(opts, op_id, agg_par::partition_footprint(base_bytes))
         {
             let mut chained: Vec<RecordBatch> = Vec::with_capacity(base_morsels.len());
-            for (b, rows) in sample_chained {
+            for (b, rows) in std::mem::take(&mut sample_chained) {
                 add_rows(&rows, &mut totals);
                 chained.push(b);
             }
@@ -3346,53 +3363,63 @@ fn exec_agg_fused(
                 chained.push(b);
             }
             emit_stage_metrics(m, &stages, &totals, base_rows, stage_t0);
-            let agg_t0 = Stopwatch::start();
-            let funcs = ops::agg_funcs(aggregates);
-            let chained_bytes = batch_bytes(&chained);
-            let out = agg_par::partitioned_aggregate(
-                &chained, &keys, group_keys, aggregates, &agg_jit, &funcs, width,
-            )?;
-            push_breaker(
-                m,
-                op_id,
-                "aggregate",
-                *totals.last().unwrap_or(&base_rows),
-                0,
-                agg_par::partition_footprint(chained_bytes) as u64,
-                &out,
-                agg_t0,
-                false,
-                "par-agg-partitioned",
-            );
-            return Ok(out);
+            if let (agg_par::Shape::Partition(width, _), Some(keys)) = (&shape, &keys) {
+                let agg_t0 = Stopwatch::start();
+                let funcs = ops::agg_funcs(aggregates);
+                let chained_bytes = batch_bytes(&chained);
+                let out = agg_par::partitioned_aggregate(
+                    &chained, keys, group_keys, aggregates, &agg_jit, &funcs, *width,
+                )?;
+                push_breaker(
+                    m,
+                    op_id,
+                    "aggregate",
+                    *totals.last().unwrap_or(&base_rows),
+                    0,
+                    agg_par::partition_footprint(chained_bytes) as u64,
+                    &out,
+                    agg_t0,
+                    false,
+                    "par-agg-partitioned",
+                );
+                return Ok(out);
+            }
+            // A morsel does not reduce but a worker's share does: one partial per worker,
+            // merged below exactly as the fold's partials are.
+            chunked = Some(agg_par::chunked_partials(
+                &chained, group_keys, aggregates, &agg_jit, threads,
+            )?);
         }
     }
 
-    // The merge below cannot measure its own output size; the sample already taken can.
-    let est_groups =
-        agg_par::groups_from_sample(&sample_partials, sample_rows, sample_n, base_rows as usize);
-
-    // Reducing (or the pool declined the partitioned shape): fold every remaining morsel
-    // straight into a partial, dropping its chained batch as the fusion always has. The
-    // sample's partials are the first slice of that work and are reused, not recomputed.
-    let mut partials = Vec::with_capacity(base_morsels.len());
-    for ((_, rows), partial) in sample_chained.into_iter().zip(sample_partials) {
-        add_rows(&rows, &mut totals);
-        partials.push(partial);
-    }
-    let rest: Vec<(agg::Partial, Vec<u64>)> = base_morsels[sample_n..]
-        .par_iter()
-        .map(|b| {
-            let (cur, stage_rows) = run_chain(&stages, b, opts)?;
-            let partial = ops::eval_partial_jit(&cur, group_keys, aggregates, &agg_jit)?;
-            Ok((partial, stage_rows))
-        })
-        .collect::<Result<Vec<_>, InterpError>>()?;
-    for (partial, rows) in rest {
-        add_rows(&rows, &mut totals);
-        partials.push(partial);
-    }
-    emit_stage_metrics(m, &stages, &totals, base_rows, stage_t0);
+    let partials = match chunked {
+        Some(partials) => partials,
+        None => {
+            // Reducing (or the pool declined to gather): fold every remaining morsel straight
+            // into a partial, dropping its chained batch as the fusion always has. The
+            // sample's partials are the first slice of that work and are reused, not
+            // recomputed.
+            let mut partials = Vec::with_capacity(base_morsels.len());
+            for ((_, rows), partial) in sample_chained.into_iter().zip(sample_partials) {
+                add_rows(&rows, &mut totals);
+                partials.push(partial);
+            }
+            let rest: Vec<(agg::Partial, Vec<u64>)> = base_morsels[sample_n..]
+                .par_iter()
+                .map(|b| {
+                    let (cur, stage_rows) = run_chain(&stages, b, opts)?;
+                    let partial = ops::eval_partial_jit(&cur, group_keys, aggregates, &agg_jit)?;
+                    Ok((partial, stage_rows))
+                })
+                .collect::<Result<Vec<_>, InterpError>>()?;
+            for (partial, rows) in rest {
+                add_rows(&rows, &mut totals);
+                partials.push(partial);
+            }
+            emit_stage_metrics(m, &stages, &totals, base_rows, stage_t0);
+            partials
+        }
+    };
 
     // Combine the partials — the same in-memory / grace-spill path as the unfused
     // aggregate (no value-list aggregate reaches here, so no raw-morsel spill is needed).
@@ -4864,6 +4891,73 @@ mod tests {
         assert_eq!(oracle, vec![(5, 20, 25), (3, 30, 33), (7, 1, 8), (4, 3, 7)]);
         assert_eq!(unfused, oracle);
         assert_eq!(fused, oracle);
+    }
+
+    /// The fused aggregate takes its shape from `agg_par::shape_from_sample`, the rule the
+    /// unfused one applies. A 10,000-group key keeps over half of each morsel's rows, so a
+    /// morsel does not reduce, but the relation reduces 100x: one partial per worker serves,
+    /// where the fused path used to gather and partition the whole relation. A unique key still
+    /// partitions, which is what shows the label asserted against here is reachable.
+    #[test]
+    fn a_fused_aggregate_partitions_only_what_no_worker_reduces() {
+        use bc_expr::Expr;
+        use bc_ir::{AggFunc, AggregateItem, ProjectionItem};
+
+        let col = |c: &str| ProjectionItem {
+            expr: Expr::Col { name: c.into() },
+            alias: c.into(),
+        };
+        let plan = RelOp::Aggregate {
+            input: Box::new(RelOp::Project {
+                input: Box::new(RelOp::Scan { source_id: 0 }),
+                exprs: vec![col("k"), col("v")],
+            }),
+            group_keys: vec![col("k")],
+            aggregates: vec![AggregateItem {
+                func: AggFunc::Sum,
+                input: Some(Expr::Col { name: "v".into() }),
+                input2: None,
+                order_by: Vec::new(),
+                alias: "s".into(),
+                param: None,
+                interpolation: None,
+            }],
+        };
+        let n = 1_000_000i64;
+        let morsels = |key: fn(i64) -> i64| -> Vec<RecordBatch> {
+            (0..n)
+                .step_by(16_384)
+                .map(|s| {
+                    let e = (s + 16_384).min(n);
+                    let k: Vec<i64> = (s..e).map(key).collect();
+                    let v: Vec<i64> = (s..e).collect();
+                    batch(&k, &v)
+                })
+                .collect()
+        };
+        let opts = ExecOptions {
+            parallelism: 8,
+            fuse_linear: true,
+            ..ExecOptions::default()
+        };
+        let ten_thousand: fn(i64) -> i64 = |i| (i * 7_919) % 10_000;
+        let unique: fn(i64) -> i64 = |i| i;
+        for (key, partitions) in [(ten_thousand, false), (unique, true)] {
+            let sources = vec![morsels(key)];
+            let oracle = execute(&plan, &sources).unwrap();
+            let (out, metrics) = execute_parallel_with_metrics(&plan, &sources, &opts).unwrap();
+            assert_eq!(rows(&oracle), rows(&out));
+            let backend = metrics
+                .ops
+                .iter()
+                .find(|o| o.kind == "aggregate")
+                .map(|o| o.backend);
+            assert_eq!(
+                backend == Some("par-agg-partitioned"),
+                partitions,
+                "unique key: {partitions}, aggregate backend {backend:?}"
+            );
+        }
     }
 
     /// Fusion emits a metric per fused op with the SAME op_ids, kinds, and (exact)

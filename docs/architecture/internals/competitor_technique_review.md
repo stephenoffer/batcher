@@ -391,7 +391,7 @@ This is the part of the mechanism that fixes what a static cost model gets wrong
 not selectivity, and a cheap unselective predicate ordered ahead of an expensive selective
 one is the worst case for item 1. It is also a genuine fit for Batcher's stated moat, which
 is adaptation on *measured* quantities, and there is precedent for it in the Rust data
-plane already: `bc-interp/src/agg_par.rs` switches aggregate strategy on a measured
+plane already: `bc-interp/src/agg_par/` switches aggregate strategy on a measured
 reduction ratio.
 
 What it needs that item 1 did not: state that outlives a morsel. `filter_batch_jit` is
@@ -3644,7 +3644,7 @@ mistake for a gap:
   inventory). Batcher's `bc-transport` credit scheme with a proven in-flight bound is at
   least as strong, and it bypasses the object store, which is the more important
   difference.
-- **Adaptive aggregate strategy on measured reduction ratio.** `bc-interp/src/agg_par.rs`.
+- **Adaptive aggregate strategy on measured reduction ratio.** `bc-interp/src/agg_par/shape.rs`.
 
 ## Backlog, in dependency order
 
