@@ -744,7 +744,7 @@ fn run_with_cache(
                     let ctx = sh.ctx(cache, meter, budget, mats);
                     fold_partials(
                         with_cancellation(
-                            super::pipeline::masked_stream(input, ctx)?,
+                            super::pipeline::masked_stream(input, ctx, group_keys.is_empty())?,
                             cancel,
                             budget,
                         ),

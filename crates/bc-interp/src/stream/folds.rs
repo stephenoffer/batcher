@@ -13,7 +13,7 @@
 //! Every kernel called here is the one [`crate::execute`] calls. Folding changes when the kernel
 //! runs, never what it computes.
 
-use arrow::array::{BooleanArray, RecordBatch};
+use arrow::array::{AsArray, BooleanArray, RecordBatch};
 use arrow::compute::filter_record_batch;
 use bc_runtime::agg;
 use rayon::prelude::*;
@@ -139,9 +139,30 @@ pub(super) fn fold_partial_parallel(
 /// against 8 s on the materializing executor. Waiting for the pending rows to catch up doubles
 /// the carried state on each fold, so a row is re-hashed `O(log n)` times rather than `O(n)`,
 /// and the memory held is at most twice the state the fold would hold anyway.
+///
+/// The weight is [`held`], not the group count: a state that is a *list* of values (a median,
+/// a quantile, `array_agg`) does not reduce at all, and a global one is a single row however
+/// many values it carries, so counting rows folded it every round and re-copied the growing
+/// list each time.
 fn fold_pays(pending: &[agg::Partial], folded: Option<&agg::Partial>) -> bool {
-    let carried = folded.map_or(0, kept_rows);
-    pending.iter().map(kept_rows).sum::<usize>() >= carried
+    let carried = folded.map_or(0, held);
+    pending.iter().map(held).sum::<usize>() >= carried
+}
+
+/// What a fold of `partial` re-copies: its group rows, or the values its list states carry when
+/// those are more.
+fn held(partial: &agg::Partial) -> usize {
+    let listed: usize = partial
+        .states
+        .iter()
+        .flatten()
+        .filter_map(|state| state.as_list_opt::<i32>())
+        .map(|list| {
+            let offsets = list.value_offsets();
+            (offsets[offsets.len() - 1] - offsets[0]) as usize
+        })
+        .sum();
+    kept_rows(partial).max(listed)
 }
 
 /// Combine `pending` (in arrival order) with the carried partial, which folds in last — the
@@ -502,6 +523,7 @@ pub(crate) fn fold_partials(
     let mut asked = false;
     let mut chunk: Vec<RecordBatch> = Vec::new();
     let mut chunk_rows = 0usize;
+    let read = read_columns(group_keys, aggregates);
 
     for item in input {
         let (morsel, keep) = item?;
@@ -516,9 +538,8 @@ pub(crate) fn fold_partials(
         // A morsel a filter left ungathered (`pipeline::masked_stream`) is aggregated through its
         // mask where that is a partial over some groups; a chunk, and a global aggregate, gather.
         let (morsel, keep) = match keep {
-            Some(keep) if unit == Unit::Chunk || group_keys.is_empty() => {
-                (filter_record_batch(&morsel, &keep)?, None)
-            }
+            Some(keep) if group_keys.is_empty() => (gather_read(&morsel, &keep, &read)?, None),
+            Some(keep) if unit == Unit::Chunk => (filter_record_batch(&morsel, &keep)?, None),
             other => (morsel, other),
         };
         if unit == Unit::Chunk {
@@ -598,6 +619,46 @@ pub(crate) fn fold_partials(
         return Ok((partials, rows_in));
     }
     Ok((vec![agg::combine(&partials, &funcs)?], rows_in))
+}
+
+/// The columns `group_keys` and `aggregates` read, by name; names may repeat.
+fn read_columns<'a>(
+    group_keys: &'a [bc_ir::ProjectionItem],
+    aggregates: &'a [bc_ir::AggregateItem],
+) -> Vec<&'a str> {
+    let mut read = Vec::new();
+    for key in group_keys {
+        key.expr.collect_columns(&mut read);
+    }
+    for a in aggregates {
+        let ordering = a.order_by.iter().map(|k| &k.expr);
+        for e in a.input.iter().chain(&a.input2).chain(ordering) {
+            e.collect_columns(&mut read);
+        }
+    }
+    read
+}
+
+/// `morsel`'s rows `keep` selects, with only the columns in `read`.
+///
+/// A gather copies every column it keeps, and the columns only a predicate reads -- a
+/// `drop_nulls` subset, a string a filter compares -- are often ones the aggregate never does.
+/// `drop_nulls(["l_discount", "l_shipmode"])` under a global `count`/`sum` spent most of its
+/// profile gathering `l_shipmode`'s strings for nothing to read. With nothing to narrow to
+/// (a bare `count(*)`) every column is kept, so the batch still carries its row count.
+fn gather_read(
+    morsel: &RecordBatch,
+    keep: &BooleanArray,
+    read: &[&str],
+) -> Result<RecordBatch, InterpError> {
+    let schema = morsel.schema();
+    let narrow: Vec<usize> = (0..schema.fields().len())
+        .filter(|&i| read.contains(&schema.field(i).name().as_str()))
+        .collect();
+    if narrow.is_empty() {
+        return Ok(filter_record_batch(morsel, keep)?);
+    }
+    Ok(filter_record_batch(&morsel.project(&narrow)?, keep)?)
 }
 
 /// Whether merging a shard's partials is worth a pass: whether a key whose first morsel kept
@@ -888,7 +949,7 @@ mod fold_unit_tests {
         let cache =
             super::super::builds::prebuild_joins(&plan, &sources, None, 0, 1, None).unwrap();
         let ctx = Ctx::new(&sources, &cache, None, 0);
-        let kept: Vec<Option<usize>> = super::super::pipeline::masked_stream(&filtered, ctx)
+        let kept: Vec<Option<usize>> = super::super::pipeline::masked_stream(&filtered, ctx, false)
             .unwrap()
             .map(|m| m.unwrap().1.map(|mask| mask.true_count()))
             .collect();
@@ -906,6 +967,128 @@ mod fold_unit_tests {
                 .any(|row| row.split('|').nth(1).unwrap().starts_with("100")),
             "the oracle has no group only rejected rows reach"
         );
+        let streamed = crate::execute_streaming(&plan, &sources, 0).unwrap();
+        assert_eq!(rows_of(&streamed), oracle);
+        let sharded =
+            super::super::parallel::execute_streaming_parallel(&plan, &sources, 4, 0, None)
+                .unwrap();
+        assert_eq!(rows_of(&sharded), oracle);
+    }
+
+    /// A gather keeps only the columns the aggregate reads, and all of them when it reads none.
+    #[test]
+    fn a_gather_keeps_only_what_the_aggregate_reads() {
+        let batch = RecordBatch::try_from_iter(vec![
+            ("a", Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef),
+            ("b", Arc::new(Int64Array::from(vec![4, 5, 6])) as ArrayRef),
+            ("c", Arc::new(Int64Array::from(vec![7, 8, 9])) as ArrayRef),
+        ])
+        .unwrap();
+        let keep = BooleanArray::from(vec![true, false, true]);
+        let got = gather_read(&batch, &keep, &["c", "a", "c"]).unwrap();
+        let names: Vec<String> = got
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        assert_eq!(names, ["a", "c"]);
+        assert_eq!(rows_of(&[got]), ["1|7", "3|9"]);
+        let all = gather_read(&batch, &keep, &[]).unwrap();
+        assert_eq!((all.num_columns(), all.num_rows()), (3, 2));
+    }
+
+    /// A global aggregate over a filter takes the filter's mask and gathers only the columns it reads:
+    /// here not the predicate's `d` nor the string `t`, but `arg_max`'s second input `r` and an
+    /// ordered `array_agg`'s key `o`, each read nowhere else, which a narrower gather must not
+    /// drop. Streamed and sharded, the answer is the sequential oracle's.
+    #[test]
+    fn a_global_aggregate_gathers_only_the_columns_it_reads() {
+        use arrow::array::StringArray;
+        let morsel = bc_arrow::DEFAULT_MORSEL_ROWS;
+        let rows = 6 * morsel;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("d", DataType::Int64, false),
+            Field::new("t", DataType::Utf8, false),
+            Field::new("r", DataType::Int64, false),
+            Field::new("o", DataType::Int64, false),
+            Field::new("v", DataType::Int64, false),
+        ]));
+        let batches: Vec<RecordBatch> = (0..rows)
+            .step_by(morsel)
+            .map(|start| {
+                let at = start..start + morsel;
+                let d: ArrayRef = Arc::new(Int64Array::from_iter_values(
+                    at.clone().map(|i| (i % 20) as i64),
+                ));
+                let t: ArrayRef = Arc::new(StringArray::from_iter_values(
+                    at.clone().map(|i| format!("s{}", i % 11)),
+                ));
+                // Distinct, so `arg_max`'s winner and the ordered list are both determined.
+                let r: ArrayRef = Arc::new(Int64Array::from_iter_values(
+                    at.clone().map(|i| ((i * 7_919) % rows) as i64),
+                ));
+                let o: ArrayRef = Arc::new(Int64Array::from_iter_values(
+                    at.clone().map(|i| ((i * 104_729) % rows) as i64),
+                ));
+                let v: ArrayRef = Arc::new(Int64Array::from_iter_values(at.map(|i| i as i64)));
+                RecordBatch::try_new(schema.clone(), vec![d, t, r, o, v]).unwrap()
+            })
+            .collect();
+        let sources = vec![batches];
+        let col = |n: &str| bc_expr::Expr::Col { name: n.into() };
+        let agg = |alias: &str, func, input: Option<bc_expr::Expr>| AggregateItem {
+            alias: alias.into(),
+            func,
+            input,
+            input2: None,
+            order_by: Vec::new(),
+            param: None,
+            interpolation: None,
+        };
+        let filtered = RelOp::Filter {
+            input: Box::new(RelOp::Scan { source_id: 0 }),
+            predicate: bc_expr::Expr::Binary {
+                op: bc_expr::BinaryOp::Lt,
+                left: Box::new(col("d")),
+                right: Box::new(bc_expr::Expr::Lit {
+                    value: bc_expr::Literal::Int(10),
+                }),
+            },
+        };
+        let mut latest = agg("latest", AggFunc::ArgMax, Some(col("v")));
+        latest.input2 = Some(col("r"));
+        let mut ordered = agg("ordered", AggFunc::ListAgg, Some(col("v")));
+        ordered.order_by = vec![bc_ir::SortKey {
+            expr: col("o"),
+            descending: false,
+            nulls_first: false,
+        }];
+        let plan = RelOp::Aggregate {
+            input: Box::new(filtered.clone()),
+            group_keys: Vec::new(),
+            aggregates: vec![
+                agg("s", AggFunc::Sum, Some(col("v"))),
+                agg("n", AggFunc::CountStar, None),
+                latest,
+                ordered,
+            ],
+        };
+
+        let cache =
+            super::super::builds::prebuild_joins(&plan, &sources, None, 0, 1, None).unwrap();
+        let ctx = Ctx::new(&sources, &cache, None, 0);
+        let masked = |global| {
+            super::super::pipeline::masked_stream(&filtered, ctx, global)
+                .unwrap()
+                .filter(|m| m.as_ref().unwrap().1.is_some())
+                .count()
+        };
+        // The filter keeps half of each morsel: a grouped aggregate has it gathered, and a global
+        // one takes every mask, to gather only what it reads.
+        assert_eq!((masked(false), masked(true)), (0, 6));
+
+        let oracle = rows_of(&crate::execute(&plan, &sources).unwrap());
         let streamed = crate::execute_streaming(&plan, &sources, 0).unwrap();
         assert_eq!(rows_of(&streamed), oracle);
         let sharded =
@@ -1003,6 +1186,42 @@ mod fold_unit_tests {
         assert!(
             fold_pays(&pending, Some(&partial(8))),
             "a reducing key always folds"
+        );
+    }
+
+    /// A global list state is one row however many values it carries, so it is weighed by its
+    /// values: the fold waits until the pending values catch up, as it does for a key that does
+    /// not reduce, instead of re-copying the growing list on every round.
+    #[test]
+    fn a_fold_of_value_lists_waits_until_the_pending_values_catch_up() {
+        use arrow::array::ListArray;
+        use arrow::datatypes::Int64Type;
+        let list = |n: i64| agg::Partial {
+            group_columns: Vec::new(),
+            states: vec![vec![
+                Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>([Some(
+                    (0..n).map(Some).collect::<Vec<_>>(),
+                )])) as ArrayRef,
+            ]],
+        };
+        let pending: Vec<agg::Partial> = (0..4).map(|_| list(100)).collect();
+        assert!(
+            fold_pays(&pending, Some(&list(400))),
+            "pending == carried: fold"
+        );
+        assert!(
+            !fold_pays(&pending, Some(&list(401))),
+            "carried outweighs pending: wait"
+        );
+        // A slice of a list state weighs only the values it spans.
+        let sliced = list(1_000).states[0][0].slice(0, 1);
+        assert_eq!(held(&list(7)), 7);
+        assert_eq!(
+            held(&agg::Partial {
+                group_columns: Vec::new(),
+                states: vec![vec![sliced]],
+            }),
+            1_000
         );
     }
 

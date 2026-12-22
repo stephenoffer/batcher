@@ -471,22 +471,21 @@ impl Run<'_> {
             self.opts.check_cancelled()?;
             self.opts.check_memory()?;
             let views = self.shard_views(srcs);
-            let folded =
-                self.pool.install(|| {
-                    views
-                        .par_iter()
-                        .map(|view| {
-                            let ctx = Ctx::new(view, &cache, meter, self.budget);
-                            Ok(fold_partials(
-                                masked_stream(input, ctx)?,
-                                group_keys,
-                                aggregates,
-                                &jit,
-                            )?
-                            .0)
-                        })
-                        .collect::<Result<Vec<_>, InterpError>>()
-                })?;
+            let folded = self.pool.install(|| {
+                views
+                    .par_iter()
+                    .map(|view| {
+                        let ctx = Ctx::new(view, &cache, meter, self.budget);
+                        Ok(fold_partials(
+                            masked_stream(input, ctx, group_keys.is_empty())?,
+                            group_keys,
+                            aggregates,
+                            &jit,
+                        )?
+                        .0)
+                    })
+                    .collect::<Result<Vec<_>, InterpError>>()
+            })?;
             let folded: Vec<agg::Partial> = folded.into_iter().flatten().collect();
             if !folded.is_empty() {
                 // One partial per chunk: the shards' states merged while they are small, so what
@@ -683,7 +682,7 @@ impl Run<'_> {
                     .map(|lazy| {
                         let ctx = Ctx::new(srcs, &cache, meter, self.budget).with_lazy(lazy);
                         let (partials, n) = fold_partials(
-                            masked_stream(input, ctx)?,
+                            masked_stream(input, ctx, group_keys.is_empty())?,
                             group_keys,
                             aggregates,
                             &jit,
