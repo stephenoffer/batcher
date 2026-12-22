@@ -151,6 +151,37 @@ def _hull(bounds: list[Lit], side: str) -> Lit | None:
     return pick(bounds, key=lambda b: b.value)
 
 
+#: One disjunct's terms: each column's listed values, and its tightest bound per side.
+_Terms = tuple[dict[str, list[object]], dict[tuple[str, str], Lit]]
+
+
+def _terms(disjunct: Expr, widen: bool) -> _Terms:
+    """One disjunct's listed values per column, and its tightest bound per column and side.
+
+    Without `widen` only equalities count and no bound is read.
+    """
+    pinned: dict[str, list[object]] = {}
+    bounds: dict[tuple[str, str], Lit] = {}
+    for leaf in split_conjuncts(disjunct):
+        eq = _col_eq_lit(leaf)
+        pins = _pins(leaf) if widen else (eq and (eq[0], (eq[1],)))
+        if pins is not None:
+            pinned.setdefault(pins[0], []).extend(pins[1])
+        found = _bound(leaf) if widen else None
+        if found is None:
+            continue
+        name, side, lit = found
+        # Within a disjunct any one bound is sound; the tightest is the sharpest.
+        held = bounds.get((name, side))
+        if (
+            held is None
+            or _family(held.value) != _family(lit.value)
+            or (lit.value > held.value) == (side == "ge")
+        ):
+            bounds[(name, side)] = lit
+    return pinned, bounds
+
+
 def _column_in_lists(conj: Expr, widen: bool = True) -> list[Expr]:
     """The single-column predicates a DNF ``conj`` implies, or ``[]`` if none apply.
 
@@ -162,53 +193,20 @@ def _column_in_lists(conj: Expr, widen: bool = True) -> list[Expr]:
     since that disjunct places no bound there. Without `widen` only equalities pin a column and
     no hull is taken -- the derivation for a disjunction that does not span a join."""
     disjuncts = _split_or(conj)
-    if len(disjuncts) < 2:
-        return []
-    per_disjunct: list[dict[str, list[object]]] = []
-    bounded: list[dict[tuple[str, str], Lit]] = []
-    saw_conjunction = False
-    for disjunct in disjuncts:
-        leaves = split_conjuncts(disjunct)
-        saw_conjunction = saw_conjunction or len(leaves) > 1
-        pinned: dict[str, list[object]] = {}
-        bounds: dict[tuple[str, str], Lit] = {}
-        for leaf in leaves:
-            eq = _col_eq_lit(leaf)
-            pins = _pins(leaf) if widen else (eq and (eq[0], (eq[1],)))
-            if pins is not None:
-                pinned.setdefault(pins[0], []).extend(pins[1])
-            found = _bound(leaf) if widen else None
-            if found is not None:
-                name, side, lit = found
-                # Within a disjunct any one bound is sound; the tightest is the sharpest.
-                held = bounds.get((name, side))
-                if (
-                    held is None
-                    or _family(held.value) != _family(lit.value)
-                    or (lit.value > held.value) == (side == "ge")
-                ):
-                    bounds[(name, side)] = lit
-        per_disjunct.append(pinned)
-        bounded.append(bounds)
-    if not saw_conjunction:
+    if len(disjuncts) < 2 or all(len(split_conjuncts(d)) == 1 for d in disjuncts):
         return []  # a plain `c = v1 OR c = v2` — left to `or_to_in_and_range`
-    shared = set.intersection(*(set(p) for p in per_disjunct))
+    terms = [_terms(d, widen) for d in disjuncts]
+    shared = set.intersection(*(set(pinned) for pinned, _ in terms))
     out: list[Expr] = []
     for name in sorted(shared):
-        values: list[object] = []
-        for pinned in per_disjunct:
-            values.extend(pinned[name])
-        deduped = tuple(dict.fromkeys(values))
-        if len(deduped) == 1:
-            out.append(Binary("eq", Col(name), Lit(deduped[0])))
+        values = tuple(dict.fromkeys(v for pinned, _ in terms for v in pinned[name]))
+        if len(values) == 1:
+            out.append(Binary("eq", Col(name), Lit(values[0])))
         else:
-            out.append(InList(Col(name), deduped))
-    for key in sorted(set.intersection(*(set(b) for b in bounded))):
-        name, side = key
-        if name in shared:
-            continue  # its membership is already the sharper predicate
-        hull = _hull([b[key] for b in bounded], side)
-        if hull is not None:
+            out.append(InList(Col(name), values))
+    for name, side in sorted(set.intersection(*(set(bounds) for _, bounds in terms))):
+        hull = None if name in shared else _hull([b[(name, side)] for _, b in terms], side)
+        if hull is not None:  # a listed column's membership is already the sharper predicate
             out.append(Binary(side, Col(name), hull))
     return out
 
