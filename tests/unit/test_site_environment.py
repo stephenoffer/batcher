@@ -332,6 +332,17 @@ def test_the_spill_paths_prefer_the_measured_local_volume(monkeypatch, tmp_path)
     assert _reduce_work_dir("probe_", str(chosen)).startswith(str(chosen))
 
 
+def test_a_named_scratch_root_absent_on_this_node_is_created(tmp_path):
+    # The configured `spill_dir` travels from the driver to every worker, and it need not
+    # exist there: on dist8 a driver-side `/tmp/tmpXXXX/spill` failed every distributed
+    # reduce on the other nodes with FileNotFoundError. The single-node scratch path
+    # (`carbonite.spill.scratch.scratch_dir`) already creates its root.
+    from batcher.dist.flight_worker import _reduce_work_dir
+
+    root = tmp_path / "absent" / "spill"
+    assert _reduce_work_dir("probe_", str(root)).startswith(str(root))
+
+
 def test_no_local_volume_leaves_the_spill_paths_on_a_tempdir(monkeypatch, tmp_path):
     import tempfile
 

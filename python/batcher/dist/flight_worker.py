@@ -124,6 +124,9 @@ def _reduce_work_dir(prefix: str, spill_dir: str | None) -> str:
     from batcher._internal.site import local_scratch_root
 
     root = spill_dir or local_scratch_root() or tempfile.gettempdir()
+    # The configured root is the driver's, shipped here, and need not exist on this node;
+    # the single-node path (`carbonite.spill.scratch.scratch_dir`) creates it the same way.
+    os.makedirs(root, exist_ok=True)
     # Named for the owning process, so a directory whose owner is gone can be recognized.
     # A reducer killed mid-query (a fleet teardown, a lost node) never runs the cleanup
     # that removes its directory, and on the SF1000 TPC-H suite those orphans, with the
