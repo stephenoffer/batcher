@@ -200,8 +200,8 @@ def test_two_scans_of_one_source_are_filtered_independently(tmp_path, cse_off):
 def test_a_shared_source_under_disjoint_filters_keeps_both_halves(tmp_path, cse_off):
     """The same collision with plain filters rather than joins, and no reuse pass involved.
 
-    `_one_id_per_source` is one way two scans come to share a key; it is not the only one, so
-    the property is pinned on the shape itself.
+    `plan.visitor.one_id_per_source` is one way two scans come to share a key; it is not the
+    only one, so the property is pinned on the shape itself.
     """
     path = str(tmp_path / "t.parquet")
     bt.from_arrow(pa.table({"id": [1, 2, 3, 4], "v": [10, 20, 30, 40]})).write.parquet(path)

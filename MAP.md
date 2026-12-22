@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1661 Python modules across 238 packages and 358 Rust files across 14 crates.
+Covering 1662 Python modules across 238 packages and 358 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -178,7 +178,7 @@ The public, fluent, lazy, expression-first API surface.
 | `multi_group.py` | 473 | Multi-level grouped aggregation — `ROLLUP`, `CUBE` and `GROUPING SETS`. |
 | `source_stats.py` | 739 | Per-source statistics collection for the conductor. |
 | `stats.py` | 543 | `RunStats` — measured per-operator execution metrics for a `Dataset` run. |
-| `subplan_reuse.py` | 715 | Compute a repeated subplan once and read it back (control plane, `api`). |
+| `subplan_reuse.py` | 676 | Compute a repeated subplan once and read it back (control plane, `api`). |
 
 ### `batcher/api/adaptive/` — 5 · conductor
 
@@ -1234,7 +1234,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `calibration.py` | 704 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
 | `cardinality.py` | 20 | Back-compat shim — cardinality estimation moved to `kyber.stats`. |
 | `column_tables.py` | 238 | The learned per-column statistics tables — their schema, their keys, and their bound. |
-| `common_subplan.py` | 486 | Plan-level common-subplan elimination: which repeated subplans to compute once. |
+| `common_subplan.py` | 522 | Plan-level common-subplan elimination: which repeated subplans to compute once. |
 | `correction.py` | 170 | What a window of measured q-errors means: a correction factor, and whether to trust it. |
 | `cpu_shares.py` | 200 | Adaptive per-task CPU share — turn measured CPU utilization into a `num_cpus`. |
 | `learning.py` | 733 | Cross-execution learning — the metadata feedback loop. |
@@ -1358,6 +1358,7 @@ Aggregate-through-join pushdown: pre-aggregate a join side to shrink its input.
 | module | lines | what it is |
 |---|---|---|
 | `conditional.py` | 74 | A dimension-conditional aggregate input, split so its measure can be pre-aggregated. |
+| `extreme_window.py` | 188 | A join to a relation's own `min`/`max`, as a window over that relation where the join reads it. |
 | `gates.py` | 342 | The cost gates the aggregate-through-join pushdown rules consult. |
 | `reassociate.py` | 560 | Re-associate a star join so its measures can be pre-aggregated by the dimension key. |
 | `rules.py` | 597 | Aggregate-through-join pushdown — pre-aggregate a join side to shrink its input. |
@@ -2533,7 +2534,7 @@ The Batcher UI — a local web dashboard for queries, plans, metrics, and logs.
 | `schema.py` | 174 | `SchemaRef` — a thin wrapper making `pyarrow.Schema` the source of truth. |
 | `source_stats.py` | 442 | `plan.source_stats` — what a connector declares about a source, cheaply. |
 | `stats.py` | 650 | `plan.stats` — the neutral statistics algebra shared across every layer. |
-| `visitor.py` | 374 | Shared traversal for `LogicalPlan` trees. |
+| `visitor.py` | 414 | Shared traversal for `LogicalPlan` trees. |
 
 ### `batcher/plan/distribution/` — 1 · contract
 

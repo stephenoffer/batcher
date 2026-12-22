@@ -3,10 +3,12 @@
 `rules` holds the registered rules, in registration order; `gates` the cost gates they ask;
 `reassociate` pre-aggregates a star's facts beneath its dimensions: for the aligned planner, and
 as the `pre_aggregate_beneath_dimension` rule where the measures are the facts' alone.
+`extreme_window` reads a join to a relation's own `min`/`max` as a window over that relation.
 """
 
 from __future__ import annotations
 
+from batcher.kyber.rules.agg_pushdown.extreme_window import extreme_join_to_window
 from batcher.kyber.rules.agg_pushdown.reassociate import (
     pre_aggregate_beneath_dimension,
     pre_aggregate_facts,
@@ -22,6 +24,7 @@ from batcher.kyber.rules.agg_pushdown.rules import (
 __all__ = [
     "count_distinct_to_distinct_count",
     "eager_aggregation",
+    "extreme_join_to_window",
     "pre_aggregate_beneath_dimension",
     "pre_aggregate_facts",
     "pre_aggregate_join_measures",

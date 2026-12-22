@@ -29,14 +29,14 @@ import pytest
 import batcher as bt
 import batcher.kyber.common_subplan as cs
 from batcher.api.orchestration.sizing import projected_input_bytes, resident_input_bytes
-from batcher.api.subplan_reuse import _budget_bytes, _one_id_per_source
+from batcher.api.subplan_reuse import _budget_bytes
 from batcher.carbonite import ResourceManager
 from batcher.config import Config, MemoryConfig, config_context
 from batcher.plan.ids import OpId
 from batcher.plan.logical import Aggregate, Join, Project
 from batcher.plan.physical import PhysicalOp, PhysicalPlan, PlanProperties
 from batcher.plan.resource import ResourceBounds
-from batcher.plan.visitor import walk
+from batcher.plan.visitor import one_id_per_source, walk
 
 pytestmark = pytest.mark.unit
 
@@ -85,7 +85,7 @@ WHERE a.name = b.name AND a.dw = b.dw - 5
 
 def _candidates(sql: str):
     ds = _session().sql(sql)
-    plan = _one_id_per_source(ds._plan, ds._sources)
+    plan = one_id_per_source(ds._plan, ds._sources)
     return cs.common_subplans(plan, lambda: _Estimator(), max_bytes=256 << 20, row_bytes=64)
 
 
@@ -177,7 +177,7 @@ def _shared_aggregate():
     ds = bt.from_pydict({"k": [1, 2, 3], "v": [10, 20, 30]})
     agg = ds.group_by("k").agg(total=bt.col("v").sum())
     q = agg.join(agg.select(bt.col("k").alias("hk")), left_on="k", right_on="hk")
-    return _one_id_per_source(q._plan, q._sources)
+    return one_id_per_source(q._plan, q._sources)
 
 
 def test_a_large_absolute_saving_is_worth_a_small_share():

@@ -43,7 +43,7 @@ from batcher.plan.logical import Filter, LogicalPlan, Scan
 from batcher.plan.schema import SchemaRef
 from batcher.plan.source_stats import derivation_key
 from batcher.plan.types import logical_bytes, retained_bytes
-from batcher.plan.visitor import children, transform_up, walk
+from batcher.plan.visitor import children, one_id_per_source, transform_up, walk
 
 __all__ = ["reuse_common_subplans"]
 
@@ -80,12 +80,12 @@ def _verdict_key(plan: LogicalPlan, sources: list[Source], ctx, config, cfg) -> 
     collide in each other's namespace.
 
     Two things it does not carry, and both matter here. A `Scan`'s IR is only its `source_id`,
-    while this analysis turns on *which bindings are the same object* — that is the whole job
-    of `_one_id_per_source` — so the identity pattern is appended. It is held as `id()` for the
-    lookup and as weak references for the check, exactly as `orchestration.prepared` does and
-    for the same reason: a strong reference would keep a table alive, and a bare `id()` can be
-    recycled onto a different object. And the two `optimizer` values this analysis reads are
-    appended too, since a plan-cache key need not distinguish them.
+    while this analysis turns on *which bindings are the same object* — that is the whole job of
+    `plan.visitor.one_id_per_source` — so the identity pattern is appended. It is held as `id()`
+    for the lookup and as weak references for the check, exactly as `orchestration.prepared`
+    does and for the same reason: a strong reference would keep a table alive, and a bare `id()`
+    can be recycled onto a different object. And the two `optimizer` values this analysis reads
+    are appended too, since a plan-cache key need not distinguish them.
     """
     from batcher.kyber import plan_cache
 
@@ -501,8 +501,8 @@ def _analyze(
 
     The analysis runs over a **canonical** form of the plan, in which every binding of one
     source object points at that object's first index — the whole reason
-    `_one_id_per_source` exists, since two subtrees reading the same table through different
-    bindings are otherwise not structurally equal.
+    `plan.visitor.one_id_per_source` exists, since two subtrees reading the same table through
+    different bindings are otherwise not structurally equal.
 
     That canonical form is an **analysis artefact and must not be executed**. Collapsing the
     bindings is also what makes `bc_interp::streaming_parallelizes` false — that predicate is
@@ -535,7 +535,7 @@ def _analyze(
         from batcher.config import active_config
 
         budget = _budget_bytes(active_config())
-    canonical = _one_id_per_source(plan, sources)
+    canonical = one_id_per_source(plan, sources)
     targets = common_subplans(
         canonical,
         lambda: build_estimator(sources, ctx.hub),
@@ -590,45 +590,6 @@ def _as_run(node: LogicalPlan, sources: list[Source], ctx) -> LogicalPlan:
     except Exception as exc:
         note_suppressed("api", "optimize a common-subplan candidate for sizing", exc)
         return node
-
-
-def _one_id_per_source(plan: LogicalPlan, sources: list[Source]) -> LogicalPlan:
-    """Point every binding of one source object at that object's first index.
-
-    Without this the analysis below finds nothing on the shape it exists for. `Dataset.join`
-    concatenates its two operands' source lists and renumbers the right-hand side's scans,
-    so joining a dataset with something derived from *itself* binds the identical `Source`
-    object at two indices. The two subtrees are then not structurally equal — one scans
-    source 0 and the other source 1 — even though they read the same bytes and compute the
-    same relation. `agg.join(agg.filter(...))`, the canonical shape here, lands exactly
-    there and measured as "no repeated subplan" until this ran first.
-
-    Matched on **object identity**, not on `Source.identity()`. The data-stable identity
-    would also fold two separately-constructed sources over equal data, which is very
-    probably right and is not needed for anything here — the reuse this collapses comes from
-    a `Dataset` the caller reused, which is the same object by construction. Identity is
-    free to be conservative; being wrong is not.
-
-    Args:
-        plan: The plan to canonicalize.
-        sources: Its bound inputs, positionally.
-
-    Returns:
-        The plan with duplicate source bindings collapsed, or the same object when there
-        are none (the common case).
-    """
-    first: dict[int, int] = {}
-    alias = {i: first.setdefault(id(s), i) for i, s in enumerate(sources)}
-    if all(i == a for i, a in alias.items()):
-        return plan
-    return transform_up(
-        plan,
-        lambda n: (
-            dataclasses.replace(n, source_id=alias[n.source_id])
-            if isinstance(n, Scan) and alias.get(n.source_id, n.source_id) != n.source_id
-            else n
-        ),
-    )
 
 
 def _materialize(

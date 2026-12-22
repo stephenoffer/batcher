@@ -81,7 +81,7 @@ def _two_scans_of_one_source(left_limit: int | None, right_limit: int | None):
 
     Built from plan nodes rather than from two `Dataset`s, because two bindings of one
     dataset get *separate* `source_id`s in the plan as written. They are collapsed onto a
-    single index later, by `api.subplan_reuse._one_id_per_source` — deliberately, since
+    single index later, by `plan.visitor.one_id_per_source` — deliberately, since
     that is what makes a repeated subplan visible to common-subplan elimination. So the
     shared-source shape this analysis has to survive is created by an optimization, and
     reaching it through the public API would be testing that pass instead of this one.

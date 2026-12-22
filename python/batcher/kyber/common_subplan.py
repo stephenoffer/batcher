@@ -28,6 +28,7 @@ from collections import Counter
 from collections.abc import Callable
 
 from batcher._internal.logging import note_suppressed
+from batcher.plan.expr_ir import Col
 from batcher.plan.logical import (
     Aggregate,
     Distinct,
@@ -84,6 +85,10 @@ def common_subplans(
        whose every appearance only feeds a `DISTINCT`, and whose appearances priced as
        written cost more than the optimized plan holding them, is declined here too: the
        optimizer already reduced each one to its distinct keys.
+
+    A relation that appears exactly twice because it is joined to its own `min` or `max` is
+    not a candidate either: `rules.agg_pushdown.extreme_window` answers that join with a
+    window over one appearance, which costs no stage at all.
 
     Candidates are returned **largest subtree first**, and one nested inside an accepted
     candidate is dropped: materializing the outer subtree already collapses every
@@ -175,6 +180,7 @@ def common_subplans(
     accepted: list[LogicalPlan] = []
     covered: set[str] = set()
     under_where = _under_a_where(plan)
+    windowed = _answered_by_a_window(plan, memo)
     keys_only_ids: set[int] | None = None
     sized = None
     as_run = normalize or (lambda node: node)
@@ -182,6 +188,8 @@ def common_subplans(
     priced: _PlanCost | None = None
     for key, node in ordered:
         if key == root_key or key in covered:
+            continue
+        if appearances[key] == 2 and memo.get(id(_under_projections(node))) in windowed:
             continue
         if not any(isinstance(n, _EXPENSIVE) for n in walk(node)):
             continue
@@ -399,6 +407,34 @@ def _pending_cartesian(node: LogicalPlan, estimator) -> bool:
         if isinstance(current, Project | Join):
             stack.extend(children(current))
     return False
+
+
+def _answered_by_a_window(plan: LogicalPlan, memo: dict[int, str | None]) -> set[str]:
+    """The keys of relations joined to their own `min`/`max`, which the optimizer reads once.
+
+    TPC-H q15 reads its `revenue` view in the join and again under
+    ``(SELECT max(total_revenue) FROM revenue)``. `rules.agg_pushdown.extreme_window` turns
+    that join into ``max(...) OVER ()`` over the one appearance, so the view runs once;
+    materializing it here instead costs a stage of its own, handed back through Python, before
+    the rule ever sees the plan.
+    """
+    # Local: the rule module imports this one for `structural_key`.
+    from batcher.kyber.rules.agg_pushdown.extreme_window import extreme_self_join
+
+    def identity(node: LogicalPlan) -> str | None:
+        if id(node) not in memo:
+            memo[id(node)] = structural_key(node)
+        return memo[id(node)]
+
+    found = (extreme_self_join(n, identity) for n in walk(plan) if isinstance(n, Join))
+    return {key for f in found if f is not None and (key := identity(f.shared)) is not None}
+
+
+def _under_projections(node: LogicalPlan) -> LogicalPlan:
+    """`node` below any projections of bare columns: a view's renames over what it computes."""
+    while isinstance(node, Project) and all(isinstance(i.expr, Col) for i in node.items):
+        node = node.input
+    return node
 
 
 def _under_a_where(plan: LogicalPlan) -> set[int]:

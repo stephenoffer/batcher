@@ -14,7 +14,7 @@ hundredth optimization rule never means touching a tree-walk again.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from batcher.plan.expr_ir import Col
 from batcher.plan.logical import Aggregate, Join, LogicalPlan, Project, Scan, Unnest, Unpivot
@@ -22,6 +22,7 @@ from batcher.plan.logical import Aggregate, Join, LogicalPlan, Project, Scan, Un
 __all__ = [
     "NO_BASE",
     "children",
+    "one_id_per_source",
     "reparent_unvalidated",
     "scanned_source_ids",
     "transform_up",
@@ -372,3 +373,42 @@ def _base_names(
     # distinct) or combines relations that already agree on their names (union), so the
     # names its consumers see are the ones its input carried.
     return merged
+
+
+def one_id_per_source(plan: LogicalPlan, sources: Sequence[object]) -> LogicalPlan:
+    """Point every binding of one source object at that object's first index.
+
+    Without this `api.subplan_reuse` finds nothing on the shape it exists for. `Dataset.join`
+    concatenates its two operands' source lists and renumbers the right-hand side's scans,
+    so joining a dataset with something derived from *itself* binds the identical `Source`
+    object at two indices. The two subtrees are then not structurally equal — one scans
+    source 0 and the other source 1 — even though they read the same bytes and compute the
+    same relation. `agg.join(agg.filter(...))`, the canonical shape here, lands exactly
+    there and measured as "no repeated subplan" until this ran first.
+
+    Matched on **object identity**, not on `Source.identity()`. The data-stable identity
+    would also fold two separately-constructed sources over equal data, which is very
+    probably right and is not needed for anything here — the reuse this collapses comes from
+    a `Dataset` the caller reused, which is the same object by construction. Identity is
+    free to be conservative; being wrong is not.
+
+    Args:
+        plan: The plan to canonicalize.
+        sources: Its bound inputs, positionally.
+
+    Returns:
+        The plan with duplicate source bindings collapsed, or the same object when there
+        are none (the common case).
+    """
+    first: dict[int, int] = {}
+    alias = {i: first.setdefault(id(s), i) for i, s in enumerate(sources)}
+    if all(i == a for i, a in alias.items()):
+        return plan
+    return transform_up(
+        plan,
+        lambda n: (
+            dataclasses.replace(n, source_id=alias[n.source_id])
+            if isinstance(n, Scan) and alias.get(n.source_id, n.source_id) != n.source_id
+            else n
+        ),
+    )

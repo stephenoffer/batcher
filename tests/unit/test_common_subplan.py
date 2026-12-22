@@ -4,7 +4,7 @@ Pure decision tests — `common_subplans` never executes anything, so nothing he
 query. Plans are built through the public `Dataset` API rather than by hand, because the
 shapes this has to recognize are the ones that API produces (`agg.join(agg.filter(...))`
 binds one `Source` object at two indices, which is the whole reason
-`api.subplan_reuse._one_id_per_source` exists).
+`plan.visitor.one_id_per_source` exists).
 
 The execution half is covered by `tests/differential/test_diff_common_subplan.py`, which
 proves the rewritten query returns what DuckDB returns.
@@ -15,8 +15,8 @@ from __future__ import annotations
 import pytest
 
 import batcher as bt
-from batcher.api.subplan_reuse import _one_id_per_source
 from batcher.kyber.common_subplan import common_subplans, structural_key
+from batcher.plan.visitor import one_id_per_source
 
 
 class _Estimator:
@@ -46,7 +46,7 @@ def _shared_agg_join(ds=None):
 
 def _canonical(q):
     """The plan as the rewriter sees it: one source id per distinct source object."""
-    return _one_id_per_source(q._plan, q._sources)
+    return one_id_per_source(q._plan, q._sources)
 
 
 def _call(plan, estimator=None, **kw):
@@ -62,6 +62,21 @@ def test_finds_a_subplan_that_appears_twice():
     found = _call(plan)
     assert [type(n).__name__ for n in found] == ["Aggregate"]
     assert structural_key(found[0]) == structural_key(plan.left)
+
+
+def _joined_to_its_own(func: str):
+    """`agg ⋈ agg.agg(func(total))` on the total: TPC-H q15's view joined to its own maximum."""
+    agg = _ds().group_by("k").agg(total=bt.col("v").sum())
+    top = agg.agg(m=getattr(bt.col("total"), func)())
+    return agg.join(top, left_on="total", right_on="m", how="inner")
+
+
+def test_a_view_joined_to_its_own_extreme_is_left_to_the_window_rule():
+    assert _call(_canonical(_joined_to_its_own("max"))) == []
+
+
+def test_control_a_view_joined_to_its_own_sum_is_shared():
+    assert [type(n).__name__ for n in _call(_canonical(_joined_to_its_own("sum")))] == ["Aggregate"]
 
 
 def test_the_two_appearances_are_invisible_until_the_sources_are_canonicalized():

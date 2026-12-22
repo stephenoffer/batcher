@@ -21,6 +21,9 @@ import pytest
 
 import batcher as bt
 from _harness import assert_same_for_query
+from batcher import kyber
+from batcher.plan.logical import Window
+from batcher.plan.visitor import walk
 
 pytestmark = pytest.mark.differential
 
@@ -246,15 +249,19 @@ def test_the_q15_equality_holds_when_the_sideways_verdict_is_set(
         return real_materialize(*args, **kwargs)
 
     monkeypatch.setattr(subplan_reuse, "_materialize", spy_materialize)
-    got = s.sql(query).collect()
+    ds = s.sql(query)
+    got = ds.collect()
     # The property itself, since the last-bit disagreement is data-dependent and did not show at
     # this size: every evaluation of the aggregate took the row-group read. There are two when
     # the subquery is folded in as a literal, and one when the query is planned as a join onto
     # the subquery's row (`scalar_sub.equality_join`): the CTE is then materialized once and
     # both the join and the `max` read that one result, so the equality compares a value with
-    # itself. A single read *without* that materialization would be the bug: one evaluation
-    # took another executor.
-    evaluations = 1 if materialized else 2
+    # itself. `extreme_join_to_window` makes it one with nothing materialized: the `max` is a
+    # window over the CTE's single evaluation, so again each sum meets itself. A single read
+    # with neither would be the bug: one evaluation took another executor.
+    plan = kyber.optimize_logical(ds._plan, sources=list(ds._sources))
+    windowed = any(isinstance(n, Window) for n in walk(plan))
+    evaluations = 1 if materialized or windowed else 2
     assert len(engine_read) == evaluations, (
         f"{len(engine_read)} of {evaluations} evaluations took the row-group read"
     )

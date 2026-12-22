@@ -661,7 +661,7 @@ def required_predicates_per_source(plan: LogicalPlan) -> dict[int, dict]:
     other scan needed but that predicate excluded was never read. The `Filter` the engine
     keeps cannot put them back — it only removes rows.
 
-    That is not a hypothetical binding. `api.subplan_reuse._one_id_per_source` deliberately
+    That is not a hypothetical binding. `plan.visitor.one_id_per_source` deliberately
     points every binding of one source object at a single index, which is what makes a
     repeated subplan *visible* to common-subplan elimination — so the collision is created
     by an optimization, on ordinary shapes. It cost `MERGE INTO` its unmatched target rows:
