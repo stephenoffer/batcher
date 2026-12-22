@@ -160,6 +160,15 @@ def test_join_kept_inner_when_right_columns_used():
     assert _join_type(_ir(q)) == "inner"  # cannot become semi
 
 
+def test_distinct_right_only_join_becomes_semi_with_the_sides_swapped():
+    """TPC-DS q37/q82's shape: the dedup reads only the join's right side."""
+    emp = bt.from_pydict({"id": [1, 2, 3], "dept": [10, 20, 10]})
+    dept = bt.from_pydict({"d": [10, 20, 30], "name": ["a", "b", "c"]})
+    q = emp.join(dept, left_on="dept", right_on="d").select("name").distinct()
+    assert _join_type(_ir(q)) == "semi"
+    assert sorted(q.collect().column("name").to_pylist()) == ["a", "b"]  # "c" has no employee
+
+
 # --- B1 transitive_predicate_inference ----------------------------------------
 
 

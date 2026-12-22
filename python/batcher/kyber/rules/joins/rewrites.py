@@ -44,6 +44,7 @@ from batcher.plan.logical import (
     Distinct,
     Filter,
     Join,
+    JoinOutputCol,
     LogicalPlan,
     Project,
     Projection,
@@ -276,7 +277,12 @@ def join_to_semijoin(node: Distinct, _ctx: OptimizerContext) -> LogicalPlan | No
     right row, but the enclosing `Distinct` collapses those duplicates, so the result
     equals the deduplicated left rows that have a match — exactly the semi-join. The
     win is avoiding the inner join's fan-out (and materializing right columns). Returns
-    None unless the projection touches no right-side output column.
+    None unless the projection reads one side only.
+
+    A projection that reads only the right side is the same argument mirrored, and becomes
+    `SemiJoin(R, L)`. TPC-DS q37 and q82 are that shape once their joins are ordered: a
+    `DISTINCT` of item columns over `store_sales ⋈ (inventory ⋈ item ⋈ date_dim)`. As a semi
+    join the fact table is only a key set, and the `inventory` side is the one probed.
     """
     # Whole-row dedup only. The argument rests on the dedup collapsing the join's *identical*
     # duplicate rows; a keyed dedup keeps one row per key out of rows that may differ, so which
@@ -294,23 +300,37 @@ def join_to_semijoin(node: Distinct, _ctx: OptimizerContext) -> LogicalPlan | No
     used: set[str] = set()
     for item in proj.items:
         used |= referenced_columns(item.expr)
-    if (used & right_aliases) or not (used <= left_aliases):
+    if used <= left_aliases and not used & right_aliases:
+        # Semi-join output is the left-side columns the projection still needs (same aliases).
+        new_output = tuple(o for o in join.output if o.side == "left")
+        semi = Join(
+            join.left,
+            join.right,
+            join.left_keys,
+            join.right_keys,
+            "semi",
+            new_output,
+            join.strategy,
+        )
+    elif used <= right_aliases and not used & left_aliases:
+        new_output = tuple(
+            JoinOutputCol("left", o.name, o.alias) for o in join.output if o.side == "right"
+        )
+        semi = Join(join.right, join.left, join.right_keys, join.left_keys, "semi", new_output)
+    else:
         return None
-    # Semi-join output is the left-side columns the projection still needs (same aliases).
-    new_output = tuple(o for o in join.output if o.side == "left")
-    semi = Join(
-        join.left,
-        join.right,
-        join.left_keys,
-        join.right_keys,
-        "semi",
-        new_output,
-        join.strategy,
-    )
     # `replace` so the dedup keeps its own fields. `keys`/`order` are already known empty (the
     # guard above bails on a keyed dedup), but `limit` is not -- a keyless `Distinct` may carry
     # a fused cap, and rebuilding positionally dropped it along with the early exit it enables.
     return dataclasses.replace(node, input=Project(semi, proj.items))
+
+
+# The same rule once pushdown has run: a `DISTINCT` over comma-joined tables meets a keyed inner
+# join only after pushdown turns the `WHERE` into join keys, which is after REWRITE. TPC-DS q37 and
+# q82 were planned as inner joins that read every `inventory` row into memory.
+rule(name="join_to_semijoin_after_pushdown", phase=Phase.PUSHDOWN, matches=(Distinct,))(
+    join_to_semijoin
+)
 
 
 # Comparisons and arithmetic propagate a null operand to a null result; boolean
