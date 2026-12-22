@@ -881,6 +881,41 @@ The pool descended once and never failed again at the limit it found (I2, I3). T
 
 Not run: a `gpu_shadow_verify=True` run. None of these changes is under `core/gpu_plan/`, and this kit installs no cuDF.
 ## A board drawn from run records, every number linked to the run that produced it (2026-12-18)
+## Where a Q5 profile's wall clock goes, checked against a stack sample (OB01, 2026-12-22)
+
+Review action OB01 asks that a Q5 profile identify its dominant phase, agree with an independent sampled trace, and leave under 5% of the wall clock unaccounted on serialized controls. `explain(analyze=True)` now names the engine's setup, executor time and output assembly, the FFI crossing, and each control-plane phase, and reports the rest as `uncovered` (`ed9bb470`, `24d2ed79`, `3714c95e`). `benchmarks/diagnose.py coverage` profiles a query while a side thread samples the main thread's stack every millisecond. The sampler attributes each sample to the nearest enclosing phase function, or to the engine call itself, or to nothing, and weighs it by the time since the last sample.
+
+Three `single64` jobs ran on one m6id.16xlarge (Intel Xeon Platinum 8375C, 45 of 64 cores available to the job). Each profiled TPC-DS q5 and TPC-H q5 at sf10, one unprofiled warm-up then five profiled runs, serially:
+
+| Job | Commit | What it showed |
+|---|---|---|
+| `prodjob_uakl55l1w137lgmt9u9jw97lu8` | `6071d7f8` | Warm runs under 5% uncovered; the first profiled run of TPC-DS q5 left 48% uncovered |
+| `prodjob_6qkv2iwy1bh23n93crkaazpi35` | `24d2ed79` | Common-subplan reuse timed as a phase, but its nested runs' phases counted inside it, so the phases summed to about twice the clock |
+| `prodjob_tqwus68idk4gbkyuv11t2vl7l4` | `3714c95e` | The numbers below |
+
+The second job also exposed a flaw in the sampler rather than the profile. The sampler counted samples, and its thread needs the GIL to wake, which a Python-bound main thread yields only every 5 ms against every millisecond while the engine runs with the GIL released. Counted, TPC-H q5's first-run optimization read 9% of samples against 33% of its clock. Weighing each sample by the elapsed time removed the bias.
+
+The third job, profile share against sampled share, for the parts that carry the clock:
+
+| Query | Run | Wall | Engine | Shared subplans | Optimizing | Uncovered / unphased |
+|---|---|---:|---|---|---|---|
+| TPC-DS q5 | first | 783 ms | 42.8% / 42.9% | 47.4% / 47.1% | 9.0% / 8.4% | 0.2% / 0.0% |
+| TPC-DS q5 | 1 to 4 | 304 to 315 ms | 96.5 to 96.7% / 97.2 to 98.2% | 1.1 to 1.3% / 0 to 0.9% | 0.3% / 0% | 0.5 to 0.7% / 0.5 to 1.4% |
+| TPC-H q5 | first | 110 ms | 65.4% / 68.2% | | 31.0% / 30.2% | 2.2% / 1.5% |
+| TPC-H q5 | 1 to 4 | 71 to 78 ms | 94.5 to 95.5% / 95.8 to 96.9% | | 0.4% / 0% | 2.5 to 3.2% / 3.1 to 4.2% |
+
+Every run leaves under 5% of its clock uncovered, and the profile and the sample name the same dominant phase on every run: shared subplans on TPC-DS q5's first run, the engine on every warm run, and the engine then optimization on TPC-H q5's first. Within each run the two agree to within about 3 points on every part.
+
+Two limits. The sampler can see only Python frames, so "engine" is one indivisible part to it: the profile's split of engine time into operators, setup, output and FFI is not independently checked here. And these are single-node runs; a distributed profile keeps the single "elsewhere" remainder, because its phases are not recorded per worker.
+
+To reproduce, check out `3714c95e` and submit:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name ob01-coverage --shape single64 --timeout-h 2 \
+  --step "sh python benchmarks/diagnose.py coverage --scale 10 --query tpcds-q5 --repeat 5" \
+  --step "sh python benchmarks/diagnose.py coverage --scale 10 --query tpch-q5 --repeat 5"
+```
+
 ## The review's second milestone on eight nodes: spill reads that do not fit, fruitless splits, and what a cancel leaves (2026-12-22)
 
 MM03, MM04 and MM09 changed `dist/`: a spilled read that does not fit the pool is charged rather than refused, a split that leaves a bucket in one piece is retried once with another salt and then read at the floor, and every terminal operation is cancellable, with the spill loops polling for it. CI runs no distributed path, so these are three `dist8` jobs on `review/m2-evidence`, the shape the M1 record above describes (8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each with the engine built in release from the commit named.
