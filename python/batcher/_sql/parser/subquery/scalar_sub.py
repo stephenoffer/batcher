@@ -311,16 +311,19 @@ def _ungrouped_aggregate(inner) -> bool:
     return item.find(exp.AggFunc) is not None and item.find(exp.Window) is None
 
 
-#: Aggregates a window stands in for without a key being proven unique: a row seen twice, or a
-#: key's rows dropped whole, cannot move a minimum or a maximum. A sum, an average or a count
-#: could be multiplied by an outer table that repeats a key, so they keep the keyed join.
-_EXTREMES = (exp.Min, exp.Max)
+#: Aggregates a window stands in for without a key being proven unique. An outer table the
+#: subquery does not read joins its rows only through the correlation key (`window_unnested`
+#: checks that), so it can drop a key's rows whole or repeat *every* one of them the same number
+#: of times, and neither moves a minimum, a maximum or a mean. A sum or a count would be
+#: multiplied by the repeat, so they keep the keyed join.
+_WINDOWED = (exp.Min, exp.Max, exp.Avg)
+_WINDOW_FUNC = {exp.Min: "min", exp.Max: "max", exp.Avg: "mean"}
 
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
 def window_unnested(tr, ds: Dataset, node, residual):
-    """The residual's one correlated `MIN`/`MAX` subquery as a window over `ds`, or None.
+    """The residual's one correlated `MIN`/`MAX`/`AVG` subquery as a window over `ds`, or None.
 
     TPC-H q2 keeps the parts whose supply cost equals ``(SELECT min(ps_supplycost) FROM
     partsupp, supplier, nation, region WHERE p_partkey = ps_partkey AND ...)``, whose tables and
@@ -337,11 +340,12 @@ def window_unnested(tr, ds: Dataset, node, residual):
       outer conjuncts that read any of its tables; its correlation equalities are among them;
     - inside the subquery an outer column appears only in a ``col = col`` correlation, on a table
       the subquery does not read, so the outer tables it adds join only through the key;
-    - the subquery is one `MIN` or `MAX` with no grouping, ordering or paging.
+    - the subquery selects one `MIN`, `MAX` or `AVG`, possibly inside arithmetic over literals
+      (TPC-H q17's ``0.2 * avg(l_quantity)``), with no grouping, ordering or paging.
 
     An outer table the subquery does not read can then only drop a key's rows whole or repeat
-    them, and neither moves an extreme. A key's partition always holds the row being compared,
-    so the subquery's empty-set NULL cannot arise.
+    each of them equally, and neither moves an extreme or a mean. A key's partition always holds
+    the row being compared, so the subquery's empty-set NULL cannot arise.
 
     Args:
         tr: The translator.
@@ -365,7 +369,7 @@ def window_unnested(tr, ds: Dataset, node, residual):
     if len(subs) != 1 or any(s.find(exp.Subquery) for s in sides if s is not subs[0]):
         return None
     sub = subs[0]
-    shape_ok = _extreme_of(sub.this)
+    shape_ok = _windowed_of(sub.this)
     outer_tables, inner_tables = _plain_tables(tr, node), _plain_tables(tr, sub.this)
     if shape_ok is None or outer_tables is None or inner_tables is None:
         return None
@@ -387,25 +391,35 @@ def window_unnested(tr, ds: Dataset, node, residual):
             matched.add(canon[0])
     if matched != inner_preds:
         return None
-    kind, arg = shape_ok
+    agg, item = shape_ok
+    arg = agg.this
     names = {c.name for c in arg.find_all(exp.Column)} | set(keys)
     if any(n not in ds.columns or _owners(tr, outer_tables, n) != 1 for n in names):
         return None
     if arg.find(exp.Column) is None:
         return None
     value = tr._scalar(arg.transform(_unqualified))
-    value = (value.min() if kind is exp.Min else value.max()).over(partition_by=keys)
+    value = getattr(value, _WINDOW_FUNC[type(agg)])().over(partition_by=keys)
     if rest:
         ds, (kept,) = tr._hoist_udfs(ds, [_join_and(rest)])
         ds = ds.filter(tr._scalar(kept))
     alias, _, _ = _next_names(tr, 0)
     ds = ds.with_columns(**{alias: value})
-    sub.replace(exp.column(alias))
+    if item is agg:
+        sub.replace(exp.column(alias))
+    else:
+        agg.replace(exp.column(alias))
+        sub.replace(item)
     return ds, comparison
 
 
-def _extreme_of(inner) -> tuple[type, exp.Expression] | None:
-    """``(Min or Max, its argument)`` for a plain one-aggregate SELECT, else None."""
+def _windowed_of(inner) -> tuple[exp.AggFunc, exp.Expression] | None:
+    """``(the aggregate, the item holding it)`` for a plain one-item SELECT, else None.
+
+    The item is one `MIN`, `MAX` or `AVG`, or arithmetic over literals around exactly one: every
+    column it reads is the aggregate's, so replacing the aggregate by its window leaves an
+    expression the outer row can evaluate.
+    """
     if not isinstance(inner, exp.Select) or len(inner.expressions) != 1:
         return None
     clauses = ("group", "having", "order", "limit", "offset", "distinct", "qualify", "with")
@@ -413,12 +427,18 @@ def _extreme_of(inner) -> tuple[type, exp.Expression] | None:
         return None
     item = inner.expressions[0]
     item = item.this if isinstance(item, exp.Alias) else item
-    if not isinstance(item, _EXTREMES) or item.this.find(exp.AggFunc, exp.Window, exp.Subquery):
+    aggs = list(item.find_all(exp.AggFunc))
+    if len(aggs) != 1 or not isinstance(aggs[0], _WINDOWED):
+        return None
+    agg = aggs[0]
+    if agg.this.find(exp.AggFunc, exp.Window, exp.Subquery) or item.find(exp.Window, exp.Subquery):
+        return None
+    if any(c.find_ancestor(exp.AggFunc) is not agg for c in item.find_all(exp.Column)):
         return None
     where = inner.args.get("where")
     if where is not None and where.find(exp.Subquery) is not None:
         return None
-    return type(item), item.this
+    return agg, item
 
 
 def _plain_tables(tr, select) -> dict[str, str] | None:

@@ -965,7 +965,7 @@ Subquery handling and decorrelation for the SQL translator.
 | `neq.py` | 224 | Correlated ``<>``-residual EXISTS/NOT EXISTS decorrelation (TPC-H q21 shape). |
 | `quantified.py` | 189 | Quantified comparison predicates — ``x <op> ANY (SELECT ...)`` and ``x <op> ALL (...)``. |
 | `range.py` | 118 | Correlated **inequality** EXISTS/NOT EXISTS decorrelation — a range semi/anti join. |
-| `scalar_sub.py` | 501 | Correlated scalar subqueries as keyed LEFT JOINs. |
+| `scalar_sub.py` | 521 | Correlated scalar subqueries as keyed LEFT JOINs. |
 | `shape.py` | 245 | The clauses that decide *how many rows per key* a correlated subquery yields. |
 | `specialized.py` | 180 | The correlated `EXISTS` shapes that are not a plain equi-semi-join, and their order. |
 | `uncorrelated.py` | 87 | Uncorrelated scalar subqueries, evaluated once each and inlined as literals. |
@@ -3332,7 +3332,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/meter.rs` | 429 | Per-operator metrics for the streaming executor. |
 | `stream/mod.rs` | 793 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
 | `stream/order.rs` | 103 | Whether anything above a stream stage can observe the *order* of its output rows. |
-| `stream/parallel.rs` | 1771 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
+| `stream/parallel.rs` | 1836 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
 | `stream/pipeline.rs` | 349 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
 | `stream/runtime_filter.rs` | 733 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |

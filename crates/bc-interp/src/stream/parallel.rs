@@ -525,6 +525,71 @@ fn run_with_cache(
         }
     }
 
+    // A `Window` root runs its input across every core, then the window over the result -- the
+    // `Sort` arm's treatment, for the same reason. Without it the root is not shardable, and the
+    // whole plan, its input included, fell to the sequential pipeline: TPC-H q17 planned as
+    // `avg(l_quantity) OVER (PARTITION BY l_partkey)` over its one `lineitem x part` join probed
+    // all 60M sf10 rows on one core, 158 ms against 40 for the plan that scans `lineitem` twice.
+    // The kernel is `par`'s, over the same input `par` would hand it.
+    if let RelOp::Window {
+        input,
+        partition_keys,
+        order_keys,
+        functions,
+        rank_limit,
+    } = plan
+    {
+        let rows = run_with_cache(
+            input,
+            sources,
+            workers,
+            meter,
+            budget,
+            prebuilt,
+            prebuilt_mats,
+            handoff,
+            cancel,
+            opts,
+        )?;
+        let rows_in = crate::count_rows(&rows);
+        let held = crate::batch_bytes(&rows);
+        if budget > 0 && held as usize > budget {
+            return Err(InterpError::MemoryBudgetExceeded {
+                needed: held as usize,
+                budget,
+                reason: "the streaming window does not spill",
+            });
+        }
+        let t = std::time::Instant::now();
+        let defaults = crate::par::ExecOptions::default();
+        let opts_or = opts.unwrap_or(&defaults);
+        let out = match ops::materialize_opt(&rows)? {
+            Some(combined) => ops::remorselize(
+                vec![ops::window_batch_with(
+                    &combined,
+                    partition_keys,
+                    order_keys,
+                    functions,
+                    *rank_limit,
+                    opts_or.tuning.window_parallel_row_threshold,
+                )?],
+                opts_or.morsel_target(),
+            ),
+            None => Vec::new(),
+        };
+        if let Some(m) = meter {
+            m.breaker(
+                m.id(plan),
+                rows_in,
+                0,
+                held,
+                &out,
+                t.elapsed().as_nanos() as u64,
+            );
+        }
+        return Ok(out);
+    }
+
     // (1) The build sides, once. Executed on the streaming path themselves, so building them
     // never materializes their subtree either. Note they are built from the **unsharded**
     // `sources`, which is what lets a worker probe the whole build relation with its shard.
@@ -2351,5 +2416,120 @@ mod tests {
         };
         assert_eq!(flat(&oracle)[0].len(), 7, "every key survives the filter");
         assert_eq!(flat(&oracle), flat(&got));
+    }
+
+    /// A `Window` at the root, over a join large enough to shard, answers what the oracle does:
+    /// a whole-partition `avg`/`min` (TPC-H q17's shape) and an ordered `row_number` and running
+    /// `avg`. Window output has no order of its own, so the rows are compared as sorted sets;
+    /// the inputs are integers, so an average does not depend on the order it was summed in.
+    #[test]
+    fn a_root_window_over_a_sharded_join_matches_the_oracle() {
+        use arrow::array::{ArrayRef, Int64Array, RecordBatch};
+        use bc_expr::Expr;
+        use bc_ir::{
+            JoinOutputCol, JoinSide, JoinStrategy, JoinType, SortKey, WindowFn, WindowFunc,
+        };
+
+        let n = 8 * bc_arrow::DEFAULT_MORSEL_ROWS as i64;
+        let col = |c: &str| Expr::Col { name: c.into() };
+        let fact: Vec<(&str, ArrayRef)> = vec![
+            ("id", Arc::new(Int64Array::from_iter_values(0..n))),
+            (
+                "fk",
+                Arc::new(Int64Array::from_iter_values((0..n).map(|i| i % 1_000))),
+            ),
+            (
+                "q",
+                Arc::new(Int64Array::from_iter(
+                    (0..n).map(|i| (i % 13 != 0).then_some(i % 50)),
+                )),
+            ),
+        ];
+        let dim: Vec<(&str, ArrayRef)> = vec![(
+            "dk",
+            Arc::new(Int64Array::from_iter_values((0..1_000).step_by(7))),
+        )];
+        let sources = vec![
+            vec![RecordBatch::try_from_iter(fact).expect("fact")],
+            vec![RecordBatch::try_from_iter(dim).expect("dim")],
+        ];
+        let out = |side, name: &str| JoinOutputCol {
+            side,
+            name: name.into(),
+            alias: name.into(),
+        };
+        let join = RelOp::HashJoin {
+            left: Box::new(RelOp::Scan { source_id: 0 }),
+            right: Box::new(RelOp::Scan { source_id: 1 }),
+            left_keys: vec!["fk".into()],
+            right_keys: vec!["dk".into()],
+            join_type: JoinType::Inner,
+            output: vec![
+                out(JoinSide::Left, "id"),
+                out(JoinSide::Left, "fk"),
+                out(JoinSide::Left, "q"),
+            ],
+            strategy: JoinStrategy::Hash,
+        };
+        let func = |func, input: Option<Expr>, alias: &str| WindowFunc {
+            func,
+            input,
+            offset: 1,
+            frame: None,
+            alpha: None,
+            half_life: None,
+            ignore_nulls: false,
+            opts: bc_ir::WindowOpts::default(),
+            alias: alias.into(),
+        };
+        let window = |order_keys: Vec<SortKey>, functions| RelOp::Window {
+            input: Box::new(join.clone()),
+            partition_keys: vec![col("fk")],
+            order_keys,
+            functions,
+            rank_limit: None,
+        };
+        let by_id = vec![SortKey {
+            expr: col("id"),
+            descending: false,
+            nulls_first: false,
+        }];
+        let plans = [
+            window(
+                vec![],
+                vec![
+                    func(WindowFn::Avg, Some(col("q")), "a"),
+                    func(WindowFn::Min, Some(col("q")), "m"),
+                ],
+            ),
+            window(
+                by_id,
+                vec![
+                    func(WindowFn::RowNumber, None, "rn"),
+                    func(WindowFn::Avg, Some(col("q")), "ra"),
+                ],
+            ),
+        ];
+        let rows = |b: &[RecordBatch]| {
+            let mut lines: Vec<String> = arrow::util::pretty::pretty_format_batches(b)
+                .expect("format")
+                .to_string()
+                .lines()
+                .filter(|l| l.starts_with('|'))
+                .map(str::to_owned)
+                .collect();
+            lines.sort_unstable();
+            lines
+        };
+        for plan in &plans {
+            let oracle = crate::execute(plan, &sources).expect("oracle");
+            let got = super::super::execute_streaming_parallel(plan, &sources, 8, 0, None)
+                .expect("streaming parallel");
+            assert!(
+                crate::count_rows(&oracle) > 10_000,
+                "the join must keep enough rows to matter"
+            );
+            assert_eq!(rows(&oracle), rows(&got));
+        }
     }
 }

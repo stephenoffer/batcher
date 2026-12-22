@@ -1,4 +1,4 @@
-"""A correlated MIN/MAX subquery over the outer query's own tables, as a window, matches DuckDB.
+"""A correlated MIN/MAX/AVG subquery over the outer query's own tables, as a window, matches DuckDB.
 
 TPC-H q2 compares each part's supply cost with ``(SELECT min(ps_supplycost) FROM partsupp,
 supplier, nation, region WHERE p_partkey = ps_partkey AND ...)``, whose tables and filters are the
@@ -6,7 +6,9 @@ outer query's own. `scalar_sub.window_unnested` computes it as ``min(ps_supplyco
 (PARTITION BY p_partkey)`` over the rows the outer query already joins, instead of joining a
 second copy of those tables. Each query here is held to DuckDB, and to whether the window was
 used: q2's shape and its variants must take it; a subquery whose rows differ from the outer's
-must keep the keyed join, and still answer correctly.
+must keep the keyed join, and still answer correctly. TPC-H q17 is the same shape over an average
+inside arithmetic, ``0.2 * avg(l_quantity)``: a mean, like an extreme, is unmoved by an outer
+table that repeats every row of a key equally, where a sum or a count is multiplied.
 """
 
 from __future__ import annotations
@@ -59,7 +61,7 @@ _JOINS = (
     "AND n_regionkey = r_regionkey AND r_name = 'EUROPE'"
 )
 _INNER = (
-    "SELECT {agg}(ps_supplycost) FROM partsupp, supplier, nation, region "
+    "SELECT {item} FROM partsupp, supplier, nation, region "
     "WHERE p_partkey = ps_partkey AND s_suppkey = ps_suppkey AND s_nationkey = n_nationkey "
     "AND n_regionkey = r_regionkey AND r_name = 'EUROPE'{extra}"
 )
@@ -70,10 +72,15 @@ _OUTER = (
 )
 
 
-def _query(agg="min", op="=", inner_extra="", outer_extra="", tables="", joins=_JOINS) -> str:
-    inner = _INNER.format(agg=agg, extra=inner_extra)
+def _query(
+    agg="min", op="=", inner_extra="", outer_extra="", tables="", joins=_JOINS, item=None
+) -> str:
+    inner = _INNER.format(item=item or f"{agg}(ps_supplycost)", extra=inner_extra)
     return _OUTER.format(tables=tables, joins=joins, extra=outer_extra, op=op, inner=inner)
 
+
+#: An outer table repeating every row of each key twice.
+_TAG = {"tables": ", tag", "joins": f"{_JOINS} AND t_partkey = p_partkey"}
 
 _CASES = [
     # (query, whether the window must be used)
@@ -85,8 +92,15 @@ _CASES = [
     (_query(outer_extra=" AND ps_supplycost > 2"), False),
     # The subquery filters further than the outer query does.
     (_query(inner_extra=" AND ps_suppkey > 3"), False),
-    # An average would be multiplied by an outer table repeating a key.
-    (_query(agg="avg"), False),
+    # A mean, over the same rows, exactly as an extreme is.
+    (_query(agg="avg"), True),
+    # An outer table repeating each key's rows equally leaves the mean where it was...
+    (_query(agg="avg", op="<=", **_TAG), True),
+    # ...inside arithmetic over literals too, TPC-H q17's `0.2 * avg(l_quantity)`...
+    (_query(item="0.5 * avg(ps_supplycost) + 1", op="<"), True),
+    # ...but multiplies a sum and a count, which keep the keyed join.
+    (_query(agg="sum", op="<=", **_TAG), False),
+    (_query(item="count(ps_supplycost)", op="<="), False),
 ]
 
 
