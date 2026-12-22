@@ -96,7 +96,7 @@ def learned_safe_batch_size(hub: MetadataHub | None, signature: str | None) -> i
         return None
     try:
         s = hub.get_keyed_param(scoped(_LEARN_NS), signature) or {}
-    except Exception as exc:  # pragma: no cover - learning must never break a query
+    except Exception as exc:  # learning must never break a query
         note_suppressed("ml", "read learned safe batch size", exc)
         return None
     v = s.get("safe")
@@ -117,7 +117,7 @@ def record_safe_batch_size(hub: MetadataHub | None, signature: str | None, size:
     try:
         safe = float(size)
         hub.update_keyed_param(scoped(_LEARN_NS), signature, lambda s: {**(s or {}), "safe": safe})
-    except Exception as exc:  # pragma: no cover - learning must never break a query
+    except Exception as exc:  # learning must never break a query
         note_suppressed("ml", "record autobatch safe size", exc)
 
 

@@ -447,7 +447,7 @@ def first_join_run(hub: MetadataHub | None, signature: str) -> bool:
         return False
     try:
         spent, _ = hub.update_keyed_param(_NS_JOIN_COLD, signature, lambda _: 1)
-    except Exception as exc:  # pragma: no cover - learning must never break a query
+    except Exception as exc:  # learning must never break a query
         note_suppressed("kyber", "mark a join shape's first run", exc)
         return False
     return not spent

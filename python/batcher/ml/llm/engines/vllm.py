@@ -8,7 +8,7 @@ grows into the other; both expose the same `Engine` contract.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from batcher.ml.llm.channels import finish_reason_sink, logprob_sink, usage_sink
 from batcher.ml.llm.engines.base import Engine, EngineFactory
@@ -280,18 +280,22 @@ def _auto_window(
     discovered by building the engine: the weights load, the allocation happens, and the error
     arrives minutes later, after which the fallback build pays for all of it again.
     """
+    why = None
     try:
         tokenizer = _engine_tokenizer(model, kwargs)
         counts = _request_tokens(prompts, tokenizer, chat=chat, system=system)
-        if None in counts:
-            raise ValueError("an image request's tokens are counted by the model's processor")
     except Exception as exc:
+        why = f"{type(exc).__name__}: {exc}"
+    else:
+        if None in counts:
+            why = "an image request's tokens are counted by the model's processor"
+    if why is not None:
         import warnings
 
         warnings.warn(
             f"vllm_engine(max_model_len='auto') could not count the prompts in {model}'s own "
-            f"tokens ({type(exc).__name__}: {exc}), so the model's own window is kept. Pass "
-            f"an explicit max_model_len to size the cache yourself.",
+            f"tokens ({why}), so the model's own window is kept. Pass an explicit "
+            f"max_model_len to size the cache yourself.",
             UserWarning,
             stacklevel=4,
         )
@@ -348,7 +352,7 @@ def _engine_tokenizer(model: str, kwargs: dict) -> object:
 
 
 def _as_tokenized(
-    prompts: list, tokenizer: object, *, chat: bool | None, system: str | None
+    prompts: list, tokenizer: Any, *, chat: bool | None, system: str | None
 ) -> list[str]:
     """Each request's text as the engine tokenizes it: the prompt, or its rendered chat template.
 
@@ -362,7 +366,7 @@ def _as_tokenized(
     """
     if not chat:
         return [prompt_text(p) for p in prompts]
-    render = tokenizer.apply_chat_template  # type: ignore[attr-defined]
+    render = tokenizer.apply_chat_template
     return [
         render(_chat_messages(p, system), tokenize=False, add_generation_prompt=True)
         for p in prompts

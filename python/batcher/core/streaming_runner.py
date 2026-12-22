@@ -436,9 +436,9 @@ class DriverRunner:
         """Unreachable: a query on this runner has no checkpoint to recover from."""
         raise AssertionError("a driver-produced stream has no checkpointable position")
 
-    def replay(self, position: dict) -> None:  # noqa: ARG002 - protocol signature
-        """Unreachable, for the same reason as `seek`."""
-        raise AssertionError("a driver-produced stream has no checkpointable position")
+    def replay(self, position: dict) -> None:
+        """Unreachable, for the same reason as `seek`, which raises its error."""
+        self.seek(position)
 
     def acknowledge(self) -> None:
         """Nothing to do: the driver's sources keep no acknowledged position."""
