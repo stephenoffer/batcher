@@ -84,3 +84,89 @@ def test_column_not_in_every_disjunct_is_skipped():
     added = _added(out)
     assert json.dumps(InList(Col("a"), (1, 3)).to_ir(), sort_keys=True) in added
     assert not any('"name": "b"' in a and "in_list" in a for a in added)
+
+
+def _ir(expr) -> str:
+    return json.dumps(expr.to_ir(), sort_keys=True)
+
+
+def _joined(pred, a=(1, 2, 3)) -> Filter:
+    """`pred` over a join with `a` on one side and `b` on the other: a disjunction over both
+    stays above the join, which is where the hulls and list unions are derived."""
+    left = bt.from_pydict({"a": list(a), "k": [1, 2, 3]})
+    right = bt.from_pydict({"b": [1, 2, 3], "k2": [1, 2, 3]})
+    return left.join(right, left_on="k", right_on="k2").filter(pred)._plan
+
+
+def _new(pred, plan=None) -> set[str]:
+    """The conjuncts the rule adds to a filter over `pred`, without the ones already there."""
+    plan = plan if plan is not None else _joined(pred)
+    out = m.infer_disjunction_in_lists(plan, None)
+    return set() if out is None else _added(out) - _added(plan)
+
+
+def test_bounds_on_one_side_in_every_disjunct_give_their_hull():
+    # a in [1, 5] or [10, 20]: implied a >= 1 and a <= 20, both inclusive.
+    pred = ((col("a") >= 1) & (col("a") <= 5) & (col("b") == 1)) | (
+        (col("a") >= 10) & (col("a") <= 20) & (col("b") == 2)
+    )
+    added = _added(m.infer_disjunction_in_lists(_joined(pred), None))
+    assert _ir(Binary("ge", Col("a"), Lit(1))) in added
+    assert _ir(Binary("le", Col("a"), Lit(20))) in added
+
+
+def test_a_strict_bound_widens_to_an_inclusive_hull():
+    pred = ((col("a") > 1) & (col("b") == 1)) | ((col("a") > 3) & (col("b") == 2))
+    added = _added(m.infer_disjunction_in_lists(_joined(pred), None))
+    assert _ir(Binary("ge", Col("a"), Lit(1))) in added
+
+
+def test_a_side_one_disjunct_leaves_free_is_not_bounded():
+    # The second disjunct places no lower bound on a, and the first no upper bound.
+    pred = ((col("a") >= 1) & (col("b") == 1)) | ((col("a") <= 5) & (col("b") == 2))
+    new = _new(pred)
+    assert new == {_ir(InList(Col("b"), (1, 2)))}, new
+
+
+def test_a_list_in_every_disjunct_gives_the_union():
+    # An `IN` node and the OR of equalities a SQL `IN` lowers to are both lists.
+    as_or = (col("a") == 1) | (col("a") == 2)
+    for first in (InList(Col("a"), (1, 2)), as_or):
+        pred = (first & (col("b") == 1)) | ((col("a") == 3) & (col("b") == 2))
+        added = _added(m.infer_disjunction_in_lists(_joined(pred), None))
+        assert _ir(InList(Col("a"), (1, 2, 3))) in added
+
+
+def test_dates_take_a_hull_and_numbers_never_mix_with_them():
+    import datetime
+
+    d1, d2 = datetime.date(2000, 1, 1), datetime.date(2001, 6, 30)
+    days = (d1, d2, datetime.date(2002, 1, 1))
+    pred = ((col("a") >= d1) & (col("b") == 1)) | ((col("a") >= d2) & (col("b") == 2))
+    added = _added(m.infer_disjunction_in_lists(_joined(pred, a=days), None))
+    assert _ir(Binary("ge", Col("a"), Lit(d1))) in added
+    mixed = ((col("a") >= d1) & (col("b") == 1)) | ((col("a") >= 5) & (col("b") == 2))
+    new = _new(mixed, _joined(mixed, a=days))
+    assert new == {_ir(InList(Col("b"), (1, 2)))}, new
+
+
+def test_hulls_are_idempotent():
+    pred = ((col("a") >= 1) & (col("a") <= 5) & (col("b") == 1)) | (
+        (col("a") >= 10) & (col("a") <= 20) & (col("b") == 2)
+    )
+    once = m.infer_disjunction_in_lists(_joined(pred), None)
+    assert once is not None
+    again = m.infer_disjunction_in_lists(once, None)
+    assert again is None or again.to_ir() == once.to_ir()
+
+
+def test_a_disjunction_over_one_relation_gains_no_hull_or_union():
+    """Pushed down whole, it would only re-count its own selectivity (TPC-DS q53/q63/q89)."""
+    pred = ((col("a") >= 1) & (col("a") <= 5) & (col("c") == 1)) | (
+        (col("a") >= 10) & (col("a") <= 20) & (col("c") == 2)
+    )
+    assert _new(pred, _plan(pred)) == {_ir(InList(Col("c"), (1, 2)))}
+    joined = ((col("a") >= 1) & (col("a") <= 5) & (col("b") == 1)) | (
+        (col("a") >= 10) & (col("a") <= 20) & (col("b") == 2)
+    )
+    assert _ir(Binary("ge", Col("a"), Lit(1))) in _new(joined)

@@ -90,3 +90,42 @@ def test_self_join_nation_pair_q7_shape(duck):
            OR (d1.name = 'GERMANY' AND d2.name = 'FRANCE')
     """
     assert_same(joined.collect(), duck.sql(sql))
+
+
+def test_range_hulls_keep_the_boundary_rows_and_drop_nulls(duck):
+    # a's branches are [1, 2] and (3, 4]: the implied hull a >= 1 AND a <= 4 is inclusive
+    # even across the strict bound, so rows sitting exactly on a bound survive as DuckDB keeps
+    # them, and the NULL `a` row is dropped by both.
+    sql = (
+        "SELECT * FROM facts WHERE (a >= 1 AND a <= 2 AND b >= 2) OR (a > 3 AND a <= 4 AND b <= 5)"
+    )
+    ds = _facts(duck).filter(
+        ((col("a") >= 1) & (col("a") <= 2) & (col("b") >= 2))
+        | ((col("a") > 3) & (col("a") <= 4) & (col("b") <= 5))
+    )
+    assert_same(ds.collect(), duck.sql(sql))
+
+
+def test_q19_shape_lists_and_ranges_on_both_sides_of_a_join(duck):
+    # TPC-H Q19's cubes: each branch lists a dimension column and bounds a fact column, so the
+    # union of the lists sinks to `dim` and the hull of the ranges to `facts`.
+    dim = _dim(duck)
+    facts = _facts(duck)
+    joined = (
+        facts.join(dim, left_on="a", right_on="id")
+        .filter(
+            (
+                ((col("name") == "FRANCE") | (col("name") == "SPAIN"))
+                & (col("v") >= 10)
+                & (col("v") <= 20)
+            )
+            | ((col("name") == "ITALY") & (col("v") > 50) & (col("v") <= 70))
+        )
+        .select(col("v"), col("name"))
+    )
+    sql = """
+        SELECT f.v, d.name FROM facts f JOIN dim d ON f.a = d.id
+        WHERE (d.name IN ('FRANCE', 'SPAIN') AND f.v >= 10 AND f.v <= 20)
+           OR (d.name = 'ITALY' AND f.v > 50 AND f.v <= 70)
+    """
+    assert_same(joined.collect(), duck.sql(sql))
