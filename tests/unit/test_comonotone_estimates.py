@@ -166,6 +166,29 @@ def test_a_parquet_dimension_reports_which_columns_ascend(tmp_path) -> None:
     assert 40 <= ndv <= 65, f"one year is 52 weeks, estimated {ndv}"
 
 
+def test_a_parquet_key_that_strictly_ascends_has_an_exact_distinct_count(tmp_path) -> None:
+    """A key that only ever increases repeats no value, so its distinct count is its row count.
+
+    That is a fact, and the only way a Parquet dimension can prove its key unique: a footer
+    carries no distinct count. `week` ascends but repeats, so its count stays an estimate.
+    """
+    (stats,) = collect_source_stats(_parquet_date_dim(tmp_path)._sources, None)
+    sk, week = stats.columns["sk"], stats.columns["week"]
+    assert (sk.ndv, sk.ndv_is_exact) == (_DAYS, True)
+    assert not _claims_exact_ndv(week)
+
+
+def test_control_a_shuffled_parquet_key_keeps_an_estimated_distinct_count(tmp_path) -> None:
+    (stats,) = collect_source_stats(_parquet_date_dim(tmp_path, shuffled=True)._sources, None)
+    assert not _claims_exact_ndv(stats.columns["sk"])
+
+
+def _claims_exact_ndv(stat) -> bool:
+    # `ndv_is_exact` is the count's tag and reads true with no count at all, so every consumer
+    # also asks that a count exists; so does this.
+    return stat.ndv is not None and stat.ndv_is_exact
+
+
 def test_control_a_shuffled_parquet_dimension_reports_none(tmp_path) -> None:
     (stats,) = collect_source_stats(_parquet_date_dim(tmp_path, shuffled=True)._sources, None)
     assert stats.ascending == ()

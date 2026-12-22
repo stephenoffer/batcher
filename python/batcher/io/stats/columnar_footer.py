@@ -259,6 +259,12 @@ def _with_ascending(
     low, which put a 163M-row join on `item` alone ahead of the one on `item` and week. The
     in-memory source reads its columns for the same hint (`inmemory_stats.column_ascending`);
     this reads the ordered columns a footer has bounds for, once per file set.
+
+    A column that strictly increases also gets its distinct count, the rows read, tagged EXACT.
+    A footer never carries one, so a Parquet dimension's surrogate key could not prove itself
+    unique, and every rule that needs the proof declined: `pre_aggregation_through_join`
+    joined TPC-DS q2's 21.6M sales rows to `date_dim` before summing them by week, where
+    summing them by date first leaves 1,823.
     """
     candidates = [
         f.name
@@ -272,8 +278,8 @@ def _with_ascending(
         return stats
     identities = tuple(file_identity(path, fs) for path in files)
     key = (identities, tuple(candidates)) if all(i is not None for i in identities) else None
-    ascending = _ASCENDING.get(key) if key is not None else None
-    if ascending is None:
+    found = _ASCENDING.get(key) if key is not None else None
+    if found is None:
         # Local: `io.source` imports this module through `io.base`.
         from batcher.io.source.inmemory_stats import column_ascending
 
@@ -282,14 +288,25 @@ def _with_ascending(
         except Exception as exc:  # a hint that cannot be read is no hint, never a failure
             note_suppressed("io", "read a small table's ascending columns", exc)
             return stats
-        ascending = tuple(
-            name
-            for name in candidates
-            if column_ascending(table.column, table.schema.field(name).type, name)
-        )
+
+        def ascends(name: str, strict: bool = False) -> bool:
+            dtype = table.schema.field(name).type
+            return column_ascending(table.column, dtype, name, strict=strict)
+
+        ascending = tuple(name for name in candidates if ascends(name))
+        unique = {name: table.num_rows for name in ascending if ascends(name, strict=True)}
+        found = (ascending, unique)
         if key is not None:
-            _ASCENDING.put(key, ascending)
-    return dataclasses.replace(stats, ascending=ascending) if ascending else stats
+            _ASCENDING.put(key, found)
+    ascending, unique = found
+    if not ascending:
+        return stats
+    columns = dict(stats.columns)
+    for name, rows_read in unique.items():
+        columns[name] = dataclasses.replace(
+            columns[name], ndv=float(rows_read), ndv_provenance=Provenance.EXACT
+        )
+    return dataclasses.replace(stats, ascending=ascending, columns=columns)
 
 
 def _read_columns(fs: Any, files: list[str], columns: list[str]) -> pa.Table:

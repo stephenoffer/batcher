@@ -195,13 +195,19 @@ def column_bounds(build: ColumnBuilder, dtype: pa.DataType, name: str):
 _ASCENDING_PROBE_ROWS = 65_536
 
 
-def column_ascending(build: ColumnBuilder, dtype: pa.DataType, name: str) -> bool:
+def column_ascending(
+    build: ColumnBuilder, dtype: pa.DataType, name: str, *, strict: bool = False
+) -> bool:
     """Whether column `name` never decreases in storage order, with no nulls to place.
 
     An estimation hint rather than a sort proof (`SourceStatistics.ascending`), so a float
     column holding NaN, a null anywhere, or an unordered type answers False rather than
     reasoning about where those would sort. One vectorized comparison of the column against
     itself shifted by a row, after a probe of its head that turns away the ordinary no.
+
+    `strict` asks instead whether every value is above the one before it. Then no value
+    repeats, so the column's distinct count is its row count: a fact read from the values,
+    which a uniqueness proof may stand on where a sketched count may not.
     """
     dtype = _value_dtype(dtype)
     if not any(ordered(dtype) for ordered in _ORDERED_TYPES):
@@ -213,19 +219,20 @@ def column_ascending(build: ColumnBuilder, dtype: pa.DataType, name: str) -> boo
         if pa.types.is_floating(dtype) and bool(pc.any(pc.is_nan(col)).as_py()):
             return False
         head = col.slice(0, _ASCENDING_PROBE_ROWS)
-        if not _non_decreasing(head):
+        if not _ascends(head, strict):
             return False
-        return len(col) <= _ASCENDING_PROBE_ROWS or _non_decreasing(col)
+        return len(col) <= _ASCENDING_PROBE_ROWS or _ascends(col, strict)
     except _ARROW_ERRORS:
         return False
 
 
-def _non_decreasing(col: pa.ChunkedArray | pa.Array) -> bool:
-    """Every value is at least the one before it."""
+def _ascends(col: pa.ChunkedArray | pa.Array, strict: bool) -> bool:
+    """Every value is at least the one before it, or above it when `strict`."""
     if isinstance(col, pa.ChunkedArray):
         col = col.combine_chunks()
     n = len(col)
-    return n < 2 or bool(pc.all(pc.greater_equal(col.slice(1), col.slice(0, n - 1))).as_py())
+    compare = pc.greater if strict else pc.greater_equal
+    return n < 2 or bool(pc.all(compare(col.slice(1), col.slice(0, n - 1))).as_py())
 
 
 def _float_bounds(col: pa.Array):
