@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1662 Python modules across 238 packages and 359 Rust files across 14 crates.
+Covering 1662 Python modules across 238 packages and 361 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -3283,7 +3283,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 
 | file | lines | what it is |
 |---|---|---|
-| `agg_par.rs` | 800 | The high-cardinality parallel aggregate: partition first, aggregate once. |
+| `agg_par/mod.rs` | 463 | The high-cardinality parallel aggregate: partition first, aggregate once. |
+| `agg_par/shape.rs` | 392 | How a sample of an aggregate's morsels chooses the aggregate's shape, and sizes it. |
 | `coalesce.rs` | 172 | Merge a result's small batches before it leaves the engine. |
 | `dist.rs` | 627 | Distributed-execution primitives. |
 | `distinct_on_spill.rs` | 142 | Bounded-memory `DISTINCT ON` via grace partitioning. |
@@ -3310,31 +3311,31 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/radix_sort/msd.rs` | 95 | A comparison sort for records ordered by a `u64` key, cut first into buckets by the key's live high bits. |
 | `ops/radix_sort/packed.rs` | 578 | The **composite** packed key: several sort columns narrowed into one integer. |
 | `ops/repartition.rs` | 600 | Hash-partition a relation held as morsels, gathering each row exactly **once**. |
-| `ops/reshape.rs` | 631 | Row-reshaping per-batch primitives: `unnest`/`explode`, `unpivot`/`melt`, and content-hash `sample`. |
+| `ops/reshape.rs` | 633 | Row-reshaping per-batch primitives: `unnest`/`explode`, `unpivot`/`melt`, and content-hash `sample`. |
 | `ops/run_sort.rs` | 275 | Natural-run detection for the fixed-width sort permutations. |
 | `ops/sample_sort/lowcard.rs` | 197 | Rank-routing for a **single low-cardinality string sort key**. |
 | `ops/sample_sort/mod.rs` | 772 | Single-node parallel full sort by **sample-sort**. |
 | `ops/window_stream.rs` | 687 | Bounded-memory window execution for a partition that does not fit the envelope. |
-| `par.rs` | 3748 | The multi-core executor. |
+| `par.rs` | 3791 | The multi-core executor. |
 | `rusage.rs` | 192 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
 | `stream/breaker.rs` | 663 | The breakers: operators that must see all of their input before they can emit any output. |
 | `stream/builds.rs` | 775 | Preparing a hash join's build side once, for every worker that will probe it. |
 | `stream/chunked/dictionary_keys.rs` | 83 | Which columns of a scan a reader may hand over dictionary-encoded. |
 | `stream/chunked/drive.rs` | 147 | The chunk-driven entry points: [`execute_chunked`] and its metered twin. |
-| `stream/chunked/mod.rs` | 758 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
+| `stream/chunked/mod.rs` | 757 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
 | `stream/chunked/orient.rs` | 151 | Put the driving scan on the probe spine, and map the metrics of the re-oriented plan back. |
 | `stream/chunked/partial.rs` | 99 | The map side of a distributed aggregate, with the workers reading their own units. |
 | `stream/chunked/schedule.rs` | 50 | Run a batch of uneven tasks across the current pool, the heaviest first, results in order. |
 | `stream/chunked/top_n.rs` | 182 | A top-N over the driving scan, materialized late: sort the narrow columns, fetch the winners. |
 | `stream/chunked/units.rs` | 83 | The driving relation as a sequence of units read on demand by the workers that scan it. |
 | `stream/fanout.rs` | 76 | Slicing the input of a row-*multiplying* pipeline operator, so its output stays morsel-scale. |
-| `stream/folds.rs` | 733 | The mergeable folds a streaming breaker reduces its input with. |
+| `stream/folds.rs` | 794 | The mergeable folds a streaming breaker reduces its input with. |
 | `stream/meter.rs` | 429 | Per-operator metrics for the streaming executor. |
 | `stream/mod.rs` | 793 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
 | `stream/order.rs` | 103 | Whether anything above a stream stage can observe the *order* of its output rows. |
 | `stream/parallel.rs` | 1836 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
-| `stream/pipeline.rs` | 349 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
+| `stream/pipeline.rs` | 359 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
 | `stream/runtime_filter.rs` | 733 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
 | `stream/union_all.rs` | 114 | `UNION ALL` as a pipeline operator: yield each branch's morsels in turn, hold none of them. |
@@ -3461,7 +3462,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `dtype.rs` | 67 | The wire form of a **nested** Arrow type, for expressions that name a target type. |
 | `error.rs` | 174 | The crate's error type: every way scalar expression evaluation can fail. |
 | `eval/binary.rs` | 722 | Binary-operator evaluation for `Expr::Binary` plus the shared numeric/boolean coercion helpers (split out of `lib.rs`). |
-| `eval/branch/case.rs` | 101 | `CASE`: the first branch whose condition holds supplies the row's value. |
+| `eval/branch/case.rs` | 156 | `CASE`: the first branch whose condition holds supplies the row's value. |
 | `eval/branch/coalesce.rs` | 133 | `COALESCE`: the first argument with a value supplies the row's value. |
 | `eval/branch/literal_case.rs` | 181 | A `CASE` whose arms are all literals, built in one pass instead of one array per arm. |
 | `eval/branch/mod.rs` | 148 | Short-circuiting evaluation of the branch-selecting forms: `CASE` and `COALESCE`. |
@@ -3537,6 +3538,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/str/chunk.rs` | 242 | `StrFunc::Chunk` — overlapping text windows (the RAG document splitter). |
 | `eval/str/compress.rs` | 177 | Byte-stream compression for `StrFunc::Compress`/`Decompress` — six codecs, one shape. |
 | `eval/str/dialect/mod.rs` | 146 | The other engines' reading of a string function Batcher already has. |
+| `eval/str/digest.rs` | 53 | Lowercase-hex digests, written straight into one values buffer. |
 | `eval/str/dynamic/mod.rs` | 138 | `StrFunc` evaluation with **per-row** parameters. |
 | `eval/str/groups/mod.rs` | 76 | `StrFunc::RegexpExtractGroups` — every capture group of one match, as a struct. |
 | `eval/str/html.rs` | 171 | `strip_html`: recover the readable text of an HTML document. |
@@ -3547,7 +3549,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/str/json/typed.rs` | 445 | `json.decode(dtype)` and `json.encode()`: JSON text to a typed Arrow value and back. |
 | `eval/str/like.rs` | 277 | Fast SQL `LIKE` / substring matching. |
 | `eval/str/minhash.rs` | 137 | `StrFunc::MinHash` — a MinHash signature of a document → `List<Int64>`. |
-| `eval/str/mod.rs` | 1946 | String-function evaluation for `Expr::Str` (split out of `lib.rs`). |
+| `eval/str/mod.rs` | 1942 | String-function evaluation for `Expr::Str` (split out of `lib.rs`). |
 | `eval/str/numfmt.rs` | 178 | String functions whose input is a **number**, not a string. |
 | `eval/str/quality/builders.rs` | 27 | Shared column builders for the text-quality measures. |
 | `eval/str/quality/entropy.rs` | 49 | Character-distribution entropy — deliberately *not* one of Gopher's rules. |

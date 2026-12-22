@@ -29,7 +29,9 @@ pub(crate) fn add_row_ids(
     let mut out = Vec::with_capacity(batches.len());
     for b in batches {
         let n = b.num_rows();
-        let ids: Int64Array = (next..next + n as i64).collect();
+        // Written straight into the values buffer: the column is declared non-null, so there
+        // is no per-row `Option` for `collect`'s adapter to unwrap.
+        let ids = Int64Array::from_iter_values(next..next + n as i64);
         next += n as i64;
         // Prepend the index column (Polars `with_row_index` convention).
         let mut fields: Vec<Arc<Field>> = vec![Arc::new(Field::new(alias, DataType::Int64, false))];
@@ -634,6 +636,35 @@ mod reshape_tests {
     use super::*;
     use arrow::array::{Float64Array, Int64Array};
     use arrow::buffer::OffsetBuffer;
+
+    /// Row ids run on from `offset` across batches, an empty batch included, prepended as a
+    /// non-null `Int64` column with no validity buffer at all.
+    #[test]
+    fn row_ids_run_on_across_batches() {
+        let batch = |n: i64| {
+            RecordBatch::try_from_iter(vec![(
+                "v",
+                Arc::new(Int64Array::from_iter_values(0..n)) as ArrayRef,
+            )])
+            .unwrap()
+        };
+        let out = add_row_ids(&[batch(3), batch(0), batch(2)], "i", 10).unwrap();
+        let ids: Vec<i64> = out
+            .iter()
+            .flat_map(|b| {
+                assert_eq!(b.schema().field(0).name(), "i");
+                assert!(!b.schema().field(0).is_nullable());
+                let ids = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+                assert!(ids.nulls().is_none());
+                ids.values().to_vec()
+            })
+            .collect();
+        assert_eq!(ids, [10, 11, 12, 13, 14]);
+        assert_eq!(
+            out.iter().map(|b| b.num_columns()).collect::<Vec<_>>(),
+            [2, 2, 2]
+        );
+    }
 
     /// `explode` of a `FixedSizeList` column expands each non-null row into its `width`
     /// Build `{id, xs}` with row 0 = [1,2], row 1 = [] (empty), row 2 = null, row 3 = [3].

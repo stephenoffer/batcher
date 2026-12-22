@@ -888,13 +888,29 @@ fn exec(
             alias,
             offset,
         } => {
-            // A global sequential counter, so the id pass is single-threaded over the
-            // ordered upstream morsels — identical to the sequential path. (The
-            // upstream still runs in parallel; only the cheap id fill is serial.)
+            // A global sequential counter over the ordered upstream morsels, identical to the
+            // sequential path's. Each morsel's first id is the running row count before it, so
+            // the morsels are numbered independently, across the pool: numbering 6M rows on one
+            // thread was 19% of a sampled `with_row_index(...).filter(...)` on Anyscale.
             let parts = exec(input, sources, opts, m, ids)?;
             let rows_in = count_rows(&parts);
             let t0 = Stopwatch::start();
-            let out = ops::add_row_ids(&parts, alias, *offset)?;
+            let starts: Vec<i64> = parts
+                .iter()
+                .scan(*offset, |next, b| {
+                    let start = *next;
+                    *next += b.num_rows() as i64;
+                    Some(start)
+                })
+                .collect();
+            let out: Vec<RecordBatch> = parts
+                .par_iter()
+                .zip(starts)
+                .map(|(b, start)| ops::add_row_ids(std::slice::from_ref(b), alias, start))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect();
             push_metric(m, op_id, "row_id", rows_in, &out, t0, false, "interp");
             Ok(out)
         }
@@ -4891,6 +4907,46 @@ mod tests {
         assert_eq!(oracle, vec![(5, 20, 25), (3, 30, 33), (7, 1, 8), (4, 3, 7)]);
         assert_eq!(unfused, oracle);
         assert_eq!(fused, oracle);
+    }
+
+    /// Row ids numbered morsel by morsel across the pool are the sequential oracle's, row for
+    /// row and in order, over morsels of uneven sizes with an empty one among them.
+    #[test]
+    fn parallel_row_ids_match_the_sequential_oracle() {
+        let sizes = [5_000usize, 0, 17_000, 1, 40_000, 3];
+        let mut next = 0i64;
+        let morsels: Vec<RecordBatch> = sizes
+            .iter()
+            .map(|&n| {
+                let v: Vec<i64> = (next..next + n as i64).map(|x| x * 3).collect();
+                next += n as i64;
+                batch(&v, &v)
+            })
+            .collect();
+        let plan = RelOp::RowId {
+            input: Box::new(RelOp::Scan { source_id: 0 }),
+            alias: "i".into(),
+            offset: 7,
+        };
+        let sources = vec![morsels];
+        let flat = |bs: &[RecordBatch]| -> Vec<(i64, i64)> {
+            bs.iter()
+                .flat_map(|b| {
+                    let i = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+                    let k = b.column(1).as_any().downcast_ref::<Int64Array>().unwrap();
+                    (0..b.num_rows()).map(move |r| (i.value(r), k.value(r)))
+                })
+                .collect()
+        };
+        let oracle = flat(&execute(&plan, &sources).unwrap());
+        let opts = ExecOptions {
+            parallelism: 8,
+            ..ExecOptions::default()
+        };
+        let par = flat(&execute_parallel_with(&plan, &sources, &opts).unwrap());
+        assert_eq!(oracle.len(), sizes.iter().sum::<usize>());
+        assert_eq!(oracle.first(), Some(&(7, 0)));
+        assert_eq!(par, oracle);
     }
 
     /// The fused aggregate takes its shape from `agg_par::shape_from_sample`, the rule the
