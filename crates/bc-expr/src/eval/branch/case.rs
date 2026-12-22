@@ -3,9 +3,11 @@
 //! See the [module docs](super) for why the branches are evaluated selectively and what
 //! that changes about errors.
 
-use arrow::array::{ArrayRef, BooleanArray, RecordBatch};
+use arrow::array::{Array, ArrayRef, BooleanArray, RecordBatch};
 use arrow::buffer::BooleanBuffer;
 use arrow::compute::kernels::zip::zip;
+use arrow::compute::nullif;
+use arrow::datatypes::DataType;
 
 use super::eval_over;
 use crate::eval::coerce::{as_bool, coerce_numeric};
@@ -48,6 +50,10 @@ pub(crate) fn eval_case(
         let selection = mask.values() & &unclaimed;
         unclaimed = &unclaimed ^ &selection;
         selections.push(BooleanArray::new(selection, None));
+    }
+
+    if let Some(out) = masked_column(branches, otherwise, &selections, batch) {
+        return Ok(out);
     }
 
     // Pass two, when every arm is a literal: build the column directly from the selections.
@@ -97,6 +103,55 @@ fn coalesce_shape<'a>(
         return None;
     };
     (format!("{input:?}") == format!("{then:?}")).then_some((input.as_ref(), otherwise))
+}
+
+/// `CASE WHEN p THEN c ELSE NULL END`, for a column `c`, without evaluating anything over a
+/// subset: `c` itself, nulled wherever `p` did not select it.
+///
+/// It is what a `FILTER (WHERE p)` aggregate and every `pivot` cell lower to, and the general
+/// path makes it a gather of `c`'s selected rows, a scatter back, and a `zip` with a full-length
+/// null array. Pivoting `lineitem` on its seven ship modes spent 65% of its profile there. The
+/// answer is `c`'s own values under `c`'s validity ANDed with the selection, which arrow's
+/// `nullif` builds without copying a value.
+///
+/// Only a column `THEN` qualifies, and only an `ELSE` of `NULLIF(a, a)` over a column of `c`'s
+/// type, the typed null both `otherwise(None)` and `pivot` lower to: reading a column cannot
+/// raise, so no row whose error the general path would report is skipped, and the type is the
+/// one the general path's `zip` would produce. Types whose arrays carry no validity buffer keep
+/// the general path.
+fn masked_column(
+    branches: &[CaseBranch],
+    otherwise: &Expr,
+    selections: &[BooleanArray],
+    batch: &RecordBatch,
+) -> Option<ArrayRef> {
+    let [CaseBranch {
+        then: Expr::Col { name },
+        ..
+    }] = branches
+    else {
+        return None;
+    };
+    let column = batch.column_by_name(name)?;
+    let null_else = match otherwise {
+        Expr::NullIf { left, right } => match (left.as_ref(), right.as_ref()) {
+            (Expr::Col { name: a }, Expr::Col { name: b }) if a == b => batch
+                .column_by_name(a)
+                .is_some_and(|c| c.data_type() == column.data_type()),
+            _ => false,
+        },
+        _ => false,
+    };
+    if !null_else
+        || matches!(
+            column.data_type(),
+            DataType::Null | DataType::Union(..) | DataType::RunEndEncoded(..)
+        )
+    {
+        return None;
+    }
+    let rejected = BooleanArray::new(!selections[0].values(), None);
+    nullif(column.as_ref(), &rejected).ok()
 }
 
 #[cfg(test)]
@@ -154,6 +209,108 @@ mod tests {
         (0..a.len())
             .map(|i| (!a.is_null(i)).then(|| a.value(i)))
             .collect()
+    }
+
+    /// `CASE WHEN p THEN c ELSE NULLIF(c, c) END` answers through `masked_column`; it must give
+    /// the general path's array and type. The general path is reached by casting `c` to its own
+    /// type, which reads the same values and is not the shape. A null condition is not taken, and
+    /// a sliced batch checks the selection lines up with an offset column.
+    #[test]
+    fn a_masked_column_case_matches_the_general_path() {
+        use arrow::array::Date32Array;
+        let n = 13usize;
+        let k = StringArray::from_iter((0..n).map(|i| match i % 4 {
+            0 => None,
+            1 | 2 => Some("x"),
+            _ => Some("y"),
+        }));
+        let v = Int64Array::from_iter((0..n).map(|i| (i % 5 != 0).then_some(i as i64 - 6)));
+        let f = Float64Array::from_iter((0..n).map(|i| match i % 6 {
+            0 => None,
+            1 => Some(f64::NAN),
+            2 => Some(-0.0),
+            _ => Some(i as f64 / 3.0),
+        }));
+        let s = StringArray::from_iter((0..n).map(|i| (i % 3 != 0).then(|| format!("s{i}"))));
+        let d = Date32Array::from_iter((0..n).map(|i| (i % 7 != 1).then_some(i as i32 * 400)));
+        let schema = Schema::new(vec![
+            Field::new("k", DataType::Utf8, true),
+            Field::new("v", DataType::Int64, true),
+            Field::new("f", DataType::Float64, true),
+            Field::new("s", DataType::Utf8, true),
+            Field::new("d", DataType::Date32, true),
+        ]);
+        let arc = |a: ArrayRef| a;
+        let whole = RecordBatch::try_new(
+            std::sync::Arc::new(schema),
+            vec![
+                arc(std::sync::Arc::new(k)),
+                arc(std::sync::Arc::new(v)),
+                arc(std::sync::Arc::new(f)),
+                arc(std::sync::Arc::new(s)),
+                arc(std::sync::Arc::new(d)),
+            ],
+        )
+        .unwrap();
+        let is_x = Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(col("k")),
+            right: Box::new(Expr::Lit {
+                value: Literal::Str("x".into()),
+            }),
+        };
+        let typed_null = |c: &str| Expr::NullIf {
+            left: Box::new(col(c)),
+            right: Box::new(col(c)),
+        };
+        let case = |then: Expr, otherwise: Expr| {
+            (
+                vec![CaseBranch {
+                    when: is_x.clone(),
+                    then,
+                }],
+                otherwise,
+            )
+        };
+        for batch in [whole.clone(), whole.slice(3, 9)] {
+            for (c, dtype) in [
+                ("v", "int64"),
+                ("f", "float64"),
+                ("s", "utf8"),
+                ("d", "date32"),
+            ] {
+                let (fast, otherwise) = case(col(c), typed_null(c));
+                assert!(masked_column(&fast, &otherwise, &[select(&batch)], &batch).is_some());
+                let got = eval_case(&fast, &otherwise, &batch).unwrap();
+                let recast = Expr::Cast {
+                    input: Box::new(col(c)),
+                    dtype: dtype.into(),
+                    try_cast: false,
+                };
+                let (general, otherwise) = case(recast, typed_null(c));
+                let want = eval_case(&general, &otherwise, &batch).unwrap();
+                assert_eq!(got.data_type(), want.data_type(), "{c}");
+                assert_eq!(got.to_data(), want.to_data(), "{c}");
+            }
+            // An `ELSE` null of another type is coerced by the general path, so it is not taken.
+            let (mixed, otherwise) = case(col("v"), typed_null("f"));
+            assert!(masked_column(&mixed, &otherwise, &[select(&batch)], &batch).is_none());
+            assert_eq!(
+                eval_case(&mixed, &otherwise, &batch).unwrap().data_type(),
+                &DataType::Float64
+            );
+        }
+    }
+
+    /// The selection `eval_case`'s first pass makes for `k = 'x'`, a null `k` not taken.
+    fn select(batch: &RecordBatch) -> BooleanArray {
+        let k = batch
+            .column_by_name("k")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        BooleanArray::from_iter((0..k.len()).map(|i| Some(k.is_valid(i) && k.value(i) == "x")))
     }
 
     /// `CASE WHEN e IS NOT NULL THEN e ELSE o END` answers through `COALESCE(e, o)`; it must
