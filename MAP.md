@@ -1347,7 +1347,7 @@ Kyber rule modules.
 | `ordering.py` | 109 | Ordering rewrites — drop work that the input's known order already provides. |
 | `projections.py` | 909 | Projection rewrites — collapse stacked projections and prune unread columns. |
 | `pushdown.py` | 718 | Predicate pushdown — evaluate filters as early as possible. |
-| `selection.py` | 601 | SELECTION-phase rules — cost-based physical algorithm choice. |
+| `selection.py` | 626 | SELECTION-phase rules — cost-based physical algorithm choice. |
 | `source_limits.py` | 154 | How many rows each source may stop after — the row-cap half of source pushdown. |
 | `zonemap_pruning.py` | 580 | Zone-map predicate pruning — eliminate filters provably empty or always-true. |
 

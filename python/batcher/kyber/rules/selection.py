@@ -31,6 +31,8 @@ from batcher.kyber.learned_tuning import (
 )
 from batcher.kyber.pass_base import OptimizerContext
 from batcher.kyber.signature import plan_signature
+from batcher.kyber.stats.distribution import overlap_fraction
+from batcher.kyber.stats.estimator import _ordinal_range
 from batcher.metadata.outcome_context import OutcomeContext, residency_of
 from batcher.plan.logical import (
     Join,
@@ -39,6 +41,7 @@ from batcher.plan.logical import (
     Scan,
     Union,
 )
+from batcher.plan.stats import RelStats
 from batcher.plan.visitor import children, with_children
 
 __all__ = ["BuildSideDecision", "adaptive_build_side", "build_side_rule"]
@@ -403,6 +406,9 @@ def _rewrite(
         # payloads aren't broadcast on a misleadingly small row count.
         left_bytes = l_est.rows * cost.row_bytes(node.left)
         right_bytes = r_est.rows * cost.row_bytes(node.right)
+        if node.join_type == "inner" and len(node.left_keys) == 1:
+            left_bytes *= _range_kept(l_est, node.left_keys[0], r_est, node.right_keys[0])
+            right_bytes *= _range_kept(r_est, node.right_keys[0], l_est, node.left_keys[0])
         if node.join_type == "inner":
             # Broadcast-first: replicating the *smaller* side as the build and probing
             # the larger in parallel (no shuffle of the big side) is the dominant
@@ -538,6 +544,25 @@ def _rewrite(
             return node
         return dataclasses.replace(node, input=rewritten_input)
     return node
+
+
+def _range_kept(side: RelStats, key: str, other: RelStats, other_key: str) -> float:
+    """The share of `side` left once the other side's key range filters it, 1.0 when unknown.
+
+    `runtime_join_filter` puts ``key BETWEEN min AND max`` of the other side's key on each input
+    of an inner join, but it runs after this rule, so the sizes compared here are the unfiltered
+    ones. A dimension the filter cuts to a sliver then reads as its whole table: TPC-DS q59's
+    weekly CTE, its sales summed by store and date beneath the join to `date_dim`, compared an
+    18,270-group aggregate against all 73,049 dates and built the aggregate, so `store_sales`
+    was read into memory instead of streamed; the filter leaves 1,827 dates. The share is the
+    fraction of the side's key range inside the other's, the same uniformity the join estimate
+    assumes (`kyber.stats.distribution.overlap_fraction`).
+    """
+    mine, theirs = side.columns.get(key), other.columns.get(other_key)
+    if mine is None or theirs is None:
+        return 1.0
+    share = overlap_fraction(_ordinal_range(mine), _ordinal_range(theirs))
+    return 1.0 if share is None else max(share, 0.0)
 
 
 def _swap(join: Join) -> Join:
