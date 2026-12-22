@@ -79,7 +79,7 @@ def test_a_profiled_query_records_its_phases_and_the_engine_brackets():
         ["k", "s"],
     )
     names = [name for name, _, _ in profile.phases]
-    assert {"kyber.optimize_full", "carbonite.validate"} <= set(names)
+    assert {"subplan_reuse", "kyber.optimize_full", "carbonite.validate"} <= set(names)
     assert any(name.startswith("core.execute") for name in names)
     assert profile.usage.setup_ms > 0, "the engine did not report its setup"
     assert profile.usage.ffi_ms > 0, "the call was not timed around the engine"

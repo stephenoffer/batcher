@@ -205,11 +205,12 @@ def cmd_mem(args: argparse.Namespace) -> int:
     return 0
 
 
-#: Which part of a run a sampled stack is in: the first frame, innermost outwards, that is one
-#: of these functions. Read off the code that runs rather than the phase recorder, so it is an
-#: independent account of the clock. The engine is the one native call, seen from Python as
-#: the frame that makes it, at the line that makes it.
+#: Which part of a run a sampled stack is in: the *outermost* frame that is one of these
+#: functions, as a phase contains whatever it calls, engine calls included. Read off the code
+#: that runs rather than the phase recorder, so it is an independent account of the clock.
+#: Inside the executing phase the engine call itself is told apart (`_sampled_part`).
 _SAMPLED_PARTS = {
+    "reuse_common_subplans": "shared subplans",
     "planning_source_stats": "reading stats",
     "optimize_full": "optimizing",
     "_admit": "admission",
@@ -231,14 +232,21 @@ def _engine_call_line() -> int:
 
 
 def _sampled_part(frame, call_line: int) -> str:
-    innermost = True
+    stack = []
     while frame is not None:
-        name = frame.f_code.co_name
-        if innermost and name == "execute_local_metered" and frame.f_lineno == call_line:
-            return "engine"
-        if name in _SAMPLED_PARTS:
-            return _SAMPLED_PARTS[name]
-        frame, innermost = frame.f_back, False
+        stack.append(frame)
+        frame = frame.f_back
+    innermost = stack[0] if stack else None
+    for outer in reversed(stack):
+        part = _SAMPLED_PARTS.get(outer.f_code.co_name)
+        if part is None:
+            continue
+        in_engine = (
+            innermost is not None
+            and innermost.f_code.co_name == "execute_local_metered"
+            and innermost.f_lineno == call_line
+        )
+        return "engine" if part == "executing" and in_engine else part
     return "unphased"
 
 
