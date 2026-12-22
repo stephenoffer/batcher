@@ -39,6 +39,17 @@ only a left-side projection where these read the right. Fixed both ways, the sal
 key set and `inventory` is streamed with its runtime filters instead of read whole: TPC-DS sf10
 1.011x to 0.981x, q82 236.0 to 51.6 ms and q37 219.3 to 45.5 ms, both now under DuckDB.
 
+### A join input sized as the other side's key range leaves it (`ab1b4b68`)
+
+The build-side rule compared inputs before `runtime_join_filter` narrows each to the other's key
+range, so q59's pre-aggregated `store_sales` (18,270 groups) lost the build to all 73,049 dates of
+`date_dim`, which the filter cuts to 1,827, and was read into memory instead of streamed. Each
+input of an inner join on one key is now sized by the share of its key range inside the other's.
+TPC-DS sf10 0.966x to 0.954x DuckDB (job `ab-range-kept`), q59 431.2 to 131.6 ms, back below its
+295.8 ms before `f1b0df38`. TPC-H moved within noise: sf1 0.741x to 0.766x, sf10 in memory 0.965x
+to 0.948x, sf10 Parquet 0.889x to 0.893x, sf100 0.973x to 0.969x; the sf1 movers take the same
+build sides either way.
+
 ## TPC-DS sf10 at 1.008x DuckDB with q72 a win; TPC-H q2 30% faster at every scale (2026-12-20)
 
 One m6id.16xlarge per job, DuckDB 2.0.1. Each A/B ran both arms in one job on one node,
