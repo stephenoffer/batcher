@@ -3386,7 +3386,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `join/dense.rs` | 487 | Dense direct-map join heads — a perfect hash for a small-range integer build key. |
 | `join/key_bits.rs` | 145 | Exact key-range membership bitmap — the probe pre-filter for a mid-range `Int64` build key. |
 | `join/key_filter.rs` | 506 | The build side's key set, digested into a filter the probe side applies *before* the join. |
-| `join/mod.rs` | 2242 | Hash join — produces match index-pairs, built to distribute. |
+| `join/mod.rs` | 2258 | Hash join — produces match index-pairs, built to distribute. |
 | `join/probe_par.rs` | 113 | The flat hash join's probe, across cores, emitting exactly what the serial probe emits. |
 | `join/radix.rs` | 123 | Parallel radix partitioning — the scatter pass shared by both radix joins. |
 | `join/range/band.rs` | 378 | The band join: two inequalities that bound **one** right key from both sides. |
@@ -3396,7 +3396,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `join/range/small.rs` | 174 | A range join whose right side is a handful of rows: scan, don't sort. |
 | `join/slots.rs` | 144 | The hash join's chain-head table: open addressing over packed 64-bit slots, laid out so a probe can prefetch where a key lives before it looks. |
 | `join/sort_merge.rs` | 206 | Sort-merge equi-join: the no-hash-table join for two large (or already-sorted) inputs. |
-| `join/stream.rs` | 360 | Streaming broadcast probe — build the hash table once, probe one morsel at a time. |
+| `join/stream.rs` | 394 | Streaming broadcast probe — build the hash table once, probe one morsel at a time. |
 | `keys.rs` | 391 | The one canonical form for grouping/partitioning keys. |
 | `lib.rs` | 33 | `bc-runtime` — the engine's runtime library. |
 | `measure.rs` | 111 | Reading an ordered key as a number, so two of them can be *subtracted*. |

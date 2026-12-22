@@ -27,8 +27,13 @@
 //!   keep the materialized path.
 //! * **Integer keys** (any number of `Int64` columns — the analytical join shape after the FFI
 //!   boundary normalizes narrow integers), **or one byte column** (`Utf8`/`LargeUtf8`/
-//!   `Binary`/`LargeBinary`). A *row-encoded* key would need its `RowConverter` shared across
-//!   morsels; until that is threaded through, those joins fall back — but a single byte
+//!   `Binary`/`LargeBinary`), **or any other key `RowConverter` encodes** (a mix of integers
+//!   and strings, a float, a dictionary). A row-encoded key keeps one converter for the build
+//!   side and every morsel, and encodes the build once: falling back instead joined each
+//!   streamed chunk against the whole build side, re-encoding it every time — 44% of TPC-DS q85
+//!   at sf10, whose last join keys `customer_demographics` on its id and two strings. Keys are
+//!   decoded from dictionaries and their floats canonicalized first, as the materialized join
+//!   does, so the two agree on which keys are equal. A single byte
 //!   column needs no converter at all, because [`super::BytesKeys`] hashes and compares the
 //!   raw value bytes and carries no cross-morsel state. Restricting this to integers was
 //!   therefore stronger than its own reason, and it was expensive: a string-keyed join to a
@@ -40,10 +45,12 @@
 //! path. Nothing silently changes shape.
 
 use arrow::array::ArrayRef;
+use arrow::datatypes::DataType;
+use arrow::row::{RowConverter, Rows, SortField};
 
 use super::{
     null_mask, use_probe_bloom_with, BytesKeys, I64Keys, I64x2Keys, I64xNKeys, JoinIndices,
-    JoinTable, JoinType,
+    JoinTable, JoinType, RowKeys,
 };
 
 /// The build-side key shape a [`BroadcastProbe`] was built for. Each morsel's probe keys
@@ -63,6 +70,9 @@ enum KeyShape {
     /// [`super::BytesKeys`] requires both sides to carry the *same* byte type: a `Utf8` build
     /// probed by a `Binary` morsel must be refused here, not compared as raw bytes.
     Bytes(arrow::datatypes::DataType),
+    /// Any other key `RowConverter` encodes, carrying each column's type after its
+    /// dictionary is decoded: the build and every morsel must encode through one converter.
+    Rows(Vec<DataType>),
 }
 
 impl KeyShape {
@@ -82,8 +92,31 @@ impl KeyShape {
         if keys.len() == 1 && is_byte_key(keys[0].data_type()) {
             return Some(Self::Bytes(keys[0].data_type().clone()));
         }
-        None
+        row_types(keys.iter().map(|k| k.data_type())).map(Self::Rows)
     }
+}
+
+/// The types `keys` encode as rows, after decoding dictionaries, or `None` if `RowConverter`
+/// cannot encode one of them.
+fn row_types<'a>(keys: impl Iterator<Item = &'a DataType>) -> Option<Vec<DataType>> {
+    let types: Vec<DataType> = keys
+        .map(|t| match t {
+            DataType::Dictionary(_, value) => value.as_ref().clone(),
+            other => other.clone(),
+        })
+        .collect();
+    let fields: Vec<SortField> = types.iter().map(|t| SortField::new(t.clone())).collect();
+    (!types.is_empty() && RowConverter::supports_fields(&fields)).then_some(types)
+}
+
+/// `keys` encoded through `converter`, decoded and float-canonicalized first exactly as
+/// `hash_join_indices_impl` prepares them, or `None` if encoding fails.
+fn encode(keys: &[ArrayRef], converter: &RowConverter) -> Option<Rows> {
+    let decoded = crate::keys::decode_dict_keys(keys);
+    let keys: &[ArrayRef] = decoded.as_deref().unwrap_or(keys);
+    let canon = crate::keys::canonicalize_float_keys(keys);
+    let keys: &[ArrayRef] = canon.as_deref().unwrap_or(keys);
+    converter.convert_columns(keys).ok()
 }
 
 /// Whether a type is a byte array [`super::BytesKeys`] serves.
@@ -139,7 +172,8 @@ pub fn streaming_shape_supported(
     use arrow::datatypes::DataType;
     let streamable_shape = !key_types.is_empty()
         && (key_types.iter().all(|t| *t == &DataType::Int64)
-            || (key_types.len() == 1 && is_byte_key(key_types[0])));
+            || (key_types.len() == 1 && is_byte_key(key_types[0]))
+            || row_types(key_types.iter().copied()).is_some());
     is_probe_driven(join_type) && streamable_shape
 }
 
@@ -149,6 +183,8 @@ pub struct BroadcastProbe {
     build_keys: Vec<ArrayRef>,
     shape: KeyShape,
     join_type: JoinType,
+    /// For [`KeyShape::Rows`]: the one converter, and the build side encoded through it.
+    rows: Option<(RowConverter, Rows)>,
 }
 
 impl BroadcastProbe {
@@ -216,7 +252,21 @@ impl BroadcastProbe {
         let use_bloom = use_probe_bloom_with(build_rows, probe_rows, bloom_min_build_rows);
         // The build loop reads only the right side of a `JoinKeys`, so the left may be the
         // build itself: no probe rows exist yet.
-        let table = match shape {
+        let mut rows = None;
+        let table = match &shape {
+            KeyShape::Rows(types) => {
+                let fields = types.iter().map(|t| SortField::new(t.clone())).collect();
+                let converter = RowConverter::new(fields).ok()?;
+                let encoded = encode(build_keys, &converter)?;
+                let keys = RowKeys {
+                    right: &encoded,
+                    left: &encoded,
+                };
+                let table =
+                    JoinTable::build(&keys, build_rows, &build_null, use_bloom, bloom_fp_rate);
+                rows = Some((converter, encoded));
+                table
+            }
             KeyShape::I64 => {
                 let keys = I64Keys::try_new(build_keys, build_keys)?;
                 JoinTable::build(&keys, build_rows, &build_null, use_bloom, bloom_fp_rate)
@@ -246,6 +296,7 @@ impl BroadcastProbe {
             build_keys: build_keys.to_vec(),
             shape,
             join_type,
+            rows,
         })
     }
 
@@ -255,7 +306,7 @@ impl BroadcastProbe {
     /// join before it runs anything) needs this to budget them; the build *relation* it
     /// already measures is only about half of what a large join holds.
     pub fn heap_bytes(&self) -> usize {
-        self.table.heap_bytes()
+        self.table.heap_bytes() + self.rows.as_ref().map_or(0, |(_, rows)| rows.size())
     }
 
     /// Whether `probe_keys` present the same key shape the table was built for.
@@ -264,6 +315,20 @@ impl BroadcastProbe {
     /// the first morsel and can then treat [`Self::probe`] as infallible for the rest.
     pub fn accepts(&self, probe_keys: &[ArrayRef]) -> bool {
         KeyShape::of(probe_keys).as_ref() == Some(&self.shape)
+    }
+
+    /// The table's probe over every row of one morsel, through whichever key accessor its
+    /// shape needs -- the one step every arm of [`Self::probe`] shares.
+    fn probe_with<K: super::JoinKeys>(
+        &self,
+        keys: &K,
+        rows: usize,
+        probe_null: Option<&[bool]>,
+        left: &mut super::IndexBuf,
+        right: &mut super::IndexBuf,
+    ) {
+        self.table
+            .probe_range(keys, 0..rows, probe_null, self.join_type, left, right, None);
     }
 
     /// Probe one morsel. `left` indices are **local to `probe_keys`**; `right` indices are
@@ -289,65 +354,34 @@ impl BroadcastProbe {
             .then(|| null_mask(probe_keys, rows));
         let mut left = super::IndexBuf::with_capacity(rows);
         let mut right = super::IndexBuf::with_capacity(rows);
-        match self.shape {
+        match &self.shape {
+            KeyShape::Rows(_) => {
+                let (converter, build) = self.rows.as_ref()?;
+                let probed = encode(probe_keys, converter)?;
+                let keys = RowKeys {
+                    right: build,
+                    left: &probed,
+                };
+                self.probe_with(&keys, rows, probe_null.as_deref(), &mut left, &mut right);
+            }
             KeyShape::I64 => {
                 let keys = I64Keys::try_new(probe_keys, &self.build_keys)?;
-                self.table.probe_range(
-                    &keys,
-                    0..rows,
-                    probe_null.as_deref(),
-                    self.join_type,
-                    &mut left,
-                    &mut right,
-                    None,
-                );
+                self.probe_with(&keys, rows, probe_null.as_deref(), &mut left, &mut right);
             }
             KeyShape::I64x2 => {
                 let keys = I64x2Keys::try_new(probe_keys, &self.build_keys)?;
-                self.table.probe_range(
-                    &keys,
-                    0..rows,
-                    probe_null.as_deref(),
-                    self.join_type,
-                    &mut left,
-                    &mut right,
-                    None,
-                );
+                self.probe_with(&keys, rows, probe_null.as_deref(), &mut left, &mut right);
             }
             KeyShape::I64xN(_) => {
                 let keys = I64xNKeys::try_new(probe_keys, &self.build_keys)?;
-                self.table.probe_range(
-                    &keys,
-                    0..rows,
-                    probe_null.as_deref(),
-                    self.join_type,
-                    &mut left,
-                    &mut right,
-                    None,
-                );
+                self.probe_with(&keys, rows, probe_null.as_deref(), &mut left, &mut right);
             }
             KeyShape::Bytes(_) => {
                 if let Some(keys) = BytesKeys::<i32>::try_new(probe_keys, &self.build_keys) {
-                    self.table.probe_range(
-                        &keys,
-                        0..rows,
-                        probe_null.as_deref(),
-                        self.join_type,
-                        &mut left,
-                        &mut right,
-                        None,
-                    );
+                    self.probe_with(&keys, rows, probe_null.as_deref(), &mut left, &mut right);
                 } else {
                     let keys = BytesKeys::<i64>::try_new(probe_keys, &self.build_keys)?;
-                    self.table.probe_range(
-                        &keys,
-                        0..rows,
-                        probe_null.as_deref(),
-                        self.join_type,
-                        &mut left,
-                        &mut right,
-                        None,
-                    );
+                    self.probe_with(&keys, rows, probe_null.as_deref(), &mut left, &mut right);
                 }
             }
         }
@@ -404,6 +438,113 @@ mod tests {
         // (1,8) matches build row 1; (2,7) matches build row 2; (1,9) matches nothing.
         assert_eq!(idx.left.iter().collect::<Vec<_>>(), vec![Some(0), Some(1)]);
         assert_eq!(idx.right.iter().collect::<Vec<_>>(), vec![Some(1), Some(2)]);
+    }
+
+    /// The `(left, right)` pairs of a join, sorted: the comparison against the materialized
+    /// join, which may emit them in a different order.
+    fn pairs(idx: &JoinIndices) -> Vec<(Option<u32>, Option<u32>)> {
+        let mut out: Vec<_> = idx.left.iter().zip(idx.right.iter()).collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Probing morsel by morsel through a row-encoded key: the build side encoded once, each
+    /// morsel through the same converter, equal to the materialized join on the whole probe.
+    fn rows_match_materialized(build: &[ArrayRef], whole: &[ArrayRef], split: usize) {
+        for join_type in [
+            JoinType::Inner,
+            JoinType::Left,
+            JoinType::Semi,
+            JoinType::Anti,
+        ] {
+            let probe = BroadcastProbe::new(build, join_type, whole[0].len(), 0.01, 1 << 16)
+                .expect("a row-encodable key streams");
+            assert!(
+                matches!(probe.shape, KeyShape::Rows(_)),
+                "{:?}",
+                probe.shape
+            );
+            let want = super::super::hash_join_indices(whole, build, join_type).expect("join");
+            let mut left: Vec<Option<u32>> = Vec::new();
+            let mut right: Vec<Option<u32>> = Vec::new();
+            for (base, len) in [(0, split), (split, whole[0].len() - split)] {
+                let morsel: Vec<ArrayRef> = whole.iter().map(|c| c.slice(base, len)).collect();
+                assert!(probe.accepts(&morsel));
+                let part = probe.probe(&morsel).expect("same shape");
+                left.extend(part.left.iter().map(|l| l.map(|v| v + base as u32)));
+                right.extend(part.right.iter());
+            }
+            let got = JoinIndices {
+                left: left.into_iter().collect(),
+                right: right.into_iter().collect(),
+            };
+            assert_eq!(pairs(&got), pairs(&want), "{join_type:?}");
+        }
+    }
+
+    /// An integer and two strings, TPC-DS q85's `customer_demographics` key, with NULL keys
+    /// on both sides (which never match) and a repeated build key.
+    #[test]
+    fn mixed_integer_and_string_keys_stream() {
+        use arrow::array::StringArray;
+        let s = |v: &[Option<&str>]| -> ArrayRef { Arc::new(StringArray::from(v.to_vec())) };
+        let n = |v: &[Option<i64>]| -> ArrayRef { Arc::new(Int64Array::from(v.to_vec())) };
+        let build = vec![
+            n(&[Some(1), Some(2), Some(2), None, Some(3)]),
+            s(&[Some("M"), Some("S"), Some("S"), Some("M"), None]),
+            s(&[
+                Some("College"),
+                Some("2 yr"),
+                Some("2 yr"),
+                Some("College"),
+                Some("x"),
+            ]),
+        ];
+        let whole = vec![
+            n(&[Some(2), Some(1), None, Some(1), Some(3), Some(2)]),
+            s(&[Some("S"), Some("M"), Some("M"), Some("S"), None, Some("S")]),
+            s(&[
+                Some("2 yr"),
+                Some("College"),
+                Some("College"),
+                Some("College"),
+                Some("x"),
+                Some("2 yr"),
+            ]),
+        ];
+        rows_match_materialized(&build, &whole, 2);
+    }
+
+    /// A float key folds `-0.0` into `0.0` and every NaN into one, as the materialized join
+    /// does, so the two agree on what matches.
+    #[test]
+    fn float_keys_stream_with_the_canonical_identity() {
+        use arrow::array::Float64Array;
+        let f = |v: &[f64]| -> ArrayRef { Arc::new(Float64Array::from(v.to_vec())) };
+        let build = vec![f(&[0.0, f64::NAN, 1.5]), i64s(&[1, 1, 1])];
+        let whole = vec![f(&[-0.0, -f64::NAN, 1.5, 2.0]), i64s(&[1, 1, 1, 1])];
+        rows_match_materialized(&build, &whole, 1);
+    }
+
+    /// A dictionary-encoded build side and a plain probe agree once both are decoded, and a
+    /// probe whose key types differ from the build's is refused rather than compared.
+    #[test]
+    fn a_dictionary_build_streams_and_a_different_probe_type_is_refused() {
+        use arrow::array::{DictionaryArray, LargeStringArray, StringArray};
+        use arrow::datatypes::Int32Type;
+        let dict: DictionaryArray<Int32Type> = vec!["a", "b", "a", "c"].into_iter().collect();
+        let build = vec![Arc::new(dict) as ArrayRef, i64s(&[1, 2, 3, 4])];
+        let whole = vec![
+            Arc::new(StringArray::from(vec!["a", "c", "b", "a"])) as ArrayRef,
+            i64s(&[1, 4, 9, 3]),
+        ];
+        rows_match_materialized(&build, &whole, 3);
+        let probe = BroadcastProbe::new(&build, JoinType::Inner, 4, 0.01, 1 << 16).expect("rows");
+        let other = vec![
+            Arc::new(LargeStringArray::from(vec!["a"])) as ArrayRef,
+            i64s(&[1]),
+        ];
+        assert!(!probe.accepts(&other));
     }
 
     /// A three-column integer key streams too — the star-schema fact-to-fact shape
@@ -482,19 +623,19 @@ mod tests {
         assert!(BroadcastProbe::new(&ok, JoinType::Inner, 1, 0.01, 1 << 16).is_some());
     }
 
-    /// A key shape with no per-morsel representation falls back rather than silently taking
-    /// a different path. Key *width* is no longer a reason to refuse, and neither is a
-    /// single byte column — but a **mix** of an integer and a string still is, because that
-    /// needs the row encoder whose converter is not shared across morsels.
+    /// What cannot be probed per morsel falls back rather than silently taking a different
+    /// path: an empty key, and a join that must see every morsel before it can emit the build
+    /// rows nothing matched. Key *width* is not a reason to refuse, nor a mix of types, nor a
+    /// float: those encode as rows (`mixed_integer_and_string_keys_stream`).
     #[test]
     fn unsupported_key_shapes_are_refused() {
         use arrow::array::StringArray;
         let mixed: Vec<ArrayRef> = vec![i64s(&[1]), Arc::new(StringArray::from(vec!["a"]))];
-        assert!(BroadcastProbe::new(&mixed, JoinType::Inner, 1, 0.01, 1 << 16).is_none());
+        assert!(BroadcastProbe::new(&mixed, JoinType::Inner, 1, 0.01, 1 << 16).is_some());
         assert!(BroadcastProbe::new(&[], JoinType::Inner, 1, 0.01, 1 << 16).is_none());
-        // A float key has no byte or integer representation here either.
-        let floats: ArrayRef = Arc::new(arrow::array::Float64Array::from(vec![1.0]));
-        assert!(BroadcastProbe::new(&[floats], JoinType::Inner, 1, 0.01, 1 << 16).is_none());
+        for join_type in [JoinType::Right, JoinType::Full] {
+            assert!(BroadcastProbe::new(&mixed, join_type, 1, 0.01, 1 << 16).is_none());
+        }
     }
 
     /// A single **byte** key streams, and morsel-by-morsel reproduces the whole relation
@@ -563,29 +704,31 @@ mod tests {
         assert!(probe.probe(&binary).is_none());
     }
 
-    /// `streaming_supported` must agree with `BroadcastProbe::new` about byte keys — the two
-    /// are asked the same question by the same caller, one before materializing the build
+    /// `streaming_supported` must agree with `BroadcastProbe::new` about every key shape — the
+    /// two are asked the same question by the same caller, one before materializing the build
     /// side and one after, and a disagreement is how a shape silently loses its fast path.
     #[test]
     fn streaming_supported_agrees_with_the_probe_on_byte_keys() {
-        use arrow::array::{BinaryArray, LargeStringArray, StringArray};
-        use arrow::datatypes::DataType;
-        let cases: Vec<ArrayRef> = vec![
-            Arc::new(StringArray::from(vec!["a"])),
-            Arc::new(LargeStringArray::from(vec!["a"])),
-            Arc::new(BinaryArray::from(vec![&b"a"[..]])),
-            i64s(&[1]),
+        use arrow::array::{BinaryArray, Float64Array, LargeStringArray, StringArray};
+        let cases: Vec<Vec<ArrayRef>> = vec![
+            vec![Arc::new(StringArray::from(vec!["a"]))],
+            vec![Arc::new(LargeStringArray::from(vec!["a"]))],
+            vec![Arc::new(BinaryArray::from(vec![&b"a"[..]]))],
+            vec![i64s(&[1])],
+            vec![Arc::new(Float64Array::from(vec![1.0]))],
+            vec![i64s(&[1]), Arc::new(StringArray::from(vec!["a"]))],
         ];
-        for key in cases {
-            let dt = key.data_type().clone();
-            let supported = streaming_supported(JoinType::Inner, &[&dt], 1);
-            let built = BroadcastProbe::new(&[key], JoinType::Inner, 1, 0.01, 1 << 16).is_some();
-            assert_eq!(supported, built, "disagreement on {dt:?}");
-            assert!(supported, "{dt:?} should stream");
+        for keys in cases {
+            let types: Vec<DataType> = keys.iter().map(|k| k.data_type().clone()).collect();
+            let refs: Vec<&DataType> = types.iter().collect();
+            let supported = streaming_supported(JoinType::Inner, &refs, 1);
+            let built = BroadcastProbe::new(&keys, JoinType::Inner, 1, 0.01, 1 << 16).is_some();
+            assert_eq!(supported, built, "disagreement on {types:?}");
+            assert!(supported, "{types:?} should stream");
+            // ...and both refuse a join that must see every morsel.
+            assert!(!streaming_supported(JoinType::Full, &refs, 1));
+            assert!(BroadcastProbe::new(&keys, JoinType::Full, 1, 0.01, 1 << 16).is_none());
         }
-        // ...and both refuse a type neither serves.
-        let dt = DataType::Float64;
-        assert!(!streaming_supported(JoinType::Inner, &[&dt], 1));
     }
 
     /// A probe presenting a different *number* of key columns than the table was built for

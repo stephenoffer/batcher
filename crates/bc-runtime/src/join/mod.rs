@@ -501,9 +501,13 @@ pub(crate) fn hash_join_indices_impl(
         .map(|a| SortField::new(a.data_type().clone()))
         .collect();
     let converter = RowConverter::new(fields)?;
+    let (encoded_right, encoded_left) = (
+        converter.convert_columns(right_keys)?,
+        converter.convert_columns(left_keys)?,
+    );
     let keys = RowKeys {
-        right: converter.convert_columns(right_keys)?,
-        left: converter.convert_columns(left_keys)?,
+        right: &encoded_right,
+        left: &encoded_left,
     };
     Ok(build_probe_flat(
         &keys,
@@ -543,12 +547,16 @@ trait JoinKeys {
 
 /// Row-encoded keys (the general path): equal keys produce equal byte rows, so they
 /// hash and compare correctly across any number of columns and any type.
-struct RowKeys {
-    right: Rows,
-    left: Rows,
+///
+/// Borrowed rather than owned: the streaming broadcast probe (`stream`) encodes its build side
+/// once and each morsel's keys through the same converter, and owning the rows would copy the
+/// whole build side into every morsel's probe.
+pub(super) struct RowKeys<'a> {
+    pub(super) right: &'a Rows,
+    pub(super) left: &'a Rows,
 }
 
-impl JoinKeys for RowKeys {
+impl JoinKeys for RowKeys<'_> {
     fn hash_right(&self, state: &ahash::RandomState, i: usize) -> u64 {
         state.hash_one(self.right.row(i))
     }
@@ -1947,9 +1955,13 @@ fn semi_anti_swapped(
         .map(|a| SortField::new(a.data_type().clone()))
         .collect();
     let converter = RowConverter::new(fields)?;
+    let (encoded_right, encoded_left) = (
+        converter.convert_columns(left_keys)?,
+        converter.convert_columns(right_keys)?,
+    );
     let keys = RowKeys {
-        right: converter.convert_columns(left_keys)?,
-        left: converter.convert_columns(right_keys)?,
+        right: &encoded_right,
+        left: &encoded_left,
     };
     Ok(mark_probe(
         &keys,
@@ -2200,9 +2212,13 @@ pub fn broadcast_hash_join_indices(
         .map(|a| SortField::new(a.data_type().clone()))
         .collect();
     let converter = RowConverter::new(fields)?;
+    let (encoded_right, encoded_left) = (
+        converter.convert_columns(right_keys)?,
+        converter.convert_columns(left_keys)?,
+    );
     let keys = RowKeys {
-        right: converter.convert_columns(right_keys)?,
-        left: converter.convert_columns(left_keys)?,
+        right: &encoded_right,
+        left: &encoded_left,
     };
     Ok(run!(keys))
 }
@@ -2776,9 +2792,13 @@ mod tests {
         let i64keys = I64Keys::try_new(&left, &right).expect("both single Int64");
         let fields = vec![SortField::new(DataType::Int64)];
         let conv = RowConverter::new(fields).unwrap();
+        let (rows_right, rows_left) = (
+            conv.convert_columns(&right).unwrap(),
+            conv.convert_columns(&left).unwrap(),
+        );
         let rowkeys = RowKeys {
-            right: conv.convert_columns(&right).unwrap(),
-            left: conv.convert_columns(&left).unwrap(),
+            right: &rows_right,
+            left: &rows_left,
         };
         for jt in [
             JoinType::Inner,
@@ -2823,9 +2843,13 @@ mod tests {
         let rn = null_mask(&right, 6);
         let fastkeys = I64xNKeys::try_new(&left, &right).expect("three Int64 columns per side");
         let conv = RowConverter::new(vec![SortField::new(DataType::Int64); 3]).unwrap();
+        let (rows_right, rows_left) = (
+            conv.convert_columns(&right).unwrap(),
+            conv.convert_columns(&left).unwrap(),
+        );
         let rowkeys = RowKeys {
-            right: conv.convert_columns(&right).unwrap(),
-            left: conv.convert_columns(&left).unwrap(),
+            right: &rows_right,
+            left: &rows_left,
         };
         for jt in [
             JoinType::Inner,
@@ -2876,9 +2900,13 @@ mod tests {
         let rn = null_mask(&right, 6);
         let bytekeys = BytesKeys::<i32>::try_new(&left, &right).expect("both single Utf8");
         let conv = RowConverter::new(vec![SortField::new(DataType::Utf8)]).unwrap();
+        let (rows_right, rows_left) = (
+            conv.convert_columns(&right).unwrap(),
+            conv.convert_columns(&left).unwrap(),
+        );
         let rowkeys = RowKeys {
-            right: conv.convert_columns(&right).unwrap(),
-            left: conv.convert_columns(&left).unwrap(),
+            right: &rows_right,
+            left: &rows_left,
         };
         for jt in [
             JoinType::Inner,
@@ -2978,9 +3006,13 @@ mod tests {
             SortField::new(DataType::Int64),
         ];
         let conv = RowConverter::new(fields).unwrap();
+        let (rows_right, rows_left) = (
+            conv.convert_columns(&right).unwrap(),
+            conv.convert_columns(&left).unwrap(),
+        );
         let rowkeys = RowKeys {
-            right: conv.convert_columns(&right).unwrap(),
-            left: conv.convert_columns(&left).unwrap(),
+            right: &rows_right,
+            left: &rows_left,
         };
         for jt in [
             JoinType::Inner,
