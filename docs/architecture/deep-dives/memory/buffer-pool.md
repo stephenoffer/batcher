@@ -163,6 +163,10 @@ A nested query, such as a `collect()` inside a `map_batches` UDF, takes no admis
 
 `ResourceManager.reserve` in `carbonite/manager.py` implements Spark's unified memory model. The result cache behind {py:meth}`Dataset.cache() <batcher.Dataset.cache>`, bounded by `memory.result_cache_max_bytes`, is *storage*; an operator building a hash table is *execution*, and execution wins. Before reserving, the manager trims the cache to three-quarters of its budget at `ELEVATED`, half at `SPILL` and nothing at `CRITICAL`, then evicts any remaining deficit lowest-value first. Under the default `MEMORY_AND_DISK` level an evicted result is demoted to the disk tier (`memory.result_cache_disk_max_bytes`) and promoted back on a later read. Evicting costs at most a recompute, so it never changes an answer.
 
+## Reading spilled state back
+
+Reading a spilled bucket back into memory is the one step of spilling that can undo it, so the read reserves the bucket's resident size against the process pool for as long as the compute over it runs (`carbonite/manager.py::reserve_resident`). A read that doesn't fit is never let through uncharged. If its size could fit the envelope, it waits up to two seconds for capacity, unless its own thread already holds a read. Otherwise it takes the one over-budget slot and is charged past the limit with `MemoryPool::force_reserve_bytes`, so at most one read runs over the envelope at a time and every other reservation sees it. A read that finds the slot taken waits for capacity or the slot, and after five minutes fails with `MemoryBudgetExceededError` naming both figures. A machine already short of memory is refused rather than forced. An out-of-core join reserves both sides of a bucket pair at once, because holding one side while waiting for the other is how two pairs deadlock. `pool.stats()["over_budget_reads"]` counts the reads let past the envelope.
+
 ## Practical limits
 
 - **Contention.** The pool is one atomic counter, so reservations are per operator rather than per morsel.

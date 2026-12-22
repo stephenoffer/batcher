@@ -16,6 +16,7 @@ pool degrades to an equivalent in-process accounting fallback.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -101,6 +102,16 @@ def engine_pool_utilization() -> float | None:
     return float(stats["utilization"])
 
 
+# The one read a process lets past its envelope at a time (`BufferPool.admit`). Re-entrant,
+# so a thread that already holds it is never made to wait on itself.
+_OVER_BUDGET = threading.RLock()
+
+#: How long a refused read whose size could fit waits for capacity before going over budget.
+#: Short on purpose: memory a long-lived reservation holds does not come back within a read,
+#: and a pool full for that reason would otherwise cost every read its whole deadline.
+_QUEUE_S = 2.0
+
+
 class _FallbackPool:
     """Pure-Python mirror of `bc_resource::MemoryPool` for when `_native` is absent.
 
@@ -121,6 +132,12 @@ class _FallbackPool:
             if self._used + n_bytes > self._limit:
                 self._denied += 1
                 return False
+            self._used += n_bytes
+            self._peak_used = max(self._peak_used, self._used)
+            return True
+
+    def force_reserve(self, n_bytes: int) -> bool:
+        with self._lock:
             self._used += n_bytes
             self._peak_used = max(self._peak_used, self._used)
             return True
@@ -196,6 +213,11 @@ class BufferPool:
         # Rust pool; these are Python-side read-modify-writes, and several queries reserve
         # against the one process pool concurrently.
         self._stats_lock = threading.Lock()
+        # `admit`'s waiters, woken whenever one of its holders releases; and which threads
+        # hold an admission, so a thread never waits for memory only it can give back.
+        self._freed = threading.Condition()
+        self._holding = threading.local()
+        self._over_budget_reads = 0
 
     @contextmanager
     def reserve(self, n_bytes: int) -> Iterator[bool]:
@@ -226,6 +248,88 @@ class BufferPool:
         finally:
             if granted:
                 self._pool.release(n_bytes)
+
+    @contextmanager
+    def admit(self, n_bytes: int, *, wait_s: float) -> Iterator[str]:
+        """Hold `n_bytes` for the block, as a decision when they do not fit. Yields which one.
+
+        `reserve` reports a refusal and lets the caller go on uncharged, which suits an
+        estimate and not bytes about to be read back into memory: the read happens anyway, and
+        every later reservation sizes itself against memory this one is already using. This
+        always charges, one of three ways:
+
+        * ``"granted"``: the bytes fit.
+        * ``"granted"`` after a wait: a refused read whose size could fit the envelope waits up
+          to `_QUEUE_S` for capacity, unless this thread already holds an admission, whose
+          memory cannot come back while it waits.
+        * ``"emergency"``: otherwise it takes the one over-budget slot and is charged past the
+          limit, so at most one read runs over the envelope at a time and every other
+          reservation sees it. A read that finds the slot taken waits for capacity or the slot.
+
+        Args:
+            n_bytes: Bytes to hold for the duration of the block.
+            wait_s: How long a read kept from both capacity and the slot waits before failing.
+
+        Yields:
+            ``"granted"`` or ``"emergency"``.
+
+        Raises:
+            MemoryBudgetExceededError: The slot stayed taken past `wait_s`, or the machine
+                itself is short of memory, when no read is let past the envelope.
+        """
+        if n_bytes <= 0:
+            yield "granted"
+            return
+        held = getattr(self._holding, "count", 0)
+        decision = self._admission(n_bytes, wait_s, nested=held > 0)
+        self._holding.count = held + 1
+        try:
+            yield decision
+        finally:
+            self._holding.count = held
+            self._pool.release(n_bytes)
+            if decision == "emergency":
+                _OVER_BUDGET.release()
+            with self._freed:
+                self._freed.notify_all()
+
+    def _admission(self, n_bytes: int, wait_s: float, *, nested: bool) -> str:
+        """Charge `n_bytes` one of `admit`'s ways and say which, or raise."""
+        from batcher._internal.errors import MemoryBudgetExceededError
+
+        start = time.monotonic()
+        could_fit = n_bytes <= self._pool.limit and not nested
+        refused = False
+        while True:
+            if self._pool.available >= n_bytes and self._pool.try_reserve(n_bytes):
+                with self._stats_lock:
+                    self._peak_used = max(self._peak_used, self._pool.used)
+                return "granted"
+            if not refused:
+                refused = True
+                with self._stats_lock:
+                    self._denied += 1
+            waited = time.monotonic() - start
+            if not (could_fit and waited < _QUEUE_S) and _OVER_BUDGET.acquire(blocking=False):
+                if self._pool.force_reserve(n_bytes):
+                    with self._stats_lock:
+                        self._over_budget_reads += 1
+                        self._peak_used = max(self._peak_used, self._pool.used)
+                    return "emergency"
+                _OVER_BUDGET.release()
+                raise MemoryBudgetExceededError(
+                    f"reading {n_bytes:,} bytes back into memory: the machine itself is short "
+                    f"of memory, so no read is let past the {self._pool.limit:,}-byte envelope."
+                )
+            if waited >= wait_s:
+                raise MemoryBudgetExceededError(
+                    f"reading {n_bytes:,} bytes back into memory: they do not fit the "
+                    f"{self._pool.limit:,}-byte envelope ({self._pool.used:,} in use), and "
+                    f"another read is already over it; waited {waited:.1f}s for either to "
+                    "change. Raise memory.max_memory_bytes, or run fewer queries at once."
+                )
+            with self._freed:
+                self._freed.wait(timeout=0.05)
 
     @property
     def peak_used(self) -> int:
@@ -304,6 +408,8 @@ class BufferPool:
             # Bytes released past what was held: the underflow clamp keeps `used` sane and
             # would otherwise hide the mismatched pair that leaves it optimistically low.
             "over_released_bytes": int(getattr(self._pool, "over_released", 0) or 0),
+            # Reads let past the envelope, charged, one at a time (`admit`).
+            "over_budget_reads": self._over_budget_reads,
             "utilization": self.utilization,
             "peak_utilization": min(1.0, peak / limit) if limit > 0 else 1.0,
         }

@@ -49,6 +49,7 @@ __all__ = [
     "over_envelope",
     "regrace",
     "reserved_bucket",
+    "reserved_buckets",
     "resident_bytes",
     "retry_salt",
     "spill_scratch",
@@ -361,6 +362,35 @@ def regrace(
     subs = writers.close()
     store.release(handle)
     return subs
+
+
+@contextmanager
+def reserved_buckets(
+    store: TieredSpillStore, *handles: SpillHandle | None
+) -> Iterator[list[list[pa.RecordBatch] | None]]:
+    """Several buckets read whole under one reservation of their combined resident size.
+
+    One admission, not one per bucket. A reservation that does not fit waits for memory or
+    the over-budget slot (`reserve_resident`), so holding the first bucket's while waiting
+    for the second's is how two readers each end up holding what the other needs.
+
+    Args:
+        store: The store holding the buckets.
+        *handles: The buckets, any of which may be `None`.
+
+    Yields:
+        Each bucket's batches, in order, or `None` for a `None` handle.
+    """
+    from batcher.carbonite import reserve_resident
+
+    with reserve_resident(sum(resident_bytes(h) for h in handles)):
+        read = [list(store.read_stream(h)) if h is not None else None for h in handles]
+        try:
+            yield read
+        finally:
+            for batches in read:
+                if batches:
+                    batches.clear()
 
 
 @contextmanager

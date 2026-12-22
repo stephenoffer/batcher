@@ -835,8 +835,14 @@ def _report_reduced_parallelism() -> None:
         note_suppressed("carbonite", "report the reduced cpu fan-out", exc)
 
 
+#: How long a read kept from both memory and the over-budget slot waits before it fails. Long,
+#: because the slot's holder is one bucket's compute away from giving it back, and failing
+#: early would turn two concurrent out-of-core queries into one failed one.
+_READ_WAIT_S = 300.0
+
+
 @contextmanager
-def reserve_resident(n_bytes: int) -> Iterator[bool]:
+def reserve_resident(n_bytes: int) -> Iterator[str]:
     """Hold `n_bytes` of data read back into memory against the process pool for the block.
 
     The pool is created at this process's envelope when nothing has created it yet. Most
@@ -845,19 +851,24 @@ def reserve_resident(n_bytes: int) -> Iterator[bool]:
     reducing a shuffle never makes one. A read that reserved only against an existing pool
     therefore reserved nothing on exactly the paths that read spilled state back.
 
-    Advisory rather than blocking. A reservation that does not fit still proceeds, because
-    the caller is already out of core and refusing would strand the query with no way to make
-    progress. What it buys is that the *next* decision, another reader or an operator sizing
-    its state, sees the memory this read holds instead of allocating on top of it.
+    Always charged. A read that does not fit used to proceed with nothing reserved, so the
+    next reservation sized itself against memory this one already held. It now waits briefly
+    for capacity when it could fit, or goes over the envelope as the one read allowed past it,
+    charged; `BufferPool.admit` says how. Refusing outright would strand a query that is
+    already out of core with no way to make progress.
 
     Args:
         n_bytes: Bytes to hold for the duration of the block.
 
     Yields:
-        Whether the reservation fit inside the envelope.
+        ``"granted"``, or ``"emergency"`` for the read let past the envelope.
+
+    Raises:
+        MemoryBudgetExceededError: Another read held the over-budget slot for `_READ_WAIT_S`,
+            or the machine itself is short of memory.
     """
     pool = current_process_pool()
     if pool is None:
         pool = process_pool(ResourceManager()._pool_budget())
-    with pool.reserve(n_bytes) as granted:
-        yield granted
+    with pool.admit(n_bytes, wait_s=_READ_WAIT_S) as decision:
+        yield decision

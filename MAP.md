@@ -1189,7 +1189,7 @@ Out-of-core execution on one node: scratch plumbing, and the spilling aggregate.
 | module | lines | what it is |
 |---|---|---|
 | `aggregate.py` | 607 | Single-node out-of-core aggregation via partition-and-spill, plus the spill dispatcher. |
-| `buckets.py` | 396 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
+| `buckets.py` | 426 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
 | `scratch.py` | 245 | Spill scratch: where an out-of-core query's bytes go, and how its input is fed in. |
 | `staging.py` | 128 | Which inputs of a spilling breaker are themselves breakers, and how to stage them. |
 
@@ -1666,7 +1666,7 @@ Carbonite — the resource manager. **Resources, memory, and flow control only.*
 | `base.py` | 117 | Policy seams for the Carbonite resource manager. |
 | `cache.py` | 681 | The result cache — a memory-bounded, cost-aware store of materialized query results. |
 | `cache_disk.py` | 382 | The result cache's disk tier — where an evicted result goes instead of nowhere. |
-| `manager.py` | 863 | The Carbonite resource manager entry point. |
+| `manager.py` | 874 | The Carbonite resource manager entry point. |
 
 ### `batcher/carbonite/accel/` — 3 · subsystem
 
@@ -1715,10 +1715,10 @@ Carbonite memory governance: the buffer pool, pressure sensing, estimation.
 | `estimator.py` | 330 | Per-operator memory estimation — what envelope a plan needs to run in memory. |
 | `kernel.py` | 453 | The kernel's own view of how close this process is to being OOM-killed. |
 | `learned.py` | 586 | Learned per-family memory model — turn measured `m_peak_bytes` into sizing. |
-| `ledger.py` | 72 | The memory ledger: reserved, resident, and unaccounted bytes as separate figures. |
-| `pool.py` | 422 | The buffer pool — Carbonite's reserve-before-allocate accounting. |
+| `ledger.py` | 92 | The memory ledger: reserved, resident, and unaccounted bytes as separate figures. |
+| `pool.py` | 528 | The buffer pool — Carbonite's reserve-before-allocate accounting. |
 | `pressure.py` | 472 | Live memory-pressure sensing — Carbonite's view of how full RAM is. |
-| `probe.py` | 412 | What this process may actually allocate — host RAM, the cgroup cap, and live headroom. |
+| `probe.py` | 433 | What this process may actually allocate — host RAM, the cgroup cap, and live headroom. |
 | `reclaim.py` | 296 | Handing the allocator's arena back when a query is about to go out of core. |
 
 ### `batcher/carbonite/policies/` — 3 · subsystem
@@ -1765,7 +1765,7 @@ Carbonite out-of-core spilling: the two-tier scratch store for oversized state.
 | `disk.py` | 404 | The scratch volume, measured — free space, budget clamping, and the IPC codec. |
 | `handle.py` | 49 | What a spilled partition *is*: which tier holds it, and how big it is two ways. |
 | `scratch.py` | 132 | Where Carbonite's out-of-core bytes go: resolving a scratch directory and its store. |
-| `store.py` | 478 | Tiered spill storage — keep large state alive under bounded memory, at any scale. |
+| `store.py` | 479 | Tiered spill storage — keep large state alive under bounded memory, at any scale. |
 | `writer.py` | 452 | One spill bucket, streamed to whichever tier its first batch can afford. |
 
 ### `batcher/carbonite/transfer/` — 3 · subsystem
@@ -1859,7 +1859,7 @@ The streaming-query engine — the micro-batch loop behind a unified `ds.write`.
 | module | lines | what it is |
 |---|---|---|
 | `engine.py` | 698 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
-| `processors.py` | 650 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
+| `processors.py` | 652 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
 | `state_policy.py` | 98 | How much of a streaming query's state to persist on any one micro-batch. |
 
 ### `batcher/core/udf/` — 3 · subsystem
@@ -1941,7 +1941,7 @@ Template-Method base classes for file-backed sources and sinks.
 | `_tolerance.py` | 140 | The per-file error policy a `FileSource` read applies to an unreadable file. |
 | `_transient.py` | 237 | Retry for the IO failures that are worth retrying, and only those. |
 | `sink.py` | 774 | `FileSink` — the Template-Method base every file-format writer subclasses. |
-| `source.py` | 1668 | `FileSource` — the Template-Method base every file-format reader subclasses. |
+| `source.py` | 1670 | `FileSource` — the Template-Method base every file-format reader subclasses. |
 
 ### `batcher/io/formats/` — 2 · neutral IO
 
@@ -2188,7 +2188,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 | `pubsub.py` | 244 | Google Cloud Pub/Sub broker source — subscription pull batches. |
 | `pulsar.py` | 422 | Apache Pulsar broker source — one Split per partition, via ``pulsar-client``. |
 | `seen_store.py` | 205 | A durable "seen-file" key-value store, backed by stdlib ``sqlite3``. |
-| `sinks.py` | 654 | Streaming sinks — per-micro-batch writers for the streaming-query engine. |
+| `sinks.py` | 693 | Streaming sinks — per-micro-batch writers for the streaming-query engine. |
 
 ### `batcher/io/formats/streaming/broker/` — 2 · neutral IO
 
@@ -2218,13 +2218,13 @@ Streaming-query checkpointing — offset log, commit log, and state store.
 
 | module | lines | what it is |
 |---|---|---|
-| `fs_logs.py` | 140 | Offset and commit logs as one small file per micro-batch, on any filesystem. |
+| `fs_logs.py` | 152 | Offset and commit logs as one small file per micro-batch, on any filesystem. |
 | `identity.py` | 221 | Who a checkpoint belongs to: its stream id, the plan that wrote it, and its one owner. |
 | `location.py` | 113 | Where a checkpoint lives — local disk, or the object store the durability advice names. |
-| `logs.py` | 202 | Durable offset + commit logs for streaming-query checkpointing. |
-| `recovery.py` | 96 | The recovery decision at streaming-query start. |
-| `state_store.py` | 364 | Durable snapshots of a streaming query's running aggregation state. |
-| `store.py` | 163 | `CheckpointStore` — the offset log, commit log, and state store under one dir. |
+| `logs.py` | 229 | Durable offset + commit logs for streaming-query checkpointing. |
+| `recovery.py` | 99 | The recovery decision at streaming-query start. |
+| `state_store.py` | 528 | Durable snapshots of a streaming query's running aggregation state. |
+| `store.py` | 168 | `CheckpointStore` — the offset log, commit log, and state store under one dir. |
 
 ### `batcher/io/formats/streaming/codecs/` — 2 · neutral IO
 
@@ -2338,7 +2338,7 @@ Predicate translation for source-side pushdown.
 | module | lines | what it is |
 |---|---|---|
 | `_casts.py` | 137 | Checked column casts: reshape a file's column to a declared type, or say why it cannot. |
-| `evolution.py` | 462 | Schema reconciliation for multi-file reads — column union, type promotion, drift. |
+| `evolution.py` | 521 | Schema reconciliation for multi-file reads — column union, type promotion, drift. |
 
 ### `batcher/io/source/` — 2 · neutral IO
 
@@ -2348,7 +2348,7 @@ Source connectors — the façade over the source implementation modules.
 |---|---|---|
 | `base.py` | 208 | The `Source` protocol — the contract every connector satisfies. |
 | `imported.py` | 102 | An in-memory source's batches, with their import into the engine made once and reused. |
-| `inmemory.py` | 709 | `InMemorySource` — a relation already materialized as Arrow record batches. |
+| `inmemory.py` | 711 | `InMemorySource` — a relation already materialized as Arrow record batches. |
 | `inmemory_aggregates.py` | 285 | Exact aggregate answers over an immutable in-memory Arrow relation. |
 | `inmemory_stats.py` | 529 | Lazy EXACT column statistics over an immutable in-memory Arrow relation. |
 | `iterator.py` | 213 | `IteratorSource` — a streaming relation backed by a re-iterable batch factory. |
@@ -2847,7 +2847,7 @@ The neutral type vocabulary and inference for the plan layer.
 | `domains.py` | 306 | The input type each aggregate, window function, and temporal expression accepts. |
 | `footprint.py` | 206 | How much memory live Arrow data actually keeps resident. |
 | `ipc.py` | 94 | Arrow tables to bytes and back, for anything that stores a result outside the process. |
-| `lattice.py` | 330 | The lossless numeric type lattice and the FFI narrow-widening mirror. |
+| `lattice.py` | 334 | The lossless numeric type lattice and the FFI narrow-widening mirror. |
 | `layout.py` | 216 | Respell the Arrow *layouts* the FFI boundary cannot import (neutral layer). |
 | `media.py` | 260 | Output types for the multimodal expressions, where the shape is in the arguments. |
 | `registry.py` | 501 | The dtype-name ↔ Arrow-type vocabulary — the canonical cast-name grammar. |
@@ -3267,7 +3267,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
 | `lib.rs` | 760 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize.rs` | 787 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
-| `pool.rs` | 176 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
+| `pool.rs` | 182 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
 | `process.rs` | 112 | Process-wide singletons the FFI layer shares across calls. |
 | `route.rs` | 175 | Which executor a plan runs on, and the two different affordability tests behind that. |
 | `shuffle/gather.rs` | 433 | The reducer's gather: how a worker pulls its bucket from every mapper. |
@@ -3642,7 +3642,7 @@ Process-wide memory accounting for reserve-before-allocate.
 |---|---|---|
 | `cancel.rs` | 201 | Cooperative cancellation: a flag the executor polls, and the registry that finds it. |
 | `headroom.rs` | 287 | How much memory the machine has left, read rather than estimated. |
-| `lib.rs` | 606 | Process-wide memory accounting for reserve-before-allocate. |
+| `lib.rs` | 639 | Process-wide memory accounting for reserve-before-allocate. |
 
 ### `bc-io`
 

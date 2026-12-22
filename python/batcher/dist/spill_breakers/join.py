@@ -41,7 +41,7 @@ from batcher.dist.spill.buckets import (
     BucketWriters,
     over_envelope,
     regrace,
-    reserved_bucket,
+    reserved_buckets,
     resident_bytes,
     retry_salt,
     spill_scratch,
@@ -444,9 +444,9 @@ def _join_bucket_pair(
         return
 
     try:
-        # Both sides stay reserved through the join. Reservations are advisory and never wait,
-        # so holding the first while reading the second cannot deadlock against another pair.
-        with reserved_bucket(store, lh) as left_b, reserved_bucket(store, rh) as right_b:
+        # Both sides under one reservation, held through the join. A reservation that does not
+        # fit waits, so holding one side's while waiting for the other's could deadlock two pairs.
+        with reserved_buckets(store, lh, rh) as (left_b, right_b):
             out = nat.execute_plan(
                 join_ir,
                 [left_b or [_empty_batch(left_schema)], right_b or [_empty_batch(right_schema)]],

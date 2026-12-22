@@ -100,6 +100,12 @@ impl MemoryPool {
         self.inner.try_reserve_bytes(bytes as usize).is_ok()
     }
 
+    /// Reserve `bytes` even past the limit; `False` only when the machine itself is short.
+    /// For the one over-budget read a caller lets through when nothing that fits can progress.
+    fn force_reserve(&self, bytes: u64) -> bool {
+        self.inner.force_reserve_bytes(bytes as usize).is_ok()
+    }
+
     /// Release `bytes` back to the pool (clamped so a double-release can't underflow).
     fn release(&self, bytes: u64) {
         self.inner.release_bytes(bytes as usize);
