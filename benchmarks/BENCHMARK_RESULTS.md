@@ -1,6 +1,47 @@
 # Batcher CPU benchmark results
 
-## Seven changes, each A/B'd on one node: TPC-H q17 under DuckDB at every scale, q19 too (by 2% at sf100), q15 at sf1 (2026-12-22, latest)
+## Merging `perf/beat-competitors` into main: the eight-node gate, and a stale read main's scan-cache fix does not close on NFS (2026-12-22, latest)
+
+The branch changes `dist/` (the adaptive-execution audit's A6, H6 and F3 commits) and merged main's `7ebe994c`, which keys a Ray worker's scan cache on each file's size and mtime. `CLAUDE.md` asks for a recorded cluster run before either reaches main, and CI runs neither. Every job here is `dist8`: eight `m5d.4xlarge` workers, image `anyscale/ray:2.58.0-py311`, pyarrow 24.0.0, with the engine built in release from the tree submitted.
+
+### The gate at `5d0faded`
+
+Job `prodjob_zzuecc2xd12nqil7ziael9lthg`:
+
+| Step | Result |
+|---|---|
+| The head node's cgroup | `cgroup2fs`, a leaf at `/anyscale/ctr_*/workers/leaf` |
+| The hardware, device-shortfall, denied-reservation, learned-context, conductor-tuning and join-bandit tests, and the audit's pending contracts | 202 passed, 2 xfailed |
+| `test_distributed`, `test_flight_shuffle`, `test_distributed_spilling`, `test_spill_leases`, `test_distributed_read_after_overwrite` | 132 passed, **1 failed**: the overwrite test, below |
+| The five distributed-streaming and restart files | 92 passed, 1 skipped (`deltalake` is not installed) |
+| `tests/differential -k distributed` | no result: it ran for three hours with no output, and the job was stopped |
+
+The last step's silence was one hung test, found by rerunning it unbuffered with a 600 s per-test timeout, on the branch and on main side by side:
+
+| `tests/differential -k distributed` (652 tests) | Passed | Failed |
+|---|---:|---:|
+| branch, `5d0faded` (`prodjob_udz71r3wkknk49stmuuh9hlpmb`) | 651 | 1 |
+| main, `7ebe994c` (`prodjob_7ml91wwv89j9428fr4824ew86k`) | 648 | 4 |
+
+Both fail `test_diff_distributed_map_stage.py::test_map_then_distinct_matches_duckdb`, which waits in `ray.wait` until the timeout, so the hang predates the branch. Main's three other failures are `test_group_keys_hash_consistently_across_reducers[k, g, f]` calling `fetchone()` on a DuckDB 2.0 relation, which the branch's `4b37d311` already fixes. The A6 commit had its own run before it reached the branch: `prodjob_qrbwxdbzgaur9hmpkarx4kctki` at `d9189cfa`, 114, 158 and 672 passed across its three test steps. The H6 machine-class probe ran on a g5 node, `prodjob_q7fdpfsbcmba5eykys42zmqeid`, and exited 0.
+
+### Found and not fixed: a distributed read after an overwrite returns the replaced rows on NFS
+
+`test_distributed_read_after_overwrite` writes three rows, reads them distributed on two workers, overwrites the file with five, and reads again. It fails at round 0 on the branch and on main `7ebe994c` alike (`prodjob_cz3t3wenadgigybfsf3tpmqp5l`, both of its runs): the second read returns the three replaced rows. It passes on a single host, where it was written.
+
+`/mnt/cluster_storage` is NFSv4 mounted from a proxy at 127.0.0.1, without `nocto`. A probe (`prodjob_ybn7hlafkq5p9mk8c19fvk1izu`) overwrote a file from the driver and read its size and mtime on all eight workers at once, eight rounds. Every `os.stat` and every pyarrow `LocalFileSystem.get_file_info` on a worker returned the old size and mtime (782 bytes, not 798), 64 of 64; `fstat` on a freshly opened descriptor returned the new ones, as did a `stat` taken after that open, and a plain `stat` five seconds later was fresh too. That fits the NFS client's attribute cache, which an open revalidates under close-to-open; the cache itself was not inspected. The worker computes the cache key from that stale `stat`, matches its entry for the old file, and serves the old batches.
+
+Stat-ing through an open fixes the test (`prodjob_4uygs59dqk8k7snubnmcha2cdj`: 2 runs of 12 rounds, and 138 distributed, shuffle and spill tests) but was not landed, because of what it costs on NFS (`prodjob_evtcpyzen8lcy2a1zk8tlbu93s`, 2,000 files):
+
+| | `stat` | open + `fstat` |
+|---|---:|---:|
+| `files_version`, NFS | 12.6 ms | 2,180 ms |
+| `files_version`, local disk | 10.2 ms | 8.7 ms |
+| `read.parquet` of the 2,000 files, single node, NFS | 160 ms | 166 ms |
+
+The single-node read barely moves because the driver keys on its own directory listing. Everything that falls back to stat-ing would pay about 1 ms per file per query, the worker's warm scan-cache path included. The owner of `7ebe994c` is preparing a different fix: keying the worker's cache on the version the driver planned against, shipped with the splits, which costs no I/O on a worker. Until that lands, a distributed read on shared NFS within a few seconds of an overwrite can return the previous file's rows.
+
+## Seven changes, each A/B'd on one node: TPC-H q17 under DuckDB at every scale, q19 too (by 2% at sf100), q15 at sf1 (2026-12-22)
 
 One m6id.16xlarge per job, DuckDB 2.0.1. Each A/B ran its arms in one job on one node,
 alternating, best of two runs per arm, every answer checked against DuckDB.
