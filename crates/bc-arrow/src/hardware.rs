@@ -323,14 +323,39 @@ fn measure_usable_cores() -> usize {
 /// Stated rather than hidden: H2O q3 and q7 (`GROUP BY id3`, 100k string groups) are 11-17%
 /// slower at the full width in both rounds, the large-box pattern on its two most
 /// bandwidth-bound shapes, and still 0.62-0.68x DuckDB.
+///
+/// **A quota runs every core it grants.** The trade is about siblings sharing a core, which
+/// happens when the threads fill every CPU they may run on. A CFS quota or a scheduler grant
+/// below the CPUs the process can reach does not confine its threads to that many CPUs: they
+/// spread one per physical core first, so most of the siblings the formula above discounts are
+/// never paired. Measured on Anyscale's 64-CPU (32 physical) Xeon 8375C granted 45, interleaved
+/// rounds of the same binary at each width, `b/duckdb` geomean:
+///
+/// | suite | 30 (the formula) | 36 (the formula on 32 cores) | 45 (every grant) |
+/// |---|---:|---:|---:|
+/// | TPC-H sf1 (22) | 0.749 | 0.756 | **0.740** |
+/// | TPC-H sf10 in memory (22) | 0.962 | 0.916 | **0.912** |
+/// | TPC-H sf10 Parquet (22) | **0.892** | 0.902 | **0.891** |
+/// | TPC-H sf100 Parquet (22) | 0.979 | 0.976 | **0.966** |
+/// | TPC-DS sf10 Parquet (97) | **0.949** | 0.958 | 0.952 |
+/// | H2O join (5) | 0.712 | 0.677 | **0.646** |
+///
+/// TPC-DS is the one suite that does not gain: of its short queries some lose 6-16% at the full
+/// width and others win by as much.
 #[must_use]
 pub fn operator_cores() -> usize {
-    operator_width(usable_cores(), crate::CpuTopology::detect().smt_width())
+    let reachable = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    operator_width(
+        usable_cores(),
+        reachable,
+        crate::CpuTopology::detect().smt_width(),
+    )
 }
 
-/// [`operator_cores`]' arithmetic, for `usable` logical cores at `smt` siblings per core.
-fn operator_width(usable: usize, smt: usize) -> usize {
-    if smt <= 1 {
+/// [`operator_cores`]' arithmetic, for `usable` cores' worth of time on `reachable` logical
+/// CPUs at `smt` siblings per core.
+fn operator_width(usable: usize, reachable: usize, smt: usize) -> usize {
+    if smt <= 1 || usable < reachable {
         return usable;
     }
     let physical = usable.div_ceil(smt);
@@ -429,12 +454,41 @@ mod tests {
     /// siblings; a host with no SMT runs every core either way.
     #[test]
     fn operator_width_runs_every_sibling_only_on_a_small_host() {
-        assert_eq!(operator_width(8, 2), 8, "4 physical cores: every sibling");
-        assert_eq!(operator_width(16, 2), 16, "8 physical cores: every sibling");
-        assert_eq!(operator_width(18, 2), 12, "9 physical cores: 9 + 9/3");
-        assert_eq!(operator_width(96, 2), 64, "48 physical cores: 48 + 48/3");
-        assert_eq!(operator_width(96, 1), 96, "no SMT: every core");
-        assert_eq!(operator_width(1, 2), 1);
+        assert_eq!(
+            operator_width(8, 8, 2),
+            8,
+            "4 physical cores: every sibling"
+        );
+        assert_eq!(
+            operator_width(16, 16, 2),
+            16,
+            "8 physical cores: every sibling"
+        );
+        assert_eq!(operator_width(18, 18, 2), 12, "9 physical cores: 9 + 9/3");
+        assert_eq!(
+            operator_width(96, 96, 2),
+            64,
+            "48 physical cores: 48 + 48/3"
+        );
+        assert_eq!(operator_width(96, 96, 1), 96, "no SMT: every core");
+        assert_eq!(operator_width(1, 1, 2), 1);
+    }
+
+    /// A quota below the CPUs the threads may run on runs every core it grants; a host whose
+    /// every reachable CPU is granted keeps the sibling discount.
+    #[test]
+    fn operator_width_runs_a_quota_whole() {
+        assert_eq!(
+            operator_width(45, 64, 2),
+            45,
+            "45 granted of 64: every grant"
+        );
+        assert_eq!(operator_width(64, 64, 2), 42, "all 64 granted: 32 + 32/3");
+        assert_eq!(
+            operator_width(96, 96, 2),
+            64,
+            "the box the discount was measured on"
+        );
     }
 
     #[test]

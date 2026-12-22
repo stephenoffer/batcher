@@ -457,7 +457,8 @@ pub fn auto_width(opts: &ExecOptions, sources: &[Vec<RecordBatch>], plan: &RelOp
     // logical CPU — pay 4-6% for it. An adaptive rule keyed on morsels-per-thread was tried
     // and abandoned: `max_useful_workers` is byte-aware, so a wide table clears any threshold
     // that a narrow one does, and it selected the wide width for TPC-H and TPC-DS too
-    // (0.838x / 1.154x — the 96 column, exactly).
+    // (0.838x / 1.154x — the 96 column, exactly). Under a CPU quota below the CPUs the
+    // threads may run on, `operator_cores` is every granted core instead; its doc has why.
     //
     // A plan that only groups one relation is the exception (`RelOp::is_join_free_aggregate`):
     // H2O's groupby queries ran 8-13% faster on every logical CPU.

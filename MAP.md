@@ -3314,7 +3314,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/sample_sort/lowcard.rs` | 197 | Rank-routing for a **single low-cardinality string sort key**. |
 | `ops/sample_sort/mod.rs` | 772 | Single-node parallel full sort by **sample-sort**. |
 | `ops/window_stream.rs` | 687 | Bounded-memory window execution for a partition that does not fit the envelope. |
-| `par.rs` | 3747 | The multi-core executor. |
+| `par.rs` | 3748 | The multi-core executor. |
 | `rusage.rs` | 192 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
 | `stream/breaker.rs` | 663 | The breakers: operators that must see all of their input before they can emit any output. |
@@ -3578,7 +3578,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 |---|---|---|
 | `dtype_name.rs` | 226 | The cast dtype-*name* grammar — the one place a wire name becomes an Arrow type. |
 | `float_ident.rs` | 246 | The engine's one definition of **float identity**. |
-| `hardware.rs` | 423 | Host CPU capability detection for adaptive execution. |
+| `hardware.rs` | 448 | Host CPU capability detection for adaptive execution. |
 | `hash.rs` | 308 | The one hash whose value crosses a process boundary. |
 | `isa.rs` | 231 | The host's instruction-set capabilities, in full. |
 | `lib.rs` | 234 | `bc-arrow` — Arrow building blocks shared across the engine. |
