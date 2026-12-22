@@ -94,8 +94,10 @@ def memoize_by_content(plan: LogicalPlan, name: str, compute: Callable[[LogicalP
 
     `compute` must be a pure function of the plan's content, and its result is shared across
     callers, so return an immutable value (a `frozenset`, a tuple). A plan that can only be
-    keyed by identity (an opaque UDF node) still memoizes correctly: its key is then the
-    identity, and a rebuilt plan misses, which is only ever a cost.
+    keyed by identity (an opaque UDF node) is computed every time instead: its key would be
+    its address, which CPython hands to the next object once this one is freed, and this memo
+    holds no reference to stop that -- so a later plan with a *different* function inherits
+    the answer (`content_memo_key`).
 
     Args:
         plan: The plan to analyze.
@@ -106,7 +108,10 @@ def memoize_by_content(plan: LogicalPlan, name: str, compute: Callable[[LogicalP
     Returns:
         What `compute(plan)` returned the first time this content was analyzed.
     """
-    key = (name, plan.content_key())
+    content = content_memo_key(plan)
+    if content is None:
+        return compute(plan)
+    key = (name, content)
     with _CONTENT_MEMO_LOCK:
         hit = _CONTENT_MEMO.get(key, _UNSET)
         if hit is not _UNSET:

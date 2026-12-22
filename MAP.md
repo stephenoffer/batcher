@@ -2785,7 +2785,7 @@ String free functions, in two halves: building text and reading structure out of
 |---|---|---|
 | `_setops.py` | 84 | What makes two set-operation branches compatible. |
 | `aggregate.py` | 320 | Grouping and ordering logical nodes: `Aggregate` and `Sort` (and their specs). |
-| `base.py` | 516 | `LogicalPlan` — the base class for declarative plan nodes. |
+| `base.py` | 521 | `LogicalPlan` — the base class for declarative plan nodes. |
 | `join.py` | 547 | Join logical nodes: `JoinOutputCol`, `Join`, `AsofJoin` and `RangeJoin`. |
 | `map_batches.py` | 210 | The opaque Python stage: `MapBatches`, behind `map_batches`, `map`, `flat_map` and `filter(fn)`. |
 | `relational.py` | 546 | Row-wise and set relational logical nodes. |
