@@ -205,14 +205,15 @@ def cmd_mem(args: argparse.Namespace) -> int:
     return 0
 
 
-#: Which part of a run a sampled stack is in: the *outermost* frame that is one of these
-#: functions, as a phase contains whatever it calls, engine calls included. Read off the code
-#: that runs rather than the phase recorder, so it is an independent account of the clock.
-#: Inside the executing phase the engine call itself is told apart (`_sampled_part`).
+#: Which part of a run a sampled stack is in: the *nearest* enclosing frame that is one of
+#: these functions, as the profile charges a nested run to its own phases and a phase only for
+#: what it spent besides them. Read off the code that runs rather than the phase recorder, so
+#: it is an independent account of the clock. Inside the executing phase the engine call itself
+#: is told apart (`_sampled_part`).
 _SAMPLED_PARTS = {
     "reuse_common_subplans": "shared subplans",
     "planning_source_stats": "reading stats",
-    "optimize_full": "optimizing",
+    "_optimize": "optimizing",  # the phase wraps this whole call, NDV seeding included
     "_admit": "admission",
     "_execute_in_memory": "executing",
     "run_chunked": "executing",
@@ -232,28 +233,32 @@ def _engine_call_line() -> int:
 
 
 def _sampled_part(frame, call_line: int) -> str:
-    stack = []
+    innermost = frame
     while frame is not None:
-        stack.append(frame)
+        part = _SAMPLED_PARTS.get(frame.f_code.co_name)
+        if part is not None:
+            in_engine = (
+                innermost.f_code.co_name == "execute_local_metered"
+                and innermost.f_lineno == call_line
+            )
+            return "engine" if part == "executing" and in_engine else part
         frame = frame.f_back
-    innermost = stack[0] if stack else None
-    for outer in reversed(stack):
-        part = _SAMPLED_PARTS.get(outer.f_code.co_name)
-        if part is None:
-            continue
-        in_engine = (
-            innermost is not None
-            and innermost.f_code.co_name == "execute_local_metered"
-            and innermost.f_lineno == call_line
-        )
-        return "engine" if part == "executing" and in_engine else part
     return "unphased"
 
 
 def _sample(seen: Counter, stop: threading.Event, thread: int, call_line: int) -> None:
-    """Count, every millisecond until `stop`, which part `thread` is in."""
+    """Weigh, every millisecond until `stop`, which part `thread` is in by the time since.
+
+    Weighted by the gap rather than counted: this thread needs the GIL to wake, and while the
+    main thread runs Python it gets it back only at the switch interval (5 ms) against every
+    millisecond while the engine runs with the GIL released. Counted, a Python-heavy phase was
+    under-sampled several-fold (optimization read 9% of samples against 33% of the clock).
+    """
+    last = time.perf_counter()
     while not stop.wait(0.001):
-        seen[_sampled_part(sys._current_frames().get(thread), call_line)] += 1
+        now = time.perf_counter()
+        seen[_sampled_part(sys._current_frames().get(thread), call_line)] += now - last
+        last = now
 
 
 def _profiled_parts(profile) -> dict[str, float]:
@@ -293,7 +298,7 @@ def cmd_coverage(args: argparse.Namespace) -> int:
                     "query": args.query,
                     "run": run,
                     "total_ms": round(profile.total_ms, 3),
-                    "samples": total,
+                    "sampled_ms": round(total * 1000, 3),
                     "profile_share": {k: round(v / profile.total_ms, 4) for k, v in parts.items()},
                     "sampled_share": {k: round(v / total, 4) for k, v in seen.items()},
                 }

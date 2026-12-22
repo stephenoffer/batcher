@@ -170,7 +170,7 @@ The public, fluent, lazy, expression-first API surface.
 |---|---|---|
 | `_join_helpers.py` | 322 | Module-level helpers for `Dataset`: argument coercion and join wiring. |
 | `_varargs.py` | 69 | Sequence flattening for the `Dataset` verbs' varargs positions. |
-| `executors.py` | 702 | Execution strategies and their registry (the conductor's wiring). |
+| `executors.py` | 710 | Execution strategies and their registry (the conductor's wiring). |
 | `functions.py` | 821 | Top-level expression constructors re-exported for the public API. |
 | `group_apply.py` | 285 | Per-group Python callbacks: the machinery behind `GroupBy.map_groups`. |
 | `groupby.py` | 1204 | `GroupBy` — an in-progress grouped aggregation produced by `Dataset.group_by`. |
@@ -2812,7 +2812,7 @@ How a `QueryProfile` becomes something a person can read.
 | module | lines | what it is |
 |---|---|---|
 | `cells.py` | 118 | One operator's worth of rendered text: its estimate, its share bar, its notes. |
-| `layout.py` | 495 | Columns, sections, and the order they appear in — the profile as a page. |
+| `layout.py` | 497 | Columns, sections, and the order they appear in — the profile as a page. |
 | `options.py` | 151 | The knobs and the presentation vocabulary the profile renderer draws with. |
 | `tree.py` | 171 | Recovering the shape of a plan tree from a flat, pre-ordered operator list. |
 

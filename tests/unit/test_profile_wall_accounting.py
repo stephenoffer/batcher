@@ -42,8 +42,9 @@ def test_each_part_of_the_clock_is_named_and_the_remainder_is_uncovered():
     usage = QueryUsage(wall_ms=30.0, setup_ms=4.0, finish_ms=1.0, ffi_ms=5.0)
     phases = (
         ("collect_source_stats", "reading stats", 2.0),
-        ("kyber.optimize_full", "optimizing", 20.0),
+        ("kyber.optimize_full", "optimizing", 15.0),
         ("carbonite.validate", "admission", 1.0),
+        ("kyber.optimize_full", "optimizing", 5.0),  # a phase that ran twice is one line
         ("core.execute", "executing", 70.0),
     )
     profile = _profile(usage=usage, phases=phases)
@@ -60,7 +61,7 @@ def test_each_part_of_the_clock_is_named_and_the_remainder_is_uncovered():
         ("executing, other", "30%"),  # 70 ms phase, 40 ms of it the engine call
         ("uncovered", "7%"),
     ]:
-        line = next(ln for ln in section.splitlines() if ln.strip().startswith(name))
+        [line] = [ln for ln in section.splitlines() if ln.strip().startswith(name)]
         assert share in line, f"{name}: {line}"
     assert "elsewhere" not in section
 
@@ -69,6 +70,24 @@ def test_a_profile_without_phases_keeps_the_single_remainder():
     """The control: a distributed or older profile has nothing to split it with."""
     text = render_profile(_profile(), analyze=True)
     assert "elsewhere" in text and "uncovered" not in text
+
+
+def test_a_shared_subtree_is_not_counted_twice():
+    """Reuse runs a shared subtree through the relational run, whose phases join the profile.
+
+    So the reuse phase records only what it spent besides them. Counted whole, it contained
+    those phases and the profile summed past its own wall clock: on TPC-DS q5 at sf10 the
+    phases came to roughly twice the run, and "uncovered" read a false zero.
+    """
+    n = 400_000
+    t = bt.from_pydict({"k": [i % 5000 for i in range(n)], "v": [i / n for i in range(n)]})
+    shared = t.filter(bt.col("v") > 0.2).group_by("k").agg(s=bt.col("v").sum())
+    query = shared.union(shared)
+    profile = run_profiled(query._plan, query._sources, query.columns)
+    names = [name for name, _, _ in profile.phases]
+    assert names.count("kyber.optimize_full") >= 2, "the shared subtree ran no phases of its own"
+    assert "subplan_reuse" in names
+    assert sum(ms for _, _, ms in profile.phases) <= profile.total_ms
 
 
 def test_a_profiled_query_records_its_phases_and_the_engine_brackets():

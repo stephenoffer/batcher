@@ -264,10 +264,18 @@ class LocalNativeExecutor:
             # A phase of its own: executing a shared subtree once happens here, before the
             # relational run's phases begin, and on a query's first run it is most of the
             # clock (TPC-DS q5 at sf10 left 48% of a profiled run unaccounted without it).
+            # Each shared subtree runs through `run_relational`, whose phases land in the same
+            # profile, so this one records only what reuse spent besides them: the phases stay
+            # disjoint and the profile's sum never counts a millisecond twice.
+            profile = ctx.profile
+            nested = len(profile.phases) if profile is not None else 0
             phases.begin("subplan_reuse")
             mark = time.perf_counter()
             run_plan, run_sources = reuse_common_subplans(plan, sources, ctx)
-            phases.record("subplan_reuse", time.perf_counter() - mark, profile=ctx.profile)
+            spent = time.perf_counter() - mark
+            if profile is not None:
+                spent -= sum(ms for _, _, ms in profile.phases[nested:]) / 1000.0
+            phases.record("subplan_reuse", spent, profile=profile)
             return run_relational(run_plan, run_sources, ctx, distributed=False)[0]
 
         return _cached_or_run(plan, sources, ctx, run)

@@ -254,11 +254,13 @@ def _breakdown(
     rows.append(("result output", usage.finish_ms, "narrowing, coalescing the batches"))
     rows.append(("FFI crossing", usage.ffi_ms, "batches across the boundary, the GIL"))
     executing = 0.0
+    named: dict[str, float] = {}  # a phase that ran more than once is one line, summed
     for name, label, ms in profile.phases:
         if name.startswith("core.execute"):
             executing += ms
         else:
-            rows.append((label, ms, ""))
+            named[label] = named.get(label, 0.0) + ms
+    rows.extend((label, ms, "") for label, ms in named.items())
     engine = usage.setup_ms + usage.wall_ms + usage.finish_ms + usage.ffi_ms
     if executing:
         rows.append(("executing, other", max(0.0, executing - engine), "around the engine call"))
