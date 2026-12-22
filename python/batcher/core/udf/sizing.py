@@ -226,21 +226,23 @@ def timed_source(source, gen: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBat
 
     Times only the source iteration (rows / elapsed) and folds it into the learned readahead
     signal, so the next run can deepen the prefetch for a slow source. Timing is a driver-side
-    counter — it touches no row and cannot change what is yielded."""
+    counter — it touches no row and cannot change what is yielded.
+
+    Only a read that reached the end is a sample. Recorded on every exit, a read that ran out
+    of memory, was cancelled or was abandoned by its consumer folded the rows it had reached
+    over the time it had taken, which is a throughput nothing measured."""
 
     ident = None
     with contextlib.suppress(Exception):
         ident = source.identity()
     rows = 0
     t0 = time.perf_counter()
-    try:
-        for batch in gen:
-            rows += batch.num_rows
-            yield batch
-    finally:
-        elapsed = time.perf_counter() - t0
-        if ident is not None and rows > 0 and elapsed > 0.0:
-            fold_ema(_SCAN_TPUT_NS, ident, rows / elapsed)
+    for batch in gen:
+        rows += batch.num_rows
+        yield batch
+    elapsed = time.perf_counter() - t0
+    if ident is not None and rows > 0 and elapsed > 0.0:
+        fold_ema(_SCAN_TPUT_NS, ident, rows / elapsed)
 
 
 #: Per-row width past which byte-adaptive batching has nothing left to give: the chunk is

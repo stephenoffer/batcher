@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1662 Python modules across 238 packages and 358 Rust files across 14 crates.
+Covering 1663 Python modules across 238 packages and 358 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -352,7 +352,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `autoconfig.py` | 205 | Zero-config resolution: sense the machine once, and pin it for the query's scope. |
 | `chunked.py` | 578 | Run a scan-heavy plan with its largest input streamed into the engine, not read up front. |
 | `chunked_sideways.py` | 661 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
-| `fast_path.py` | 254 | The small-query fast path: Kyber and the engine, and nothing else. |
+| `fast_path.py` | 263 | The small-query fast path: Kyber and the engine, and nothing else. |
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 97 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
@@ -369,7 +369,7 @@ The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata fl
 | `execute.py` | 104 | Run an admitted plan through the local engine, and give the result its declared types. |
 | `learning_loops.py` | 151 | Close the learning loops: what a completed run measured flows back to the learners. |
 | `planning.py` | 129 | Plan and admit: one Kyber run over the plan, then one Carbonite verdict on the result. |
-| `relational.py` | 394 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
+| `relational.py` | 412 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 
 ### `batcher/api/security/` — 5 · conductor
 
@@ -406,7 +406,7 @@ Accelerator reporting (`accelerators`, `show_accelerators`, `measure_energy`).
 
 | module | lines | what it is |
 |---|---|---|
-| `energy.py` | 93 | Collecting what a pipeline drew, and folding the measurement back into what is learned. |
+| `energy.py` | 95 | Collecting what a pipeline drew, and folding the measurement back into what is learned. |
 | `node.py` | 74 | What is wrong with the *node*, as distinct from what is wrong with its accelerators. |
 | `planning.py` | 51 | What the optimizer made of the fleet — the half of a report the hardware does not say. |
 | `report.py` | 481 | Assembling the accelerator report, and saying the part a reader would otherwise miss. |
@@ -521,7 +521,7 @@ Conductor adaptive-tuning: activate the learned decisions and close the feedback
 
 | module | lines | what it is |
 |---|---|---|
-| `decisions.py` | 377 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
+| `decisions.py` | 429 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
 
 ### `batcher/ml/` — 6 · front-end
 
@@ -1242,7 +1242,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `measured_selectivity.py` | 78 | Filter selectivity derived from what Core measured, per plan signature. |
 | `measured_width.py` | 106 | Output row width derived from what Core measured, per plan signature. |
 | `metadata_answer.py` | 438 | Answer terminals from metadata alone — Kyber's metadata-first decision layer. |
-| `ols.py` | 279 | Shared OLS sufficient statistics for Kyber's learned crossover models. |
+| `ols.py` | 287 | Shared OLS sufficient statistics for Kyber's learned crossover models. |
 | `pass_base.py` | 74 | The optimizer context — shared analysis threaded through every rule. |
 | `properties.py` | 305 | Physical properties — what a plan node *delivers*, and what its parent *requires*. |
 | `registry.py` | 282 | The Kyber rule registry — where rules are discovered and assembled. |
@@ -1717,7 +1717,7 @@ Carbonite memory governance: the buffer pool, pressure sensing, estimation.
 | `learned.py` | 586 | Learned per-family memory model — turn measured `m_peak_bytes` into sizing. |
 | `ledger.py` | 72 | The memory ledger: reserved, resident, and unaccounted bytes as separate figures. |
 | `pool.py` | 422 | The buffer pool — Carbonite's reserve-before-allocate accounting. |
-| `pressure.py` | 466 | Live memory-pressure sensing — Carbonite's view of how full RAM is. |
+| `pressure.py` | 472 | Live memory-pressure sensing — Carbonite's view of how full RAM is. |
 | `probe.py` | 412 | What this process may actually allocate — host RAM, the cgroup cap, and live headroom. |
 | `reclaim.py` | 296 | Handing the allocator's arena back when a query is about to go out of core. |
 
@@ -1876,9 +1876,9 @@ Execution of pipelines containing `map_batches` (opaque Python/ML operators).
 | `lifecycle.py` | 90 | Build and tear down a `map_batches` UDF instance (Core, layer 3). |
 | `processes.py` | 457 | The warm, shared process pool that runs CPU-bound `map_batches` UDFs off the GIL. |
 | `resilience.py` | 304 | Retry and timeout policy wrapping a per-batch `map_batches` call (Core, layer 3). |
-| `sizing.py` | 286 | What the streaming UDF path learned last run, folded back into this run's sizing. |
+| `sizing.py` | 288 | What the streaming UDF path learned last run, folded back into this run's sizing. |
 | `strategy.py` | 498 | How a `map_batches` `fn` is run: threads vs processes, and the per-batch row count. |
-| `stream.py` | 522 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
+| `stream.py` | 526 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
 
 ### `batcher/governance/` — 3 · subsystem
 
@@ -2874,6 +2874,7 @@ Per-expression output-type inference — a column's Arrow type before the engine
 
 | module | lines | what it is |
 |---|---|---|
+| `failure_evidence.py` | 141 | Failed runs, kept apart from what successful runs teach. |
 | `hardware_scope.py` | 156 | Scoping learned parameters to the machine that measured them. |
 | `hub.py` | 482 | `MetadataHub` — the façade over a `MetadataBackend`. |
 | `io_stats.py` | 259 | Observed per-source I/O throughput — measured on read, captured for prediction. |

@@ -42,6 +42,7 @@ __all__ = [
     "learned_num_workers",
     "learned_output_rows",
     "record_distributed",
+    "record_failed_run",
     "record_join_outcomes",
     "record_run_feedback",
     "spill_compression_scope",
@@ -350,6 +351,57 @@ def record_distributed(
     was (`carbonite.policies.record_shuffle_window` is the recorder for that evidence).
     """
     record_join_outcomes(hub, logical_opt, decisions, wall_ms, distributed=True)
+
+
+def record_failed_run(
+    hub: MetadataHub | None,
+    plan: LogicalPlan,
+    planned: list[tuple[LogicalPlan, list[BuildSideDecision]]],
+    exc: BaseException,
+    wall_ms: float,
+) -> None:
+    """Keep a run that raised as failure evidence, apart from what successful runs teach.
+
+    The closers above run only after a run returns, so a run that ran out of memory left
+    nothing behind and the next plan repeated it. This keeps it under the shape (`"query"`)
+    and, for a plan with one join, under the strategy that join ran (`"join"`), keyed as the
+    join bandit keys its arms. Nothing is folded into a success statistic.
+
+    Args:
+        hub: The metadata hub, or `None` when learning is off.
+        plan: The plan as written, which the success statistics key the shape by.
+        planned: The optimized plan and its join decisions, once optimization finished; empty
+            when the run failed before that.
+        exc: The exception the run raised.
+        wall_ms: Wall time from the run's start to the failure.
+    """
+    if hub is None:
+        return
+    try:
+        from batcher.kyber.signature import plan_signature
+        from batcher.metadata.failure_evidence import failure_kind, record_failure
+
+        kind = failure_kind(exc)
+        record_failure(hub, "query", plan_signature(plan), kind, wall_ms)
+        for logical_opt, decisions in planned:
+            joins = _all_joins(logical_opt)
+            if len(joins) != 1 or len(decisions) != 1:
+                continue
+            join, dec = joins[0], decisions[0]
+            # The bandit drops residency from its keys; so does this, or the evidence lands
+            # under a key its reader never asks for.
+            context = dataclasses.replace(dec.context, residency=None) if dec.context else None
+            record_failure(
+                hub,
+                "join",
+                dec.signature or plan_signature(join),
+                kind,
+                wall_ms,
+                arm=join.strategy or "hash",
+                context=context,
+            )
+    except Exception as err:  # pragma: no cover - recording must never mask the failure
+        note_suppressed("api", "record a failed run", err)
 
 
 # --- small shared helpers --------------------------------------------------------------------

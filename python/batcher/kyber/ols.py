@@ -30,6 +30,8 @@ stationary traces.
 
 from __future__ import annotations
 
+import math
+
 __all__ = ["MIN_SAMPLES", "fit_ols", "ols_update"]
 
 # Trust a fit only after enough spread-out samples — single-run timings are noisy, so a
@@ -120,6 +122,10 @@ def ols_update(s: dict, x: float, y: float) -> dict:
     `held`, the runs since that evidence started, kept out of the line (`held_n` counts them);
     and `resets`, how many shifts it has acted on.
 
+    A run with a non-finite `x` or `y` is not evidence and leaves the state as it was: the
+    callers' `<= 0` guards let a NaN through, and one NaN in the moments is a NaN in every
+    later fit of the line.
+
     Args:
         s: The prior statistics, or an empty dict to start a new bucket.
         x: The observation's independent value (typically a row count).
@@ -128,6 +134,8 @@ def ols_update(s: dict, x: float, y: float) -> dict:
     Returns:
         The updated statistics dict.
     """
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return dict(s)
     prior = s if _is_centered(s) else {}
     line = {k: prior[k] for k in _LINE_FIELDS if k in prior}
     held = prior.get("held") or {}

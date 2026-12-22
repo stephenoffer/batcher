@@ -13,6 +13,7 @@ level to throttle / spill / pause. The monitor only *measures* — it never acts
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING
@@ -461,6 +462,11 @@ def record_flap_rate(
 
     Core measures how often the pressure level reversed direction over a run and reports
     it here; the value is smoothed so a single noisy run doesn't jerk the hysteresis. A
-    scheduling signal only — never a result."""
+    scheduling signal only — never a result.
+
+    A non-finite rate is dropped before the clamp, which would turn a NaN into a real 0.0:
+    `max(0.0, nan)` is `0.0`, recorded as a run that never flapped."""
+    if not math.isfinite(flap_rate):
+        return
     rate = min(1.0, max(0.0, flap_rate))
     record_smoothed_scalar(hub, _flap_namespace(), _FLAP_KEY, rate, config)

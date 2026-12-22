@@ -176,6 +176,8 @@ The join numbers also record the conditions they were measured under. The thresh
 
 The cost lines behind the GPU/CPU, hash/sort-merge, and broadcast/shuffle thresholds also notice when the cost they describe changes. Once a line has 16 runs, each new run is checked against how far it lands from the line's prediction, measured against the line's own noise. An error under 10% of the prediction never counts. When runs keep landing well off the line, Batcher drops it and plans as it did before that line existed, from a broader line where one fits and otherwise from the default, until eight runs at the new cost have been fitted. That takes at least four such runs close together, so a single slow run or a short burst doesn't do it. Older runs also count for a little less with each new one, so a line reflects roughly its last 500 runs.
 
+A single-node query that runs out of memory, is cancelled, or raises isn't counted as a sample of what its plan costs. Its time says only how long it ran before it stopped, so counting it would read as a fast run. Batcher keeps it apart instead, with its kind and what it cost, under the query's shape and the join strategy it ran. A read or a GPU `map_batches` stage that doesn't finish likewise teaches no throughput or batch size.
+
 Statistics about the *data* are not scoped this way. Distinct counts, quantiles, column widths, and selectivities are the same wherever the data is read, so every machine that touches the dataset shares them.
 
 ## Out-of-core spilling
