@@ -21,7 +21,7 @@ from batcher.kyber.cost import CostModel
 from batcher.kyber.cost.placement import prefers_locality as placement_advice
 from batcher.kyber.cpu_shares import class_ir_tag, recommend_num_cpus
 from batcher.plan.ids import OpId
-from batcher.plan.logical import LogicalPlan
+from batcher.plan.logical import LogicalPlan, Scan
 from batcher.plan.physical import PhysicalOp, PlanProperties
 from batcher.plan.resource import ResourceBounds
 from batcher.plan.visitor import children, walk
@@ -556,6 +556,9 @@ def annotate_ops(
                         materializes=materializes,
                     ),
                     inputs=tuple(op_id_of[id(c)] for c in children(node)),
+                    # A scan names its source, so a consumer can read the estimates above it per
+                    # source (`api.orchestration.chunked` ranks driving scans by what they keep).
+                    params={"source_id": node.source_id} if isinstance(node, Scan) else {},
                     properties=PlanProperties(
                         est_rows=rows,
                         # Publish the width the envelope above was sized with, so a consumer

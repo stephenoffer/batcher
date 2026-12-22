@@ -518,14 +518,53 @@ def _held_limit() -> int:
 
 
 def _driving_source(sources: list[Source], opt: PhysicalPlan, input_bytes_of) -> int | None:
-    """The scanned source with the most projected bytes, if it can read itself in chunks."""
+    """The chunked source whose filters keep the most projected bytes, or None.
+
+    None when the source reading the most bytes cannot read itself in chunks: the plan then
+    stays on the resident path, as it always has. Otherwise the driving scan streams and every
+    other one is held and hashed, so among the sources that can stream, what each one *keeps*
+    decides, not what it reads. Ranked on bytes read, TPC-H q16 at sf100 drove `part` (four
+    columns, two of them strings) over `partsupp` (two integers), whose 80M rows the engine then
+    held and hashed for ~150 ms a run; the filters above `part` keep 15% of it.
+    """
     scanned = [i for i in opt.scanned_source_ids() if i < len(sources)]
     if not scanned:
         return None
     if any(opt.source_limits.get(i) is not None for i in scanned):
         return None  # a pushed row cap is a property of the whole read, not of each chunk
-    driving = max(scanned, key=input_bytes_of)
-    return driving if callable(getattr(sources[driving], "iter_chunks", None)) else None
+    streams = [i for i in scanned if callable(getattr(sources[i], "iter_chunks", None))]
+    if max(scanned, key=input_bytes_of) not in streams:
+        return None
+    kept = _kept_shares(opt)
+    return max(streams, key=lambda i: input_bytes_of(i) * kept.get(i, 1.0))
+
+
+def _kept_shares(opt: PhysicalPlan) -> dict[int, float]:
+    """Per scanned source, the share of its rows the filters directly above its scan keep.
+
+    Read from the plan's own estimates: the rows of the highest `Filter` in the run of filters
+    and projections over the scan, against the scan's. A source scanned more than once, or
+    whose estimates are missing, keeps its full size, which is the old ranking.
+    """
+    parent = {i: op for op in opt.ops for i in op.inputs}
+    shares: dict[int, float] = {}
+    seen: set[int] = set()
+    for op in opt.ops:
+        source = op.params.get("source_id") if op.kind == "Scan" else None
+        if source is None:
+            continue
+        if source in seen:
+            shares.pop(source, None)
+            continue
+        seen.add(source)
+        rows, kept, node = op.properties.est_rows, None, parent.get(op.op_id)
+        while node is not None and node.kind in ("Filter", "Project"):
+            if node.kind == "Filter":
+                kept = node.properties.est_rows
+            node = parent.get(node.op_id)
+        if kept is not None and rows > 0 and 0 <= kept <= rows:
+            shares[source] = kept / rows
+    return shares
 
 
 def _schema_carrier(source: Source, projection: list[str] | None) -> pa.RecordBatch | None:
