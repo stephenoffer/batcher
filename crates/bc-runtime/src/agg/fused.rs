@@ -156,7 +156,41 @@ macro_rules! block_loop {
     };
 }
 
+/// What an accumulator computes, when another in the same scan may compute the same vector.
+///
+/// `Counter` is `CountStar` and `CountNoNull`: one update arm, `counts[g] += 1`, that never
+/// reads a value. `SumF64` is a no-null `Float64` sum, keyed by the slice it reads: equal
+/// slices give equal sums, added in the same row order by the same arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shared {
+    Counter,
+    SumF64(*const f64, usize),
+}
+
 impl FusedAcc<'_> {
+    /// The vector this accumulator computes, if another in the scan may compute it too.
+    fn shared(&self) -> Option<Shared> {
+        match self {
+            FusedAcc::CountStar { .. } | FusedAcc::CountNoNull { .. } => Some(Shared::Counter),
+            FusedAcc::SumF64NoNull { v, .. } => Some(Shared::SumF64(v.as_ptr(), v.len())),
+            _ => None,
+        }
+    }
+
+    /// Take `owner`'s state, which [`Self::shared`] says is the one this would have computed.
+    fn fill_from(&mut self, owner: &FusedAcc<'_>) {
+        match (self, owner) {
+            (
+                FusedAcc::CountStar { counts } | FusedAcc::CountNoNull { counts },
+                FusedAcc::CountStar { counts: ran } | FusedAcc::CountNoNull { counts: ran },
+            ) => counts.clone_from(ran),
+            (FusedAcc::SumF64NoNull { sums, .. }, FusedAcc::SumF64NoNull { sums: ran, .. }) => {
+                sums.clone_from(ran);
+            }
+            _ => unreachable!("only accumulators with equal `shared` keys are paired"),
+        }
+    }
+
     /// Apply rows `start..end` (whose group ids are `ids[start..end]`) to this accumulator.
     /// Infallible except `SumI64`/`SumDecimal`, whose `checked_add` propagates
     /// [`RuntimeError::SumOverflow`].
@@ -654,31 +688,26 @@ pub(super) fn run_fused(
         return Ok(()); // not enough actually fused (e.g. unsupported dtypes)
     }
 
-    // Every *value-independent* counter in this batch computes the identical vector, so one
-    // of them runs and the rest are filled from it.
+    // Accumulators that compute the identical vector run once, and the rest are filled from
+    // the first (see [`Shared`]).
     //
-    // `CountStar` and `CountNoNull` share one update arm — `counts[g] += 1`, with the row
-    // index explicitly discarded — so their result depends on nothing but `group_ids`. They
-    // arrive in bulk because **`Mean` expands to `[sum, count]`**: `avg(v1), avg(v2), avg(v3)`
-    // over null-free columns is three sums and three *identical* counts, and h2o-groupby q4 is
-    // exactly that shape over 10M rows — 30M increments to produce three copies of one
-    // 100-element vector. `count(*)` beside a `count(<null-free col>)` is the same identity.
+    // Counters arrive in bulk because **`Mean` expands to `[sum, count]`**: `avg(v1), avg(v2),
+    // avg(v3)` over null-free columns is three sums and three *identical* counts, and
+    // h2o-groupby q4 is exactly that shape over 10M rows — 30M increments to produce three
+    // copies of one 100-element vector. `count(*)` beside a `count(<null-free col>)` is the same
+    // identity. The same expansion puts `sum(x)` beside `avg(x)`'s sum half, two passes of one
+    // arm over one slice: TPC-H q1 asks for `sum` and `avg` of both `l_quantity` and
+    // `l_extendedprice`.
     //
-    // Exact, not an approximation: the arm cannot read a value, so a copy is what the loop
-    // would have computed. The copy is `num_groups` i64s once per duplicate, against a row per
-    // row of the morsel.
-    let counter_ids: Vec<usize> = (0..accs.len())
-        .filter(|&i| {
-            matches!(
-                accs[i],
-                FusedAcc::CountStar { .. } | FusedAcc::CountNoNull { .. }
-            )
+    // Exact, not an approximation: a shared arm reads nothing but `group_ids` and the slice
+    // its key names, in the same row order, so a copy is what the loop would have computed.
+    // The copy is `num_groups` values once per duplicate, against a row per row of the morsel.
+    let owner_of: Vec<Option<usize>> = (0..accs.len())
+        .map(|i| {
+            let key = accs[i].shared()?;
+            (0..i).find(|&j| accs[j].shared() == Some(key))
         })
         .collect();
-    let (owner, duplicates) = match counter_ids.split_first() {
-        Some((&first, rest)) if !rest.is_empty() => (Some(first), rest.to_vec()),
-        _ => (None, Vec::new()),
-    };
 
     // The fused scan, blocked: each accumulator sweeps one cache-resident block of
     // `group_ids` with its own tight monomorphic loop, then the next accumulator sweeps the
@@ -688,27 +717,19 @@ pub(super) fn run_fused(
     // which is what a plain accumulator-outer loop would do.
     for start in (0..group_ids.len()).step_by(FUSE_BLOCK_ROWS) {
         let end = (start + FUSE_BLOCK_ROWS).min(group_ids.len());
-        for (i, acc) in accs.iter_mut().enumerate() {
-            if duplicates.contains(&i) {
-                continue; // filled from `owner` below — see the note above
+        for (acc, owner) in accs.iter_mut().zip(&owner_of) {
+            if owner.is_none() {
+                acc.update_block(group_ids, start, end)?;
             }
-            acc.update_block(group_ids, start, end)?;
         }
     }
 
-    // Fill the skipped counters from the one that ran.
-    if let Some(owner) = owner {
-        let counted = match &accs[owner] {
-            FusedAcc::CountStar { counts } | FusedAcc::CountNoNull { counts } => counts.clone(),
-            _ => unreachable!("owner is a counter by construction"),
-        };
-        for &d in &duplicates {
-            match &mut accs[d] {
-                FusedAcc::CountStar { counts } | FusedAcc::CountNoNull { counts } => {
-                    counts.clone_from(&counted);
-                }
-                _ => unreachable!("duplicates are counters by construction"),
-            }
+    // Fill each skipped accumulator from the one that ran. An owner is the first of its key,
+    // so it always sits before its duplicates.
+    for (d, owner) in owner_of.iter().enumerate() {
+        if let Some(o) = *owner {
+            let (ran, rest) = accs.split_at_mut(d);
+            rest[0].fill_from(&ran[o]);
         }
     }
 
@@ -1136,6 +1157,61 @@ mod tests {
             f[1][0].as_ref(),
             f[2][0].as_ref(),
             "count(holey) must not have been filled from count(*)"
+        );
+    }
+
+    /// `sum(x)` beside `avg(x)` sums `x` once, and both answers are the per-call kernel's.
+    ///
+    /// `Mean` expands to `[sum, count]`, so its sum half is the same arm over the same slice as
+    /// the `sum` (TPC-H q1 asks for both, of two columns). Equal *numbers* are not enough: a
+    /// copy in another buffer, or another slice of the same buffer, keys differently and runs
+    /// for itself. The values mix magnitudes and a signed zero, so a sum filled from the wrong
+    /// accumulator, or added in another order, differs from the per-call answer.
+    #[test]
+    fn a_sum_beside_its_mean_shares_one_pass_and_still_equals_per_call() {
+        let vals = vec![1e16, 1.0, -1e16, -0.0, 3.5, 2.25, -7.0, 0.125, 9.0];
+        let base: ArrayRef = Arc::new(Float64Array::from(vals.clone()));
+        let x = base.slice(0, 8);
+        let shifted = base.slice(1, 8);
+        let copy: ArrayRef = Arc::new(Float64Array::from(vals[..8].to_vec()));
+        let calls = vec![
+            AggCall::new(AggFunc::Sum, Some(x.clone())),
+            AggCall::new(AggFunc::Mean, Some(x.clone())),
+            AggCall::new(AggFunc::Sum, Some(copy.clone())),
+            AggCall::new(AggFunc::Sum, Some(shifted.clone())),
+        ];
+        let key = |c: &AggCall| classify(c, 3).expect("fusable")[0].shared();
+        assert!(key(&calls[0]).is_some());
+        assert_eq!(
+            key(&calls[0]),
+            key(&calls[1]),
+            "sum(x) and avg(x)'s sum are one pass"
+        );
+        assert_ne!(
+            key(&calls[0]),
+            key(&calls[2]),
+            "a copy in another buffer runs for itself"
+        );
+        assert_ne!(
+            key(&calls[0]),
+            key(&calls[3]),
+            "so does another slice of the same buffer"
+        );
+
+        let ids = [0u32, 1, 0, 2, 0, 1, 2, 0];
+        let f = fused(&calls, &ids, 3);
+        for (x, y) in f.iter().zip(per_call(&calls, &ids, 3)) {
+            assert_cols_eq(x, &y);
+        }
+        assert_eq!(
+            f[0][0].as_ref(),
+            f[1][0].as_ref(),
+            "the mean's sum half is the sum"
+        );
+        assert_ne!(
+            f[0][0].as_ref(),
+            f[3][0].as_ref(),
+            "the shifted slice sums other values"
         );
     }
 }
