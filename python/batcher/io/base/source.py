@@ -726,10 +726,12 @@ class FileSource(ABC):
         # fan-out happens at all — see `row_count` for why fanning a *local* metadata
         # sweep out across threads makes it slower, not faster.
         read = read_each_file(self._fs, files, lambda _fs, f: self._tolerant_file_schema(f))
-        schemas = [s for s in read if s is not None]
-        if not schemas:
+        readable = [(s, f) for s, f in zip(read, files, strict=True) if s is not None]
+        if not readable:
             raise self._all_files_unreadable(len(files))
-        return unify_schemas(schemas, self._schema_mode)
+        return unify_schemas(
+            [s for s, _ in readable], self._schema_mode, sources=[f for _, f in readable]
+        )
 
     def _all_files_unreadable(self, n_files: int) -> SchemaError:
         """The error when `on_error="skip"` has skipped the entire source.

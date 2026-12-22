@@ -1188,8 +1188,8 @@ Out-of-core execution on one node: scratch plumbing, and the spilling aggregate.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 595 | Single-node out-of-core aggregation via partition-and-spill, plus the spill dispatcher. |
-| `buckets.py` | 371 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
+| `aggregate.py` | 607 | Single-node out-of-core aggregation via partition-and-spill, plus the spill dispatcher. |
+| `buckets.py` | 396 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
 | `scratch.py` | 245 | Spill scratch: where an out-of-core query's bytes go, and how its input is fed in. |
 | `staging.py` | 128 | Which inputs of a spilling breaker are themselves breakers, and how to stage them. |
 
@@ -1199,9 +1199,9 @@ Out-of-core streaming for the binary/ordering breakers: sort, join, window.
 
 | module | lines | what it is |
 |---|---|---|
-| `join.py` | 467 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
-| `sort.py` | 376 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
-| `window.py` | 175 | Out-of-core window: grace-partition by the PARTITION BY keys so each bucket holds |
+| `join.py` | 480 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
+| `sort.py` | 380 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
+| `window.py` | 187 | Out-of-core window: grace-partition by the PARTITION BY keys so each bucket holds |
 
 ### `batcher/dist/streaming/` — 4 · backend
 

@@ -166,23 +166,42 @@ def _fixed_tensor_to_ragged(array: pa.Array) -> pa.Array:
     return to_ragged_tensor_column(tensor_rows(array))
 
 
-def _promote(a: pa.DataType, b: pa.DataType, *, column: str) -> pa.DataType:
-    """The common supertype of `a` and `b`, raising a column-named `SchemaError`.
+def _incompatible(
+    column: str, held: list[tuple[pa.DataType, str | None]], dtype: pa.DataType, where: str | None
+) -> SchemaError:
+    """The cross-file error for `dtype` (in `where`) meeting the column's earlier types.
 
-    Wraps `_common_supertype` (the scalar `plan.types.promote` lattice extended to
-    recurse through list/struct/map leaves) — turning its ``None`` (no non-lossy common
-    type) into the actionable cross-file error this module raises.
+    Names the earliest occurrence that `dtype` has no common type with (else the first),
+    the file each came from when known, and the path into a struct down to the field that
+    disagrees.
     """
-    common = _common_supertype(a, b)
-    if common is None:
-        raise SchemaError(
-            f"column {column!r} has incompatible types across files: {a} vs {b} "
-            "(no non-lossy common type). Cast explicitly or use schema_mode='latest'."
-        )
-    return common
+    other, other_where = next(
+        ((t, w) for t, w in held if _common_supertype(t, dtype) is None), held[0]
+    )
+
+    def located(t: pa.DataType, w: str | None) -> str:
+        return f"{t} in {w}" if w is not None else str(t)
+
+    return SchemaError(
+        f"column {_conflict_path(other, dtype, column)!r} has incompatible types across "
+        f"files: {located(other, other_where)} vs {located(dtype, where)} (no non-lossy "
+        "common type). Cast explicitly or use schema_mode='latest'."
+    )
 
 
-def unify_schemas(schemas: list[pa.Schema], mode: str = "union") -> pa.Schema:
+def _conflict_path(a: pa.DataType, b: pa.DataType, path: str) -> str:
+    """The dotted path down two structs to the first field the two cannot share a type for."""
+    if pa.types.is_struct(a) and pa.types.is_struct(b):
+        for field in a:
+            index = b.get_field_index(field.name)
+            if index >= 0 and _common_supertype(field.type, b.field(index).type) is None:
+                return _conflict_path(field.type, b.field(index).type, f"{path}.{field.name}")
+    return path
+
+
+def unify_schemas(
+    schemas: list[pa.Schema], mode: str = "union", *, sources: list[str] | None = None
+) -> pa.Schema:
     """Reconcile `schemas` into one, per `mode`.
 
     - ``"strict"``: every schema must equal the first; any difference raises.
@@ -190,6 +209,14 @@ def unify_schemas(schemas: list[pa.Schema], mode: str = "union") -> pa.Schema:
       appended), each column promoted to the common supertype of its occurrences.
     - ``"latest"``: the last schema wins; its column order and types are used (older
       files are cast toward it on read).
+
+    Under ``"union"`` the outcome depends on which types the files hold, never on the order
+    they come in. The type lattice is not associative: a boolean meets an integer at
+    ``int64`` and an integer meets a decimal, but a boolean has no cast into a decimal. So
+    the pairwise fold is checked against every occurrence, and a column whose fold some file
+    cannot be read as is refused in every order rather than in some.
+
+    `sources` names the file each schema came from, for the error to point at.
 
     Raises `SchemaError` on an incompatible type collision (``union``) or any
     mismatch (``strict``).
@@ -217,13 +244,45 @@ def unify_schemas(schemas: list[pa.Schema], mode: str = "union") -> pa.Schema:
     if mode != "union":
         raise SchemaError(f"unknown schema_mode {mode!r}; use 'strict'/'union'/'latest'")
 
-    fields: dict[str, pa.DataType] = {}
-    for s in schemas:
+    wheres: list[str | None] = list(sources) if sources is not None else [None] * len(schemas)
+    # Each column's distinct types, first-seen, with the first file holding each: a thousand
+    # files that agree are one type to reconcile, not a thousand.
+    held: dict[str, dict[pa.DataType, str | None]] = {}
+    for s, where in zip(schemas, wheres, strict=True):
         for f in s:
-            fields[f.name] = (
-                _promote(fields[f.name], f.type, column=f.name) if f.name in fields else f.type
-            )
-    return pa.schema([pa.field(name, t) for name, t in fields.items()])
+            held.setdefault(f.name, {}).setdefault(f.type, where)
+    return pa.schema(
+        [pa.field(name, _reconcile(name, list(t.items()))) for name, t in held.items()]
+    )
+
+
+def _reconcile(column: str, held: list[tuple[pa.DataType, str | None]]) -> pa.DataType:
+    """The one type every one of `held` reads as, whatever order they are listed in.
+
+    A type that cannot meet the running result yet is deferred rather than refused: a
+    boolean and a decimal share nothing, but once a float has joined both meet it. Refused
+    only when a pass makes no progress, and then checked: the result must hold every type,
+    because a fold can reach a type one of them has no cast into (`int64` then a decimal,
+    past a boolean).
+    """
+    result = held[0][0]
+    pending = held[1:]
+    while pending:
+        deferred = []
+        for dtype, where in pending:
+            common = _common_supertype(result, dtype)
+            if common is None:
+                deferred.append((dtype, where))
+            else:
+                result = common
+        if len(deferred) == len(pending):
+            dtype, where = deferred[0]
+            raise _incompatible(column, [h for h in held if h[0] != dtype], dtype, where)
+        pending = deferred
+    for dtype, where in held:
+        if _common_supertype(result, dtype) != result:
+            raise _incompatible(column, [h for h in held if h[0] != dtype], dtype, where)
+    return result
 
 
 def reconcile_batches(batches: list[pa.RecordBatch]) -> list[pa.RecordBatch]:

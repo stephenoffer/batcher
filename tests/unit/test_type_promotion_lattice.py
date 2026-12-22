@@ -67,6 +67,12 @@ LATTICE_TYPES = [
         # with `true` reading as 1) and into nothing else.
         (pa.bool_(), pa.int64(), pa.int64()),
         (pa.bool_(), pa.string(), None),
+        # ...and so into a float, as the engine's lattice already did: the mirror declined
+        # it, so a union the engine runs was refused at plan time (DuckDB: DOUBLE).
+        (pa.bool_(), pa.float64(), pa.float64()),
+        (pa.bool_(), pa.float32(), pa.float64()),
+        # Not into a decimal, on either side: arrow has no bool-to-decimal cast.
+        (pa.bool_(), pa.decimal128(10, 2), None),
         # Decimals keep the finer scale and the wider integer part: (10,2) and (12,4) both
         # carry 8 integer digits, so the result is 8 + scale 4 = (12,4), as DuckDB returns.
         (pa.decimal128(10, 2), pa.decimal128(12, 4), pa.decimal128(12, 4)),
