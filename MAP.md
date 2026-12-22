@@ -1567,7 +1567,7 @@ Predicate pushdown: the rules that place a filter as early as it can run.
 
 | module | lines | what it is |
 |---|---|---|
-| `constraints.py` | 96 | What a subtree provably holds about one of its columns: constants a join may mirror. |
+| `constraints.py` | 119 | What a subtree provably holds about one of its columns: constants a join may mirror. |
 | `predicates.py` | 646 | Predicate pushdown — evaluate filters as early as possible. |
 
 ### `batcher/kyber/rules/relational/` — 3 · subsystem

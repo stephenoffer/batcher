@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from batcher.kyber.stats.selectivity import comparison_col_side
 from batcher.plan.expr_ir import Binary, Col, Expr, referenced_columns, remap_columns
-from batcher.plan.expr_rewrite import split_conjuncts
+from batcher.plan.expr_rewrite import expr_key, split_conjuncts
 from batcher.plan.ir_tags import COMPARISON_OPS
 from batcher.plan.logical import (
     Aggregate,
@@ -22,6 +22,7 @@ from batcher.plan.logical import (
     Project,
     Sample,
     Sort,
+    Union,
 )
 
 __all__ = ["column_constraints"]
@@ -72,7 +73,29 @@ def column_constraints(side: LogicalPlan, col: str) -> list[Expr]:
                 below = column_constraints(side.input, key.expr.name)
                 return [remap_columns(c, {key.expr.name: col}) for c in below]
         return []
-    return []  # Scan / Window / Union / a null-extended join side: stop the trace
+    if isinstance(side, Union):
+        return _union_constraints(side, col)
+    return []  # Scan / Window / a null-extended join side: stop the trace
+
+
+def _union_constraints(side: Union, col: str) -> list[Expr]:
+    """The constraints on `col` that every branch of `side` proves, and only those.
+
+    A union's row is some branch's row, so a constraint holds for its output exactly when it
+    holds in every branch; one proven in only some is declined, as is one whose literal is
+    typed differently between branches (the keys then differ). Branches share the union's
+    column names, so `col` is the same column in each, and a branch's own renames are
+    followed by the `Project` arm. Stopping at the union instead hid a conjunct pushed into
+    every branch, so it was inferred again above, pushed down and deduplicated for the whole
+    PUSHDOWN budget: TPC-DS q5's `store_sk = 1`, cycling between two plans to the cap.
+    """
+    common: dict[str, Expr] | None = None
+    for branch in side.inputs:
+        found = {expr_key(c): c for c in column_constraints(branch, col)}
+        common = found if common is None else {k: c for k, c in common.items() if k in found}
+        if not common:
+            return []
+    return list(common.values())
 
 
 #: Per join type, the sides whose output columns are never null-extended.
