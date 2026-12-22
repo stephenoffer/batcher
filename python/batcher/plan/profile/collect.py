@@ -55,6 +55,9 @@ class ProfileCollector:
     # on the single-node path; one per worker task on the distributed path, folded together
     # by `QueryUsage.merged` because a stage's cost is the sum of what its workers spent.
     usage: QueryUsage = field(default_factory=QueryUsage)
+    # The control plane's phases as `(name, label, ms)`, appended by `phases.record` in the
+    # order they ran, so the profile can account for the wall clock outside the engine.
+    phases: list[tuple[str, str, float]] = field(default_factory=list)
     # Measurements for the Python-UDF stages the engine never sees (`map_batches`). Kept
     # apart from `metric_ops` — which the engine fills — because the two are numbered against
     # different trees: engine ops against the optimized IR, stages against the logical plan.
@@ -82,6 +85,16 @@ class ProfileCollector:
         """
         self.out_of_core_spilled = self.out_of_core_spilled or meter.spilled
         self.out_of_core_spill_bytes += meter.bytes_written
+
+    def record_phase(self, name: str, label: str, ms: float) -> None:
+        """Record one control-plane phase of the run, in the order it ran.
+
+        Args:
+            name: The phase's stable name (`api.orchestration.phases`).
+            label: What it is doing, in words a reader of the profile uses.
+            ms: How long it took.
+        """
+        self.phases.append((name, label, ms))
 
     def record_usage(self, doc: dict[str, Any] | None) -> None:
         """Fold one `ExecMetrics.query` block in, summing with anything already recorded.
@@ -133,6 +146,7 @@ class ProfileCollector:
             usage=usage,
             out_of_core_spilled=self.out_of_core_spilled,
             out_of_core_spill_bytes=self.out_of_core_spill_bytes,
+            phases=tuple(self.phases),
         )
 
 

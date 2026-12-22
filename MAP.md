@@ -354,7 +354,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `chunked_sideways.py` | 661 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
 | `fast_path.py` | 263 | The small-query fast path: Kyber and the engine, and nothing else. |
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
-| `phases.py` | 97 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
+| `phases.py` | 111 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
 | `sizing.py` | 401 | What the conductor needs to know about a plan's size before it runs it. |
 | `stages.py` | 594 | The three ways the conductor can execute an admitted plan, plus the source read. |
@@ -1802,7 +1802,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 |---|---|---|
 | `base.py` | 87 | The execution-strategy seam: one `Executor` Protocol, one `ExecutionContext`. |
 | `energy.py` | 328 | Measuring what a stage drew — Core's half of the energy loop. |
-| `executor.py` | 481 | The Core local executor. |
+| `executor.py` | 486 | The Core local executor. |
 | `gpu_transform.py` | 312 | GPU-accelerated relational transform kernels (the compute core of a GPU backend). |
 | `mergeable.py` | 190 | The one running fold over the mergeable aggregate algebra. |
 | `runtime.py` | 552 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
@@ -2799,10 +2799,10 @@ Query profiles — the planned plan joined to the measured run, for `EXPLAIN`.
 
 | module | lines | what it is |
 |---|---|---|
-| `collect.py` | 402 | Profile assembly — join Kyber's estimates to Core's measurements by `op_id`. |
+| `collect.py` | 416 | Profile assembly — join Kyber's estimates to Core's measurements by `op_id`. |
 | `spill.py` | 88 | What the Python out-of-core executors wrote to disk, measured where they write it. |
 | `stages.py` | 193 | Measuring the Python-UDF stages of a pipeline the engine cannot see into. |
-| `types.py` | 582 | Profile value types and rendering — `Decision`, `OpProfile`, `QueryProfile`. |
+| `types.py` | 612 | Profile value types and rendering — `Decision`, `OpProfile`, `QueryProfile`. |
 | `usage.py` | 132 | The operating system's own account of what this process consumed. |
 
 ### `batcher/plan/profile/render/` — 1 · contract
@@ -2812,7 +2812,7 @@ How a `QueryProfile` becomes something a person can read.
 | module | lines | what it is |
 |---|---|---|
 | `cells.py` | 118 | One operator's worth of rendered text: its estimate, its share bar, its notes. |
-| `layout.py` | 444 | Columns, sections, and the order they appear in — the profile as a page. |
+| `layout.py` | 495 | Columns, sections, and the order they appear in — the profile as a page. |
 | `options.py` | 151 | The knobs and the presentation vocabulary the profile renderer draws with. |
 | `tree.py` | 171 | Recovering the shape of a plan tree from a flat, pre-ordered operator list. |
 
@@ -3273,7 +3273,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `flight.rs` | 728 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 342 | What the engine's own process knows about its hardware and its allocator. |
 | `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
-| `lib.rs` | 760 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
+| `lib.rs` | 772 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize.rs` | 787 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
 | `pool.rs` | 182 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
 | `process.rs` | 112 | Process-wide singletons the FFI layer shares across calls. |
@@ -3305,7 +3305,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `join_par/range_blocked.rs` | 169 | A range join whose right side does not fit: block-nested over chunks of both sides. |
 | `join_par/sideways.rs` | 243 | Restrict a join's build-side aggregate to the keys its (already materialized) probe side holds. |
 | `lib.rs` | 737 | `bc-interp` — the Tier-0 interpreter. |
-| `metrics.rs` | 387 | Per-operator execution metrics — the measure half of the adaptive loop. |
+| `metrics.rs` | 396 | Per-operator execution metrics — the measure half of the adaptive loop. |
 | `ops/byte_sort.rs` | 715 | Stable sort permutation for a **byte-lexicographic** sort key: `Utf8`, `LargeUtf8`, `Binary`, `LargeBinary` and `FixedSizeBinary`. |
 | `ops/external_sort.rs` | 465 | Out-of-core sort: spill sorted runs and merge them with bounded fan-in. |
 | `ops/joins.rs` | 699 | Join per-batch primitives: equi (`join_batches`) and ASOF (`asof_join_batches`). |

@@ -206,6 +206,14 @@ pub struct QueryMetrics {
     /// Wall-clock nanoseconds the executor was running. The denominator for a query-level
     /// utilization figure, and distinct from any operator's `elapsed_ns`.
     pub wall_ns: u64,
+    /// Wall-clock nanoseconds before the executor started: parsing the plan document and
+    /// normalizing the input morsels. Measured by the caller, outside `wall_ns`, so a
+    /// profile can name this time rather than leave it in an unexplained remainder: the
+    /// normalization copies a wide input, and the parse of a large plan is not free.
+    pub setup_ns: u64,
+    /// Wall-clock nanoseconds after the executor returned: narrowing, offset rebasing and
+    /// coalescing the output batches. Measured by the caller, outside `wall_ns`.
+    pub finish_ns: u64,
     /// CPU-time nanoseconds (user + system) consumed across every worker thread. Divided by
     /// `wall_ns x threads` it gives the parallelism the query *actually* achieved — the one
     /// number that separates a query that saturated the box from one that ran a wide plan on
@@ -250,6 +258,7 @@ impl QueryStopwatch {
             cpu_ns,
             peak_rss_bytes,
             hw,
+            ..QueryMetrics::default()
         }
     }
 }
@@ -449,6 +458,11 @@ mod tests {
         let m = ExecMetrics::default().with_query(watch);
         assert!(m.query.wall_ns > 0);
         assert!(m.to_json().contains("\"wall_ns\":"));
+        // The brackets either side of the executor are the caller's to measure: zero here
+        // means unmeasured, and the document carries them either way.
+        assert_eq!((m.query.setup_ns, m.query.finish_ns), (0, 0));
+        assert!(m.to_json().contains("\"setup_ns\":0"));
+        assert!(m.to_json().contains("\"finish_ns\":0"));
     }
 
     /// `measure` reads every counter from one coherent snapshot — the paired reader the

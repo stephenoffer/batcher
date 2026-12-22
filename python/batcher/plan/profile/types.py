@@ -48,6 +48,14 @@ class QueryUsage:
 
     #: Wall-clock milliseconds the engine was executing, excluding planning and admission.
     wall_ms: float = 0.0
+    #: Wall-clock milliseconds before the engine ran: parsing the plan, normalizing the input.
+    setup_ms: float = 0.0
+    #: Wall-clock milliseconds after it returned: narrowing and coalescing the output.
+    finish_ms: float = 0.0
+    #: Wall-clock milliseconds the native call spent outside all three: moving the batches
+    #: across the FFI boundary in both directions and taking the GIL back. Derived from the
+    #: caller's own timing of the call (`call_ns`), so `0` when the caller did not time it.
+    ffi_ms: float = 0.0
     #: CPU milliseconds (user + system) summed across every worker thread.
     cpu_ms: float = 0.0
     #: Growth in the process's peak resident set during the run, in bytes.
@@ -85,6 +93,9 @@ class QueryUsage:
         """The usage as a flat, JSON-encodable dict, with `cores_busy` derived."""
         return {
             "wall_ms": self.wall_ms,
+            "setup_ms": self.setup_ms,
+            "finish_ms": self.finish_ms,
+            "ffi_ms": self.ffi_ms,
             "cpu_ms": self.cpu_ms,
             "cores_busy": self.cores_busy,
             "peak_rss_bytes": self.peak_rss_bytes,
@@ -111,8 +122,13 @@ class QueryUsage:
         """
         if not doc:
             return cls()
+        wall, setup, finish = (float(doc.get(k, 0)) for k in ("wall_ns", "setup_ns", "finish_ns"))
+        call = float(doc.get("call_ns", 0))
         return cls(
-            wall_ms=float(doc.get("wall_ns", 0)) / 1e6,
+            wall_ms=wall / 1e6,
+            setup_ms=setup / 1e6,
+            finish_ms=finish / 1e6,
+            ffi_ms=max(0.0, call - wall - setup - finish) / 1e6 if call else 0.0,
             cpu_ms=float(doc.get("cpu_ns", 0)) / 1e6,
             peak_rss_bytes=int(doc.get("peak_rss_bytes", 0)),
             minor_faults=int(doc.get("minor_faults", 0)),
@@ -140,6 +156,9 @@ class QueryUsage:
         """
         return QueryUsage(
             wall_ms=self.wall_ms + other.wall_ms,
+            setup_ms=self.setup_ms + other.setup_ms,
+            finish_ms=self.finish_ms + other.finish_ms,
+            ffi_ms=self.ffi_ms + other.ffi_ms,
             cpu_ms=self.cpu_ms + other.cpu_ms,
             peak_rss_bytes=max(self.peak_rss_bytes, other.peak_rss_bytes),
             minor_faults=self.minor_faults + other.minor_faults,
@@ -362,6 +381,10 @@ class QueryProfile:
     # per operator — the only such measurement that is sound on the streaming tier, which is
     # where most queries run. Summed across workers on a distributed run.
     usage: QueryUsage = field(default_factory=QueryUsage)
+    # The control plane's phases, in the order they ran, as `(name, label, ms)`: reading
+    # statistics, optimizing, admission, executing. Sequential, so their sum is the part of
+    # `total_ms` the profile can account for; `uncovered_ms` is the rest.
+    phases: tuple[tuple[str, str, float], ...] = ()
     # What the Python out-of-core executors (`dist.spill`, `dist.spill_breakers`) wrote to
     # disk, measured at their scratch store (`plan.profile.spill`). Held apart from `ops`
     # because that path runs no metered engine call, so no operator carries the reading.
@@ -389,6 +412,11 @@ class QueryProfile:
         name = f"{profile.label()} [{profile.fingerprint()}]"
         _remember_machine_name(profile, name)
         return name
+
+    @property
+    def uncovered_ms(self) -> float:
+        """Wall time no recorded phase accounts for: what this profile cannot explain."""
+        return max(0.0, self.total_ms - sum(ms for _, _, ms in self.phases))
 
     @property
     def spilled(self) -> bool:
@@ -555,6 +583,8 @@ class QueryProfile:
             "carbonite_summary": self.carbonite_summary,
             "machine": self.machine,
             "usage": self.usage.to_dict(),
+            "phases": [{"name": n, "label": label, "ms": ms} for n, label, ms in self.phases],
+            "uncovered_ms": self.uncovered_ms,
             "ops": [o.to_dict() for o in self.ops],
             "worker_ops": [o.to_dict() for o in self.worker_ops],
             "decisions": [d.to_dict() for d in self.decisions],

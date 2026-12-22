@@ -16,6 +16,7 @@ own; earlier revisions of this docstring said otherwise.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING
 
@@ -459,23 +460,27 @@ def execute_local_metered(
     # the same native call silently skipped the install.
     _ensure_native_tracing(_native)
     cfg = active_config()
-    out, metrics_json = _native.execute_plan_metered(
-        plan.to_json(),
-        engine_sources(sources),
-        # The routing hint travels with the budgets, exactly as `LocalExecutor.execute`
-        # ships it. Dropping it here silently disarmed the whole optimization on the
-        # ordinary path: `collect()` reaches the engine through *this* entry point, so
-        # a plan Kyber had marked as a materializing aggregate was executed as a
-        # streaming one anyway — and only a run that took the unmetered wrapper ever
-        # saw the faster route.
-        cfg.engine_config_json_with(
-            plan.op_budgets(),
-            prefer_materializing_aggregate=plan.prefer_materializing_aggregate,
-            prefer_sideways=plan.prefer_sideways,
-        ),
-        current_query_id() or None,
+    plan_json, batches = plan.to_json(), engine_sources(sources)
+    # The routing hint travels with the budgets, exactly as `LocalExecutor.execute` ships it.
+    # Dropping it here silently disarmed the whole optimization on the ordinary path:
+    # `collect()` reaches the engine through *this* entry point, so a plan Kyber had marked
+    # as a materializing aggregate was executed as a streaming one anyway — and only a run
+    # that took the unmetered wrapper ever saw the faster route.
+    engine_config = cfg.engine_config_json_with(
+        plan.op_budgets(),
+        prefer_materializing_aggregate=plan.prefer_materializing_aggregate,
+        prefer_sideways=plan.prefer_sideways,
     )
+    started = time.perf_counter_ns()
+    out, metrics_json = _native.execute_plan_metered(
+        plan_json, batches, engine_config, current_query_id() or None
+    )
+    call_ns = time.perf_counter_ns() - started
     ops, usage = _parse_metrics(metrics_json)
+    if usage:
+        # Timed here because the engine's own figures cover only its inside: the difference
+        # is the FFI crossing in both directions (`QueryUsage.ffi_ms`).
+        usage["call_ns"] = call_ns
     if feedback is not None and ops:
         _record_op_feedback(feedback, ops, cfg.execution.morsel_rows, plan.ops)
     return out, ops, usage

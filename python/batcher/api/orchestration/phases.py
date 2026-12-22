@@ -24,10 +24,14 @@ imports `stages` -- so the shared vocabulary has to sit below both.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from batcher._internal import events
 from batcher._internal.logging import get_logger, log_kv
 from batcher.core.runtime import note_stage
+
+if TYPE_CHECKING:
+    from batcher.plan.profile import ProfileCollector
 
 __all__ = ["MAX_LABEL", "PHASE_LABELS", "begin", "record"]
 
@@ -69,8 +73,15 @@ def begin(name: str) -> None:
     events.publish(events.PHASE, name=PHASE_LABELS.get(name, name), phase=name)
 
 
-def record(name: str, seconds: float, **fields: object) -> None:
-    """Record what phase `name` cost, at DEBUG, once it is over.
+def record(
+    name: str, seconds: float, *, profile: ProfileCollector | None = None, **fields: object
+) -> None:
+    """Record what phase `name` cost, at DEBUG, once it is over, and in `profile` if any.
+
+    The profile is what lets `explain(analyze=True)` account for the wall clock outside the
+    engine. Without it that time was one "elsewhere" figure covering planning, optimization,
+    admission and result assembly at once, and a profile could not say which of them a slow
+    query was spending.
 
     Reported in **milliseconds with microsecond resolution**, not in rounded seconds. These
     phases are routinely tens of microseconds -- `carbonite.validate` on a small plan is one
@@ -82,6 +93,7 @@ def record(name: str, seconds: float, **fields: object) -> None:
     Args:
         name: The stable phase name.
         seconds: How long the phase took.
+        profile: The run's profile collector, when the run is being profiled.
         **fields: Extra structured detail for this phase.
 
     Returns:
@@ -95,3 +107,5 @@ def record(name: str, seconds: float, **fields: object) -> None:
         duration_ms=round(seconds * 1000, 3),
         **fields,
     )
+    if profile is not None:
+        profile.record_phase(name, PHASE_LABELS.get(name, name), seconds * 1000.0)
