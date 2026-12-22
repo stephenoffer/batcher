@@ -1316,7 +1316,7 @@ The Kyber optimizer entry point.
 
 | module | lines | what it is |
 |---|---|---|
-| `driver.py` | 508 | The rule-application engine: phases, fixpoint, and the levels of fusion. |
+| `driver.py` | 561 | The rule-application engine: phases, fixpoint, and the levels of fusion. |
 | `expr_dispatch.py` | 239 | Expression-level rule dispatch: the vocabulary index, the fused chain, and its memo. |
 | `facade.py` | 649 | The `Optimizer` façade and the module-level entry points. |
 | `plan_deps.py` | 176 | Re-validate a memoized plan against the measurements its own planning read. |
