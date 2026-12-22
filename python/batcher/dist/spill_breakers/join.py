@@ -43,6 +43,7 @@ from batcher.dist.spill.buckets import (
     regrace,
     reserved_bucket,
     resident_bytes,
+    retry_salt,
     spill_scratch,
     split_salt,
 )
@@ -418,6 +419,13 @@ def _join_bucket_pair(
         salt = split_salt(depth)
         lsub = _resplit_handle(nat, store, lh, key_idx[0], salt, f"jl_d{depth}")
         rsub = _resplit_handle(nat, store, rh, key_idx[1], salt, f"jr_d{depth}")
+        if len(set(lsub) | set(rsub)) == 1:
+            # One piece: retry once, both sides with one salt so equal keys still meet, and
+            # a pair that stays in one piece goes to the floor (`retry_salt`).
+            salt = retry_salt(depth)
+            lsub = _resplit_handle(nat, store, _only(lsub), key_idx[0], salt, f"jl_d{depth}r")
+            rsub = _resplit_handle(nat, store, _only(rsub), key_idx[1], salt, f"jr_d{depth}r")
+        level = _MAX_JOIN_SPLIT_DEPTH if len(set(lsub) | set(rsub)) == 1 else depth + 1
         for sb in range(_JOIN_SUB_BUCKETS):
             if lsub.get(sb) is None and rsub.get(sb) is None:
                 continue
@@ -431,7 +439,7 @@ def _join_bucket_pair(
                 left_schema,
                 right_schema,
                 key_idx,
-                depth + 1,
+                level,
             )
         return
 
@@ -452,6 +460,11 @@ def _join_bucket_pair(
         for handle in (lh, rh):
             if handle is not None:
                 store.release(handle)
+
+
+def _only(subs: dict) -> object:
+    """The one sub-bucket of a side split into a single piece, or `None` for an empty side."""
+    return next(iter(subs.values()), None)
 
 
 def _resplit_handle(nat, store, handle, key_idx, salt, tag) -> dict:

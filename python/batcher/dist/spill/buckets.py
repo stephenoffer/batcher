@@ -50,6 +50,7 @@ __all__ = [
     "regrace",
     "reserved_bucket",
     "resident_bytes",
+    "retry_salt",
     "spill_scratch",
     "split_salt",
 ]
@@ -250,6 +251,30 @@ def bucket_envelope() -> int:
 # 86 buckets that reached the floor, 716 MB either way, plus a re-read and re-write of each.)
 GRACE_DEPTH = 3
 GRACE_SUB_BUCKETS = 8
+
+
+def retry_salt(depth: int) -> int:
+    """The salt for a second try at a split that left every row in one sub-bucket.
+
+    One such split can be bad luck, two keys sharing a sub-bucket under one salt, so it is
+    retried once with a salt no level uses. A second split that also leaves one piece is a
+    bucket one key holds, which no hash divides, and it goes to the recursion floor at once:
+    each further level only rewrote and re-read it whole, for nothing.
+
+    Args:
+        depth: The depth of the split being retried.
+
+    Returns:
+        An odd salt different from `split_salt` at every depth the recursion reaches.
+
+    Examples:
+        .. doctest::
+
+            >>> from batcher.dist.spill.buckets import GRACE_DEPTH, retry_salt, split_salt
+            >>> retry_salt(0) not in {split_salt(d) for d in range(GRACE_DEPTH + 1)}
+            True
+    """
+    return split_salt(GRACE_DEPTH + 1 + depth)
 
 
 def over_envelope(handle: SpillHandle | None, depth: int, *, max_depth: int = GRACE_DEPTH) -> bool:
