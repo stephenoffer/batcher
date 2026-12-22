@@ -14,7 +14,7 @@ import pytest
 import batcher as bt
 from batcher.config import active_config
 from batcher.kyber.cardinality import CardinalityEstimator
-from batcher.kyber.optimizer import facade
+from batcher.kyber.optimizer import sideways
 from batcher.kyber.pass_base import OptimizerContext
 
 pytestmark = pytest.mark.unit
@@ -37,14 +37,14 @@ def _outer(rows: int) -> bt.Dataset:
     return bt.from_arrow(pa.table({"ok": pa.array([i * 7 % 50_000 for i in range(rows)])}))
 
 
-def _verdict(ds: bt.Dataset) -> bool:
+def _verdict(ds: bt.Dataset, learned: dict | None = None) -> bool:
     ctx = OptimizerContext(
         config=active_config(),
         sources=ds._sources,
         hub=None,
-        estimator=CardinalityEstimator(ds._sources, {}),
+        estimator=CardinalityEstimator(ds._sources, learned or {}),
     )
-    return facade._prefers_sideways(ds._plan, ctx)
+    return sideways.prefers_sideways(ds._plan, ctx)
 
 
 def _joined(outer_rows: int, how: str = "left") -> bt.Dataset:
@@ -70,3 +70,18 @@ def test_a_build_side_with_no_aggregate_is_not() -> None:
 def test_a_semi_or_anti_build_needs_no_aggregate(how) -> None:
     """A semi/anti join builds its right side's key set, so the rows it reads are the cost."""
     assert _verdict(_outer(1_000).join(_fact(), left_on="ok", right_on="k", how=how))
+
+
+def test_a_probe_side_holding_most_of_the_keys_is_not_sent() -> None:
+    """Few rows but most of the keys: restricting the aggregate to them cuts little.
+
+    TPC-DS q59's weekly CTE, once its sales are summed by date beneath the join, is the shape: the
+    date dimension holds every date the sales use, and staging the restriction read `store_sales`
+    twice. 40,000 probe rows clear the row ratio against 400,000 reads; their 40,000 keys are 80% of
+    the aggregate's 50,000.
+    """
+    assert not _verdict(_joined(40_000), {"__column_ndv__": {"ok": 40_000, "k": 50_000}})
+
+
+def test_control_the_same_ratio_with_few_probe_keys_is_sent() -> None:
+    assert _verdict(_joined(40_000), {"__column_ndv__": {"ok": 1_000, "k": 50_000}})

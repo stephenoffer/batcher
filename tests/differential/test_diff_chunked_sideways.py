@@ -88,13 +88,13 @@ def lineitem_dir(tmp_path_factory):
 def staged(monkeypatch):
     """Force the chunked path on these inputs and record every staged result it returned."""
     from batcher.api.orchestration import chunked
-    from batcher.kyber.optimizer import facade
+    from batcher.kyber.optimizer import sideways
 
     monkeypatch.setattr(chunked, "units_worthy", lambda _bytes: True)
     monkeypatch.setattr(chunked, "chunk_worthy", lambda _bytes: True)
     # The verdict's row floor is a production size; the fixture's relations are small enough
     # that Kyber's own derived key-range filter takes the semi join's right side under it.
-    monkeypatch.setattr(facade, "SIDEWAYS_MIN_ROWS", 1)
+    monkeypatch.setattr(sideways, "SIDEWAYS_MIN_ROWS", 1)
     results: list[int] = []
     real = chunked.run_staged_sideways
 

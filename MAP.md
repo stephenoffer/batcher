@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1660 Python modules across 238 packages and 358 Rust files across 14 crates.
+Covering 1661 Python modules across 238 packages and 358 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -1318,8 +1318,9 @@ The Kyber optimizer entry point.
 |---|---|---|
 | `driver.py` | 508 | The rule-application engine: phases, fixpoint, and the levels of fusion. |
 | `expr_dispatch.py` | 239 | Expression-level rule dispatch: the vocabulary index, the fused chain, and its memo. |
-| `facade.py` | 702 | The `Optimizer` façade and the module-level entry points. |
+| `facade.py` | 649 | The `Optimizer` façade and the module-level entry points. |
 | `plan_deps.py` | 176 | Re-validate a memoized plan against the measurements its own planning read. |
+| `sideways.py` | 136 | The sideways verdict: whether a join's build side is worth restricting to its probe side's keys. |
 
 ### `batcher/kyber/plan_cache/` — 3 · subsystem
 
