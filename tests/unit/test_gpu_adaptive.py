@@ -371,8 +371,11 @@ def test_centered_moments_are_exact_where_power_sums_cancel():
     to reject this sample for a *different* reason (extrapolating a slope from a 1e-6 relative
     spread is statistically reckless whatever the arithmetic), which is exactly why the two
     concerns should not be conflated in one guard.
+
+    Each run discounts the ones before it (`_FORGET`, so an old regime expires), so the exact
+    quantity the state holds is the discounted `M2x`.
     """
-    from batcher.kyber.ols import ols_update
+    from batcher.kyber.ols import _FORGET, ols_update
 
     base, spread, n = 1e12, 1e6, 16
     xs = [base + spread * i / (n - 1) for i in range(n)]
@@ -380,10 +383,14 @@ def test_centered_moments_are_exact_where_power_sums_cancel():
     for x in xs:
         stats = ols_update(stats, x, 42.0 + 3e-6 * x)
 
+    weights = [_FORGET ** (n - 1 - i) for i in range(n)]
+    weighted_mean = sum(w * x for w, x in zip(weights, xs, strict=True)) / sum(weights)
+    discounted = sum(w * (x - weighted_mean) ** 2 for w, x in zip(weights, xs, strict=True))
+    assert stats["m2x"] == pytest.approx(discounted, rel=1e-9)
+
     mean = sum(xs) / n
     exact = sum((x - mean) ** 2 for x in xs)
     power_sum = n * sum(x * x for x in xs) - sum(xs) ** 2
-    assert stats["m2x"] == pytest.approx(exact, rel=1e-9)
     assert abs(power_sum - exact) / exact > 0.1, (
         "the power-sum form is expected to have lost most of its digits here"
     )

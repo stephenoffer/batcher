@@ -1242,7 +1242,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `measured_selectivity.py` | 78 | Filter selectivity derived from what Core measured, per plan signature. |
 | `measured_width.py` | 106 | Output row width derived from what Core measured, per plan signature. |
 | `metadata_answer.py` | 438 | Answer terminals from metadata alone — Kyber's metadata-first decision layer. |
-| `ols.py` | 145 | Shared OLS sufficient statistics for Kyber's learned crossover models. |
+| `ols.py` | 279 | Shared OLS sufficient statistics for Kyber's learned crossover models. |
 | `pass_base.py` | 74 | The optimizer context — shared analysis threaded through every rule. |
 | `properties.py` | 305 | Physical properties — what a plan node *delivers*, and what its parent *requires*. |
 | `registry.py` | 282 | The Kyber rule registry — where rules are discovered and assembled. |
@@ -1331,7 +1331,7 @@ Memoize the optimizer — the same query, planned once.
 | `keys.py` | 574 | The plan-cache key: an exact half that decides meaning and a learned half that decides quality. |
 | `memo.py` | 338 | The memo itself: exact-key entries, their learning rounds, lookup, store, clear. |
 | `normalized.py` | 60 | Memoize the NORMALIZE phase's output, so a re-plan does not re-derive it. |
-| `writes.py` | 136 | Advance the learning generation only when a write could change a plan. |
+| `writes.py` | 140 | Advance the learning generation only when a write could change a plan. |
 
 ### `batcher/kyber/rules/` — 3 · subsystem
 

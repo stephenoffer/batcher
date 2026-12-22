@@ -14,7 +14,11 @@ from batcher.kyber import learning
 __all__ = ["record_write"]
 
 
-_BOOKKEEPING_FIELDS = frozenset({"n_obs", "n", "m2", "m2x", "m2y", "cxy"})
+# `cusum`/`held`/`held_n`/`resets` are `kyber.ols`'s drift detector. No plan reads them: the
+# runs it holds apart are outside the fit, and a reset shows in the line's own fields.
+_BOOKKEEPING_FIELDS = frozenset(
+    {"n_obs", "n", "m2", "m2x", "m2y", "cxy", "cusum", "held", "held_n", "resets"}
+)
 
 # Pairs whose *ratio* is a decision even though both fields are bookkeeping. A bandit arm is
 # the canonical case: `record_arm` writes only accumulators, so with each of them listed above
