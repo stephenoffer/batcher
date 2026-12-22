@@ -63,6 +63,7 @@ from batcher.dist.executors.aligned.units import (
     splits_by_file,
     splits_by_piece,
 )
+from batcher.dist.executors.scan_read import planned_version
 from batcher.io.source import Source
 from batcher.plan.expr_ir import col, lit
 from batcher.plan.logical import Filter, LogicalPlan, Scan
@@ -394,6 +395,11 @@ def run_cut(
         return None
 
     agg_spec = agg_spec_json(cut.aggregate) if cut.aggregate is not None else None
+    # Each source's files' version, taken once here: every unit's reads key their cache on it.
+    versions = {
+        sid: planned_version([s for group in by_file[sid].values() for s in group])
+        for sid in cut.aligned
+    }
     calls = []
     for unit in units:
         plan = unit_plan(body, cut, unit, sliced)
@@ -404,7 +410,12 @@ def run_cut(
             splits = list(
                 {id(s): s for path in unit.files[sid] for s in by_file[sid].get(path, [])}.values()
             )
-            descs[sid] = {"splits": splits, "projection": proj, "predicate": pred}
+            descs[sid] = {
+                "splits": splits,
+                "projection": proj,
+                "predicate": pred,
+                "version": versions[sid],
+            }
         calls.append((json.dumps(plan.to_ir()), descs, agg_spec, cfg_json))
     hoisted = time.perf_counter()
     from batcher.dist.executors.partition_io import empty_descriptor, read_partition_descriptor

@@ -989,7 +989,7 @@ Window-function translation for the SQL front-end.
 |---|---|---|
 | `executor.py` | 3382 | The distributed executor — the dispatcher. |
 | `flight_aggregate.py` | 903 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
-| `flight_broadcast.py` | 666 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
+| `flight_broadcast.py` | 667 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
 | `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
 | `flight_sort.py` | 578 | Distributed sort over an Arrow Flight shuffle (object store bypassed). |
 | `flight_window.py` | 383 | Keyed row shuffle over an Arrow Flight shuffle (object store bypassed). |
@@ -1019,7 +1019,7 @@ Per-operator distributed executor implementations.
 | `keyed_shuffle.py` | 219 | Shuffle raw rows by key columns, then run one plan per bucket. |
 | `map.py` | 3382 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 590 | Plan-shape analysis for the distributed dispatcher. |
-| `scan_read.py` | 659 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
+| `scan_read.py` | 677 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 531 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 120 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
 | `window.py` | 61 | Distributed window functions over a disk Arrow-IPC shuffle. |
@@ -1033,12 +1033,12 @@ Key-range-aligned distributed execution: joins over tables laid out in key order
 |---|---|---|
 | `analysis.py` | 497 | Which part of a plan can run whole on each worker, over one key range of its inputs. |
 | `hoist.py` | 163 | Evaluate the parts of an aligned cut that read no aligned source, once, before its units. |
-| `local.py` | 273 | Broadcasts each node reads for itself: a large input that no filter shrinks. |
+| `local.py` | 275 | Broadcasts each node reads for itself: a large input that no filter shrinks. |
 | `memory_fit.py` | 95 | How many aligned units a node may run at once, from its memory as well as its cores. |
 | `reduce.py` | 297 | Shrink what every unit joins: hash joins, and broadcasts cut to the keys that can match. |
 | `rewrite.py` | 572 | Push each join against a broadcast input down to the broadcast input it keys on. |
 | `route.py` | 569 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
-| `run.py` | 553 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
+| `run.py` | 564 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
 | `transfer.py` | 407 | Moving an aligned run's inputs and results between the driver and the fleet. |
 | `units.py` | 339 | Cut the key domain into units from the files' footer ranges, and prove the layout holds. |
 
@@ -1048,7 +1048,7 @@ Partitioning for the distributed operators — by *source split* and by *key ran
 
 | module | lines | what it is |
 |---|---|---|
-| `_sources.py` | 703 | Shared partitioning + post-breaker helpers for the distributed operators. |
+| `_sources.py` | 720 | Shared partitioning + post-breaker helpers for the distributed operators. |
 | `assignment.py` | 413 | How a source's splits are divided among the workers — the three assignment strategies. |
 | `folds.py` | 280 | Streaming, byte-bounded folds of a shuffle map-side partition. |
 | `ranges.py` | 618 | Range partitioning: split rows by *value* into globally ordered buckets. |

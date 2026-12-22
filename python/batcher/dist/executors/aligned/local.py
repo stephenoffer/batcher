@@ -58,7 +58,8 @@ class LocalBroadcast:
 
     key: str  #: unique to one cut's run, so a node never serves a stale result
     ir: str  #: the subtree's plan, over the query's source ids and the held broadcasts'
-    reads: dict[int, tuple[list, list[str] | None, dict | None]]  #: sid -> splits, pushdown
+    #: sid -> splits, pushdown, and the files' `planned_version` the reads key their cache on
+    reads: dict[int, tuple[list, list[str] | None, dict | None, str | None]]
     empties: dict[int, list[pa.RecordBatch]]  #: a schema-only batch per source it reads
     empty: list[pa.RecordBatch]  #: the subtree's own schema-only result
     cfg_json: str
@@ -197,6 +198,7 @@ def local_broadcast(
         read_partition_descriptor,
         source_pushdown,
     )
+    from batcher.dist.executors.scan_read import planned_version
     from batcher.io.source import plan_splits
     from batcher.plan.visitor import scanned_source_ids
 
@@ -206,7 +208,7 @@ def local_broadcast(
             continue  # a held broadcast, shipped alongside
         projection, predicate = source_pushdown(node, sid)
         splits = list(plan_splits(sources[sid], predicate=predicate, projection=projection))
-        reads[sid] = (splits, projection, predicate)
+        reads[sid] = (splits, projection, predicate, planned_version(splits))
         empties[sid] = read_partition_descriptor(empty_descriptor(sources[sid], projection))
     return LocalBroadcast(
         key=key,
@@ -260,8 +262,8 @@ def _read_all(recipe: LocalBroadcast) -> dict[int, list[pa.RecordBatch]]:
     from batcher.dist.executors.partition_io import read_partition_descriptor
 
     jobs = [
-        (sid, {"splits": [split], "projection": projection, "predicate": predicate})
-        for sid, (splits, projection, predicate) in recipe.reads.items()
+        (sid, {"splits": [split], "projection": proj, "predicate": pred, "version": version})
+        for sid, (splits, proj, pred, version) in recipe.reads.items()
         for split in splits
     ]
     out: dict[int, list[pa.RecordBatch]] = {sid: [] for sid in recipe.reads}
