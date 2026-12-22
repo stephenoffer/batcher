@@ -1,6 +1,107 @@
 # Batcher CPU benchmark results
 
-## TPC-DS sf10 under DuckDB, 0.975x to 0.979x; q37 and q82 4.7x faster (2026-12-21, latest)
+## Six changes, each A/B'd on one node: TPC-H q17 under DuckDB at every scale, q19 too (by 2% at sf100), q15 at sf1 (2026-12-22, latest)
+
+One m6id.16xlarge per job, DuckDB 2.0.1. Each A/B ran its arms in one job on one node,
+alternating, best of two runs per arm, every answer checked against DuckDB.
+
+### Every granted core when a CPU quota caps the process (`bacfcfb1`)
+
+`operator_cores` ran every physical core plus a third of the SMT siblings, a trade measured on a
+96-CPU box whose threads could reach exactly the CPUs they were granted. Under a CFS quota below
+the CPUs the threads may run on, they spread one per physical core first, so most of the
+siblings the formula discounts are never paired: on the 64-CPU (32 physical) Xeon 8375C granted
+45, it gave 30 threads. A grant below the reachable CPUs now runs whole. Job `ab-width3`, the
+same binary at each width:
+
+| Suite | 30 threads | 45 threads |
+|---|---:|---:|
+| TPC-H sf1 in memory | 0.749 | 0.740 |
+| TPC-H sf10 in memory | 0.962 | **0.912** |
+| TPC-H sf10 Parquet | 0.892 | 0.891 |
+| TPC-H sf100 Parquet | 0.979 | 0.966 |
+| TPC-DS sf10 Parquet | 0.949 | 0.952 |
+| H2O join | 0.712 | **0.646** |
+
+### The Parquet scan whose filters keep the most bytes drives (`e05efbab`)
+
+The chunked path streams one Parquet scan and holds and hashes every other, and it drove the
+scan reading the most projected bytes. TPC-H q16 reads `part` (four columns, two of them
+strings) and `partsupp` (two integers): `part` drove, and all 80M `partsupp` rows were held and
+hashed at sf100 while the filters above `part` keep 15% of it. The driver is now the streamable
+scan whose filters keep the most bytes. Job `ab-driving`: q16 at sf10 Parquet 81.6 to 54.0 ms
+(DuckDB 71.5) and at sf100 434.5 to 313.2 ms (DuckDB 319.0); TPC-DS q41 24.2 to 15.1 ms, and
+q91 37.2 to 39.3 ms, slower and still behind DuckDB's 32.4. Suites moved 0.895x to 0.876x (sf10
+Parquet), 0.974x to 0.961x (sf100) and 0.947x to 0.944x (TPC-DS). Across later jobs q16 at sf100 ran
+313-329 ms against DuckDB's 318-319, so there it is level rather than ahead.
+
+### A join-spanning disjunction implies list unions and range hulls (`452ab842`)
+
+`infer_disjunction_in_lists` derived `col IN (...)` from columns every disjunct pins by
+equality. It now also takes an `IN` list, an OR of equalities (how SQL's `IN` reaches the
+rule), and a range: each disjunct's bounds on a column widen into one hull. The new derivations
+are added only when the disjunction references columns of more than one join input; that is
+where a single-table conjunct moves below a join, and a first version without the gate made
+TPC-DS q53, q63 and q89 5-9% slower by narrowing scans the plan did not need narrowed. Job
+`ab-disj` (the ungated version; with the gate those three plans are unchanged from before):
+
+| Query | Before | After | DuckDB |
+|---|---:|---:|---:|
+| TPC-H q19 sf1 | 9.8 | 8.1 | 15.7 |
+| TPC-H q19 sf10 in memory | 53.5 | **29.3** | 46.3 |
+| TPC-H q19 sf10 Parquet | 124.8 | 122.0 | 141.5 |
+| TPC-H q19 sf100 Parquet | 1,296.0 | **1,149.9** | 1,175.8 |
+| TPC-DS q85 | 189.2 | **90.0** | 65.9 |
+| TPC-DS q48 | 95.1 | 89.0 | 101.0 |
+
+### A root window across every core, and a correlated AVG as a window (`8d47f3bf`)
+
+TPC-H q17 keeps the lineitems under `0.2 * (SELECT avg(l_quantity) ... WHERE l_partkey =
+p_partkey)`. The correlated MIN/MAX already planned as a window over the rows the outer query
+joins (q2); AVG now does too, inside arithmetic over literals. Planned that way q17 first lost,
+because a `Window` root sent the whole plan to the sequential pipeline; the streaming executor
+now runs a root window's input across every core, as it does a root `Sort`'s. Job `ab-wroot`,
+base / window arm alone / both:
+
+| Suite | Base | Window arm | Both |
+|---|---:|---:|---:|
+| TPC-H sf1 in memory | 0.726 | 0.746 | **0.708** |
+| TPC-H sf10 in memory | 0.904 | 0.906 | **0.876** |
+| TPC-H sf10 Parquet | 0.884 | 0.871 | 0.872 |
+| TPC-H sf100 Parquet | 0.965 | 0.960 | **0.945** |
+| TPC-DS sf10 Parquet | 0.947 | 0.941 | 0.941 |
+
+q17 ms base to both (DuckDB): sf1 8.9 to 7.0 (15.4), sf10 in memory 41.2 to 22.8 (33.8), sf10
+Parquet 115.8 to 109.1 (123.9), sf100 1,208.9 to 1,007.2 (1,094.6). TPC-DS q92 29.8 to 22.7.
+
+### A join to a relation's own maximum as a window (`f63511ac`)
+
+TPC-H q15 joins its `revenue` view to `(SELECT max(total_revenue) FROM revenue)`, so the view
+ran twice or was materialized in a stage of its own. `max(...) OVER ()` over the one appearance
+is the same value. Job `ab-ew3`, batcher time on/off: TPC-H sf1 0.965, sf10 in memory 0.975,
+sf10 Parquet 1.001, sf100 1.006, TPC-DS 0.997. q15 ms (DuckDB): sf1 11.5 to 5.9 (6.5), sf10 in
+memory 41.0 to 29.0 (22.6), sf10 Parquet 92.6 to 89.5 (85.6), sf100 786.1 to 779.3 (820.1). The
+sf100 ratio is two bimodal queries the rule does not touch, q14 (736/632/736/734 ms) and q20
+(945/938/831/943), each with its one fast run in the off arm.
+
+### A row-encoded join key probed per morsel (`b592885c`)
+
+A streaming broadcast join took integer keys and one byte column; any other key fell back to
+joining each streamed chunk against the whole build side, re-encoding it every time, 44% of
+TPC-DS q85 at sf10. One converter now encodes the build side once and each morsel through it.
+Job `ab-rows`, batcher time on/off: TPC-DS 0.980, TPC-H sf1 0.971, sf10 in memory 0.993, sf10
+Parquet 1.007, sf100 0.995. TPC-DS ms (DuckDB): q85 191.4 to 93.9 (66.4), q24 110.8 to 76.5
+(101.6), q39 149.8 to 124.6 (77.2). Its slowest movers, TPC-DS q13, q16, q18 and q79 at 5-11%,
+join on integer keys the change does not reach, and the gap is one fast run in the first off arm.
+
+### A selection vector for a filter's comparisons: measured, not landed
+
+The short-circuit filter gathers the rows an earlier conjunct kept before evaluating the next,
+and on q6 the gathers were 37% of the query. Reading the column at the kept indices instead,
+DuckDB's selection vector, made q6 slower: 4.8 to 5.4 ms at sf1 and 17.6 to 19.8 ms at sf10 in
+memory (job `ab-select`), every suite within 1%.
+
+## TPC-DS sf10 under DuckDB, 0.975x to 0.979x; q37 and q82 4.7x faster (2026-12-21)
 
 One m6id.16xlarge per job, DuckDB 2.0.1. Each change's A/B ran its arms in one job on one node,
 alternating, best of two runs per arm, every answer checked against DuckDB; q78 fails in every
