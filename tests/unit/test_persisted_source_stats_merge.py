@@ -156,3 +156,36 @@ def test_index_off_leaves_no_bloom(tmp_path) -> None:
     stat = _stats(bt.read.parquet(path))[0].columns["id"]
     assert stat.bloom is None
     assert isinstance(_optimized(bt.read.parquet(path).filter(col("id") == 7777)), Filter)
+
+
+def test_a_write_records_the_distinct_counts_the_full_sketch_measures() -> None:
+    """`persist_written_source_stats` measures with `column_ndv`, the HLL alone, where it used
+    to build `column_statistics`' HLL and KLL and keep only the HLL's count. The two share
+    one HLL, so the counts must be identical, not merely close, over every shape of column
+    the sketch canonicalizes: a float with NaN and both zeros, a string with nulls, a date,
+    and a dictionary column.
+    """
+    import datetime
+
+    n = 5_000
+    table = pa.table(
+        {
+            "f": pa.array(
+                [
+                    float("nan") if i % 7 == 0 else (-0.0 if i % 11 == 0 else i % 97 / 3)
+                    for i in range(n)
+                ]
+            ),
+            "s": pa.array([None if i % 5 == 0 else f"v{i % 311}" for i in range(n)]),
+            "d": pa.array(
+                [datetime.date(2020, 1, 1) + datetime.timedelta(days=i % 400) for i in range(n)]
+            ),
+            "k": pa.array([f"k{i % 13}" for i in range(n)]).dictionary_encode(),
+            "i": pa.array(range(n), pa.int64()),
+        }
+    )
+    batches = table.to_batches(max_chunksize=1_000)
+    cols = table.schema.names
+    full, _quantiles, _widths = core.column_statistics(batches, cols)
+    assert core.column_ndv(batches, cols) == full
+    assert set(full) == set(cols)

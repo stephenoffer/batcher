@@ -683,7 +683,12 @@ def persist_written_source_stats(table: pa.Table, path: str, fmt: str) -> None:
         from batcher.config import active_config
 
         cols = table.schema.names
-        ndv, _quants, _bytes = core.column_statistics(table.to_batches(), cols)
+        # Distinct counts only: they are all this records. `column_statistics` also builds a
+        # KLL quantile sketch per column, ~7x the HLL's cost, over every row written, and its
+        # quantiles and widths were discarded here. Profiled on Anyscale, writing seven
+        # `lineitem` columns spent about a third of its CPU in those sketches. The HLL is the
+        # same one, so the counts are bit-identical.
+        ndv = core.column_ndv(table.to_batches(), cols)
         index_on = active_config().optimizer.build_bloom_index
         blooms = _build_bloom_index(table, cols) if index_on else {}
         # A bloom over a governed column is a membership oracle for its values, so it must
