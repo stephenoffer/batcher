@@ -1,6 +1,45 @@
 # Batcher CPU benchmark results
 
-## TPC-DS sf10 at 1.008x DuckDB with q72 a win; TPC-H q2 30% faster at every scale (2026-12-20, latest)
+## TPC-DS sf10 under DuckDB, 0.975x to 0.979x; q37 and q82 4.7x faster (2026-12-21, latest)
+
+One m6id.16xlarge per job, DuckDB 2.0.1. Each change's A/B ran its arms in one job on one node,
+alternating, best of two runs per arm, every answer checked against DuckDB; q78 fails in every
+arm on DuckDB 2.0's `round`, as recorded below.
+
+The board on `54f88321` (job `board-54f88321`, one node):
+
+| Suite | vs DuckDB | Slower than DuckDB |
+|---|---:|---:|
+| TPC-DS sf10 Parquet, two runs | **0.979 / 0.975** | 51 / 50 of 97 |
+| TPC-H sf1 in memory | **0.767** | 4 of 22 |
+| TPC-H sf10 in memory | **0.976** | 11 of 22 |
+| TPC-H sf10 Parquet | **0.902** | 7 of 22 |
+| TPC-H sf100 Parquet, two runs | **0.983 / 0.985** | 10 of 22 |
+
+### The sideways verdict asks whether the probe side lacks keys (`5d5d4560`)
+
+The staged sideways run restricts a join's build-side aggregate to the probe side's keys. Kyber
+sent it whenever the aggregate read 8x the probe side's rows, though a small probe side can hold
+every key the build side reads: then nothing is cut and the build side's table is read twice. It
+now also needs the probe side to hold at most half the keys. TPC-DS sf10 1.023x to 1.016x, q95
+148 to 75 ms; TPC-H within noise, q13 at sf100 1,750 to 1,536 ms (1.07x to 0.93x).
+
+### A small Parquet table's strictly ascending key is unique (`f1b0df38`)
+
+The change recorded below as held, landed on top of the verdict: TPC-DS sf10 1.016x to 0.994x,
+q2 149.5 to 65.2 ms. q59 is 1.44x slower (295.8 to 426.8 ms): its pre-aggregated `store_sales`
+lands on a build side and is read whole rather than streamed. Without the verdict's fix the same
+plan was also read twice and took 865 ms.
+
+### A DISTINCT over a join that reads one side is a semi join (`54f88321`)
+
+q37 and q82 group item columns over `item, inventory, date_dim` and a sales table. The rule that
+makes that join a semi join ran before pushdown had made the comma joins into keyed ones, and took
+only a left-side projection where these read the right. Fixed both ways, the sales table becomes a
+key set and `inventory` is streamed with its runtime filters instead of read whole: TPC-DS sf10
+1.011x to 0.981x, q82 236.0 to 51.6 ms and q37 219.3 to 45.5 ms, both now under DuckDB.
+
+## TPC-DS sf10 at 1.008x DuckDB with q72 a win; TPC-H q2 30% faster at every scale (2026-12-20)
 
 One m6id.16xlarge per job, DuckDB 2.0.1. Each A/B ran both arms in one job on one node,
 alternating, best of two runs per arm, and every answer was checked against DuckDB.
@@ -72,7 +111,7 @@ before the one-month date filter. The rule now runs again after pushdown. TPC-DS
 `ab-outer-after-pushdown`): geomean **1.029x to 1.008x**, q49 247.7 to 158.8 ms (2.02x to 1.27x
 DuckDB). No other query has the shape. TPC-H has no `WHERE` over an outer join and was not run.
 
-### A key proved unique by its ascent: measured, not landed
+### A key proved unique by its ascent: measured, then held (landed as `f1b0df38`)
 
 A footer carries no distinct count, so a Parquet dimension's surrogate key cannot prove itself
 unique, and `pre_aggregation_through_join` declines every join to one. Reading a small table's
