@@ -45,7 +45,7 @@ Read `.claude/rules/architecture.md` (Kyber's lane), `.claude/rules/maintainabil
      `@rule(name=..., phase=Phase.X, matches=(NodeType, ...))`. The driver supplies
      bottom-up traversal and fixpoint; `matches` is both the index key and the
      per-node guard, and it's what keeps optimization sub-linear as rules grow.
-     Examples: `kyber/rules/algebraic.py`, `kyber/rules/pushdown.py::push_filter_*`.
+     Examples: `kyber/rules/algebraic.py`, `kyber/rules/pushdown/predicates.py::push_filter_*`.
    - **Whole-plan / cost-based transform:** write `f(plan, ctx) -> plan` and register
      it with `registry.add(plan_rule(name, phase, f, matches=(...), category=...))`
      in the module body. Use for holistic rewrites and cost-based search. Examples:
@@ -55,7 +55,7 @@ Read `.claude/rules/architecture.md` (Kyber's lane), `.claude/rules/maintainabil
      structural recursion and the identity-preserving rebuild (the fixpoint detector
      relies on it) are the shared `transform_up` from
      `plan/visitor.py`. Write only the per-node logic and pass it to `transform_up`;
-     `kyber/rules/pushdown.py::rewrite_predicate` is the worked example.
+     `kyber/rules/pushdown/predicates.py::rewrite_predicate` is the worked example.
 
 2. **Use sketch-based estimates for decisions.** If the rewrite depends on sizes /
    selectivities / distinct counts, get them from the shared `CardinalityEstimator`

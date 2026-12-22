@@ -112,7 +112,7 @@ def test_the_previous_behaviour_did_cycle(caplog, monkeypatch, shape):
     Without this, a passing test above proves only that *these* plans converge today, which
     a shape that never cycled would also satisfy.
     """
-    import batcher.kyber.rules.pushdown as pushdown
+    import batcher.kyber.rules.pushdown.predicates as pushdown
 
     # Both guards, since either one closes the cycle on its own: the bounds oracle, and the
     # check that the target already proves the constraint further down.

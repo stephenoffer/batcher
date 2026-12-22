@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1663 Python modules across 238 packages and 362 Rust files across 14 crates.
+Covering 1665 Python modules across 239 packages and 362 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -1346,7 +1346,6 @@ Kyber rule modules.
 | `literals.py` | 56 | Literal-value predicates shared by the expression rules: the i64 range and boolean literals. |
 | `ordering.py` | 109 | Ordering rewrites — drop work that the input's known order already provides. |
 | `projections.py` | 909 | Projection rewrites — collapse stacked projections and prune unread columns. |
-| `pushdown.py` | 718 | Predicate pushdown — evaluate filters as early as possible. |
 | `selection.py` | 626 | SELECTION-phase rules — cost-based physical algorithm choice. |
 | `source_limits.py` | 154 | How many rows each source may stop after — the row-cap half of source pushdown. |
 | `zonemap_pruning.py` | 580 | Zone-map predicate pruning — eliminate filters provably empty or always-true. |
@@ -1561,6 +1560,15 @@ Predicate families that reason about *disjunctions* of bounds and sets.
 | module | lines | what it is |
 |---|---|---|
 | `bounds.py` | 336 | Union the disjuncts a generated predicate leaves on one column. |
+
+### `batcher/kyber/rules/pushdown/` — 3 · subsystem
+
+Predicate pushdown: the rules that place a filter as early as it can run.
+
+| module | lines | what it is |
+|---|---|---|
+| `constraints.py` | 96 | What a subtree provably holds about one of its columns: constants a join may mirror. |
+| `predicates.py` | 646 | Predicate pushdown — evaluate filters as early as possible. |
 
 ### `batcher/kyber/rules/relational/` — 3 · subsystem
 
