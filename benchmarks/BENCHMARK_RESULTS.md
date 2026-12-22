@@ -1,6 +1,50 @@
 # Batcher CPU benchmark results
 
-## Merging `perf/beat-competitors` into main: the eight-node gate, and a stale read main's scan-cache fix does not close on NFS (2026-12-22, latest)
+## A distributed read after an overwrite on NFS: the worker scan cache keys on the driver's file version (2026-12-22, latest)
+
+The fix for the stale read the entry below found and did not fix. At `7ebe994c` a Ray worker
+keyed its decoded-batch scan cache on the files' size and mtime from its own `stat`, which on the
+`dist8` NFS mount still reports a just-overwritten file's old attributes. The entry below has the
+failing runs, the probe and the cost of stat-ing through an open instead.
+
+The worker no longer stats. The driver computes the files' version once, where it plans the
+splits (`dist/executors/scan_read.py::planned_version`), and ships it with them: in the split
+manifests and descriptors, the aligned units and the local-broadcast recipe. A read shipped
+without a version is not cached. On that cluster the driver's own `stat` was the fresh one, 798
+bytes where every worker read 782, and the splits' row groups come from the footer it read, so
+it is also the version the plan describes. It costs the driver one `files_version` per scan,
+12.6 ms over 2,000 files on the NFS mount by the entry below's table, and the worker nothing.
+
+**The recorded runs.** Both on `dist8` (eight `m5d.4xlarge` workers, a head with no CPUs, test
+files on `/mnt/cluster_storage`), with the engine built from the tree submitted. Job
+`prodjob_jn4u6kimh21my3i3223c2g1r9s` ran the change as `08724b63`, cut from `7ebe994c`; job
+`prodjob_yv8ddwmcgz5edeajejscrrnhg2` ran it rebased onto `2468dfb9`, as committed here:
+
+| Step | `08724b63` | rebased |
+|---|---|---|
+| `tests/unit/test_scan_cache_rewritten_file.py` | 11 passed | 11 passed |
+| `test_distributed_read_after_overwrite.py`, run 1 | 2 passed, 30.7 s | 2 passed, 31.0 s |
+| `test_distributed_read_after_overwrite.py`, run 2 | 2 passed, 22.1 s | 2 passed, 21.5 s |
+| `test_distributed_read_after_overwrite.py`, run 3 | 2 passed, 17.7 s | not run |
+
+The rebased tree also ran `tests/differential -k distributed` with a 600 s per-test timeout (job
+`prodjob_vmqzbd9c8i6b3523c318is38qx`): 651 passed, 4 skipped, 1 failed. The failure is
+`test_diff_distributed_map_stage.py::test_map_then_distinct_matches_duckdb` timing out in
+`gather_map_results`, the same hang the entry below records on main and on the branch, at the
+same call. A worker no longer stats anything here, so the hang does not come from the scan
+cache's key. The file passed on its own (`prodjob_yv8ddwmcgz5edeajejscrrnhg2`, 6 passed) and
+after `test_diff_distributed_join.py` twice (`prodjob_yqtt6lc1gapncvf9xvdy4iyrww`), so what it
+needs from the tests before it is not yet known.
+
+Each run of the integration file holds two tests: the twelve-round overwrite, and a positive
+control that the workers' scan caches gain hits over three repeated reads of an unchanged file.
+Without the control, the overwrite test would pass just as well with the cache never used. It
+failed locally with `planned_version` made to return `None`.
+
+Not covered: a write by *another* node inside the attribute-cache window is invisible to the
+driver too, as it already is to the driver's listing and footer cache.
+
+## Merging `perf/beat-competitors` into main: the eight-node gate, and a stale read main's scan-cache fix does not close on NFS (2026-12-22)
 
 The branch changes `dist/` (the adaptive-execution audit's A6, H6 and F3 commits) and merged main's `7ebe994c`, which keys a Ray worker's scan cache on each file's size and mtime. `CLAUDE.md` asks for a recorded cluster run before either reaches main, and CI runs neither. Every job here is `dist8`: eight `m5d.4xlarge` workers, image `anyscale/ray:2.58.0-py311`, pyarrow 24.0.0, with the engine built in release from the tree submitted.
 
