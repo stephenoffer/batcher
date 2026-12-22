@@ -206,6 +206,57 @@ and on q6 the gathers were 37% of the query. Reading the column at the kept indi
 DuckDB's selection vector, made q6 slower: 4.8 to 5.4 ms at sf1 and 17.6 to 19.8 ms at sf10 in
 memory (job `ab-select`), every suite within 1%.
 
+## Pivot, `drop_nulls`, `max_by`, row ids and `md5`: five operator gaps narrowed at sf1 (2026-12-21)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Each job alternated, on that node, two engines that differ only in the change it measures (named
+in the last column), and every answer passed the harness's check against DuckDB. A `perf` profile
+of each case found the cost first. Job `all-vs-head` then alternated the base (`64b9b303`) against
+all of the changes together.
+
+| Case (sf1) | Before | After | DuckDB | Polars | Change |
+|---|---:|---:|---:|---:|---|
+| `op-pivot` | 45.0, 60.9 ms | **28.6, 28.0 ms** | 25.6-25.8 ms | 121-135 ms | `CASE WHEN p THEN c ELSE NULL` as `c` under a mask (`case-mask-ab`, `b05bd4f8`) |
+| `op-drop-nulls` | 7.7, 7.6 ms | **4.7, 5.4 ms** | 4.2-4.5 ms | | a global aggregate takes the filter's mask and gathers only what it reads (`global-mask-ab`, `47064dda`) |
+| `op-max-by` | 21.6, 19.4 ms | **17.0, 17.3 ms** | 8.1-8.7 ms | | the fused aggregate applies the plain one's shape rule (`fused-shape-ab`, `4f566bcc`) |
+| `op-with-row-index` | best of 3: 20.2 ms | **10.2 ms** | | 25.0 ms | row-id morsels numbered across the pool (`rowid-ab`, `3f1e640f`) |
+| `op-str-md5` | best of 3: 121.5 ms | **110.2 ms** | 72-74 ms | | hex digests written into one buffer (`digest-ab`, `9b8838ae`) |
+
+CPU per run fell with wall time: `op-pivot` ~1,000 -> ~400 ms, `op-drop-nulls` ~96 -> ~37,
+`op-max-by` ~325 -> ~210.
+
+**Pivot.** Every cell of a `pivot`, and every `FILTER (WHERE p)` aggregate, is
+`CASE WHEN p THEN c ELSE NULLIF(c, c) END`. The general CASE path gathered `c`'s selected rows,
+scattered them back and zipped them with a null array: 65% of `op-pivot`'s profile. A column
+`THEN` with that typed-null `ELSE` is now `c` itself with its validity ANDed with the selection
+(`bc_expr::eval::branch::case::masked_column`).
+
+**`drop_nulls`.** The filter's pipeline gathered every column of a morsel it kept less than 90%
+of, `l_shipmode`'s strings included, for a `count`/`sum` that read neither. A global aggregate now
+takes the mask whatever it keeps (`pipeline::masked_stream`) and gathers only the columns it reads
+(`folds::gather_read`).
+
+**`max_by`.** Under a projection the aggregate runs fused, and the fused path partitioned the whole
+relation whenever one morsel did not reduce, where the plain path also asks whether a worker's share
+does. Both now apply `agg_par::shape_from_sample`, which a 10,000-group key answers with one partial
+per worker.
+
+**What did not move.** TPC-H over five alternating rounds per arm (`tpch-5round`, all changes):
+geomean 0.999 of best times and 0.987 of medians. TPC-DS 0.996 and the H2O groupby suite 0.911 in
+`all-vs-head`. `op-quantile-grouped`, `op-median-grouped`, `op-having`, `op-groupby-sum`,
+`op-groupby-2key`, `op-groupby-multi-int`, `op-join-agg`, `op-filter-project`, `op-unpivot` and `op-stddev-grouped` read
+within run-to-run noise.
+
+**What is still behind.** `op-max-by` is 2.1x DuckDB in `all-vs-head` (16.2 ms against 7.8), and the grouping on a 10,000-value key is
+most of it: `op-having`, the same key with a plain `SUM`, is 11.8 ms against 6.3. `op-str-md5` is
+1.5-1.7x DuckDB; MD5's compression is 23% of its profile and the distinct count's grouping about a
+quarter. `op-unpivot` is 1.7x DuckDB: grouping 24M rows on the repeated measure-name string is 41% of
+its profile. `op-pivot` is now 1.1x DuckDB.
+
+The global streaming fold also weighs a list state by the values it carries (`folds::held`), so a
+global median or quantile no longer re-copies its growing list every 32 morsels. No benchmark here
+runs long enough per shard to show it at sf1; the change is held to its rule by a unit test only.
+
 ## Quantiles of one column share one value list and one selection: `op-quantile` 61 -> 31 ms at sf1 (2026-12-21)
 
 One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
