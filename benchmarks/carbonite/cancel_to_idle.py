@@ -1,18 +1,25 @@
 """Time from `cancel_query` to idle, per phase, and what a cancelled query leaves held.
 
 Review action MM09 asks for the observed cancel-to-idle p99. Each workload runs on a thread
-and is cancelled at a random point in a run, `--repeats` times; the seconds from the cancel to
-the thread returning are recorded. After each cancel the buffer pool, the engine pool, the
-admission slot, the query registry and the spill directory are compared with their figures
-from before, and on a Ray cluster so is the count of running Ray tasks, which is the leaked
-worker a laptop cannot show. Prints one JSON object per workload.
+and is cancelled at a random point of the time it is registered as running, `--repeats` times.
+Every cancel that reached a running query is timed to the thread returning, *whatever the
+query then did*: one that ran to completion past its cancel is the slowest way to go idle,
+and leaving it out is how a p99 comes to describe only the cancels that worked. A cancel
+that arrived after the query had finished is counted and not timed.
+
+After each cancel the buffer pool, the engine pool, the admission slot, the query registry
+and the spill directory are compared with their figures from before, and on a Ray cluster so
+is the count of running Ray tasks, which is the leaked worker a laptop cannot show. Prints
+one JSON object per workload.
 
 The single-node workloads pass ``distributed=False``, so a cluster's ``auto`` routing does not
-change what is measured; the distributed one asks for four workers.
+change what is measured. ``--distributed`` attaches to the running Ray cluster and adds a
+four-worker aggregate; without it no distributed workload runs, because nothing else in this
+process starts Ray.
 
 Run it on the benchmark cluster, not a laptop:
 
-    python benchmarks/carbonite/cancel_to_idle.py --rows 4000000 --repeats 60
+    python benchmarks/carbonite/cancel_to_idle.py --rows 4000000 --repeats 60 --distributed
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ import argparse
 import dataclasses
 import json
 import random
+import sys
 import tempfile
 import threading
 import time
@@ -30,11 +38,14 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import batcher as bt
 from batcher._internal.errors import QueryCancelledError
 from batcher.carbonite.memory.pool import current_process_pool, engine_pool_stats
 from batcher.carbonite.policies.concurrency import process_limiter
 from batcher.config import Config, active_config, config_context
+from envinfo import require_release_build
 
 _RUN = iter(range(10**9))
 
@@ -91,9 +102,8 @@ def _held(spill_dir: Path) -> dict[str, object]:
     }
 
 
-def _cancel_once(run: Callable[[], object], after_s: float) -> tuple[str, float]:
-    """Start `run`, cancel it `after_s` into execution; the outcome and cancel-to-idle seconds."""
-    outcome: list[str] = []
+def _start(run: Callable[[], object], outcome: list[str]) -> tuple[threading.Thread, float]:
+    """Run `run` on a thread; the thread, and when its query was first seen registered."""
 
     def target() -> None:
         try:
@@ -109,12 +119,32 @@ def _cancel_once(run: Callable[[], object], after_s: float) -> tuple[str, float]
     deadline = time.monotonic() + 60
     while thread.is_alive() and not bt.running_queries() and time.monotonic() < deadline:
         time.sleep(0.001)
-    time.sleep(after_s)
-    cancelled_at = time.monotonic()
-    for query_id in bt.running_queries():
-        bt.cancel_query(query_id)
+    return thread, time.monotonic()
+
+
+def _registered_span(run: Callable[[], object]) -> float:
+    """Seconds a run stays registered as running: the window a cancel point is drawn from."""
+    thread, seen = _start(run, [])
     thread.join(600)
-    return (outcome[0] if outcome else "hung"), time.monotonic() - cancelled_at
+    return time.monotonic() - seen
+
+
+def _cancel_once(run: Callable[[], object], after_s: float) -> tuple[str, float | None]:
+    """Cancel `run` `after_s` into its registration; the outcome and cancel-to-idle seconds.
+
+    The seconds are None when no cancel reached a running query, because it had finished.
+    """
+    outcome: list[str] = []
+    thread, seen = _start(run, outcome)
+    time.sleep(max(0.0, seen + after_s - time.monotonic()))
+    cancelled_at = time.monotonic()
+    reached = [bt.cancel_query(query_id) for query_id in bt.running_queries()]
+    thread.join(600)
+    idle_s = time.monotonic() - cancelled_at
+    result = outcome[0] if outcome else "hung"
+    if not any(reached):
+        return ("finished before the cancel" if result == "completed" else result), None
+    return ("ran to completion past the cancel" if result == "completed" else result), idle_s
 
 
 def _settle(spill_dir: Path, before: dict[str, object]) -> dict[str, object]:
@@ -135,7 +165,15 @@ def main() -> None:
     parser.add_argument("--rows", type=int, default=4_000_000)
     parser.add_argument("--repeats", type=int, default=60)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--distributed", action="store_true", help="attach to Ray and add a distributed workload"
+    )
     args = parser.parse_args()
+    require_release_build()
+    if args.distributed:
+        import ray
+
+        ray.init(ignore_reinit_error=True)  # RAY_ADDRESS, else the running cluster
     rng = np.random.default_rng(args.seed)
     table = pa.table(
         {
@@ -158,18 +196,15 @@ def main() -> None:
         )
     )
     with config_context(config):
-        ray_up = _running_ray_tasks() is not None
-        for name, run in _workloads(table, root, ray_up).items():
+        for name, run in _workloads(table, root, args.distributed).items():
             run()  # warm: a first run pays one-time imports
-            started = time.monotonic()
-            run()  # the length a random cancel point is drawn within
-            span = time.monotonic() - started
+            span = _registered_span(run)
             before = _held(spill_dir)
             unwinds, outcomes, leaks = [], {}, []
             for _ in range(args.repeats):
                 outcome, unwind = _cancel_once(run, pick.uniform(0.0, span))
                 outcomes[outcome] = outcomes.get(outcome, 0) + 1
-                if outcome == "cancelled":
+                if unwind is not None:
                     unwinds.append(unwind)
                 after = _settle(spill_dir, before)
                 if after != before:
@@ -180,7 +215,7 @@ def main() -> None:
                 json.dumps(
                     {
                         "workload": name,
-                        "run_s": round(span, 3),
+                        "registered_s": round(span, 3),
                         "outcomes": outcomes,
                         "cancel_to_idle_s": {
                             "p50": _quantile(unwinds, 0.5),
