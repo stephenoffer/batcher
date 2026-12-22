@@ -221,7 +221,11 @@ def _preflight() -> None:
             return 1
 
         def serve(self) -> str:
-            self.server = FlightShuffleServer()
+            # The address a worker advertises by default (`dist/flight_worker.py`). With
+            # none the server stays on loopback, which the driver cannot dial once the
+            # actor lands on another node: a refused connection on every multi-node cluster.
+            host = os.environ.get("BATCHER_ADVERTISE_HOST") or ray.util.get_node_ip_address()
+            self.server = FlightShuffleServer(advertise_host=host)
             self.server.publish(ticket, [pa.record_batch({"k": [1, 2, 3]})])
             return self.server.addr
 
