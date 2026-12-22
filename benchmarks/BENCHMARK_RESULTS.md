@@ -1,6 +1,6 @@
 # Batcher CPU benchmark results
 
-## Six changes, each A/B'd on one node: TPC-H q17 under DuckDB at every scale, q19 too (by 2% at sf100), q15 at sf1 (2026-12-22, latest)
+## Seven changes, each A/B'd on one node: TPC-H q17 under DuckDB at every scale, q19 too (by 2% at sf100), q15 at sf1 (2026-12-22, latest)
 
 One m6id.16xlarge per job, DuckDB 2.0.1. Each A/B ran its arms in one job on one node,
 alternating, best of two runs per arm, every answer checked against DuckDB.
@@ -93,6 +93,26 @@ Job `ab-rows`, batcher time on/off: TPC-DS 0.980, TPC-H sf1 0.971, sf10 in memor
 Parquet 1.007, sf100 0.995. TPC-DS ms (DuckDB): q85 191.4 to 93.9 (66.4), q24 110.8 to 76.5
 (101.6), q39 149.8 to 124.6 (77.2). Its slowest movers, TPC-DS q13, q16, q18 and q79 at 5-11%,
 join on integer keys the change does not reach, and the gap is one fast run in the first off arm.
+
+### A sum beside its own average, filled once (`79eddd2e`)
+
+`Mean` expands to `[sum, count]`, so `sum(x)` beside `avg(x)` ran one scatter-add over one slice
+twice; TPC-H q1 asks for both of `l_extendedprice`. The fused scan, which already filled identical
+counters from one run, now does the same for a no-null `Float64` sum over the same slice. A
+`perf annotate` of q1 at sf10 in memory had put 51% of the query in the fused accumulation and 64%
+of that in the `Float64` sum loop. Job `ab-share`, q1 ms off to on (DuckDB): sf10 in memory 65.7
+to 61.6 (79.3), sf10 Parquet 160.4 to 158.4 (138.3), sf100 1,479.5 to 1,460.5 (1,270.3); sf1
+unchanged. No other TPC-H query has the shape.
+
+### A small group count's sums in register lanes: measured, not landed
+
+The same annotation put the `Float64` sum loop's time on its store: q1's lineitems arrive in
+order-key order, an order's lines mostly share a group, so each `sums[g] += x` waits on the store
+the row before made to the same slot. Holding each of up to eight groups' sums in a lane, adding
+`x` to the row's lane and `-0.0` to the others (bit-identical), taken only for blocks where at
+least half the rows repeat the group before, made q1 slower on top of the shared sum (job
+`ab-lanes`): 64.2 to 68.2 ms at sf10 in memory, 10.6 to 11.1 at sf1, 157.0 to 160.7 sf10 Parquet,
+1,453.5 to 1,461.8 at sf100. Why it lost was not profiled. The patch is not in the tree.
 
 ### A selection vector for a filter's comparisons: measured, not landed
 
