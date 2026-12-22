@@ -130,12 +130,30 @@ def _extreme(side: LogicalPlan, key: str) -> tuple[str, str, LogicalPlan] | None
 
 def _through_projections(node: LogicalPlan, key: str) -> tuple[LogicalPlan, str]:
     """`node` below any projections that pass `key` through as a bare column, and its name there."""
-    while isinstance(node, Project):
+    while isinstance(node, Project) and (step := _step(node, key)) is not None:
+        node, key = step
+    return node, key
+
+
+def _step(node: LogicalPlan, key: str) -> tuple[LogicalPlan, str] | None:
+    """The child column `key` comes from, as `(child, name there)`, or None.
+
+    Only a filter, a projection passing `key` through as a bare column, and an inner join are
+    stepped through; every other node may change which rows carry the value.
+    """
+    if isinstance(node, Filter):
+        return node.input, key
+    if isinstance(node, Project):
         item = next((i for i in node.items if i.alias == key), None)
         if item is None or not isinstance(item.expr, Col):
-            break
-        key, node = item.expr.name, node.input
-    return node, key
+            return None
+        return node.input, item.expr.name
+    if isinstance(node, Join) and node.join_type == "inner":
+        col = next((o for o in node.output if o.alias == key), None)
+        if col is None:
+            return None
+        return (node.left if col.side == "left" else node.right), col.name
+    return None
 
 
 def _path_to(
@@ -153,20 +171,10 @@ def _path_to(
         path.append(node)
         if key == value and identity(node) == target:
             return path
-        if isinstance(node, Filter):
-            node = node.input
-        elif isinstance(node, Project):
-            item = next((i for i in node.items if i.alias == key), None)
-            if item is None or not isinstance(item.expr, Col):
-                return None
-            key, node = item.expr.name, node.input
-        elif isinstance(node, Join) and node.join_type == "inner":
-            col = next((o for o in node.output if o.alias == key), None)
-            if col is None:
-                return None
-            key, node = col.name, node.left if col.side == "left" else node.right
-        else:
+        step = _step(node, key)
+        if step is None:
             return None
+        node, key = step
 
 
 def _replace_along(

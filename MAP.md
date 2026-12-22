@@ -1358,7 +1358,7 @@ Aggregate-through-join pushdown: pre-aggregate a join side to shrink its input.
 | module | lines | what it is |
 |---|---|---|
 | `conditional.py` | 74 | A dimension-conditional aggregate input, split so its measure can be pre-aggregated. |
-| `extreme_window.py` | 188 | A join to a relation's own `min`/`max`, as a window over that relation where the join reads it. |
+| `extreme_window.py` | 196 | A join to a relation's own `min`/`max`, as a window over that relation where the join reads it. |
 | `gates.py` | 342 | The cost gates the aggregate-through-join pushdown rules consult. |
 | `reassociate.py` | 560 | Re-associate a star join so its measures can be pre-aggregated by the dimension key. |
 | `rules.py` | 597 | Aggregate-through-join pushdown — pre-aggregate a join side to shrink its input. |
