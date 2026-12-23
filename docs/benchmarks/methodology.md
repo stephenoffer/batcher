@@ -38,7 +38,7 @@ print(theirs)
 
 - Every headline figure is a geometric mean of per-query `batcher_ms / engine_ms`. Lower is better, and below 1.00 is a Batcher win.
 - Engines are timed in rounds. After its correctness run and one warm-up, every engine runs once per round, and each round runs the engines in an order shuffled from the case name. A machine that changes speed during a case then slows every engine alike.
-- A case's ratio is the median of its per-round ratios, and the suite figure is the geometric mean of those medians, with a 95% interval from resampling the cases. Best of N is printed beside it as a description of the fastest run, not as the claim. A board drawn by `benchmarks/manifest.py` from a record older than paired rounds labels its ratio `(best-of-N)`.
+- A case's ratio is the median of its per-round ratios, and the suite figure is the geometric mean of those medians, with a 95% interval from resampling the cases. Best of N is printed beside it as a description of the fastest run, not as the claim. A board drawn by [`benchmarks/manifest.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/manifest.py) from a record older than paired rounds labels its ratio `(best-of-N)`.
 - An engine that keeps the cluster reserved between its calls, which distributed Batcher does, is timed in a block of its own instead, and gives the cluster back before the next engine runs.
 - Every engine reads the same source data, loaded once into Arrow.
 - Each table names the number of cases it averages and the machine it ran on.
