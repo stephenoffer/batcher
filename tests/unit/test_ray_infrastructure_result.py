@@ -55,6 +55,12 @@ def cluster_resources():
     return {"CPU": 4.0}
 
 
+class util:  # the preflight's Flight probe advertises the node's address
+    @staticmethod
+    def get_node_ip_address():
+        return "127.0.0.1"
+
+
 class _Ref:
     def __init__(self, thunk):
         self.thunk = thunk
