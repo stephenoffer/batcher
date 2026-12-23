@@ -203,13 +203,27 @@ pub fn cancel_all() -> usize {
 mod tests {
     use super::*;
 
+    /// The registry is process-global and the test harness runs these tests on several
+    /// threads, so `cancel_all` in one test cancelled the tokens another had just registered:
+    /// `a_stale_unregister_cannot_orphan_the_live_registration` failed about one full run in
+    /// eight. Every test here takes this lock first.
+    static REGISTRY: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        REGISTRY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn a_fresh_token_is_not_cancelled() {
+        let _serial = serial();
         assert!(!CancelToken::new().is_cancelled());
     }
 
     #[test]
     fn a_clone_observes_the_original_being_cancelled() {
+        let _serial = serial();
         // The whole mechanism: the canceller and the executor hold different handles.
         let held_by_executor = CancelToken::new();
         let held_by_canceller = held_by_executor.clone();
@@ -220,6 +234,7 @@ mod tests {
 
     #[test]
     fn cancelling_twice_is_a_no_op() {
+        let _serial = serial();
         let token = CancelToken::new();
         token.cancel();
         token.cancel();
@@ -228,6 +243,7 @@ mod tests {
 
     #[test]
     fn token_for_finds_a_registered_query_and_misses_an_unregistered_one() {
+        let _serial = serial();
         let token = register("q-lookup");
         let found = token_for("q-lookup").expect("a registered query had no token");
         found.cancel();
@@ -241,6 +257,7 @@ mod tests {
 
     #[test]
     fn a_registered_query_is_cancellable_by_id() {
+        let _serial = serial();
         let token = register("q-registered");
         assert!(cancel("q-registered"));
         assert!(token.is_cancelled());
@@ -249,12 +266,14 @@ mod tests {
 
     #[test]
     fn cancelling_an_unknown_id_reports_false_rather_than_failing() {
+        let _serial = serial();
         // The completion/cancel race: the query finished first. Not an error.
         assert!(!cancel("q-never-existed"));
     }
 
     #[test]
     fn unregistering_makes_a_later_cancel_a_no_op() {
+        let _serial = serial();
         let token = register("q-finished");
         unregister("q-finished");
         assert!(!cancel("q-finished"));
@@ -266,6 +285,7 @@ mod tests {
 
     #[test]
     fn running_lists_registered_ids() {
+        let _serial = serial();
         let _a = register("q-list-a");
         let _b = register("q-list-b");
         let ids = running();
@@ -277,6 +297,7 @@ mod tests {
 
     #[test]
     fn re_registering_an_id_does_not_orphan_the_first_token() {
+        let _serial = serial();
         // The old holder keeps polling its own flag; it is merely unreachable by id.
         let first = register("q-reused");
         let second = register("q-reused");
@@ -291,6 +312,7 @@ mod tests {
 
     #[test]
     fn a_stale_unregister_cannot_orphan_the_live_registration() {
+        let _serial = serial();
         // Two queries reuse one id (a control plane recycling after a crash). The first
         // finishes and cleans up; the second is still running and must stay cancellable.
         let first = register("q-recycled");
@@ -310,6 +332,7 @@ mod tests {
 
     #[test]
     fn unregister_token_reports_whether_it_removed_anything() {
+        let _serial = serial();
         let token = register("q-report");
         assert!(unregister_token("q-report", &token));
         assert!(
@@ -321,6 +344,7 @@ mod tests {
 
     #[test]
     fn running_is_sorted_so_a_reader_and_a_test_can_rely_on_it() {
+        let _serial = serial();
         for id in ["q-sort-c", "q-sort-a", "q-sort-b"] {
             let _ = register(id);
         }
@@ -336,6 +360,7 @@ mod tests {
 
     #[test]
     fn cancel_all_reports_how_many_it_interrupted() {
+        let _serial = serial();
         let a = register("q-all-1");
         let b = register("q-all-2");
         assert!(cancel_all() >= 2);
@@ -346,6 +371,7 @@ mod tests {
 
     #[test]
     fn cancellation_is_visible_across_threads() {
+        let _serial = serial();
         let token = CancelToken::new();
         let watcher = token.clone();
         let handle = std::thread::spawn(move || {
