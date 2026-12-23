@@ -1,6 +1,49 @@
 # Batcher CPU benchmark results
 
-## A failed distributed stage teaches nothing: F5b's eight-node run (2026-12-23, latest)
+## The review's second milestone on eight nodes, continued: a map stage that hung, a preflight that skipped, and cancels that reach the workers (2026-12-23, latest)
+
+The M2 series' last distributed changes, after the rebase onto main: a stage of plain Ray tasks runs inside the warm fleet's reservation only when the cluster has no room outside it, and holds a lease on the fleet while it does (`abb02c87`, `af676eb6`); a cancelled map, UDF, write or shuffle stage stops waiting, cancels what has not started and drains what has (`d6e6ac26`, `76350043`); a cancel reaches the engine work already running inside each Flight worker (`b4caeca4`); and a Ray that Batcher did not start gets the package from the first remote it is sent (`a5b7ed42`). CI runs no distributed path, so these are `dist8` jobs, the shape the sections below describe (8 x m5d.4xlarge workers, an m6i.2xlarge head, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each building the engine in release from the commit it ran. Commits are named by their shas on main; every job but the last ran the same changes before the last rebase onto it.
+
+| Job | Commit | Result |
+|---|---|---|
+| `prodjob_6ryylud7d65erp7hh78x2fehjf` | `3ade9ce0` | Four tests of `test_diff_distributed_map_stage.py` each hit the 900 s timeout; terminated |
+| `prodjob_xh7nk6crqmk3xubfepee93xj4y` | `76350043` | The ten formerly hanging modules 35 passed, `tests/differential -k distributed` 652 passed; the integration step 40 passed and 111 skipped: the session preflight's probe actor could not import Batcher |
+| `prodjob_1n991m9prdwjfa54dueyi7wqsu` | `a5b7ed42` | Every step passed: 35, 151 integration, 94 unit with Ray present, 652 |
+| `prodjob_mwj2279bf6dz77xt3z49ul6puj` | `a5b7ed42`, rebased onto `358825f3` | Every step passed: 35, 151, 94, 652 |
+| `prodjob_iy2pkvuyqizp6kkpcyr54smz9t` | `a5b7ed42`, on main `32b83803` | Every step passed: 35, 170 integration with `test_failed_stage_feedback.py`, 108 unit with `test_flight_worker_metering.py`, 652 |
+
+The hang was in placement. The snapshot the job took every two minutes showed the map tasks bound to the fleet's placement group, no CPU free inside its bundles, and 15 or 16 of 16 free on every node outside it. `yield_session_fleet` returned False both when the fleet could not be handed back and when the cluster had room for the stage, and the map stage read both as "run inside the fleet". It now asks the cluster first.
+
+The skips were order-dependent. Whether the job ships Batcher to its workers was recorded only when Batcher's own Ray bring-up ran, and its default said yes. The preflight runs after the test's own `ray.init`, before that bring-up, so its probe actor went out without the package. The pre-rebase run of these suites put `test_distributed_spilling.py` first, which lets Batcher start Ray itself, and passed; this one put `test_distributed.py` first and skipped. The hardware probe that planning runs had the same problem: the second job logged that no worker answered it, just before Batcher first uploaded its package, and the warning is gone from the last two.
+
+### Cancel-to-idle with the cancel inside the workers
+
+`cancel_to_idle.py --rows 4000000 --repeats 60 --distributed`, as in the section below, for the distributed aggregate on four workers:
+
+| Job | Cancel reaches | Cancelled | Ran to completion past the cancel | Finished first | p50 s | p99 s | max s | Left held |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `prodjob_z1f1rsc8jjabadt86bu9qtcpyl` (below) | nothing | 0 | 51 | 9 | 0.136 | 0.271 | 0.275 | nothing |
+| `prodjob_xh7nk6crqmk3xubfepee93xj4y` | the driver's barriers | 26 | 31 | 3 | 0.067 | 0.169 | 0.194 | see below |
+| `prodjob_1n991m9prdwjfa54dueyi7wqsu` | the barriers and the workers | 27 | 31 | 2 | 0.071 | 0.132 | 0.137 | see below |
+| `prodjob_mwj2279bf6dz77xt3z49ul6puj` | the barriers and the workers | 26 | 25 | 9 | 0.072 | 0.117 | 0.118 | nothing |
+| `prodjob_iy2pkvuyqizp6kkpcyr54smz9t` | the barriers and the workers | 27 | 29 | 4 | 0.071 | 0.131 | 0.137 | see below |
+
+The barrier change is what moved the counts: about half of the cancels that reach a distributed aggregate now stop it, where before none did. The worker-side change does not show at this size. Each worker's share of 4,000,000 rows takes tens of milliseconds, so a cancel that misses has almost always landed after the last barrier, not inside a worker's call. What shows it is `crates/bc-interp/src/stream/chunked/partial.rs`'s `a_cancel_stops_the_fold_between_morsels`, which fails on the fold that polled once per worker range, and `tests/unit/test_shuffle_worker_cancel.py`. A run large enough for the worker calls to dominate has not been made.
+
+In three of the four jobs since the barrier change, 50, 60 and 43 of the 60 comparisons found `ray_tasks` at 0 against 2, 6 and 4 in the count taken before the first cancel. That is fewer tasks running after the cancels than before them, not something a cancel left behind. The baseline is taken straight after the warm-up runs, and in `prodjob_mwj2279bf6dz77xt3z49ul6puj` it matched.
+
+To reproduce, check out `a5b7ed42` and submit:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name m2c-dist --shape dist8 \
+  --env LD_LIBRARY_PATH=/home/ray/anaconda3/lib --timeout-h 4 \
+  --step "pytest tests/integration/test_distributed.py tests/integration/test_flight_shuffle.py tests/integration/test_distributed_spilling.py tests/integration/test_spill_leases.py tests/integration/test_distributed_read_after_overwrite.py tests/integration/test_governed_route_equivalence.py tests/integration/test_cancel_releases_capacity.py tests/integration/test_features_distributed_equivalence.py -q -rf --timeout 900" \
+  --step "pytest tests/unit/test_shuffle_worker_cancel.py tests/unit/test_fleet_control_concurrency.py tests/unit/test_dist_runtime_env.py -q -rf" \
+  --step "sh python -u -m pytest tests/differential -k distributed -p no:randomly --timeout 600 -q -rf" \
+  --step "sh python benchmarks/cluster/anyscale/../../carbonite/cancel_to_idle.py --rows 4000000 --repeats 60 --distributed"
+```
+
+## A failed distributed stage teaches nothing: F5b's eight-node run (2026-12-23)
 
 `dd8c6da3` merges the adaptive-audit work's `f67a2714` (F5b) and `fbe27c38` onto main at
 `43284a2c`. F5b keeps worker measurements per query plan id; a failed stage poisons its query's
@@ -411,15 +454,15 @@ memory (job `ab-select`), every suite within 1%.
 
 ## Where a Q5 profile's wall clock goes, checked against a stack sample (OB01, 2026-12-22)
 
-Review action OB01 asks that a Q5 profile identify its dominant phase, agree with an independent sampled trace, and leave under 5% of the wall clock unaccounted on serialized controls. `explain(analyze=True)` now names the engine's setup, executor time and output assembly, the FFI crossing, and each control-plane phase, and reports the rest as `uncovered` (`ed9bb470`, `24d2ed79`, `3714c95e`). `benchmarks/diagnose.py coverage` profiles a query while a side thread samples the main thread's stack every millisecond. The sampler attributes each sample to the nearest enclosing phase function, or to the engine call itself, or to nothing, and weighs it by the time since the last sample.
+Review action OB01 asks that a Q5 profile identify its dominant phase, agree with an independent sampled trace, and leave under 5% of the wall clock unaccounted on serialized controls. `explain(analyze=True)` now names the engine's setup, executor time and output assembly, the FFI crossing, and each control-plane phase, and reports the rest as `uncovered` (`2338d05a`, `8559c4aa`, `231d7dba`). `benchmarks/diagnose.py coverage` profiles a query while a side thread samples the main thread's stack every millisecond. The sampler attributes each sample to the nearest enclosing phase function, or to the engine call itself, or to nothing, and weighs it by the time since the last sample.
 
-Three `single64` jobs ran on one m6id.16xlarge (Intel Xeon Platinum 8375C, 45 of 64 cores available to the job). Each profiled TPC-DS q5 and TPC-H q5 at sf10, one unprofiled warm-up then five profiled runs, serially:
+Three `single64` jobs ran on one m6id.16xlarge (Intel Xeon Platinum 8375C, 45 of 64 cores available to the job). Each profiled TPC-DS q5 and TPC-H q5 at sf10, one unprofiled warm-up then five profiled runs, serially. The commits are named by their shas after the rebase onto main; the jobs ran the same changes before it:
 
 | Job | Commit | What it showed |
 |---|---|---|
-| `prodjob_uakl55l1w137lgmt9u9jw97lu8` | `6071d7f8` | Warm runs under 5% uncovered; the first profiled run of TPC-DS q5 left 48% uncovered |
-| `prodjob_6qkv2iwy1bh23n93crkaazpi35` | `24d2ed79` | Common-subplan reuse timed as a phase, but its nested runs' phases counted inside it, so the phases summed to about twice the clock |
-| `prodjob_tqwus68idk4gbkyuv11t2vl7l4` | `3714c95e` | The numbers below |
+| `prodjob_uakl55l1w137lgmt9u9jw97lu8` | `befd211d` | Warm runs under 5% uncovered; the first profiled run of TPC-DS q5 left 48% uncovered |
+| `prodjob_6qkv2iwy1bh23n93crkaazpi35` | `8559c4aa` | Common-subplan reuse timed as a phase, but its nested runs' phases counted inside it, so the phases summed to about twice the clock |
+| `prodjob_tqwus68idk4gbkyuv11t2vl7l4` | `231d7dba` | The numbers below |
 
 The second job also exposed a flaw in the sampler rather than the profile. The sampler counted samples, and its thread needs the GIL to wake, which a Python-bound main thread yields only every 5 ms against every millisecond while the engine runs with the GIL released. Counted, TPC-H q5's first-run optimization read 9% of samples against 33% of its clock. Weighing each sample by the elapsed time removed the bias.
 
@@ -436,7 +479,7 @@ Every run leaves under 5% of its clock uncovered, and the profile and the sample
 
 Two limits. The sampler can see only Python frames, so "engine" is one indivisible part to it: the profile's split of engine time into operators, setup, output and FFI is not independently checked here. And these are single-node runs; a distributed profile keeps the single "elsewhere" remainder, because its phases are not recorded per worker.
 
-To reproduce, check out `3714c95e` and submit:
+To reproduce, check out `231d7dba` and submit:
 
 ```bash
 python benchmarks/cluster/anyscale/submit.py --name ob01-coverage --shape single64 --timeout-h 2 \
@@ -446,20 +489,20 @@ python benchmarks/cluster/anyscale/submit.py --name ob01-coverage --shape single
 
 ## The review's second milestone on eight nodes: spill reads that do not fit, fruitless splits, and what a cancel leaves (2026-12-22)
 
-MM03, MM04 and MM09 changed `dist/`: a spilled read that does not fit the pool is charged rather than refused, a split that leaves a bucket in one piece is retried once with another salt and then read at the floor, and every terminal operation is cancellable, with the spill loops polling for it. CI runs no distributed path, so these are three `dist8` jobs on `review/m2-evidence`, the shape the M1 record above describes (8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each with the engine built in release from the commit named.
+MM03, MM04 and MM09 changed `dist/`: a spilled read that does not fit the pool is charged rather than refused, a split that leaves a bucket in one piece is retried once with another salt and then read at the floor, and every terminal operation is cancellable, with the spill loops polling for it. CI runs no distributed path, so these are three `dist8` jobs on `review/m2-evidence`, the shape the M1 record above describes (8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each with the engine built in release from the commit named. The commits are named by their shas after the rebase onto main; the jobs ran the same changes before it.
 
 | Job | Commit | Step | Result |
 |---|---|---|---|
-| `prodjob_gvt7t5c499djwqr5gsj26p61pg` | `d298a08f` | `test_denied_read_decision`, `test_diff_spill_fruitless_splits`, `test_cancel_releases_capacity`, `test_spill_leases`, `test_spilling`, `test_carbonite_skew_out_of_core` | 121 passed |
+| `prodjob_gvt7t5c499djwqr5gsj26p61pg` | `210de6ce` | `test_denied_read_decision`, `test_diff_spill_fruitless_splits`, `test_cancel_releases_capacity`, `test_spill_leases`, `test_spilling`, `test_carbonite_skew_out_of_core` | 121 passed |
 | | | `test_distributed_spilling`, `test_distributed`, `test_flight_shuffle` | 10 passed, 109 skipped: the Ray preflight failed |
-| | | `cancel_to_idle.py`, before `f40432a6` | superseded: it timed only the cancels that ended the query |
-| `prodjob_4z8pebibvfizh7ddzjn6gpupru` | `f40432a6` | the six single-node files above | 121 passed |
+| | | `cancel_to_idle.py`, before `870c1bc8` | superseded: it timed only the cancels that ended the query |
+| `prodjob_4z8pebibvfizh7ddzjn6gpupru` | `870c1bc8` | the six single-node files above | 121 passed |
 | | | the three distributed files | **119 passed** |
 | | | `cancel_to_idle.py --distributed` | single-node rows complete; the distributed row failed |
-| `prodjob_z1f1rsc8jjabadt86bu9qtcpyl` | `5d06cee2` | the three distributed files | **119 passed** |
+| `prodjob_z1f1rsc8jjabadt86bu9qtcpyl` | `bcd7f891` | the three distributed files | **119 passed** |
 | | | `cancel_to_idle.py --rows 4000000 --repeats 60 --distributed` | all seven rows complete |
 
-Two of the failures were in the tooling, and one in the engine. The first job's skips came from the session preflight added for QA06: its probe actor served Flight on loopback, which the driver cannot dial once the actor lands on another node, so every distributed module skipped as unverified (fixed in `fae9e5a2`). The second job's distributed row failed because the benchmark set a driver-side `/tmp/tmpXXXX/spill` as `memory.spill_dir`, and a Flight worker's bounded reduce assumed that root existed on its own node; it now creates it, as the single-node scratch path does (`5d06cee2`).
+Two of the failures were in the tooling, and one in the engine. The first job's skips came from the session preflight added for QA06: its probe actor served Flight on loopback, which the driver cannot dial once the actor lands on another node, so every distributed module skipped as unverified (fixed in `98995e1c`). The second job's distributed row failed because the benchmark set a driver-side `/tmp/tmpXXXX/spill` as `memory.spill_dir`, and a Flight worker's bounded reduce assumed that root existed on its own node; it now creates it, as the single-node scratch path does (`bcd7f891`).
 
 ### Cancel-to-idle
 
@@ -479,7 +522,7 @@ Nothing was left held after any of the 420 cancels: every figure returned to its
 
 The other half is weaker than the table's p99s suggest. Where a cancel stops the work, at the spilled sort's runs and between a Python function's batches, it does. Elsewhere most queries ran to their end after the cancel reached them: 54 of 60 native sorts, 56 of 60 file writes, and every distributed aggregate the cancel reached. Their cancel-to-idle is the time the query had left, so it is bounded by the query's length rather than by a poll, and at 4M rows that length is under half a second. A long distributed query does not stop when cancelled; it finishes. Propagating the cancel into the driver's wait on its Ray tasks and into the engine's longer native kernels, as MM09's proposal names, is not done.
 
-To reproduce, check out `5d06cee2` and submit:
+To reproduce, check out `bcd7f891` and submit:
 
 ```bash
 python benchmarks/cluster/anyscale/submit.py --name m2b-spill-cancel --shape dist8 \
@@ -961,7 +1004,7 @@ The pool descended once and never failed again at the limit it found (I2, I3). T
 Not run: a `gpu_shadow_verify=True` run. None of these changes is under `core/gpu_plan/`, and this kit installs no cuDF.
 ## A board drawn from run records, every number linked to the run that produced it (2026-12-18)
 
-One Anyscale job, `prodjob_hl75j4tfechhjlaeskg2q3ebxu` on `single64` (one m6id.16xlarge), ran commit `7673c194` with nothing uncommitted, against DuckDB 2.0.1 and Polars 1.40.0. It is the first board here that `benchmarks/manifest.py` drew instead of one typed by hand. Every cell links the run record it was computed from, in `results/manifests/2026-12-18-7673c194/`. Each record holds the full commit, the SHA-256 of every local input file with its rows, row groups and codec, the plan Batcher chose for each SQL case, every registered case of the suite, and every case's samples, checks and errors. A ratio is the geomean of Batcher's time over the comparator's, below 1.0 a win, and its denominator counts every case the run selected, failed ones included.
+One Anyscale job, `prodjob_hl75j4tfechhjlaeskg2q3ebxu` on `single64` (one m6id.16xlarge), ran commit `7673c194`, the change that is `cee73374` after the rebase onto main, with nothing uncommitted, against DuckDB 2.0.1 and Polars 1.40.0. It is the first board here that `benchmarks/manifest.py` drew instead of one typed by hand. Every cell links the run record it was computed from, in `results/manifests/2026-12-18-7673c194/`. Each record holds the full commit, the SHA-256 of every local input file with its rows, row groups and codec, the plan Batcher chose for each SQL case, every registered case of the suite, and every case's samples, checks and errors. A ratio is the geomean of Batcher's time over the comparator's, below 1.0 a win, and its denominator counts every case the run selected, failed ones included.
 
 The job ran before paired rounds (EV06) landed, so each ratio is best-of-N and says so. That is the statistic of the boards below, so the rows compare with theirs. The next board reports the paired median with its interval.
 
@@ -983,7 +1026,7 @@ Read the rows with these conditions:
 
 TPC-DS ran with `--isolate`, so it compares with the 12-15 board's isolated 1.206, not with the 12-16 in-process 1.272.
 
-To reproduce it, check out `7673c194` and submit the same plan; each record's `fingerprint.argv` holds its step's arguments:
+To reproduce it, check out `cee73374` and submit the same plan; each record's `fingerprint.argv` holds its step's arguments:
 
 ```bash
 python benchmarks/cluster/anyscale/submit.py --name ev05-board --shape single64 --timeout-h 5 \
