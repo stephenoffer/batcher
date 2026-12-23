@@ -38,6 +38,7 @@ __all__ = [
     "ShuffleFleet",
     "acquire_fleet",
     "borrows_session_fleet",
+    "cluster_can_place",
     "current_fleet",
     "held_placement_group",
     "lease_for_tasks",
@@ -607,6 +608,24 @@ def _free_cluster_cpus() -> float:
     except Exception as exc:
         note_suppressed("dist", "read the cluster's free CPU", exc)
         return float("inf")
+
+
+def cluster_can_place(needed_cpus: float) -> bool:
+    """Whether some node can place a plain task of `needed_cpus` outside any reservation.
+
+    `yield_session_fleet` answers `False` both when the open cluster already has room and when
+    the fleet cannot be handed back, and a caller that read every `False` as the second ran its
+    stage *inside* the fleet's placement group on a cluster with room to spare: on dist8, map
+    tasks pending against a two-worker fleet's bundles with 15 or 16 of 16 CPUs free on every
+    node. This is the first question; the fleet is only the answer when it is `False`.
+
+    Args:
+        needed_cpus: The largest single CPU ask among the tasks about to be submitted.
+
+    Returns:
+        True when the most free CPU on any one node covers it, or the cluster cannot be read.
+    """
+    return _free_cluster_cpus() >= needed_cpus
 
 
 def yield_session_fleet(needed_cpus: float) -> bool:

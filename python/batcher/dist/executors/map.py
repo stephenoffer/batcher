@@ -1132,11 +1132,18 @@ def _placeable_scheduling(needed_cpus: float) -> Iterator[dict]:
     Yields:
         Ray `.options(...)` scheduling kwargs, empty when the open cluster can place them.
     """
-    from batcher.dist.fleet import held_placement_group, lease_for_tasks, yield_session_fleet
+    from batcher.dist.fleet import (
+        cluster_can_place,
+        held_placement_group,
+        lease_for_tasks,
+        yield_session_fleet,
+    )
 
     pg, opts = None, {}
     try:
-        if not yield_session_fleet(needed_cpus):
+        # Room on the open cluster first: the fleet's reservation is the last resort, never a
+        # place to send a stage the cluster could have run (`cluster_can_place`).
+        if not cluster_can_place(needed_cpus) and not yield_session_fleet(needed_cpus):
             pg = held_placement_group()
             if pg is not None:
                 from batcher.dist.executors.ray_runtime import fleet_task_options

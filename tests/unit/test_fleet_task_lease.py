@@ -55,11 +55,12 @@ def test_a_group_that_is_not_the_session_fleets_is_not_leased(warm):
         assert _fleet._SESSION_LEASES == 0
 
 
-def _inside(monkeypatch, held):
-    """Drive `_placeable_scheduling` to its second answer: the fleet stays, run inside it."""
+def _inside(monkeypatch, held, room: bool = False):
+    """Drive `_placeable_scheduling`: a full cluster (unless `room`) and a fleet that stays."""
     import batcher.dist.executors.ray_runtime as ray_runtime
     import batcher.dist.fleet as fleet_pkg
 
+    monkeypatch.setattr(fleet_pkg, "cluster_can_place", lambda needed: room)
     monkeypatch.setattr(fleet_pkg, "yield_session_fleet", lambda needed: False)
     monkeypatch.setattr(fleet_pkg, "held_placement_group", held)
     monkeypatch.setattr(ray_runtime, "fleet_task_options", lambda pg: dict(_OPTS))
@@ -78,3 +79,15 @@ def test_a_fleet_gone_before_the_lease_sends_the_stage_to_the_open_cluster(warm,
     _inside(monkeypatch, lambda: next(answers))
     with dist_map._placeable_scheduling(1.0) as opts:
         assert opts == {}
+
+
+def test_a_cluster_with_room_runs_the_stage_outside_the_fleet(warm, monkeypatch):
+    """A fleet that cannot be handed back is no reason to squeeze in when the cluster has room.
+
+    The dist8 hang after the lease: map tasks bound to a two-worker fleet's bundles, with no
+    CPU free inside them and 15 or 16 of 16 free on every node outside.
+    """
+    _inside(monkeypatch, lambda: warm.pg, room=True)
+    with dist_map._placeable_scheduling(1.0) as opts:
+        assert opts == {}
+        assert _fleet._SESSION_LEASES == 0

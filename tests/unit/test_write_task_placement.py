@@ -53,6 +53,8 @@ def fleet(monkeypatch):
         return state["yielded"]
 
     monkeypatch.setattr(mod, "yield_session_fleet", yield_session_fleet)
+    # A full cluster, which is the only case these accommodations exist for.
+    monkeypatch.setattr(mod, "cluster_can_place", lambda needed_cpus: False)
     monkeypatch.setattr(mod, "held_placement_group", lambda: state["pg"])
     return state
 
