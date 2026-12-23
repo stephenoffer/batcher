@@ -1,6 +1,106 @@
 # Batcher CPU benchmark results
 
-## A distributed read after an overwrite on NFS: the worker scan cache keys on the driver's file version (2026-12-22, latest)
+## A key that comes in long runs is grouped a run at a time: `op-unpivot` 31 -> 19 ms at sf1, within 8% of DuckDB (2026-12-23, latest)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Job `runs-ab` alternated, on that node, two engines that differ only in
+`bc_runtime::agg::group::runs` (`f2a05052`), three rounds each, and every answer passed the
+harness's check against DuckDB.
+
+| Case (sf1) | Before | After | DuckDB | Polars |
+|---|---:|---:|---:|---:|
+| `op-unpivot` | 30.5, 30.7, 31.8 ms | **18.9, 19.9, 18.7 ms** | 17.9-18.4 ms | 91-92 ms |
+
+**Why it was slow.** Every aggregate first asks whether its key is sorted, because a sorted
+key's runs of equal values are its groups and need no hash table. An `unpivot` emits each melted
+column's rows end to end, so its `variable` column is four long runs per batch, named
+`l_quantity`, `l_extendedprice`, `l_discount`, `l_tax`: down, down, then up. The check found that
+out at the last boundary, three quarters of the way into each batch, and the batch was then
+hashed row by row anyway. A call-graph profile of the warm query (`cg-four`) put 21.5% of its
+samples in arrow's comparison kernels under `assign_groups_runs` and 47% in
+`assign_groups_bytes`, the row-by-row hashing that followed.
+
+**The change.** Once the order breaks, the scan keeps finding run boundaries with equality
+alone, and the first row of each run is grouped by the hash paths; the run's rows take that
+row's group. A value that recurs in a later run lands in the same group because the hash
+decides membership, not the run, and the group ids and representatives are the ones hashing
+every row gives. A chunk whose runs average under 16 rows declines, so unclustered input is
+still rejected after one 256-row chunk, as before.
+
+**Checked.** `bc-runtime`'s tests, clippy and fmt passed on the node. `runs-verify` ran
+`bc-interp`'s tests, which passed, and 84 differential files (aggregates, group-by, distinct,
+unpivot, reshape, window, and the new `test_diff_agg_clustered_runs.py`) on both engines: 4,793
+passed and the same 14 failed on each, twelve `array_agg(ignore_nulls)` cases, an exact quantile
+beside non-finite values, and a NaN fold the suite records as a deliberate difference from
+DuckDB. An engine that takes clustered runs for groups fails the new Rust tests and, in
+`runs-mutant2`, the new file's one-morsel and window cases. Its many-morsel group-bys pass even
+there, because the merge regroups a group split inside one partial, which is why the file has
+one-morsel cases.
+
+**What did not move.** The twelve controls read within run-to-run noise: `op-groupby-sum`,
+`op-groupby-2key`, `op-distinct-low-card`, `op-distinct-high-card`, `op-count-distinct-grouped`,
+`op-str-upper-group`, `op-having`, `op-max-by`, `op-window-sum-partition`, `op-pivot`,
+`op-rollup` and `op-str-md5`. `op-count-distinct-grouped`'s medians were 15.8 and 16.7 ms, with
+16.4 ms in both arms; its keys are rejected in the first chunk on both engines, where the change
+adds one negation and a popcount over 256 bits.
+
+**Where the other gaps' time goes.** The same profile, for the cases this did not touch:
+`op-max-by` and `op-having` (10,000 groups) each spend about a fifth of their CPU concatenating
+each worker's morsels before its partial, and another fifth with rayon's workers idle; `op-str-md5`
+spends 38% hashing and only 7.5% in its per-morsel dedup, most of the rest in the merge's regroup
+and gathers, so skipping the partials for a near-unique key would cost more than it saves. On all
+three, `explain(analyze=True)` puts most of the wall time under "elsewhere", and its own numbers
+say that is engine work it does not attribute rather than planning: for `op-max-by` its
+utilization line, 53% of 45 cores over 16 ms, is about 380 ms of CPU, against 6.5 ms it assigns
+to operators.
+
+## CSV ranges parsed without the GIL: `op-read-csv` 259 -> 59 ms at sf1, 2.3x faster than DuckDB (2026-12-22)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Each job alternated, on that node, two engines that differ only in the change it measures (named
+in the last column), three rounds each, and every answer passed the harness's check against
+DuckDB. Jobs `parsepool-ab` and `writestats-ab` built the branch before it was rebased onto main at
+`2468dfb9`; `csv-nogil-ab` built it after.
+
+| Case (sf1) | Before | After | DuckDB | Polars | Change |
+|---|---:|---:|---:|---:|---|
+| `op-read-csv` | 259.0, 257.8, 259.8 ms | 188.9, 199.7, 195.2 ms | 133.8-137.9 ms | 150-161 ms | the ranges run on one pool per process (`parsepool-ab`, `59297f4a`) |
+| `op-read-csv` | 199.8, 193.5, 197.2 ms | **56.8, 57.4, 60.5 ms** | 133.7-133.9 ms | 162-194 ms | each range read and parsed without the GIL (`csv-nogil-ab`, `334cea7c`) |
+| `op-read-ndjson` | 269.0, 268.0, 268.4 ms | **247.0, 245.7, 251.6 ms** | 119.5 ms | 243-248 ms | the ranges run on one pool per process (`parsepool-ab`, `59297f4a`) |
+| `op-write-parquet` | 256.0, 251.3, 249.0 ms | **215.3, 213.6, 214.1 ms** | 114.0-117.1 ms | 104-105 ms | a written file's statistics measure distinct counts only (`writestats-ab`, `383f7780`) |
+
+**The CSV ranges.** A large local CSV is parsed as 45 record-aligned ranges on Batcher's own
+threads. Each range used to copy its bytes while holding the GIL: every range after the first had
+the header line concatenated in front of it, and pyarrow then read each from a `BytesIO`, taking
+the GIL for every block. A range is now one positional read parsed from an Arrow buffer, and a range after the
+first is parsed under the header's column names (`_csv_ranges.parse_record_range`). The phase
+timings (`csv_phases`, both arms in `csv-nogil-ab`) show what the GIL had been costing: the ranges'
+parse CPU, summed, fell from 2,400-3,700 ms to 980-1,080 ms, the read of all of them from
+127-172 ms to 41-53 ms, and pyarrow's own parse per range from 37-53 ms to 19-20 ms.
+
+**The parse pool.** A read made a thread pool per call and started its threads one at a time, each
+waiting for the GIL behind the ones before it; a cProfile put about 100 ms of a 187 ms read in
+starting them. The ranges now run on one pool per process.
+
+**The written file's statistics.** A write records each column's distinct count for a later read of
+its path. It built them with `column_statistics`, which also sketches every column's quantiles and
+then discarded them; `column_ndv` builds the same HyperLogLog alone. CPU per write fell from about
+4,270 to about 3,030 ms.
+
+**What did not work.** Encoding 16 row groups per parallel step of the Parquet encoder, rather than
+`threads / columns` of them (7 here), on the theory that each step waited on its slowest string
+column: `op-write-parquet` went from 210-218 to 252-255 ms in `pqsteps-ab`, and the change was
+reverted. A step's time grew with the row groups in it. Measured in `write-cpu`, the encode spends
+about 197 ms of wall time and 2,430 ms of CPU, so about 12 busy cores, where the distinct-count
+sketch over the same table keeps about 38 busy (19 ms, 725 ms).
+
+**What did not move.** `op-groupby-sum` and `op-filter-project` read within run-to-run noise.
+
+**What is still behind.** `op-read-ndjson` is 2.1x DuckDB, and its profile is pyarrow's JSON parser
+(rapidjson and its handlers) almost throughout. `op-write-parquet` is 1.8x DuckDB, and its profile is the `parquet`
+crate's encoders, about 9% of it in hash-table growth.
+
+## A distributed read after an overwrite on NFS: the worker scan cache keys on the driver's file version (2026-12-22)
 
 The fix for the stale read the entry below found and did not fix. At `7ebe994c` a Ray worker
 keyed its decoded-batch scan cache on the files' size and mtime from its own `stat`, which on the
