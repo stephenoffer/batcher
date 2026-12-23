@@ -385,7 +385,7 @@ class ResourceManager:
         if target is not None:
             changes["morsel_rows"], changes["morsel_bytes"] = target
         if parallelism is not None:
-            changes["parallelism"] = parallelism
+            changes["parallelism"], changes["parallelism_sensed"] = parallelism, True
             _report_reduced_parallelism()
         return _adapted(self._config, tuple(sorted(changes.items())))
 

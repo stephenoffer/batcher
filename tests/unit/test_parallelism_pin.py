@@ -89,3 +89,35 @@ def test_the_default_is_zero():
     from batcher.config import ExecutionConfig
 
     assert ExecutionConfig().parallelism == 0
+
+
+def test_a_contention_cut_on_the_driver_does_not_narrow_a_worker(monkeypatch, parallelism):
+    """Carbonite's cut reads the driver's host, so it binds the driver's engine and no worker.
+
+    A head node still busy starting up measured 2.9x oversubscribed and cut the fan-out to 2;
+    shipped as an instruction, that held every 16-core worker of an eight-node fleet to 2
+    threads (TPC-H sf1000 q1: 44 s at 23% of the fleet, against 11 s at 90%).
+    """
+    from batcher.carbonite import manager as carbonite_manager
+    from batcher.carbonite.manager import ResourceManager
+    from batcher.config import config_context
+
+    parallelism(0)
+    monkeypatch.setattr(carbonite_manager, "reduced_core_budget", lambda: 2)
+    adapted = ResourceManager().recommended_config()
+    assert adapted is not None, "the control: the stubbed contention must cut the fan-out"
+    with config_context(adapted):
+        assert active_config().execution.parallelism == 2, "the driver's own engine is cut"
+        assert _shipped(16.0) == 16, "the driver's contention narrowed a remote worker"
+
+
+def test_an_admission_slot_on_the_driver_does_not_narrow_a_worker(parallelism):
+    """A slot is a share of the driver's cores, which says nothing about a worker's."""
+    from types import SimpleNamespace
+
+    from batcher.api.orchestration.run.relational import narrowed_to_grant
+
+    parallelism(0)
+    with narrowed_to_grant(SimpleNamespace(workers=3)):
+        assert active_config().execution.parallelism == 3, "the control: the slot narrows"
+        assert _shipped(16.0) == 16, "the driver's admission slot narrowed a remote worker"

@@ -23,6 +23,7 @@ How work is sized and parallelized.
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `parallelism` | `0` | Worker threads. `0` means use all available cores. |
+| `parallelism_sensed` | `False` | Set by Batcher, not by you: records that `parallelism` was narrowed from the driver's own host, by contention or an admission slot, rather than configured. A sensed width binds only the driver, while a configured width binds every distributed worker. |
 | `morsel_rows` | `16384` | Rows per morsel (the unit of vectorized, scheduled work). Shipped to the Rust data plane. |
 | `morsel_bytes` | `1048576` (1 MiB) | Byte budget per morsel. A morsel splits at whichever bound (rows or bytes) trips first, so wide/variable-width data stays memory-bounded. Shipped to the data plane. |
 | `read_batch_bytes` | `16777216` (16 MiB) | Byte ceiling on one `RecordBatch` a source hands the engine. The engine re-morselizes whatever it receives, so this exists only to stop a reader that returns a whole file as one batch; it never cuts below one morsel. Lower it to bound a reader's per-batch memory, not to change the unit of work. |

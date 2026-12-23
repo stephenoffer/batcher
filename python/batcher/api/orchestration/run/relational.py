@@ -178,8 +178,12 @@ def narrowed_to_grant(grant):
         yield
         return
     current = active_config()
+    execution = current.execution
+    # The slot is a share of this host's cores, so it binds this process's engine and no
+    # distributed worker -- unless the width it narrows was the user's own instruction.
+    sensed = execution.parallelism == 0 or execution.parallelism_sensed
     narrowed = current.replace(
-        execution=dataclasses.replace(current.execution, parallelism=workers)
+        execution=dataclasses.replace(execution, parallelism=workers, parallelism_sensed=sensed)
     )
     with config_context(narrowed):
         yield

@@ -138,6 +138,14 @@ class ExecutionConfig:
     # right setting for a single node and a footgun on a heterogeneous fleet.
     # Pinned by `tests/unit/test_parallelism_pin.py`.
     parallelism: int = 0
+    # Set by Batcher, not by you: `parallelism` was narrowed from this host's own readings --
+    # Carbonite's contention cut or an admission slot -- rather than configured. Like
+    # `MemoryConfig.max_memory_bytes_sensed`, a sensed width binds only this process's engine,
+    # and `engine_config_json` sizes every distributed worker from its own grant instead. The
+    # driver's host is not the workers' host: shipped, a head node still busy starting up held
+    # each 16-core worker of an eight-node fleet to 2 threads, and TPC-H sf1000 q1 ran 44 s at
+    # 23% of the fleet against 11 s at 90% once the head was quiet.
+    parallelism_sensed: bool = False
     # Default morsel size in rows (§1.4): fits L2/L3, amortizes scheduling. This is
     # the value shipped to Rust as `EngineConfig.morsel_rows`; the Rust
     # `bc_arrow::DEFAULT_MORSEL_ROWS` const is only the standalone-test default.

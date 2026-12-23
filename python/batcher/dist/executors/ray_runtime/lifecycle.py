@@ -91,8 +91,8 @@ def engine_config_json(num_cpus: float | None = None, memory_bytes: int | None =
     # allocator arenas and morsel buffers — the thrash (and the worker OOM-kills) that
     # made a distributed shuffle slower than one node. Sizing the pool to the grant is the
     # Carbonite contract: a worker uses exactly the resources it was admitted for.
-    # `parallelism` never changes a result, only how many threads compute it.
-    if not cfg.get("parallelism"):
+    # A width the driver *sensed* from its own host (`parallelism_sensed`) is replaced too.
+    if not cfg.get("parallelism") or active_config().execution.parallelism_sensed:
         if num_cpus is not None:
             grant = num_cpus
         elif env is not None:
