@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1663 Python modules across 238 packages and 358 Rust files across 14 crates.
+Covering 1663 Python modules across 238 packages and 359 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -3258,7 +3258,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `bloom.rs` | 197 | Bloom-filter FFI for the distributed runtime join reduction. |
 | `chunked/dictionary.rs` | 78 | The driving scan's group-key-only string columns, handed on dictionary-encoded. |
 | `chunked/late.rs` | 441 | Late materialization for the Parquet driving scan: the plan's own `Filter`, and the runtime join filters the executor places on the scan, as… |
-| `chunked/mod.rs` | 744 | The FFI entry point for streaming one source into the engine chunk by chunk. |
+| `chunked/mod.rs` | 778 | The FFI entry point for streaming one source into the engine chunk by chunk. |
 | `chunked/ranges.rs` | 38 | Skip the row groups a runtime join filter's key range cannot reach. |
 | `chunked/resident.rs` | 152 | The plan's other Parquet scans, read by the engine before it runs instead of by the control plane. |
 | `errors.rs` | 141 | Classified engine exceptions at the PyO3 boundary. |
@@ -3322,13 +3322,13 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/breaker.rs` | 663 | The breakers: operators that must see all of their input before they can emit any output. |
 | `stream/builds.rs` | 775 | Preparing a hash join's build side once, for every worker that will probe it. |
 | `stream/chunked/dictionary_keys.rs` | 83 | Which columns of a scan a reader may hand over dictionary-encoded. |
-| `stream/chunked/drive.rs` | 147 | The chunk-driven entry points: [`execute_chunked`] and its metered twin. |
-| `stream/chunked/mod.rs` | 758 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
+| `stream/chunked/drive.rs` | 148 | The chunk-driven entry points: [`execute_chunked`] and its metered twin. |
+| `stream/chunked/mod.rs` | 766 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
 | `stream/chunked/orient.rs` | 151 | Put the driving scan on the probe spine, and map the metrics of the re-oriented plan back. |
-| `stream/chunked/partial.rs` | 99 | The map side of a distributed aggregate, with the workers reading their own units. |
+| `stream/chunked/partial.rs` | 100 | The map side of a distributed aggregate, with the workers reading their own units. |
 | `stream/chunked/schedule.rs` | 50 | Run a batch of uneven tasks across the current pool, the heaviest first, results in order. |
 | `stream/chunked/top_n.rs` | 182 | A top-N over the driving scan, materialized late: sort the narrow columns, fetch the winners. |
-| `stream/chunked/units.rs` | 83 | The driving relation as a sequence of units read on demand by the workers that scan it. |
+| `stream/chunked/units.rs` | 91 | The driving relation as a sequence of units read on demand by the workers that scan it. |
 | `stream/fanout.rs` | 76 | Slicing the input of a row-*multiplying* pipeline operator, so its output stays morsel-scale. |
 | `stream/folds.rs` | 733 | The mergeable folds a streaming breaker reduces its input with. |
 | `stream/meter.rs` | 429 | Per-operator metrics for the streaming executor. |
@@ -3337,7 +3337,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/parallel.rs` | 1836 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
 | `stream/pipeline.rs` | 349 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
-| `stream/runtime_filter.rs` | 733 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
+| `stream/runtime_filter/choice.rs` | 162 | Which column of a composite join key its runtime filter tests. |
+| `stream/runtime_filter/mod.rs` | 741 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
 | `stream/union_all.rs` | 114 | `UNION ALL` as a pipeline operator: yield each branch's morsels in turn, hold none of them. |
 | `union_coerce.rs` | 247 | One common column type for the branches of a set operation, before they are combined. |
 | `window_spill.rs` | 177 | Bounded-memory window execution via grace partitioning. |

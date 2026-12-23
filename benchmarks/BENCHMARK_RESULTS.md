@@ -1,6 +1,54 @@
 # Batcher CPU benchmark results
 
-## Merging `perf/beat-competitors` into main: the eight-node gate, and a stale read main's scan-cache fix does not close on NFS (2026-12-22, latest)
+## A composite key's runtime filter tests the column its probe's range says is selective: TPC-DS q93 1.8x faster, TPC-H q5 at sf10 Parquet under DuckDB (2026-12-23, latest)
+
+One m6id.16xlarge per job (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `971503e0`. Each A/B ran its arms in one job on one node, alternating, best of two runs per arm, every answer checked against DuckDB. In every arm of every job here the only TPC-DS cases not OK are q17 (`DEGENERATE`) and q78 (a wrong answer), as in earlier runs.
+
+### Which column of a composite key the filter tests
+
+A hash join on two or three key columns places one runtime filter, on one of its columns (`crates/bc-interp/src/stream/runtime_filter/`). The rule was the column with the fewest distinct build keys, which ignores how wide each column's domain is. A build that logged every composite join's candidates (`diag-rf-cands`, `prodjob_wme94754lg3tum1ywws3628d7n`) shows what that rule tests. In TPC-H q9 at sf100 it is `l_suppkey`, where the build side held 988,621 of 1M supplier keys, rather than `l_partkey` with 1,087,982 of 20M. Where TPC-DS joins `store_sales` to `store_returns` on item and ticket it is `ss_item_sk` rather than `ss_ticket_number`: in one such join, 29,911 of 102,000 items against 36,831 of 2.4M tickets.
+
+Testing the column whose build keys fill the least of their own `[lo, hi]` fixed those and broke TPC-DS q72, which joins `inventory` on `(inv_item_sk, inv_date_sk)` to 371 dates that fill their range and 42,827 of 102,000 items. By that measure the items win, but `inventory` spans 1,821 days, so the dates keep a fifth of it and the items two fifths. Job `ab-rf4` (`prodjob_xws2fax55evbfatlet5iv4lyh5`): q72 went from 166.2 and 168.2 ms to 347.7 and 340.8.
+
+The rule landed here estimates each column's keep share against the probe column's own range: from the Parquet footers for a streamed scan (`UnitSource::column_bounds`), from a sample of up to 33 batches for a held one, and from the build side's own range when neither can say. Two columns within 10% of each other go to the one reaching the larger relation, which is TPC-H q5's case: `l_suppkey` and `c_nationkey` both keep a fifth, and only `l_suppkey` reaches `lineitem`. A join on one key column reads no range at all. Job `ab-rf6` (`prodjob_gj5daq6x6ty3cs93q4f8apctcd`), base time over new time, so above 1 is faster:
+
+| Suite | The rule | The rule and implied join edges (not landed, below) |
+|---|---:|---:|
+| TPC-H sf1, in memory | 0.988 | 1.018 |
+| TPC-H sf10, in memory | 1.013 | 1.044 |
+| TPC-H sf10, Parquet | 1.029 | 1.023 |
+| TPC-H sf100, Parquet | 0.998 | 0.986 |
+| TPC-DS sf10, Parquet | 1.006 | 1.007 |
+
+The queries that moved, best ms of each of the two runs per arm:
+
+| Query | Base | The rule | DuckDB |
+|---|---|---|---:|
+| TPC-DS q93 | 73.8, 76.2 | 40.8, 43.1 | 71.2 |
+| TPC-DS q50 | 78.3, 75.0 | 62.9, 62.1 | 89.1 |
+| TPC-DS q72 | 163.4, 166.9 | 174.4, 171.1 | 249.6 |
+| TPC-H q5, sf10 Parquet | 185.1, 183.0 | 142.0, 144.7 | 146.1 |
+| TPC-H q20, sf10 Parquet | 134.2, 133.4 | 124.3, 125.1 | 120.4 |
+
+Most of the sf1 suite's 0.988 is q6, q12, q14 and q17, which have no composite join for the rule to change. q20 at sf1 has one, and the rule now samples its in-memory probe: 9.7 and 8.5 ms base, 9.9 and 11.4 with the rule, against DuckDB's 13.8.
+
+The measured build read each row group's footer bounds through a new `bc-io` function. The one landed folds each file's bounds from the existing `parquet_file_manifest`, because `bc-io/src/lib.rs` sat at its 800-line limit. The two differ only where a pushed predicate prunes some of a file's row groups, and there the per-file range is the wider one, which can only lower the keep share estimated for the column it bounds.
+
+### Measured, not landed
+
+**Implied join edges.** The join-order search (`kyber/rules/joins/order.py`) also takes an edge between two relations that two written equalities make equal, such as `p_partkey = ps_partkey` in q9 through `l_partkey`. In `ab-rf6` it took q9 at sf10 in memory from 151.3 and 150.6 ms to 92.3 and 88.6 (DuckDB 121.4), q5 there from 60.3 and 62.2 to 52.7 and 50.9 (DuckDB 55.2), and q9 at sf1 from 26.7 and 29.5 to 20.0 and 19.4. It also took q5 at sf100 from 1,312 and 1,346 ms to 1,522 and 1,531 (DuckDB 1,093). With `c_nationkey = n_nationkey` available the search joins `nation` to `customer`, and `supplier`, joined last on `(s_suppkey, s_nationkey)`, is never restricted to ASIA, so `lineitem` reaches the join as 91M rows rather than 18M (`diag-edge-pq`, `prodjob_gnjeq4n659gsfe3wri1sf9q3rb`). The plan follows from an estimate: `lineitem` joined to 1994's orders was priced at 22.8M rows against 91M, because `l_orderkey`'s range (1 to 600M, about its row count) stood in for its distinct count, and a streamed Parquet source is never sketched. Seeding the true TPC-H key counts into the metadata hub (`diag-ndv-seed`, `prodjob_u1ehst2qly3j9luc9n49s82z3w`) made that estimate exact (728,242 rows at the top join) and gave back the base plan's join order, but the seeded and unseeded runs took the same time, q5 1,350 ms against 1,379 and 1,346, and so did q3, q4, q7, q8, q9, q10, q18 and q21 within their run-to-run spread. The edges wait on a fix for q5 at sf100.
+
+**A filter on every key column** (`ab-rf3`, `prodjob_j3kbc97czayqk5xn2fldyt6haw`): q20 at sf100 ran 1,012 to 1,019 ms in all four runs against 844 and 846 base. In the Parquet decoder each key filter is a stage that decodes its column for every row the stages before it keep, with no keep-rate gauge, so a filter that removes little still decodes `l_suppkey` in full. q20 at sf100 is bimodal on its own, though: one arm of `ab-edge` (`prodjob_gxt6xpqfagdyuu8jpxcnysp5qf`), one binary and one plan, gave it 942 and 816 ms, so a move of 15% or less in that query says nothing.
+
+**A cheaper `_walk` over the plan in `api/orchestration/chunked_sideways.py`** (`ab-walk`, `prodjob_3dxczy31fsknlx4f5axs9tpkri`), worth about 0.2 ms of q6's Python at sf1 by cProfile: sf1 0.984, sf10 in memory 0.994, TPC-DS 1.002. No measurable change.
+
+**A lower gather threshold in `should_compact`** (`ab-compact`, `prodjob_t9m68viyftzntljcjklrjw8l5e`), 1/16 and 1/8: every TPC-H suite within 1%; 1/16 made q6 2-5% and q12 up to 7% faster without bringing q6 under DuckDB, and made TPC-DS 1.2% slower, q85 about 14% in both runs.
+
+### Where TPC-H q6's time goes at sf1
+
+q6 at sf1 loses by 1.5 to 1.7 ms. `diag-phases-sf1` (`prodjob_8rl3ifefajrjufyvm7ce4pcbrg`), medians of 400 runs: `collect` 4.83 ms, of which 1.48 is Python and 3.24 the engine call, whose executor clocks 2.23 ms of wall time; DuckDB answers in 2.9 to 3.2. The Python share is 3.9 of 28.8 ms for q21, 3.3 of 12.95 for q5, 2.4 of 6.74 for q14 and 2.0 of 10.2 for q1. A cProfile of q6 (`prodjob_p5mlb15tq7w94qyeu3fetyrekv`) spreads the Python over about 200 functions, none above about 0.2 ms a query. The 1 ms between the engine call and its executor's clock is not yet attributed.
+
+## Merging `perf/beat-competitors` into main: the eight-node gate, and a stale read main's scan-cache fix does not close on NFS (2026-12-22)
 
 The branch changes `dist/` (the adaptive-execution audit's A6, H6 and F3 commits) and merged main's `7ebe994c`, which keys a Ray worker's scan cache on each file's size and mtime. `CLAUDE.md` asks for a recorded cluster run before either reaches main, and CI runs neither. Every job here is `dist8`: eight `m5d.4xlarge` workers, image `anyscale/ray:2.58.0-py311`, pyarrow 24.0.0, with the engine built in release from the tree submitted.
 

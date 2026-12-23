@@ -22,13 +22,14 @@
 //! This is the same law the control plane's `FILTERABLE_SIDES` encodes for its plan-time
 //! sideways-information-passing rules; the two must agree, and they do.
 //!
-//! Only a single `Int64` equi-key, and only while the key can be traced down the probe pipeline
-//! to the node the filter is applied at — through `Filter` (which renames nothing), through a
-//! `Project` that passes the column straight through, and through an **inner `HashJoin`**, into
-//! whichever side its `output` mapping says the column comes from. Anything else stops the
-//! descent, and the filter is placed at the deepest node reached. A key that cannot be traced at
-//! all is simply not filtered. See [`sink_target`] for why crossing an inner join is sound, and
-//! why it is what makes this optimization reach the plans that need it.
+//! Only an `Int64` key column — one column of a composite key, which `choice` picks — and only
+//! while the key can be traced down the probe pipeline to the node the filter is applied at —
+//! through `Filter` (which renames nothing), through a `Project` that passes the column straight
+//! through, and through an **inner `HashJoin`**, into whichever side its `output` mapping says
+//! the column comes from. Anything else stops the descent, and the filter is placed at the
+//! deepest node reached. A key that cannot be traced at all is simply not filtered. See
+//! [`sink_target`] for why crossing an inner join is sound, and why it is what makes this
+//! optimization reach the plans that need it.
 //!
 //! ## Keeping the downside bounded
 //!
@@ -60,9 +61,11 @@ use bc_ir::{JoinType, RelOp};
 use bc_runtime::join::KeyFilter;
 
 use super::meter::Meter;
-use super::{node_key, BuildCache};
+use super::{node_key, BuildCache, UnitSource};
 use crate::error::InterpError;
 use crate::ops;
+
+mod choice;
 
 /// Rows a filter must see before its keep-rate is judged.
 ///
@@ -230,16 +233,12 @@ fn switch() -> Switch {
 /// reads is therefore already computed, and this adds one pass over each build side's key
 /// column, no execution.
 ///
-/// `driving` is `(source id, rows)` for a relation the executor streams rather than holds: its
-/// entry in `sources` is then a zero-row schema carrier, and without its real size each join's
-/// probe-size estimate — which both [`worth_filtering`] and the digest's limits read — would
-/// read it as empty. That is
-/// what kept every filter off for TPC-H at sf10 and sf100, whose `lineitem` is streamed.
+/// `driving` is the relation the executor streams rather than holds, if any (see [`Driving`]).
 pub(crate) fn plan_filters(
     plan: &RelOp,
     sources: &[Vec<RecordBatch>],
     cache: &BuildCache,
-    driving: Option<(usize, usize)>,
+    driving: Option<Driving<'_>>,
     meter: Option<&Meter>,
 ) -> RuntimeFilters {
     let mut out = RuntimeFilters::new();
@@ -257,11 +256,25 @@ pub(crate) fn plan_filters(
     out
 }
 
+/// A relation the executor streams rather than holds.
+///
+/// Its entry in `sources` is a zero-row schema carrier, so without its real size each join's
+/// probe-size estimate — which both [`worth_filtering`] and the digest's limits read — would read
+/// it as empty. That is what kept every filter off for TPC-H at sf10 and sf100, whose `lineitem`
+/// is streamed.
+#[derive(Clone, Copy)]
+pub(crate) struct Driving<'a> {
+    pub(crate) id: usize,
+    pub(crate) rows: usize,
+    /// Where its columns' ranges can be read without reading it, when the source can say.
+    pub(crate) source: Option<&'a dyn UnitSource>,
+}
+
 /// Row counts of a query's relations, with a streamed relation's real size in place of its
-/// zero-row carrier (see [`plan_filters`]).
+/// zero-row carrier (see [`Driving`]).
 struct SourceRows<'a> {
     sources: &'a [Vec<RecordBatch>],
-    driving: Option<(usize, usize)>,
+    driving: Option<Driving<'a>>,
     /// The query's meter, told which operators each placed filter reduces the input of.
     meter: Option<&'a Meter>,
     /// [`Switch::Force`]: place every filter the digest admits, bypassing [`worth_filtering`].
@@ -271,7 +284,7 @@ struct SourceRows<'a> {
 impl SourceRows<'_> {
     fn of(&self, source_id: usize) -> usize {
         match self.driving {
-            Some((id, rows)) if id == source_id => rows,
+            Some(driving) if driving.id == source_id => driving.rows,
             _ => self.sources.get(source_id).map_or(0, |relation| {
                 relation.iter().map(RecordBatch::num_rows).sum::<usize>()
             }),
@@ -336,11 +349,11 @@ fn place_for_join(
     }
     // One key column's digest. For a composite key it is a filter on a *projection* of the
     // key: weaker than the key itself, and still sound, because a probe row whose value for one
-    // key column is absent from the build side cannot match on all of them. The most selective
-    // column is kept (the fewest distinct build values). TPC-H q20 semi-joins `lineitem` on
-    // `(l_partkey, l_suppkey)` to 86K `partsupp` rows whose part keys are 21.5K of 2M, so the
-    // `l_partkey` digest alone drops ~99% of the scan ahead of its date filter; the single-key
-    // rule this replaces placed no filter at all.
+    // key column is absent from the build side cannot match on all of them. TPC-H q20 semi-joins
+    // `lineitem` on `(l_partkey, l_suppkey)` to 86K `partsupp` rows whose part keys are 21.5K of
+    // 2M, so the `l_partkey` digest alone drops ~99% of the scan ahead of its date filter; the
+    // single-key rule this replaces placed no filter at all. Which column is tested is
+    // `choice`'s question.
     let Some(prepared) = cache.get(&node_key(join)) else {
         return;
     };
@@ -348,7 +361,7 @@ fn place_for_join(
     if !rows.force && !worth_filtering(probe_rows, prepared.side.num_rows()) {
         return;
     }
-    let mut best: Option<(KeyFilter, &String)> = None;
+    let mut digests = Vec::with_capacity(left_keys.len());
     for (probe_key, build_key) in left_keys.iter().zip(right_keys) {
         let Ok(build_col) = ops::columns_by_name(&prepared.side, std::slice::from_ref(build_key))
         else {
@@ -360,14 +373,9 @@ fn place_for_join(
         else {
             continue;
         };
-        if best
-            .as_ref()
-            .is_none_or(|(b, _)| filter.distinct_keys() < b.distinct_keys())
-        {
-            best = Some((filter, probe_key));
-        }
+        digests.push((filter, probe_key));
     }
-    let Some((filter, probe_key)) = best else {
+    let Some((filter, probe_key)) = choice::pick(digests, probe, rows) else {
         return;
     };
     let (target, column) = sink_target(probe, probe_key);
@@ -738,6 +746,15 @@ mod tests {
 
     use super::*;
 
+    /// A streamed relation's hint, with no source to read its columns' ranges from.
+    fn streamed(id: usize, rows: usize) -> Option<Driving<'static>> {
+        Some(Driving {
+            id,
+            rows,
+            source: None,
+        })
+    }
+
     fn scan(id: usize) -> RelOp {
         RelOp::Scan { source_id: id }
     }
@@ -1029,15 +1046,15 @@ mod tests {
                 .filters_for(node_key(left))
                 .map(<[PendingFilter]>::len)
         };
-        assert_eq!(placed(Some((0, 70_000 * 300))), Some(1));
+        assert_eq!(placed(streamed(0, 70_000 * 300)), Some(1));
         assert_eq!(placed(None), None);
     }
 
-    /// A composite key places one filter, on the key column with the fewest distinct build
-    /// values — TPC-H q20's `(l_partkey, l_suppkey)` shape. The build side's `a` column holds 10
-    /// values and its `b` column 70,000, so the digest must test the probe's `pa`, not `pb`; the
-    /// order of the key pairs is reversed as well, so the first pair winning by position would
-    /// pick the wrong column.
+    /// A composite key places one filter, on the key column whose build values fill the least of
+    /// their range — TPC-H q20's `(l_partkey, l_suppkey)` shape. The build side's `a` column holds
+    /// 10 values over a span of 64 and its `b` column 70,000 over 209,998, so the digest must test
+    /// the probe's `pa`, not `pb`; the order of the key pairs is reversed as well, so the first
+    /// pair winning by position would pick the wrong column.
     #[test]
     fn a_composite_key_filters_on_its_most_selective_column() {
         use std::sync::Arc;
@@ -1081,7 +1098,7 @@ mod tests {
             0,
             1,
             None,
-            Some((0, 70_000 * 300)),
+            streamed(0, 70_000 * 300),
         )
         .unwrap();
         let placed = cache
@@ -1094,6 +1111,175 @@ mod tests {
         );
         assert_eq!(placed[0].column, "pa");
         assert_eq!(placed[0].filter.distinct_keys(), 10);
+    }
+
+    /// Fewer distinct build keys is not a sparser filter. TPC-H q9 can join `lineitem` on
+    /// `(l_partkey, l_suppkey)` to a build side holding 1,075 of 20,000 part keys and, out of only
+    /// 1,000 suppliers, fewer supplier keys still. By count the supplier column won and filtered
+    /// almost nothing. Here `a` fills all of its span of 990 and `b` 1,075 keys of 19,333.
+    #[test]
+    fn a_composite_key_filters_its_sparsest_column_not_its_smallest() {
+        use std::sync::Arc;
+
+        use arrow::array::Int64Array;
+        use arrow::datatypes::{DataType, Field, Schema};
+
+        let int = |n: &str| Field::new(n, DataType::Int64, true);
+        let carrier = RecordBatch::new_empty(Arc::new(Schema::new(vec![int("pa"), int("pb")])));
+        let rows = 4_300i64;
+        let build = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![int("a"), int("b")])),
+            vec![
+                Arc::new(Int64Array::from_iter_values((0..rows).map(|i| i % 990))),
+                Arc::new(Int64Array::from_iter_values(
+                    (0..rows).map(|i| i % 1_075 * 18),
+                )),
+            ],
+        )
+        .unwrap();
+        let sources = vec![vec![carrier], vec![build]];
+        let plan = RelOp::HashJoin {
+            left: Box::new(scan(0)),
+            right: Box::new(scan(1)),
+            left_keys: vec!["pa".into(), "pb".into()],
+            right_keys: vec!["a".into(), "b".into()],
+            join_type: JoinType::Inner,
+            output: vec![bc_ir::JoinOutputCol {
+                side: bc_ir::JoinSide::Left,
+                name: "pa".into(),
+                alias: "pa".into(),
+            }],
+            strategy: bc_ir::JoinStrategy::Hash,
+        };
+        let RelOp::HashJoin { left, .. } = &plan else {
+            unreachable!()
+        };
+        let cache = crate::stream::builds::prebuild_joins_for_chunks(
+            &plan,
+            &sources,
+            None,
+            0,
+            1,
+            None,
+            streamed(0, 600_000),
+        )
+        .unwrap();
+        let placed = cache
+            .filters_for(node_key(left))
+            .expect("a filter is placed");
+        let columns: Vec<&str> = placed.iter().map(|p| p.column.as_str()).collect();
+        assert_eq!(columns, ["pb"], "the sparse part-key column, and only it");
+        assert_eq!(placed[0].filter.distinct_keys(), 1_075);
+    }
+
+    /// TPC-DS q72's shape: 371 dates that fill their own range against 42,000 of 102,000 items,
+    /// over a probe whose dates span 1,821 days. Judged by its own range the date column keeps
+    /// everything and the items 41%; against the probe's range the dates keep 20%, so they are
+    /// tested. `dated` builds that join with the probe's dates spread over `date_span` days.
+    fn dated(date_span: i64) -> (RelOp, Vec<Vec<RecordBatch>>) {
+        use arrow::array::Int64Array;
+        use arrow::datatypes::{DataType, Field, Schema};
+
+        let int = |n: &str| Field::new(n, DataType::Int64, true);
+        let pair = |names: [&str; 2], a: Vec<i64>, b: Vec<i64>| {
+            RecordBatch::try_new(
+                Arc::new(Schema::new(vec![int(names[0]), int(names[1])])),
+                vec![Arc::new(Int64Array::from(a)), Arc::new(Int64Array::from(b))],
+            )
+            .unwrap()
+        };
+        let probe = (0..200_000i64)
+            .collect::<Vec<_>>()
+            .chunks(16_384)
+            .map(|rows| {
+                let items = rows.iter().map(|i| 1 + i % 102_000).collect();
+                let dates = rows.iter().map(|i| 1_000 + i % date_span).collect();
+                pair(["pi", "pd"], items, dates)
+            })
+            .collect();
+        let build = pair(
+            ["it", "d"],
+            (0..42_000i64).map(|i| 1 + i * 37 % 102_000).collect(),
+            (0..42_000i64).map(|i| 1_000 + i % 371).collect(),
+        );
+        let plan = RelOp::HashJoin {
+            left: Box::new(scan(0)),
+            right: Box::new(scan(1)),
+            left_keys: vec!["pi".into(), "pd".into()],
+            right_keys: vec!["it".into(), "d".into()],
+            join_type: JoinType::Inner,
+            output: vec![bc_ir::JoinOutputCol {
+                side: bc_ir::JoinSide::Left,
+                name: "pi".into(),
+                alias: "pi".into(),
+            }],
+            strategy: bc_ir::JoinStrategy::Hash,
+        };
+        (plan, vec![probe, vec![build]])
+    }
+
+    fn tested_column(
+        plan: &RelOp,
+        sources: &[Vec<RecordBatch>],
+        driving: Option<Driving<'_>>,
+    ) -> String {
+        let RelOp::HashJoin { left, .. } = plan else {
+            unreachable!()
+        };
+        let cache = crate::stream::builds::prebuild_joins_for_chunks(
+            plan, sources, None, 0, 1, None, driving,
+        )
+        .unwrap();
+        let placed = cache
+            .filters_for(node_key(left))
+            .expect("a filter is placed");
+        assert_eq!(placed.len(), 1);
+        placed[0].column.clone()
+    }
+
+    /// A held probe relation's range is read from a sample of its batches. The control is the
+    /// same build over a probe whose dates span exactly the build's 371: then the dates keep
+    /// every row and the items are tested, so it is the probe's range that moved the choice.
+    #[test]
+    fn a_composite_key_weighs_its_columns_against_the_probe_range() {
+        let (plan, sources) = dated(1_821);
+        assert_eq!(tested_column(&plan, &sources, None), "pd");
+        let (plan, sources) = dated(371);
+        assert_eq!(tested_column(&plan, &sources, None), "pi");
+    }
+
+    /// A streamed probe relation's range comes from its source, here standing in for the Parquet
+    /// footers `bc-py` reads it from. Without one the choice falls back to the build side's own
+    /// ranges, which test the items.
+    #[test]
+    fn a_streamed_probe_reads_its_range_from_its_source() {
+        struct Footers;
+        impl UnitSource for Footers {
+            fn units(&self) -> usize {
+                0
+            }
+            fn read(&self, _: usize) -> Result<Vec<RecordBatch>, InterpError> {
+                Ok(Vec::new())
+            }
+            fn column_bounds(&self, column: &str) -> Option<(i64, i64)> {
+                match column {
+                    "pd" => Some((1_000, 2_820)),
+                    "pi" => Some((1, 102_000)),
+                    _ => None,
+                }
+            }
+        }
+        let (plan, mut sources) = dated(1_821);
+        sources[0] = vec![RecordBatch::new_empty(sources[0][0].schema())];
+        let hint = |source| {
+            Some(Driving {
+                id: 0,
+                rows: 200_000,
+                source,
+            })
+        };
+        assert_eq!(tested_column(&plan, &sources, hint(Some(&Footers))), "pd");
+        assert_eq!(tested_column(&plan, &sources, hint(None)), "pi");
     }
 
     /// The meter lists exactly the operators between a placed filter and its join: here the
@@ -1143,7 +1329,7 @@ mod tests {
             0,
             1,
             None,
-            Some((0, 70_000 * 300)),
+            streamed(0, 70_000 * 300),
         )
         .unwrap();
         // Pre-order: join 0, project 1, filter 2, scan 3, build scan 4. Every operator must have
@@ -1212,7 +1398,7 @@ mod tests {
             "an unknown source sizes to nothing"
         );
         let streamed = SourceRows {
-            driving: Some((1, 9_000_000)),
+            driving: streamed(1, 9_000_000),
             ..rows
         };
         assert_eq!(streamed.scanned(&scan(1)), 9_000_000);

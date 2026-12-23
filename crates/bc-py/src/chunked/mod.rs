@@ -197,6 +197,36 @@ struct ParquetUnits<'a> {
     prefetched: Vec<std::sync::atomic::AtomicBool>,
 }
 
+/// A range every value of the signed integer column `column` lies in, across the files `units`
+/// read, from their footers (`bc_io::parquet_file_manifest`). `None` when any of those files
+/// records no bound for it, or the column is not a signed integer.
+///
+/// Per file rather than per row group, so the range can be wider than the rows read: it is what
+/// `runtime_filter::choice` reads as the probe column's spread, and a wider range only lowers its
+/// estimate of the share a key filter keeps, never claims a value the files do not hold.
+fn footer_bounds(uris: &[String], units: &[(usize, usize)], column: &str) -> Option<(i64, i64)> {
+    use arrow::array::AsArray;
+    use arrow::datatypes::{DataType, Int64Type};
+
+    let files: std::collections::BTreeSet<usize> = units.iter().map(|&(file, _)| file).collect();
+    let read: Vec<String> = files
+        .iter()
+        .map(|&file| uris.get(file).cloned())
+        .collect::<Option<_>>()?;
+    let manifest = bc_io::parquet_file_manifest(&read, &[column.to_string()]).ok()?;
+    let bound = |side: &str| {
+        let bounds = manifest.column_by_name(&format!("{side}.{column}"))?;
+        let signed = matches!(bounds.data_type(), DataType::Int32 | DataType::Int64);
+        if !signed || bounds.null_count() > 0 {
+            return None;
+        }
+        arrow::compute::cast(bounds, &DataType::Int64).ok()
+    };
+    let lo = arrow::compute::min(bound("min")?.as_primitive::<Int64Type>())?;
+    let hi = arrow::compute::max(bound("max")?.as_primitive::<Int64Type>())?;
+    Some((lo, hi))
+}
+
 /// Units ahead of the one being read whose bytes are fetched in the background
 /// (`BATCHER_UNIT_PREFETCH`, `0` to turn it off).
 fn unit_prefetch_depth() -> usize {
@@ -310,6 +340,10 @@ impl bc_interp::UnitSource for ParquetUnits<'_> {
 
     fn rows(&self) -> Option<usize> {
         Some(self.rows)
+    }
+
+    fn column_bounds(&self, column: &str) -> Option<(i64, i64)> {
+        footer_bounds(self.uris, &self.units, column)
     }
 
     fn read(&self, unit: usize) -> Result<Vec<RecordBatch>, bc_interp::InterpError> {

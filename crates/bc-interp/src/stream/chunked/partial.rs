@@ -76,6 +76,7 @@ pub fn partial_aggregate_units(
         opts,
         carrier: sources[driving].clone(),
         driving_rows: src.rows(),
+        source: Some(src),
         pool: crate::par::pool_for(workers)?,
     };
     let mut srcs: Vec<Vec<RecordBatch>> = sources.to_vec();
