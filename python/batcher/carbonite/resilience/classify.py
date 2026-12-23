@@ -259,7 +259,10 @@ _MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "503 server error",
             "service unavailable",
             "temporarily unavailable",
+            # pyarrow's S3 filesystem spells the AWS codes with underscores
+            # (`AWS Error SLOW_DOWN`, `SERVICE_UNAVAILABLE`), which no spaced phrase matches.
             "slow_down",
+            "service_unavailable",
             "rate limit",
             "throttl",
             # The *code* spellings, which is how every cloud SDK actually words it. These
@@ -294,6 +297,7 @@ _MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "network",
         (
+            "network_connection",  # pyarrow's S3 filesystem: `AWS Error NETWORK_CONNECTION`
             "connection reset",
             "connection aborted",
             "connection refused",

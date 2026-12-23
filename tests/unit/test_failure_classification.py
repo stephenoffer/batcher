@@ -305,6 +305,7 @@ def test_the_storage_vocabulary_agrees_with_the_io_retry_loop():
         "internal error",
         "internal server error",
         "internalerror",
+        "internal_failure",  # pyarrow's S3 spelling of the same generic server error
     }
     missed = [
         marker
