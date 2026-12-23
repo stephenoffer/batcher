@@ -211,7 +211,7 @@ def cmd_mem(args: argparse.Namespace) -> int:
 #: it is an independent account of the clock. Inside the executing phase the engine call itself
 #: is told apart (`_sampled_part`).
 _SAMPLED_PARTS = {
-    "reuse_common_subplans": "shared subplans",
+    "reuse_common_subplans": "subplan reuse",
     "planning_source_stats": "reading stats",
     "_optimize": "optimizing",  # the phase wraps this whole call, NDV seeding included
     "_admit": "admission",

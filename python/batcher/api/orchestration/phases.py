@@ -41,7 +41,7 @@ _log = get_logger("api.run")
 #: the stable machine names the log records. A phase with no entry shows its machine name,
 #: which is worse but never wrong.
 PHASE_LABELS = {
-    "subplan_reuse": "shared subplans",
+    "subplan_reuse": "subplan reuse",
     "collect_source_stats": "reading stats",
     "kyber.optimize_full": "optimizing",
     "carbonite.validate": "admission",
