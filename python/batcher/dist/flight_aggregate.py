@@ -159,7 +159,7 @@ def execute_aggregate_flight(
         else aggregate_reducer_count(agg, shuffle_partitions(workers), workers, sources)
     )
 
-    keep_actors = False  # set when a FlightMaterializedSource takes ownership of them
+    keep_actors = failed = False  # a FlightMaterializedSource owns them / the stage raised
     try:
         # Push the map prefix's projection + predicate into the per-worker read, so each
         # mapper reads ONLY the columns/rows its plan needs straight from object storage —
@@ -320,12 +320,11 @@ def execute_aggregate_flight(
                 session_lease=borrows_session and not owns,
             )
         batches = out
+    except BaseException:
+        failed = True  # what the survivors measured is not learned; see the drain
+        raise
     finally:
-        # Collect what the workers measured, before anything below can kill them. Nothing
-        # subscribes to the event bus inside a Ray worker, so the measurements have to be
-        # pulled; this is the one point every exit path passes through with the actors
-        # still alive.
-        drain_worker_metrics(actors, hub, metrics_out)
+        drain_worker_metrics(actors, hub, metrics_out, failed=failed)
         # The teardown `acquire_fleet` deserves, on the branch it actually took.
         #
         # Hand-rolling it covered only the fleet this call *spawned*, so the lease it took on

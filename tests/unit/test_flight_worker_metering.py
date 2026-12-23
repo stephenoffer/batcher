@@ -24,7 +24,9 @@ import json
 import pytest
 
 from _fake_ray import install_fake_ray
-from batcher.dist.executors.ray_runtime.metering import drain_worker_metrics
+from batcher.dist import flight_worker
+from batcher.dist.executors.ray_runtime.metering import MetricsBuffer, drain_worker_metrics
+from batcher.dist.fleet import plan_id
 
 pytestmark = pytest.mark.unit
 
@@ -37,7 +39,7 @@ class _Handle:
         self._dead = dead
         self.drain_metrics = self
 
-    def remote(self):
+    def remote(self, *_query):
         if self._dead:
             raise RuntimeError("actor died after its work landed")
         return lambda: self._documents
@@ -109,3 +111,111 @@ def test_the_hub_learns_from_a_flight_stage(monkeypatch):
     # The point of the whole path: the operators a distributed run executed become the
     # observations Kyber calibrates its cost model from on the next run.
     assert {"sort", "hash_join"} <= set(hub.op_stats_by_kind())
+
+
+class _Buffered:
+    """A worker that keeps its documents until drained, as a reused fleet actor does."""
+
+    def __init__(self, documents: list[str]) -> None:
+        self.held = list(documents)
+        self.poisoned: list[int | None] = []
+        self.drain_metrics = self
+
+    def remote(self, plan: int | None = None, poison: bool = False):
+        def drain():
+            out, self.held = self.held, []
+            if poison:
+                self.poisoned.append(plan)
+            return out
+
+        return drain
+
+
+def _in_query(monkeypatch, plan: int = 7) -> None:
+    """A stage of the query with plan id `plan` is in flight on the driver."""
+    monkeypatch.setattr(plan_id, "query_plan_id", lambda: plan)
+    monkeypatch.setattr(flight_worker, "current_plan_id", lambda: plan)
+
+
+def test_a_failed_stage_is_drained_but_not_learned(monkeypatch):
+    install_fake_ray(monkeypatch)
+    from batcher.metadata import MetadataHub
+    from batcher.metadata.backends import InProcessBackend
+
+    hub = MetadataHub(InProcessBackend())
+    worker = _Buffered([_doc("sort"), _doc("hash_join")])
+    out: list[dict] = []
+    _in_query(monkeypatch)
+    drain_worker_metrics([worker], hub, out, failed=True)
+    # What finished in a failed stage is what fitted: learning it alone fits the models below
+    # the shapes that fail. The profile still shows what the workers did.
+    assert not hub.op_stats_by_kind()
+    assert [d["ops"][0]["kind"] for d in out] == ["sort", "hash_join"]
+    assert worker.held == []
+    assert worker.poisoned == [7], "the failed query's late reports were not refused"
+
+
+def test_a_failed_stage_is_drained_even_with_nothing_to_record_into(monkeypatch):
+    install_fake_ray(monkeypatch)
+
+    worker = _Buffered([_doc("window")])
+    drain_worker_metrics([worker], None, None, failed=True)
+    # A reused fleet keeps a document until the next drain, so one left here would be
+    # recorded by the next stage on these workers as that stage's own.
+    assert worker.held == []
+
+
+def test_a_finished_stage_poisons_nothing(monkeypatch):
+    install_fake_ray(monkeypatch)
+
+    worker = _Buffered([_doc("sort")])
+    _in_query(monkeypatch)
+    drain_worker_metrics([worker], None, [])
+    assert worker.poisoned == []
+
+
+def test_a_settled_failure_poisons_nothing(monkeypatch):
+    """A declined broadcast waited for its probes, so the shuffle after it may still learn."""
+    install_fake_ray(monkeypatch)
+
+    worker = _Buffered([_doc("hash_join")])
+    _in_query(monkeypatch)
+    drain_worker_metrics([worker], None, [], failed=True, settled=True)
+    assert worker.held == []
+    assert worker.poisoned == []
+
+
+def test_a_failed_query_reports_nothing_after_its_drain():
+    buffer = MetricsBuffer(16)
+    still_fetching = buffer.sink(7)  # a reducer of the failed query, still reading its input
+    buffer.sink(7)(_doc("sort"))
+    buffer.sink(8)(_doc("window"))  # another query sharing the fleet
+    assert buffer.drain(7, poison=True) == [_doc("sort")]
+    still_fetching(_doc("hash_join"))
+    buffer.sink(7)(_doc("distinct"))  # one that was still queued when the stage failed
+    assert buffer.drain(7) == []
+    assert buffer.drain(8) == [_doc("window")]
+
+
+def test_a_drain_takes_only_its_own_querys_documents():
+    buffer = MetricsBuffer(16)
+    buffer.sink(7)(_doc("sort"))
+    buffer.sink(8)(_doc("window"))
+    assert buffer.drain(8) == [_doc("window")]
+    assert buffer.drain(7) == [_doc("sort")]
+
+
+def test_without_a_poison_a_late_report_is_kept():
+    """The control: only a failed query's drain refuses, so a finished stage loses nothing."""
+    buffer = MetricsBuffer(16)
+    late = buffer.sink(7)
+    assert buffer.drain(7) == []
+    late(_doc("sort"))
+    assert buffer.drain(7) == [_doc("sort")]
+
+
+def test_the_buffer_keeps_the_newest_documents():
+    buffer = MetricsBuffer(2)
+    for kind in ("sort", "window", "distinct"):
+        buffer.sink(1)(_doc(kind))
+    assert buffer.drain(1) == [_doc("window"), _doc("distinct")]

@@ -238,7 +238,7 @@ def execute_sort_flight(
     stage_above = above  # the read is narrowed against the whole stage either way
     if fold_above:
         above = []  # applied by every reducer; nothing is left to apply on the driver
-    keep_actors = False  # set when a FlightMaterializedSource takes ownership of them
+    keep_actors = failed = False  # a FlightMaterializedSource owns them / the stage raised
 
     import time as _tt
 
@@ -446,11 +446,11 @@ def execute_sort_flight(
             return FlightMaterializedSource(
                 handles, schema, src_actors, src_pg, session_lease=borrows_session and not owns
             )
+    except BaseException:
+        failed = True  # what the survivors measured is not learned; see the drain
+        raise
     finally:
-        # Collect what the workers measured before anything below can kill them. Nothing
-        # subscribes to the event bus inside a Ray worker, so the measurements are pulled;
-        # this is the one point every exit path passes through with the actors still alive.
-        drain_worker_metrics(actors, hub, metrics_out)
+        drain_worker_metrics(actors, hub, metrics_out, failed=failed)
         # A published result leaves its buckets ON the actors, so a fleet we own is handed
         # to the source rather than torn down here.
         if not keep_actors:

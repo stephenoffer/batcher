@@ -22,7 +22,6 @@ import contextvars
 import json
 import logging
 import threading
-from collections import deque
 from concurrent import futures
 from typing import TYPE_CHECKING
 
@@ -472,11 +471,11 @@ try:
             self._bucket_bytes_plan: int | None = None
             self._bucket_lock = threading.Lock()
             # `ExecMetrics` documents from the sub-plans this worker has run, waiting for
-            # the driver to drain them (`drain_metrics`). Bounded: a fleet actor outlives
-            # the query that spawned it, and a driver on a path that never drains would
-            # otherwise grow this for the actor's whole life. Dropping the oldest is right
-            # for a *sample* — calibration wants observations, not all of them.
-            self._metrics: deque[str] = deque(maxlen=_METRICS_BUFFER)
+            # the driver to drain them (`drain_metrics`). Bounded, and kept per query so a
+            # failed one's late reports can be refused: see `MetricsBuffer`.
+            from batcher.dist.executors.ray_runtime.metering import MetricsBuffer
+
+            self._metrics = MetricsBuffer(_METRICS_BUFFER)
 
         @ray.method(concurrency_group="control")
         def addr(self) -> str:
@@ -506,13 +505,13 @@ try:
             """
             from batcher.dist.executors.ray_runtime.metering import execute_metered
 
+            report = self._metrics.sink(current_plan_id())  # the calling query's own id
             batches, metrics_json = execute_metered(plan_ir, sources, self._engine_config)
-            if metrics_json:
-                self._metrics.append(metrics_json)
+            report(metrics_json)
             return batches
 
         @ray.method(concurrency_group="control")
-        def drain_metrics(self) -> list[str]:
+        def drain_metrics(self, plan: int | None = None, poison: bool = False) -> list[str]:
             """Hand the driver every `ExecMetrics` document collected since the last drain.
 
             Drained rather than pushed because nothing subscribes to the event bus inside a
@@ -524,12 +523,15 @@ try:
             Clearing on read is what makes a reused fleet actor's next stage report its own
             work rather than the previous stage's again.
 
+            Args:
+                plan: The draining query's plan id; `None` takes every query's documents.
+                poison: That query's stage failed: refuse whatever its calls report here
+                    later (`MetricsBuffer`).
+
             Returns:
                 The documents, oldest first. Empty when this worker ran no metered sub-plan.
             """
-            out = list(self._metrics)
-            self._metrics.clear()
-            return out
+            return self._metrics.drain(plan, poison)
 
         @ray.method(concurrency_group="control")
         def set_grant(self, credits: int, engine_config: str) -> None:
@@ -775,7 +777,13 @@ try:
             # A Parquet partition is read and folded by the engine's own workers in one call;
             # anything else, or a prefix the engine cannot stream, takes the chunked fold.
             partial = native_partial_aggregate(
-                nat, map_ir, gk, aj, partition, self._map_config, on_metrics=self._metrics.append
+                nat,
+                map_ir,
+                gk,
+                aj,
+                partition,
+                self._map_config,
+                on_metrics=self._metrics.sink(current_plan_id()),
             )
             if partial is None:
                 partial = streaming_partial_aggregate(
@@ -787,7 +795,7 @@ try:
                     self._map_config,
                     # The buffer the driver drains after its barrier. Without it this map side
                     # measured every chunk and discarded all of it.
-                    on_metrics=self._metrics.append,
+                    on_metrics=self._metrics.sink(current_plan_id()),
                 )
             if n_keys == 0:
                 buckets = [[partial]]
@@ -1569,7 +1577,7 @@ try:
                 aj,
                 # Same buffer `_run` fills, drained by the driver after its barrier. Without
                 # it this actor measured every chunk it joined and discarded all of it.
-                on_metrics=self._metrics.append,
+                on_metrics=self._metrics.sink(current_plan_id()),
                 # This worker's own per-operation grant, so the bound tracks the fan-out and
                 # the actor's concurrency -- but never below its share of the node's RAM.
                 output_budget=max(self._reduce_budget()[0], self._node_output_share()),

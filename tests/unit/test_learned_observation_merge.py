@@ -250,6 +250,15 @@ def _window_closes(split: DecodeSplit, rows_per_s: float) -> None:
 class TestTheDecodePlacement:
     """`DecodeSplit` shares windows across stages: the decode store the audit names (AI01)."""
 
+    @pytest.fixture(autouse=True)
+    def _in_process(self, monkeypatch):
+        """The in-process store, even when an earlier test left Ray running in this process.
+
+        Then `_cluster_kv` answers with the real cluster's store, which keeps every window
+        any test in the run has saved: a window saved twice read `n == 2.93` there.
+        """
+        monkeypatch.setattr(placement, "_cluster_kv", lambda: None)
+
     def test_two_stages_closing_a_window_at_once_both_count(self, monkeypatch):
         first, second = DecodeSplit(key="stage"), DecodeSplit(key="stage")
         _race(

@@ -218,7 +218,7 @@ def _co_partition_join(
     # to apply above it, and no fused aggregate (which already shrinks the bucket to a
     # partial before it leaves — a far smaller thing to hand back than the join itself).
     publish = materialize is False and not above and fused_agg is None
-    keep_actors = False  # set when a FlightMaterializedSource takes ownership of them
+    keep_actors = failed = False  # a FlightMaterializedSource owns them / the stage raised
     try:
         # Each side reads only the columns/rows its map prefix needs (join keys + carried
         # output), not the whole wide table — the biggest scan win on a star-schema join.
@@ -375,11 +375,11 @@ def _co_partition_join(
                 handles, schema, src_actors, src_pg, session_lease=borrows_session and not owns
             )
         batches = out
+    except BaseException:
+        failed = True  # what the survivors measured is not learned; see the drain
+        raise
     finally:
-        # Collect what the workers measured before anything below can kill them. Nothing
-        # subscribes to the event bus inside a Ray worker, so the measurements are pulled;
-        # this is the one point every exit path passes through with the actors still alive.
-        drain_worker_metrics(actors, hub, metrics_out)
+        drain_worker_metrics(actors, hub, metrics_out, failed=failed)
         # A published result leaves its buckets ON the actors, so a fleet we own is handed
         # to the source rather than torn down here.
         if not keep_actors:

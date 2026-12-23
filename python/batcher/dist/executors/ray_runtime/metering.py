@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Iterable
+import threading
+from collections import deque
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import pyarrow as pa
@@ -35,6 +37,7 @@ import pyarrow as pa
 from batcher._internal.native import engine
 
 __all__ = [
+    "MetricsBuffer",
     "drain_worker_metrics",
     "execute_chunked_metered",
     "execute_metered",
@@ -190,7 +193,88 @@ def record_worker_metrics(
                 metrics_out.append(json.loads(metrics_json))
 
 
-def drain_worker_metrics(actors: Iterable[Any], hub: Any, metrics_out: Any = None) -> None:
+class MetricsBuffer:
+    """A Flight worker's measurements, held until the driver drains them.
+
+    Bounded: a fleet actor outlives the query that spawned it, and a driver on a path that
+    never drains would otherwise grow this for the actor's whole life. Dropping the oldest is
+    right for a *sample*, since calibration wants observations, not all of them.
+
+    Each document is kept under the plan id of the query whose call produced it, and a drain
+    takes only its own query's: a fleet is shared by every query in the session, and one
+    query's drain recording another's work credited the wrong stage with it.
+
+    A failed stage's drain also *poisons* its query's id, dropping every later report under
+    it. A failed stage leaves work behind that has not reported yet: tasks still running,
+    still fetching their input, or not yet started. The plan id travels with every call the
+    driver submits, so it is the one mark all of them carry. The poison outlives the stage,
+    so a later stage of the same query teaches nothing from this fleet either. That matters
+    only where a query carries on past a failed stage under the same id: inside a distributed
+    `iter_batches` stream or write, whose one id spans a worker-loss retry and any `collect`
+    run in the loop. A plain `collect` takes a fresh id for every attempt.
+    """
+
+    #: Poisoned plan ids remembered per actor. A plan id is minted per query, so only the
+    #: most recent failures can still have work in flight.
+    _POISONED_KEPT = 64
+
+    def __init__(self, maxlen: int) -> None:
+        self._documents: deque[tuple[int | None, str]] = deque(maxlen=maxlen)
+        self._poisoned: deque[int] = deque(maxlen=self._POISONED_KEPT)
+        self._lock = threading.Lock()
+
+    def sink(self, plan: int | None) -> Callable[[str], None]:
+        """Where one metered call reports, under the plan id of the query that made it.
+
+        Args:
+            plan: The calling query's plan id, as the call adopted it.
+
+        Returns:
+            A callable appending one `ExecMetrics` document, unless `plan` is poisoned.
+        """
+
+        def report(document: str) -> None:
+            with self._lock:
+                if document and plan not in self._poisoned:
+                    self._documents.append((plan, document))
+
+        return report
+
+    def drain(self, plan: int | None = None, poison: bool = False) -> list[str]:
+        """Hand over a query's documents reported since its last drain, oldest first.
+
+        Clearing on read is what makes a reused fleet actor's next stage report its own work
+        rather than the previous stage's again.
+
+        Args:
+            plan: The draining query's plan id; `None` takes every query's documents.
+            poison: The query's stage failed: also drop whatever it reports from now on.
+
+        Returns:
+            The documents; empty when no metered call of the query has reported.
+        """
+        with self._lock:
+            if poison and plan is not None and plan not in self._poisoned:
+                self._poisoned.append(plan)
+            if plan is None:
+                out = [document for _plan, document in self._documents]
+                self._documents.clear()
+                return out
+            out = [document for mark, document in self._documents if mark == plan]
+            kept = [(mark, document) for mark, document in self._documents if mark != plan]
+            self._documents.clear()
+            self._documents.extend(kept)
+            return out
+
+
+def drain_worker_metrics(
+    actors: Iterable[Any],
+    hub: Any,
+    metrics_out: Any = None,
+    *,
+    failed: bool = False,
+    settled: bool = False,
+) -> None:
     """Pull each Flight worker's `ExecMetrics` documents and fold them in (driver side).
 
     The disk-shuffle routes hand their metrics back as a task result, because a task
@@ -201,21 +285,46 @@ def drain_worker_metrics(actors: Iterable[Any], hub: Any, metrics_out: Any = Non
     Pulled rather than pushed because nothing subscribes to the event bus inside a Ray
     worker: a measurement published there is delivered to no one. One extra round trip per
     stage, carrying a few kilobytes of JSON, against a shuffle that has just moved the data.
+    The Flight stages that run metered sub-plans on a fleet call this from their `finally`,
+    the one point each exit passes with the actors still alive.
+
+    A stage that **failed** teaches nothing. What its workers measured is the sub-plans that
+    finished, and those are the ones that fitted: the reducer that ran out of memory left no
+    document. Recording the survivors would fit the memory model below the shapes that fail.
+    Its documents are still drained, even with nothing to record them into, and inside a
+    query the drain poisons that query's plan id on each worker (`MetricsBuffer`): a reused
+    fleet keeps a document until the next drain, and the next stage would record it as its
+    own, including documents from the failed stage's tasks that report after this drain.
+    A stage that waited for every task it submitted is `settled`: nothing of it can report
+    late, so its query is not poisoned and the stage replacing it still learns.
 
     Best-effort in every direction. An actor that has died, an engine without the drain
-    method, a malformed document — each costs its own contribution and nothing else. The
-    stage's rows are already computed by the time this runs, and no statistic is worth
-    failing a finished query for.
+    method, a malformed document, a hub that cannot be written — each costs its own
+    contribution and nothing else. No statistic is worth failing a query for, or leaving a
+    fleet unreleased behind.
 
     Args:
         actors: The Flight worker handles this stage ran on.
         hub: The `FeedbackSink` to record into, or `None` to only fill `metrics_out`.
         metrics_out: When given, each worker's parsed document is appended to it for the
             conductor's `QueryProfile`.
+        failed: The stage raised or was abandoned: drain the workers, record nothing into
+            `hub`.
+        settled: A failed stage's tasks have all finished or been cancelled.
     """
-    if hub is None and metrics_out is None:
+    if not failed and hub is None and metrics_out is None:
         return
     import ray
+
+    from batcher.dist.fleet.plan_id import query_plan_id
+    from batcher.dist.flight_worker import current_plan_id
+
+    plan = current_plan_id()  # the id this stage's calls carried
+    # Poisoning needs an id minted for this query: outside one, the id is the fleet's own,
+    # and poisoning it would silence every later stage on the fleet.
+    poison = failed and not settled and query_plan_id() is not None
+    if failed:
+        hub = None
 
     pending = []
     for actor in actors:
@@ -223,11 +332,16 @@ def drain_worker_metrics(actors: Iterable[Any], hub: Any, metrics_out: Any = Non
         if drain is None:  # an actor from an engine that predates the drain
             continue
         with contextlib.suppress(Exception):
-            pending.append(drain.remote())
+            pending.append(drain.remote(plan, poison))
     if not pending:
         return
     documents: list[str] = []
     for ref in pending:
         with contextlib.suppress(Exception):  # a worker that died after its work landed
             documents.extend(ray.get(ref) or [])
-    record_worker_metrics(hub, documents, metrics_out)
+    try:
+        record_worker_metrics(hub, documents, metrics_out)
+    except Exception as exc:  # the caller's `finally` still has a fleet to release
+        from batcher._internal.logging import note_suppressed
+
+        note_suppressed("dist", "record the Flight workers' measurements", exc)

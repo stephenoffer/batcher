@@ -187,7 +187,8 @@ def _run_gpu_stage(fn) -> object:
 
 
 def test_a_gpu_stage_that_finishes_teaches_its_batch_size():
-    assert _run_gpu_stage(_stage) is not None
+    hint = _run_gpu_stage(_stage)
+    assert hint is not None and hint["n"] == 1 and hint["ema"] > 0
 
 
 def test_a_gpu_stage_that_ran_out_of_memory_teaches_no_batch_size():
@@ -209,6 +210,46 @@ def test_energy_is_learned_only_from_a_block_that_completed(monkeypatch):
     with bt.measure_energy():
         pass
     assert len(learned) == 1
+
+
+def _measured(stage: str, rows: int) -> object:
+    from batcher.plan.energy import StageEnergy
+
+    return StageEnergy(stage, "A10G", device_count=1, joules=100.0, rows=rows, measured=True)
+
+
+def _spy_efficiency(monkeypatch) -> list[int]:
+    """The row counts of every stage folded into the learned efficiency, in order."""
+    import batcher.kyber.gpu as gpu
+
+    learned: list[int] = []
+    monkeypatch.setattr(
+        gpu, "record_measured_efficiency", lambda _hub, _dev, _j, n, *, kind: learned.append(n)
+    )
+    return learned
+
+
+def test_a_nested_block_that_raised_is_not_learned_through_the_outer_one(monkeypatch):
+    learned = _spy_efficiency(monkeypatch)
+    with bt.measure_energy() as outer:
+        outer.record(_measured("Outer#0", 1))
+        with pytest.raises(MemoryError), bt.measure_energy() as inner:
+            inner.record(_measured("Inner#0", 2))
+            raise MemoryError("injected")
+    # The outer block caught the failure and completed. Its total still counts what the
+    # failed stage drew; its learning does not.
+    assert len(outer.stages) == 2
+    assert learned == [1]
+
+
+def test_a_nested_stage_is_learned_once(monkeypatch):
+    learned = _spy_efficiency(monkeypatch)
+    with bt.measure_energy() as outer:
+        outer.record(_measured("Outer#0", 1))
+        with bt.measure_energy() as inner:
+            inner.record(_measured("Inner#0", 2))
+        assert learned == [2]
+    assert sorted(learned) == [1, 2]
 
 
 # --- non-finite values ------------------------------------------------------------------------

@@ -42,6 +42,7 @@ from batcher.dist.executors.partition_io import (
 from batcher.dist.executors.plan_analysis import empty_result_table
 from batcher.dist.executors.ray_runtime import (
     buckets_for_envelope,
+    drain_worker_metrics,
     engine_config_json,
     kill_workers,
     map_barrier,
@@ -79,11 +80,15 @@ def execute_global_window_flight(
     _fault_inject: set[int] | None = None,
     *,
     _fault_inject_map: set[int] | None = None,
+    hub=None,
+    metrics_out: list | None = None,
 ) -> pa.Table:
     """Range-partition by the order key over Flight, window per bucket, offset on the driver.
 
     `_fault_inject` / `_fault_inject_map` are test-only hooks: worker ids to kill after /
-    before the map barrier, matching the sort and hash-window paths.
+    before the map barrier, matching the sort and hash-window paths. `hub` and `metrics_out`
+    take what the workers measured, as the other Flight shuffle stages' do
+    (`drain_worker_metrics`).
     """
 
     _ensure_ray(workers)
@@ -110,6 +115,7 @@ def execute_global_window_flight(
     # placement group deadlocks against the fleet's bundles); else spawn our own.
     actors, pg, fleet_addrs, workers, owns = acquire_fleet(workers, credits, cfg_json)
     n_buckets = buckets_for_envelope(shuffle_partitions(workers), sources[sid])
+    failed = False
     try:
         # Read only the columns/rows this stage needs, asked of the whole stage (`above` over
         # the window) and keyed by the source's own id. The window alone is the wrong
@@ -211,7 +217,11 @@ def execute_global_window_flight(
             replicas=replicas,
             stage_base=stage_base,
         )
+    except BaseException:
+        failed = True  # what the survivors measured is not learned; see the drain
+        raise
     finally:
+        drain_worker_metrics(actors, hub, metrics_out, failed=failed)
         release_fleet(actors, pg, owns)
 
     # Walk the buckets in global key order and shift each one's window columns to their

@@ -406,7 +406,7 @@ Accelerator reporting (`accelerators`, `show_accelerators`, `measure_energy`).
 
 | module | lines | what it is |
 |---|---|---|
-| `energy.py` | 95 | Collecting what a pipeline drew, and folding the measurement back into what is learned. |
+| `energy.py` | 121 | Collecting what a pipeline drew, and folding the measurement back into what is learned. |
 | `node.py` | 74 | What is wrong with the *node*, as distinct from what is wrong with its accelerators. |
 | `planning.py` | 51 | What the optimizer made of the fleet — the half of a report the hardware does not say. |
 | `report.py` | 481 | Assembling the accelerator report, and saying the part a reader would otherwise miss. |
@@ -987,13 +987,13 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3382 | The distributed executor — the dispatcher. |
-| `flight_aggregate.py` | 903 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
-| `flight_broadcast.py` | 667 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
+| `executor.py` | 3384 | The distributed executor — the dispatcher. |
+| `flight_aggregate.py` | 902 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
+| `flight_broadcast.py` | 678 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
 | `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
 | `flight_sort.py` | 578 | Distributed sort over an Arrow Flight shuffle (object store bypassed). |
 | `flight_window.py` | 383 | Keyed row shuffle over an Arrow Flight shuffle (object store bypassed). |
-| `flight_worker.py` | 1943 | The shared Arrow Flight shuffle worker actor. |
+| `flight_worker.py` | 1951 | The shared Arrow Flight shuffle worker actor. |
 | `shuffle_io.py` | 573 | Arrow IPC shuffle files — the object-store-bypassing data-plane transport. |
 | `shuffle_replication.py` | 312 | Shuffle-output replication: turn a worker loss into a re-fetch, not a recompute. |
 | `skew.py` | 495 | Learned join-skew: persist the hot join-key values measured by the detection |
@@ -1013,14 +1013,14 @@ Per-operator distributed executor implementations.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 442 | Distributed aggregation over a disk Arrow-IPC shuffle. |
+| `aggregate.py` | 444 | Distributed aggregation over a disk Arrow-IPC shuffle. |
 | `distinct.py` | 196 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 899 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
-| `keyed_shuffle.py` | 219 | Shuffle raw rows by key columns, then run one plan per bucket. |
+| `keyed_shuffle.py` | 220 | Shuffle raw rows by key columns, then run one plan per bucket. |
 | `map.py` | 3382 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 590 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 677 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
-| `sort.py` | 531 | Distributed sort over a disk Arrow-IPC shuffle. |
+| `sort.py` | 532 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 120 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
 | `window.py` | 61 | Distributed window functions over a disk Arrow-IPC shuffle. |
 | `write.py` | 660 | Distributed write — parallel data-file writers + one driver-side commit. |
@@ -1065,7 +1065,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `fleet_health.py` | 340 | Live device health across the fleet — every accelerator node, never cached. |
 | `hardware_probe.py` | 602 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
 | `lifecycle.py` | 724 | Ray lifecycle + single-node fallback for the distributed executor. |
-| `metering.py` | 233 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
+| `metering.py` | 347 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
 | `node_markers.py` | 95 | Which custom resource names a cluster's node *classes*. |
 | `readiness.py` | 546 | Bounded waits for a Ray cluster that is not ready yet. |
 | `reduce.py` | 432 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
@@ -1131,8 +1131,8 @@ The *global* (no-``PARTITION BY``) ordered window, in bounded memory and across 
 |---|---|---|
 | `admission.py` | 334 | Which global windows the ordered-bucket algebra covers, and why the rest are refused. |
 | `boundary.py` | 131 | The one ordered-bucket correction that reads a *neighbouring* bucket's rows. |
-| `disk.py` | 191 | Distributed *global* ordered window over a disk Arrow-IPC shuffle. |
-| `flight.py` | 303 | Distributed *global* (no-``PARTITION BY``) ordered window over an Arrow Flight shuffle. |
+| `disk.py` | 192 | Distributed *global* ordered window over a disk Arrow-IPC shuffle. |
+| `flight.py` | 313 | Distributed *global* (no-``PARTITION BY``) ordered window over an Arrow Flight shuffle. |
 | `frames.py` | 247 | The explicit ``ROWS`` frames the ordered-bucket algebra carries, and the correction for them. |
 | `offsets.py` | 619 | Ordered-bucket offsetting: the algebra that makes a *global* window splittable. |
 | `stream.py` | 103 | Bounded-memory streaming for a *global* (no-``PARTITION BY``) window, on one node. |
