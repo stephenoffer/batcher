@@ -35,7 +35,8 @@ def _sched(task_cpus: float = 0.5) -> dict:
     query. Removing the share here keeps those assertions reading as they did rather than
     restating it four times.
     """
-    opts = _write_task_scheduling(task_cpus)
+    with _write_task_scheduling(task_cpus) as scheduling:
+        opts = dict(scheduling)
     assert opts.pop("num_cpus") == task_cpus
     return opts
 

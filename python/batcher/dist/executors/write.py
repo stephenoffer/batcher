@@ -21,7 +21,9 @@ Three entry points:
 
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import pyarrow as pa
@@ -67,7 +69,8 @@ def _write_task_cpus() -> float:
     return max(execution.cpu_share_min, min(granted, execution.cpu_share_io))
 
 
-def _write_task_scheduling(task_cpus: float) -> dict:
+@contextlib.contextmanager
+def _write_task_scheduling(task_cpus: float) -> Iterator[dict]:
     """Ray `.options(...)` that let a write's shard tasks run against a full cluster.
 
     A distributed write submits plain Ray tasks, and it very often follows a *shuffle* in
@@ -96,13 +99,17 @@ def _write_task_scheduling(task_cpus: float) -> dict:
     Args:
         task_cpus: Cores one shard task will request.
 
-    Returns:
+    Held around the stage's submissions and gather, because the fleet is leased for as
+    long as its shard tasks run inside the fleet's reservation (`_placeable_scheduling`).
+
+    Yields:
         Scheduling kwargs for `.options(**kwargs)`. Never empty — the CPU share is always
         stated — so the caller no longer has to branch on an empty fragment.
     """
     from batcher.dist.executors.map import _placeable_scheduling
 
-    return {"num_cpus": task_cpus, **_placeable_scheduling(task_cpus)}
+    with _placeable_scheduling(task_cpus) as placeable:
+        yield {"num_cpus": task_cpus, **placeable}
 
 
 def _distributed_write(
@@ -141,14 +148,21 @@ def _distributed_write(
     # accommodation, and leaving the submission untouched there keeps the ordinary path
     # exactly as it was rather than routing it through a second Ray object per shard.
     task_cpus = _write_task_cpus()
-    shard = _write_shard.options(**_write_task_scheduling(task_cpus))
-    results: list[list[WrittenFile]] = gather_map_results(
-        lambda idx: shard.remote(
-            sink, shards[idx], path, partition_by, idx, layout.for_shard(idx, len(shards)), resume
-        ),
-        len(shards),
-        task_cpus=task_cpus,
-    )
+    with _write_task_scheduling(task_cpus) as scheduling:
+        shard = _write_shard.options(**scheduling)
+        results: list[list[WrittenFile]] = gather_map_results(
+            lambda idx: shard.remote(
+                sink,
+                shards[idx],
+                path,
+                partition_by,
+                idx,
+                layout.for_shard(idx, len(shards)),
+                resume,
+            ),
+            len(shards),
+            task_cpus=task_cpus,
+        )
     return WriteManifest(tuple(f for shard_files in results for f in shard_files))
 
 
@@ -454,23 +468,24 @@ def _distributed_write_plan(
     shard_layout = layout or FileLayout()
     # See `_distributed_write` above: untouched submission when nothing is in the way.
     task_cpus = _write_task_cpus()
-    shard = _write_plan_shard.options(**_write_task_scheduling(task_cpus))
-    results: list[list[WrittenFile]] = gather_map_results(
-        lambda idx: shard.remote(
-            map_ir,
-            parts[idx],
-            fmt,
-            sink_kwargs,
-            path,
-            partition_by,
-            idx,
-            cfg_json,
-            shard_layout.for_shard(idx, len(parts)),
-            resume,
-        ),
-        len(parts),
-        task_cpus=task_cpus,
-    )
+    with _write_task_scheduling(task_cpus) as scheduling:
+        shard = _write_plan_shard.options(**scheduling)
+        results: list[list[WrittenFile]] = gather_map_results(
+            lambda idx: shard.remote(
+                map_ir,
+                parts[idx],
+                fmt,
+                sink_kwargs,
+                path,
+                partition_by,
+                idx,
+                cfg_json,
+                shard_layout.for_shard(idx, len(parts)),
+                resume,
+            ),
+            len(parts),
+            task_cpus=task_cpus,
+        )
     return WriteManifest(tuple(f for shard_files in results for f in shard_files))
 
 

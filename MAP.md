@@ -1017,13 +1017,13 @@ Per-operator distributed executor implementations.
 | `distinct.py` | 196 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 899 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 220 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3382 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `map.py` | 3395 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 590 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 677 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 532 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 120 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
 | `window.py` | 61 | Distributed window functions over a disk Arrow-IPC shuffle. |
-| `write.py` | 660 | Distributed write — parallel data-file writers + one driver-side commit. |
+| `write.py` | 675 | Distributed write — parallel data-file writers + one driver-side commit. |
 
 ### `batcher/dist/executors/aligned/` — 4 · backend
 
@@ -1114,7 +1114,7 @@ The query-lifetime shuffle fleet and the partitioned intermediate it produces.
 
 | module | lines | what it is |
 |---|---|---|
-| `_fleet.py` | 748 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
+| `_fleet.py` | 785 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
 | `auth.py` | 65 | The secret a shuffle fleet's Flight servers demand, decided on the driver. |
 | `eviction.py` | 107 | Free a finished query's shuffle buckets, so a reused fleet does not grow without bound. |
 | `held.py` | 77 | What the session fleet already holds, per node, so sizing does not fight its own fleet. |
