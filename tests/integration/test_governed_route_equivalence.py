@@ -51,8 +51,9 @@ PRINCIPALS = [
 
 
 @pytest.fixture
-def customers(tmp_path) -> str:
-    root = tmp_path / "customers"
+def customers(cluster_tmp_path) -> str:
+    # Shared storage on a cluster: the two-worker route reads it from other nodes.
+    root = cluster_tmp_path / "customers"
     root.mkdir()
     for name, columns in _FILES.items():
         pq.write_table(pa.table(columns), str(root / name))
