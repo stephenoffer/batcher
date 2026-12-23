@@ -35,12 +35,12 @@ def _job_ships_batcher():
     """
     from batcher.dist.executors.ray_runtime import scheduling
 
-    before = scheduling._JOB_SHIPS_BATCHER
+    before = (scheduling._JOB_SHIPS_BATCHER, scheduling._JOB_SHIPS_SESSION)
     scheduling.set_job_ships_batcher(True)
     try:
         yield
     finally:
-        scheduling.set_job_ships_batcher(before)
+        scheduling._JOB_SHIPS_BATCHER, scheduling._JOB_SHIPS_SESSION = before
 
 
 def _plan(ops: list[PhysicalOp]) -> PhysicalPlan:

@@ -1071,7 +1071,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `reduce.py` | 494 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
 | `reducers.py` | 331 | How finely a shuffle divides its work — on both sides of the exchange. |
 | `scaling.py` | 796 | What the live cluster is, and what of it a query may use. |
-| `scheduling.py` | 811 | The metadata-driven scheduling envelope and placement-group machinery. |
+| `scheduling.py` | 819 | The metadata-driven scheduling envelope and placement-group machinery. |
 | `trace.py` | 198 | Why this query got the fan-out it got. |
 
 ### `batcher/dist/executors/ray_runtime/fabric/` — 4 · backend
