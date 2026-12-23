@@ -45,7 +45,7 @@ use bc_ir::RelOp;
 use bc_runtime::agg;
 use rayon::prelude::*;
 
-use super::parallel::{effective_shard_count, shard};
+use super::parallel::{effective_shard_count, shard, with_cancellation};
 use super::pipeline::masked_stream;
 use super::{build_with, combine_and_finalize, fold_partials, prebuild_joins_for_chunks, Ctx};
 use crate::error::InterpError;
@@ -682,6 +682,7 @@ impl Run<'_> {
         let lazies = self.lazies(src, ranges);
         let jit = std::sync::OnceLock::new();
         let rows_in = std::sync::atomic::AtomicU64::new(0);
+        let cancel = self.opts.cancel.as_ref();
         let partials: Vec<agg::Partial> = self
             .pool
             .install(|| {
@@ -689,12 +690,14 @@ impl Run<'_> {
                     .par_iter()
                     .map(|lazy| {
                         let ctx = Ctx::new(srcs, &cache, meter, self.budget).with_lazy(lazy);
-                        let (partials, n) = fold_partials(
+                        // Polled per morsel: a range is a whole worker's share of the
+                        // partition, so the check above alone let a cancel wait for all of it.
+                        let morsels = with_cancellation(
                             masked_stream(input, ctx, group_keys.is_empty())?,
-                            group_keys,
-                            aggregates,
-                            &jit,
-                        )?;
+                            cancel,
+                            0,
+                        );
+                        let (partials, n) = fold_partials(morsels, group_keys, aggregates, &jit)?;
                         rows_in.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                         Ok(partials)
                     })
@@ -747,10 +750,11 @@ impl Run<'_> {
                         self.over_budget(total, "the chunked spine's output is held in memory")?;
                         Ok(batch)
                     };
-                    let out: Vec<RecordBatch> = build_with(node, ctx)?
-                        .map(keep)
-                        .filter(|b| b.as_ref().map_or(true, |b| b.num_rows() > 0))
-                        .collect::<Result<_, InterpError>>()?;
+                    let out: Vec<RecordBatch> =
+                        with_cancellation(build_with(node, ctx)?, self.opts.cancel.as_ref(), 0)
+                            .map(keep)
+                            .filter(|b| b.as_ref().map_or(true, |b| b.num_rows() > 0))
+                            .collect::<Result<_, InterpError>>()?;
                     Ok(out)
                 })
                 .collect::<Result<Vec<_>, InterpError>>()

@@ -426,7 +426,7 @@ pub(crate) fn to_pyerr<E: std::fmt::Display>(e: E) -> PyErr {
 /// the join key (every group is whole in this bucket, so it can be finalized here),
 /// `false` to emit partial state for a cross-bucket `combine_finalize` on the driver.
 #[pyfunction]
-#[pyo3(signature = (plan_json, sources, group_keys_json, aggregates_json, engine_config="", finalize=false))]
+#[pyo3(signature = (plan_json, sources, group_keys_json, aggregates_json, engine_config="", finalize=false, query_id=None))]
 fn execute_plan_aggregated(
     py: Python<'_>,
     plan_json: &str,
@@ -435,6 +435,7 @@ fn execute_plan_aggregated(
     aggregates_json: &str,
     engine_config: &str,
     finalize: bool,
+    query_id: Option<&str>,
 ) -> PyResult<PyArrowType<RecordBatch>> {
     let ExecSetup {
         plan,
@@ -442,7 +443,7 @@ fn execute_plan_aggregated(
         opts,
         narrow,
         ..
-    } = prepare_exec(plan_json, sources, engine_config, None)?;
+    } = prepare_exec(plan_json, sources, engine_config, query_id)?;
     let group_keys = parse_group_keys(group_keys_json)?;
     let aggregates = parse_aggregates(aggregates_json)?;
     let out = py.detach(|| {

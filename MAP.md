@@ -993,7 +993,7 @@ Window-function translation for the SQL front-end.
 | `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
 | `flight_sort.py` | 578 | Distributed sort over an Arrow Flight shuffle (object store bypassed). |
 | `flight_window.py` | 383 | Keyed row shuffle over an Arrow Flight shuffle (object store bypassed). |
-| `flight_worker.py` | 1954 | The shared Arrow Flight shuffle worker actor. |
+| `flight_worker.py` | 2020 | The shared Arrow Flight shuffle worker actor. |
 | `shuffle_io.py` | 573 | Arrow IPC shuffle files — the object-store-bypassing data-plane transport. |
 | `shuffle_replication.py` | 312 | Shuffle-output replication: turn a worker loss into a re-fetch, not a recompute. |
 | `skew.py` | 495 | Learned join-skew: persist the hot join-key values measured by the detection |
@@ -1050,7 +1050,7 @@ Partitioning for the distributed operators — by *source split* and by *key ran
 |---|---|---|
 | `_sources.py` | 720 | Shared partitioning + post-breaker helpers for the distributed operators. |
 | `assignment.py` | 413 | How a source's splits are divided among the workers — the three assignment strategies. |
-| `folds.py` | 280 | Streaming, byte-bounded folds of a shuffle map-side partition. |
+| `folds.py` | 298 | Streaming, byte-bounded folds of a shuffle map-side partition. |
 | `ranges.py` | 618 | Range partitioning: split rows by *value* into globally ordered buckets. |
 
 ### `batcher/dist/executors/ray_runtime/` — 4 · backend
@@ -1065,10 +1065,10 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `fleet_health.py` | 340 | Live device health across the fleet — every accelerator node, never cached. |
 | `hardware_probe.py` | 602 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
 | `lifecycle.py` | 724 | Ray lifecycle + single-node fallback for the distributed executor. |
-| `metering.py` | 347 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
+| `metering.py` | 349 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
 | `node_markers.py` | 95 | Which custom resource names a cluster's node *classes*. |
 | `readiness.py` | 546 | Bounded waits for a Ray cluster that is not ready yet. |
-| `reduce.py` | 478 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
+| `reduce.py` | 494 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
 | `reducers.py` | 331 | How finely a shuffle divides its work — on both sides of the exchange. |
 | `scaling.py` | 796 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 811 | The metadata-driven scheduling envelope and placement-group machinery. |
@@ -1116,7 +1116,7 @@ The query-lifetime shuffle fleet and the partitioned intermediate it produces.
 |---|---|---|
 | `_fleet.py` | 804 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
 | `auth.py` | 65 | The secret a shuffle fleet's Flight servers demand, decided on the driver. |
-| `eviction.py` | 107 | Free a finished query's shuffle buckets, so a reused fleet does not grow without bound. |
+| `eviction.py` | 125 | Free a finished query's shuffle buckets, so a reused fleet does not grow without bound. |
 | `held.py` | 77 | What the session fleet already holds, per node, so sizing does not fight its own fleet. |
 | `plan_id.py` | 204 | The per-query shuffle plan id — the fence that keeps concurrent pipelines apart. |
 | `query.py` | 83 | The query-lifetime fleet: one placement group held for the whole adaptive query. |
@@ -3266,14 +3266,14 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `bloom.rs` | 197 | Bloom-filter FFI for the distributed runtime join reduction. |
 | `chunked/dictionary.rs` | 78 | The driving scan's group-key-only string columns, handed on dictionary-encoded. |
 | `chunked/late.rs` | 441 | Late materialization for the Parquet driving scan: the plan's own `Filter`, and the runtime join filters the executor places on the scan, as… |
-| `chunked/mod.rs` | 778 | The FFI entry point for streaming one source into the engine chunk by chunk. |
+| `chunked/mod.rs` | 781 | The FFI entry point for streaming one source into the engine chunk by chunk. |
 | `chunked/ranges.rs` | 38 | Skip the row groups a runtime join filter's key range cannot reach. |
 | `chunked/resident.rs` | 152 | The plan's other Parquet scans, read by the engine before it runs instead of by the control plane. |
 | `errors.rs` | 141 | Classified engine exceptions at the PyO3 boundary. |
 | `flight.rs` | 728 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 342 | What the engine's own process knows about its hardware and its allocator. |
 | `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
-| `lib.rs` | 772 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
+| `lib.rs` | 773 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize.rs` | 787 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
 | `pool.rs` | 182 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
 | `process.rs` | 112 | Process-wide singletons the FFI layer shares across calls. |
@@ -3332,7 +3332,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/builds.rs` | 775 | Preparing a hash join's build side once, for every worker that will probe it. |
 | `stream/chunked/dictionary_keys.rs` | 83 | Which columns of a scan a reader may hand over dictionary-encoded. |
 | `stream/chunked/drive.rs` | 148 | The chunk-driven entry points: [`execute_chunked`] and its metered twin. |
-| `stream/chunked/mod.rs` | 765 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
+| `stream/chunked/mod.rs` | 769 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
 | `stream/chunked/orient.rs` | 151 | Put the driving scan on the probe spine, and map the metrics of the re-oriented plan back. |
 | `stream/chunked/partial.rs` | 100 | The map side of a distributed aggregate, with the workers reading their own units. |
 | `stream/chunked/schedule.rs` | 50 | Run a batch of uneven tasks across the current pool, the heaviest first, results in order. |

@@ -69,6 +69,14 @@ _METRICS_BUFFER = 256
 _current_plan_id: contextvars.ContextVar[int] = contextvars.ContextVar(
     "batcher_shuffle_plan_id", default=_DEFAULT_PLAN_ID
 )
+# The cancel registration this worker call's native work polls (`_plan_cancel_key`), or None
+# for a call that carried no plan id. Per context for the reason `_current_plan_id` is.
+_cancel_key: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "batcher_shuffle_cancel_key", default=None
+)
+# The plans this process holds a cancel registration for; `clear_plan` closes each one.
+_PLAN_KEYS: set[int] = set()
+_PLAN_KEYS_LOCK = threading.Lock()
 # Default ticket stage for a stage's *finalized* result (kept on the actor). Every publish
 # should pass its own `result_stage` from `fleet.plan_id.next_result_stage` — two results
 # sharing one stage are byte-identical tickets on the same worker, and the second overwrites
@@ -185,6 +193,42 @@ def _use_plan(plan_id: int | None) -> None:
     """
     if plan_id is not None:
         set_current_plan_id(plan_id)
+    _cancel_key.set(None if plan_id is None else _plan_cancel_key(plan_id))
+
+
+def _plan_cancel_key(plan_id: int) -> str:
+    """This process's cancel registration for `plan_id`, opened the first time it is asked for.
+
+    The driver cannot stop a worker's native work through the query's own id: the engine's
+    cancel registry is per process, and the query is registered only in the driver's. So a
+    worker registers each plan it serves under a key of its own, and the driver's cancel
+    reaches it through `cancel_plan`. Whichever comes first opens it, the work or the cancel,
+    so a cancel that overtakes a queued call still stops that call when it starts.
+    """
+    key = f"shuffle-plan-{plan_id}"
+    with _PLAN_KEYS_LOCK:
+        if plan_id not in _PLAN_KEYS:
+            engine().register_query(key)
+            _PLAN_KEYS.add(plan_id)
+    return key
+
+
+def _call_cancel_key() -> str | None:
+    """The cancel registration this worker call's engine work polls, as `_use_plan` set it.
+
+    A function rather than a read of `_cancel_key` inside the actor's methods: Ray pickles
+    those by value, with the globals they name, and a `ContextVar` cannot be pickled, so the
+    fleet failed to start. A module function is pickled by reference.
+    """
+    return _cancel_key.get()
+
+
+def _forget_plan(plan_id: int) -> None:
+    """Close `plan_id`'s cancel registration, once the query that owned it is over."""
+    with _PLAN_KEYS_LOCK:
+        if plan_id in _PLAN_KEYS:
+            _PLAN_KEYS.discard(plan_id)
+            engine().unregister_query(f"shuffle-plan-{plan_id}")
 
 
 _worker_log = get_logger("dist.shuffle")
@@ -509,7 +553,9 @@ try:
             from batcher.dist.executors.ray_runtime.metering import execute_metered
 
             report = self._metrics.sink(current_plan_id())  # the calling query's own id
-            batches, metrics_json = execute_metered(plan_ir, sources, self._engine_config)
+            batches, metrics_json = execute_metered(
+                plan_ir, sources, self._engine_config, _call_cancel_key()
+            )
             report(metrics_json)
             return batches
 
@@ -722,7 +768,24 @@ try:
             bucket of every stage of every query it ever served, until the node ran out of
             memory. Only the streaming pipeline released anything.
             """
-            self.session.clear_plan(plan_id)
+            try:
+                self.session.clear_plan(plan_id)
+            finally:
+                _forget_plan(plan_id)
+
+        @ray.method(concurrency_group="control")
+        def cancel_plan(self, plan_id: int) -> bool:
+            """Stop this worker's native work for `plan_id` at its next morsel boundary.
+
+            The driver's barrier stops waiting on a cancelled query, but `ray.cancel` does not
+            interrupt an actor call already running, so a map fold or a reduce ran to its end
+            and held its worker. The control group runs this beside the data calls it stops.
+
+            Returns:
+                Whether the plan's registration was there to cancel, which it always is: a
+                cancel that arrives first opens it.
+            """
+            return engine().cancel_query(_plan_cancel_key(plan_id))
 
         def release_ticket(self, ticket: str) -> None:
             """Evict one published bucket, once the stage that reads it has finished.
@@ -787,6 +850,7 @@ try:
                 partition,
                 self._map_config,
                 on_metrics=self._metrics.sink(current_plan_id()),
+                query_id=_call_cancel_key(),
             )
             if partial is None:
                 partial = streaming_partial_aggregate(
@@ -799,6 +863,7 @@ try:
                     # The buffer the driver drains after its barrier. Without it this map side
                     # measured every chunk and discarded all of it.
                     on_metrics=self._metrics.sink(current_plan_id()),
+                    query_id=_call_cancel_key(),
                 )
             if n_keys == 0:
                 buckets = [[partial]]
@@ -1142,6 +1207,7 @@ try:
                 hot_keys=hot,
                 salt_count=salt,
                 replicate=replicate,
+                query_id=_call_cancel_key(),
             )
             for r in range(n_buckets):
                 self.session.publish(
@@ -1362,7 +1428,7 @@ try:
                 # to pass it straight into the next FFI call built a Python mirror of it for
                 # nothing. Same plan, same fold — a bit-identical partial.
                 out = nat.execute_plan_aggregated(
-                    join_ir, relations, gk, aj, self._engine_config, finalize
+                    join_ir, relations, gk, aj, self._engine_config, finalize, _call_cancel_key()
                 )
                 return ("ok", [out] if out is not None else [])
             joined = self._run(join_ir, relations)

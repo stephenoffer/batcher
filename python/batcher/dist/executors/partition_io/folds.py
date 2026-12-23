@@ -15,13 +15,16 @@ from __future__ import annotations
 
 import pyarrow as pa
 
+from batcher._internal.errors import QueryCancelledError
 from batcher.config.env import env_int
 from batcher.plan.types import retained_bytes
 
 _FOLD_CHUNK_BYTES = env_int("BATCHER_FOLD_CHUNK_BYTES", 256 << 20, floor=1 << 20)
 
 
-def native_partial_aggregate(nat, map_ir, gk, aj, partition, engine_config, on_metrics=None):
+def native_partial_aggregate(
+    nat, map_ir, gk, aj, partition, engine_config, on_metrics=None, query_id=None
+):
     """The map-side partial of a Parquet row-group partition, read and folded by the engine.
 
     `streaming_partial_aggregate` below drives the fold from Python: each chunk is decoded,
@@ -43,6 +46,8 @@ def native_partial_aggregate(nat, map_ir, gk, aj, partition, engine_config, on_m
         partition: The partition descriptor (`partition_descriptors`).
         engine_config: The engine config JSON.
         on_metrics: Receives the map prefix's metrics document, as the streaming fold's does.
+        query_id: The cancel registration the engine polls while it folds. A cancel raises
+            rather than falling back, which would read the partition again the slow way.
 
     Returns:
         The partial-state batch, or None to fall back.
@@ -82,7 +87,10 @@ def native_partial_aggregate(nat, map_ir, gk, aj, partition, engine_config, on_m
             json.dumps(native) if native is not None else None,
             batch,
             engine_config,
+            query_id=query_id,
         )
+    except QueryCancelledError:
+        raise  # a cancel is the answer, not a reason to read the partition the slow way
     except Exception as exc:  # the streaming fold reads the partition instead
         note_suppressed("dist", "fold a Parquet partition in the engine", exc)
         return None
@@ -92,7 +100,15 @@ def native_partial_aggregate(nat, map_ir, gk, aj, partition, engine_config, on_m
 
 
 def streaming_partial_aggregate(
-    nat, map_ir, gk, aj, batches, engine_config, chunk_bytes=_FOLD_CHUNK_BYTES, on_metrics=None
+    nat,
+    map_ir,
+    gk,
+    aj,
+    batches,
+    engine_config,
+    chunk_bytes=_FOLD_CHUNK_BYTES,
+    on_metrics=None,
+    query_id=None,
 ):
     """Fold a partition's batches through the (breaker-free) map prefix + partial aggregate
     into one running partial, a byte-bounded chunk at a time.
@@ -108,7 +124,7 @@ def streaming_partial_aggregate(
     and a distributed aggregate on a Flight fleet taught the cost model nothing at all. The
     disk aggregate beside it has always metered its map task, which is why the hole was
     invisible on any fleet that resolved to disk. Left `None` by in-process callers, which
-    then run exactly as before.
+    then run exactly as before. `query_id` is the cancel registration the engine polls.
     """
     from batcher.dist.executors.ray_runtime.metering import execute_metered
 
@@ -119,9 +135,9 @@ def streaming_partial_aggregate(
     def fold(rows):
         nonlocal running
         if on_metrics is None:
-            mapped = nat.execute_plan(map_ir, [rows], engine_config)
+            mapped = nat.execute_plan(map_ir, [rows], engine_config, query_id)
         else:
-            mapped, metrics_json = execute_metered(map_ir, [rows], engine_config)
+            mapped, metrics_json = execute_metered(map_ir, [rows], engine_config, query_id)
             if metrics_json:
                 on_metrics(metrics_json)
         partial = nat.partial_aggregate(gk, aj, mapped)
@@ -187,6 +203,7 @@ def streaming_map_buckets(
     hot_keys=(),
     salt_count=0,
     replicate=False,
+    query_id=None,
 ):
     """Run a join's map prefix over a partition and hash it into `n_buckets`, a chunk at a time.
 
@@ -236,6 +253,7 @@ def streaming_map_buckets(
             sub-buckets, so each salted reducer can match it), False on the probe side
             (each hot row goes to one). Cold keys hash identically either way, which is
             what leaves the joined relation unchanged.
+        query_id: The cancel registration the engine polls while it runs the prefix.
 
     Returns:
         `n_buckets` lists of `RecordBatch`, empty ones included, so a reducer's failed fetch
@@ -251,7 +269,7 @@ def streaming_map_buckets(
 
     def run(rows):
         nonlocal key_idx
-        mapped = nat.execute_plan(sub_ir, [rows], engine_config)
+        mapped = nat.execute_plan(sub_ir, [rows], engine_config, query_id)
         if not mapped:
             return
         if n_buckets == 1:

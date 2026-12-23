@@ -672,7 +672,7 @@ pub(crate) fn execute_plan_parquet(
 /// Raises the engine's not-chunkable error for a prefix the unit executor cannot stream; the
 /// caller then reads the partition itself.
 #[pyfunction]
-#[pyo3(signature = (map_json, group_keys_json, aggregates_json, carrier, units, columns=None, predicate=None, batch_size=65536, engine_config=""))]
+#[pyo3(signature = (map_json, group_keys_json, aggregates_json, carrier, units, columns=None, predicate=None, batch_size=65536, engine_config="", query_id=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn partial_aggregate_parquet(
     py: Python<'_>,
@@ -685,6 +685,7 @@ pub(crate) fn partial_aggregate_parquet(
     predicate: Option<String>,
     batch_size: usize,
     engine_config: &str,
+    query_id: Option<&str>,
 ) -> PyResult<(PyArrowType<RecordBatch>, String)> {
     let group_keys = crate::normalize::parse_group_keys(group_keys_json)?;
     let aggregates = crate::normalize::parse_aggregates(aggregates_json)?;
@@ -697,7 +698,9 @@ pub(crate) fn partial_aggregate_parquet(
         map_json,
         vec![crate::imported::SourceArg::Batches(carrier)],
         engine_config,
-        None,
+        // A Flight worker's key for its query's shuffle plan: the chunked executor checks it
+        // between units, so a cancelled distributed aggregate stops its map side mid-partition.
+        query_id,
     )?;
     // As `execute_plan_parquet`: every usable core, since each worker mostly decodes.
     let workers = if opts.parallelism > 0 {

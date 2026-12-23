@@ -60,9 +60,25 @@ def gather_with_backups(refs: list[Any], relaunch: Callable[[int], Any], *args: 
 
 
 def _check(stage: str) -> None:
+    """Raise if this query was cancelled, first telling the fleet to stop its native work.
+
+    The barrier can stop waiting and cancel what has not started, but a worker call already
+    running is out of `ray.cancel`'s reach and would hold its worker to the end. So the
+    workers are told to cancel the query's shuffle plan, which their engine calls poll.
+    """
+    from batcher._internal.errors import QueryCancelledError
     from batcher.core.runtime import check_cancelled
 
-    check_cancelled(stage)
+    try:
+        check_cancelled(stage)
+    except QueryCancelledError:
+        from batcher.dist.fleet.eviction import cancel_plan_on_workers, fleet_actors_for_eviction
+        from batcher.dist.fleet.plan_id import query_plan_id
+
+        plan_id = query_plan_id()
+        if plan_id is not None:  # only a query's own fence: a fleet's default id is shared
+            cancel_plan_on_workers(fleet_actors_for_eviction(), plan_id)
+        raise
 
 
 def _stop_if_cancelled(refs: list[Any]) -> None:

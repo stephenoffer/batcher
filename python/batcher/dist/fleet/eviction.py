@@ -50,7 +50,7 @@ from typing import Any
 
 from batcher._internal.logging import note_suppressed
 
-__all__ = ["evict_plan", "fleet_actors_for_eviction"]
+__all__ = ["cancel_plan_on_workers", "evict_plan", "fleet_actors_for_eviction"]
 
 #: How long the driver waits for the evictions it fired. Short on purpose: eviction is
 #: memory hygiene, not correctness, and a query must never be delayed — let alone failed —
@@ -105,3 +105,21 @@ def evict_plan(actors: list[Any], plan_id: int) -> None:
         ray.wait(refs, num_returns=len(refs), timeout=_EVICT_TIMEOUT_S)
     except Exception as exc:  # teardown must never raise
         note_suppressed("dist", f"evict shuffle buckets for plan {plan_id}", exc)
+
+
+def cancel_plan_on_workers(actors: list[Any], plan_id: int) -> None:
+    """Ask every worker in `actors` to stop its native work for `plan_id`.
+
+    Fire-and-forget, like `evict_plan` and for the same reasons: it runs while a cancel
+    unwinds, where a dead or wedged worker must neither block nor replace the cancellation.
+    The barrier that sends it then drains what is still running, which this makes short.
+
+    Args:
+        actors: The worker actor handles to signal.
+        plan_id: The query's shuffle fence id, as minted by `mint_query_plan_id`.
+    """
+    for actor in actors:  # one at a time: a dead worker must not keep the rest running
+        try:
+            actor.cancel_plan.remote(plan_id)
+        except Exception as exc:  # a cancel must stay a cancel
+            note_suppressed("dist", f"cancel shuffle plan {plan_id} on a worker", exc)

@@ -49,6 +49,7 @@ def execute_metered(
     plan_ir: str,
     sources: list[list[pa.RecordBatch]],
     engine_config: str,
+    query_id: str | None = None,
 ) -> tuple[list[pa.RecordBatch], str]:
     """Run a sub-plan in a worker, returning its batches and its `ExecMetrics` document.
 
@@ -61,6 +62,7 @@ def execute_metered(
         plan_ir: The lowered sub-plan IR, already JSON-encoded.
         sources: Input relations, one list of batches per source id.
         engine_config: The driver's engine config JSON, shipped to the worker.
+        query_id: The cancel registration the engine polls, or None for none.
 
     Returns:
         A pair of the result batches and the raw `ExecMetrics` JSON (`""` if unavailable).
@@ -68,8 +70,8 @@ def execute_metered(
     nat = engine()
     metered = getattr(nat, "execute_plan_metered", None)
     if metered is None:
-        return nat.execute_plan(plan_ir, sources, engine_config), ""
-    batches, metrics_json = metered(plan_ir, sources, engine_config)
+        return nat.execute_plan(plan_ir, sources, engine_config, query_id), ""
+    batches, metrics_json = metered(plan_ir, sources, engine_config, query_id)
     return batches, _stamped_with_this_worker(metrics_json)
 
 
