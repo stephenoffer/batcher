@@ -109,6 +109,7 @@ def _try_reorder(top: Join, ctx: OptimizerContext, visit) -> LogicalPlan | None:
     residuals = bind_residuals(hoisted or [], lambda n, c: _resolve(n, c, hoist), index)
     if edges is None or required is None or residuals is None:
         return None
+    edges = _with_implied_edges(edges, leaves)
 
     # Reorder nested subtrees inside each leaf first, then prune each leaf to just the
     # columns the rebuilt subtree needs (its keys + the required output). Seeing through
@@ -285,6 +286,71 @@ def _collect_edges(
             return None
         edges.append(((index[id(la[0])], la[1]), (index[id(ra[0])], ra[1])))
     return edges
+
+
+#: The most leaves an equality class may span for `_with_implied_edges` to complete it.
+_MAX_IMPLIED_CLASS_LEAVES = 3
+
+
+def _with_implied_edges(
+    edges: list[tuple[ColRef, ColRef]], leaves: list[LogicalPlan]
+) -> list[tuple[ColRef, ColRef]]:
+    """`edges` plus one edge between each two leaves that the written equalities make equal.
+
+    The region is inner equi-joins, and a NULL key matches nothing, so every row the region
+    returns holds one non-null value across each class of columns its edges chain together.
+    TPC-H q9 writes `p_partkey = l_partkey` and `ps_partkey = l_partkey`; every row it keeps
+    therefore has `p_partkey = ps_partkey`, but with only the written edges the search could
+    not join `part` to `partsupp` before both met `lineitem`. Joining a pair early on an
+    implied equality removes only rows the written ones remove later. `_crossing_keys` keeps a
+    spanning forest of each join's crossing edges, so an implied edge never becomes a second
+    key on one join, and every column it names is already an endpoint of a written edge.
+
+    Only between columns of one Arrow type: a join may coerce mismatched key types, and
+    equality across a coercion need not be transitive.
+
+    Only within a class of at most `_MAX_IMPLIED_CLASS_LEAVES` leaves. Completing a class of k
+    leaves adds (k-1)(k-2)/2 edges, and the search prices every connected split of the graph:
+    TPC-DS q31 joins six CTE instances on `ca_county`, and its ten implied edges took the
+    search from 68 join plans to 325 and the query from 130 ms to 160 at sf10, while its
+    operators' own time did not rise. A class of three, the shape of q9's keys and q5's nation
+    key, adds one edge.
+    """
+    parent: dict[ColRef, ColRef] = {}
+
+    def find(ref: ColRef) -> ColRef:
+        while parent.get(ref, ref) != ref:
+            ref = parent[ref]
+        return ref
+
+    for a, b in edges:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+    classes: dict[ColRef, dict[int, ColRef]] = {}
+    for ref in (r for edge in edges for r in edge):
+        classes.setdefault(find(ref), {}).setdefault(ref[0], ref)
+    # Per class: two leaves joined on one column may still be equal on another.
+    joined = {(find(a), frozenset((a[0], b[0]))) for a, b in edges}
+    types = [leaf.available_schema() for leaf in leaves]
+
+    def type_of(ref: ColRef):
+        schema = types[ref[0]]
+        return schema.field(ref[1]).type if schema is not None and schema.has(ref[1]) else None
+
+    implied = []
+    for root, by_leaf in classes.items():
+        refs = list(by_leaf.values())
+        if len(refs) > _MAX_IMPLIED_CLASS_LEAVES:
+            continue
+        for i, a in enumerate(refs):
+            for b in refs[i + 1 :]:
+                if (root, frozenset((a[0], b[0]))) in joined:
+                    continue
+                kind = type_of(a)
+                if kind is not None and kind == type_of(b):
+                    implied.append((a, b))
+    return edges + implied
 
 
 def _required_output(

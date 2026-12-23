@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1680 Python modules across 240 packages and 363 Rust files across 14 crates.
+Covering 1680 Python modules across 240 packages and 364 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -1532,7 +1532,7 @@ The join rule family — every rewrite that reshapes a join, in one package.
 | module | lines | what it is |
 |---|---|---|
 | `agg_semijoin.py` | 227 | Sideways information passing into a decorrelated aggregate's input. |
-| `order.py` | 322 | Cost-based join reordering — the JOIN_REORDER phase. |
+| `order.py` | 388 | Cost-based join reordering — the JOIN_REORDER phase. |
 | `order_budget.py` | 191 | How much join-order search a query is worth — the budget the DP search spends against. |
 | `order_goo.py` | 133 | Greedy operator ordering: the bushy fallback when the join-order DP cannot afford a graph. |
 | `order_residual.py` | 178 | Non-equi predicates inside a join region: hoist them, then re-attach where they fit. |
@@ -3369,7 +3369,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/pipeline.rs` | 359 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
 | `stream/runtime_filter/choice.rs` | 162 | Which column of a composite join key its runtime filter tests. |
-| `stream/runtime_filter/mod.rs` | 780 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
+| `stream/runtime_filter/mod.rs` | 615 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
+| `stream/runtime_filter/restrict.rs` | 245 | Restrict one join's build side to another build side's key set before it is hashed. |
 | `stream/union_all.rs` | 114 | `UNION ALL` as a pipeline operator: yield each branch's morsels in turn, hold none of them. |
 | `union_coerce.rs` | 247 | One common column type for the branches of a set operation, before they are combined. |
 | `window_spill.rs` | 177 | Bounded-memory window execution via grace partitioning. |

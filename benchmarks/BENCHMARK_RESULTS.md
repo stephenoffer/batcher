@@ -332,6 +332,41 @@ Medians of every sample, in milliseconds:
 
 **`op-distinct-high-card` warms up over about 30 runs, on both engines.** `pool-ab2-guard` put this case's after-median at 25.8 ms against 10.1 ms before. `bimodal-probe` shows that is not the change. Run back to back, `DISTINCT l_orderkey` starts at 50-100 ms and settles near 12 ms by the thirtieth run, in every process on both engines, and the two engines' medians over 180 runs each are 34.45 ms before and 35.47 ms after. The route is the same in every run, streaming. What moves is the distinct's own CPU: 3,047 ms on the first run of a process and 233 ms on the thirtieth, for 72.7 and 8.8 ms of operator time. The harness's five samples after its warm-up land wherever that curve has reached, which is why this case's samples split into two modes.
 
+## A larger build restricts a smaller one, and join order sees implied equalities: TPC-H q9 and q5 at sf10 in memory and TPC-DS q85 under DuckDB (2026-12-23)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `43284a2c`. Job `ab-gate` (`prodjob_3lynw2f6ysb6mf6748gx77vuya`) alternated new, base, base, new, best of two runs per arm, every answer checked against DuckDB. The only TPC-DS case not OK in any run is q78, as in earlier runs.
+
+Two changes. `restrict_by_larger` (`crates/bc-interp/src/stream/runtime_filter/restrict.rs`) lets a larger build side restrict a smaller one on a column it hands up the probe spine, provided the smaller one also joins on a key whose values come from elsewhere: that key's runtime filter is the one the restriction makes more selective. And join ordering adds an edge between two leaves that a chain of written equalities makes equal (`_with_implied_edges` in `python/batcher/kyber/rules/joins/order.py`), within an equality class of at most three leaves.
+
+Base time over new time, above 1 meaning faster: TPC-H sf1 in memory 1.011, sf10 in memory 1.022, sf10 Parquet 1.009, sf100 Parquet 0.996; TPC-DS sf10 1.002.
+
+| Query | Base ms | New ms | DuckDB ms, same steps as new |
+|---|---|---|---|
+| TPC-H q9, sf10 in memory | 145.7, 151.5 | 94.0, 91.5 | 123.5, 124.2 |
+| TPC-H q5, sf10 in memory | 62.3, 62.5 | 53.3, 50.6 | 54.1, 54.6 |
+| TPC-H q5, sf100 Parquet | 1,288.0, 1,231.4 | 1,251.2, 1,222.9 | 1,075.5, 1,090.1 |
+| TPC-H q10, sf100 Parquet | 1,486.9, 1,520.8 | 1,514.5, 1,526.4 | 1,215.1, 1,227.1 |
+| TPC-DS q85, sf10 Parquet | 76.1, 74.6 | 54.7, 53.3 | 71.7, 74.4 |
+
+q85's gain is the restriction's: the previous job, `ab-larger` (`prodjob_h45krn4x8ycmsiiyzf961pd53x`), ran the pass without the edges as a third arm and measured 57.6 ms against 75.0. q5 and q10 at sf100 still lose.
+
+What `ab-gate` measured is not quite what is committed:
+
+- **The edges ran without the three-leaf cap.** Uncapped, TPC-DS q31 ran 167.7 and 162.2 ms against 130.8 and 131.9. Its six CTE instances on `ca_county` gained ten implied edges, the join search built 325 join plans instead of 68 (counted locally at sf1), and its operators' own time in `explain(analyze=True)` did not rise (94 ms against 105). Counted locally over every query, the cap changes no TPC-H query, where q5 and q9 are the only ones with implied edges (one and two), and seven TPC-DS queries: q4 and q31 go from ten implied edges to none, q11 and q74 from three to none, q17, q25 and q29 from four to one.
+- **The gate on the pass is what `ab-larger` called for.** Without it, q10 at sf100 ran 1,528 to 1,557 ms against the base's 1,453 to 1,490 in both arms with the pass: `customer`, keyed only on an `o_custkey` handed up from the larger `orders` build, waited for `orders` only to shrink its own hash table.
+
+Job `ab-confirm` (`prodjob_sxm4zgs2ncp6ys3qg5jmmm14bh`) then ran the committed code against `32b83803` the same way, new, base, base, new, again with q78 the only case not OK: TPC-H sf1 in memory 1.021, sf10 in memory 1.024, sf10 Parquet 0.995, sf100 Parquet 0.999; TPC-DS sf10 1.001.
+
+| Query | Base ms | New ms | DuckDB ms, same steps as new |
+|---|---|---|---|
+| TPC-H q9, sf10 in memory | 151.4, 153.4 | 88.6, 94.5 | 122.3, 125.1 |
+| TPC-H q5, sf10 in memory | 61.3, 59.3 | 48.3, 50.3 | 54.4, 58.4 |
+| TPC-H q5, sf100 Parquet | 1,253.8, 1,251.8 | 1,254.4, 1,233.3 | 1,095.2, 1,138.2 |
+| TPC-DS q31, sf10 Parquet | 136.4, 137.5 | 135.1, 127.4 | 185.7, 180.3 |
+| TPC-DS q85, sf10 Parquet | 79.6, 74.7 | 60.3, 61.8 | 69.5, 70.1 |
+
+q5 at sf100 did not move here, so its gain in `ab-gate` is not one to count on. The seven TPC-DS queries the cap changes moved within their spread between runs of one arm.
+
 
 ## D2 on eight nodes: the shuffle window learns from its receivers, and a driver's contention cut stops narrowing every worker (2026-12-23)
 
