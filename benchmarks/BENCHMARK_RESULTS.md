@@ -1,6 +1,43 @@
 # Batcher CPU benchmark results
 
-## A join's build side restricted by a column a lower build hands up: TPC-H q5 at sf100 1.06x faster (2026-12-23, latest)
+## A failed distributed stage teaches nothing: F5b's eight-node run (2026-12-23, latest)
+
+`dd8c6da3` merges the adaptive-audit work's `f67a2714` (F5b) and `fbe27c38` onto main at
+`43284a2c`. F5b keeps worker measurements per query plan id; a failed stage poisons its query's
+id on the fleet, so a late, queued or still-fetching task cannot report into a later drain, and
+each drain takes only its own query's documents. A declined broadcast cancels its queued probes
+and waits for the running ones before the shuffle starts, the Flight global window now drains
+and learns, the disk shuffles record their map phase only after the reduce, and nested
+`measure_energy` blocks learn each stage once and never from a block that raised. `fbe27c38`
+keeps the decode placement tests off a Ray cluster an earlier test left running.
+
+Job `land-f5b` (`prodjob_bxiz9v24ascnk6prii4zcc4ewp`) ran the merge on `dist8`, eight
+`m5d.4xlarge` workers under an `m6i.2xlarge` head with no CPUs, with the engine built from the
+tree submitted:
+
+| Step | Result |
+|---|---|
+| `tests/integration/test_failed_stage_feedback.py`, `num_workers=2`, disk transport included | 19 passed |
+| `test_distributed_feedback.py`, `test_distributed_global_window_totals.py` | 40 passed |
+| `test_flight_worker_metering.py`, `test_failure_evidence.py`, `test_learned_observation_merge.py` | 58 passed |
+| `tests/differential -k distributed`, 600 s per test | 651 passed, 4 skipped, 1 failed |
+
+The failure is `test_diff_distributed_map_stage.py::test_map_then_distinct_matches_duckdb`
+timing out in `gather_map_results`, waiting on `ray.wait`: the hang the NFS entry below records
+on main, with the same counts. F5b changes no file on that path. The eight disk-transport cases
+passed, so the disk shuffle's work dir is visible from every node of this cluster.
+
+Before the merge its author ran, locally and on one node, the new tests (19 integration and 35
+unit, every failure-path test failing on the parent for its intended reason) and 213 related
+test files, whose failures all fail on the parent too or pass alone. An independent review of
+the `measure_energy` change found no defect; one an earlier review found in the nested case is
+what F5b fixes.
+
+Not measured: the shuffle now starts after a declined broadcast only when the slowest running
+probe finishes, so a benchmark query that declines a broadcast may move. Not run on the merge:
+the full `test-py` suite.
+
+## A join's build side restricted by a column a lower build hands up: TPC-H q5 at sf100 1.06x faster (2026-12-23)
 
 One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `e10f23c2`. The arms alternated on, off, off, on, best of two runs per arm, every answer checked against DuckDB. In both arms the only TPC-DS cases not OK are q17 (`DEGENERATE`) and q78 (a wrong answer), as in earlier runs.
 
