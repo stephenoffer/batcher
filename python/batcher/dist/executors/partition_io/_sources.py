@@ -36,6 +36,7 @@ from batcher.dist.executors.scan_read import (
     _SCAN_PREFETCH,
     _SPLIT_TARGET_BYTES,
     _read_split_batches,
+    planned_version,
 )
 from batcher.io.source import InMemorySource, Source
 from batcher.io.splits import Split, WholeSourceSplit
@@ -347,8 +348,14 @@ def _partition_source(
     from batcher.dist.shuffle_io import write_ipc
 
     # Broken-record policy resolved on the driver, embedded per manifest → reaches workers.
+    # So is the files' version the worker's scan cache keys on (`planned_version`).
     on_read_error = active_config().distributed.on_read_error
-    meta = {"projection": projection, "predicate": predicate, "on_read_error": on_read_error}
+    meta = {
+        "projection": projection,
+        "predicate": predicate,
+        "on_read_error": on_read_error,
+        "version": planned_version(splits),
+    }
     schema = source.schema()
     paths = []
     assignment = assign_splits(
@@ -515,9 +522,17 @@ def partition_descriptors(
             worker_addrs=worker_addrs,
             capacities=fleet_worker_cpus(n_parts),
         )
+    version = planned_version(splits)
     for group in assigned:
         if group:
-            descriptors.append({"splits": group, "projection": projection, "predicate": predicate})
+            descriptors.append(
+                {
+                    "splits": group,
+                    "projection": projection,
+                    "predicate": predicate,
+                    "version": version,
+                }
+            )
         else:
             # Empty group: a schema-only batch keeps the per-worker shape uniform.
             descriptors.append(empty_descriptor(source, projection))
@@ -577,7 +592,7 @@ def read_partition_descriptor(desc: dict) -> list[pa.RecordBatch]:
     """
     if "splits" in desc:
         projection, predicate, splits = desc["projection"], desc["predicate"], desc["splits"]
-        out = list(_read_split_batches(splits, projection, predicate))
+        out = list(_read_split_batches(splits, projection, predicate, version=desc.get("version")))
         if not out and splits:
             schema = splits[0].schema()
             if projection is not None:
@@ -594,7 +609,7 @@ def iter_partition_descriptor(desc: dict):
     if "splits" in desc:
         projection, predicate, splits = desc["projection"], desc["predicate"], desc["splits"]
         emitted = False
-        for b in _read_split_batches(splits, projection, predicate):
+        for b in _read_split_batches(splits, projection, predicate, version=desc.get("version")):
             emitted = True
             yield b
         if not emitted and splits:
@@ -632,7 +647,8 @@ def read_partition(path: str) -> list[pa.RecordBatch]:
         predicate = manifest["predicate"]
         splits = manifest["splits"]
         on_read_error = manifest.get("on_read_error", "error")
-        out = list(_read_split_batches(splits, projection, predicate, on_read_error))
+        version = manifest.get("version")
+        out = list(_read_split_batches(splits, projection, predicate, on_read_error, version))
         if not out and splits:
             out = [_projected_empty_batch(splits[0].schema(), projection)]
         return out
@@ -657,8 +673,9 @@ def iter_partition(path: str):
             manifest["splits"],
         )
         on_read_error = manifest.get("on_read_error", "error")
+        version = manifest.get("version")
         emitted = False
-        for b in _read_split_batches(splits, projection, predicate, on_read_error):
+        for b in _read_split_batches(splits, projection, predicate, on_read_error, version):
             emitted = True
             yield b
         if not emitted and splits:

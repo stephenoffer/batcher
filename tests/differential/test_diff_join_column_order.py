@@ -68,11 +68,11 @@ def test_duckdb_orders_it_differently_and_that_is_not_our_defect(registered):
     to delete it and let `assert_same` go positional — which would then be free, and would
     close the permuted-projection hole that the set comparison leaves open.
 
-    **`benchmarks/harness/divergences.py` carries the same divergence** as an entry citing
-    SQL:2016 §7.7 rule 1.b with verdict "batcher", so the benchmark suite reports a TPC-H row
-    hitting it as `DIVERGENT` rather than `FAILED`. The two agree by construction and have to
-    be retired together: deleting this test without that entry would leave the benchmark
-    excusing a difference nothing documents any more.
+    The benchmark harness needs no entry for it: it pairs columns by name
+    (`benchmarks/harness/names.py`), so this reordering never reaches its comparator. It once
+    carried a suite-wide entry anyway, signed "column mismatch", which matched every column
+    mismatch on every query rather than this one; it was removed, and
+    `benchmarks/harness/divergences.py` now refuses a signature that broad.
     """
     theirs = registered.sql("SELECT * FROM emp JOIN dept USING (dept_id)").to_arrow_table()
     assert theirs.column_names == ["id", "dept_id", "salary", "dept"], (

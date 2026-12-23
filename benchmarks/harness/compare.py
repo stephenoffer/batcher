@@ -24,11 +24,22 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from .classes import (
+    _BOOL,
+    _DEC_PRECISION,
+    _FLOAT,
+    _INT,
+    _is_dec,
+    _is_exact,
+    _scale,
+    column_classes,
+)
 from .divergences import explain
 from .matching import unmatched_group
 from .names import canonical_names
 from .order import order_violation
-from .timing import Timing, bench_samples, timed_call
+from .promotions import UNEXPLAINED, _type_pairs, disposition, type_differences
+from .timing import Timing, interleaved_samples, timed_call
 
 # Absolute / relative tolerance for the pairwise float comparison.
 FLOAT_ATOL = 1e-6
@@ -50,86 +61,6 @@ ROUND_DECIMALS = 6
 # be compared against each other. It needs near-duplicate aggregates to bite and none of
 # these queries produce them, but it is a property of the design rather than a guarantee.
 GRID_ATOL = 1.5 * 10**-ROUND_DECIMALS
-
-# Comparison classes a column can be reconciled to, in widening order: a column's class
-# across engines is the widest any engine assigns it.
-_INT, _FLOAT, _BOOL, _STR = "int", "float", "bool", "str"
-# A decimal class carries its scale, ``"dec:<scale>"``, and compares *exactly*. Routing a
-# decimal through float64 made ``10000000000000000.01`` equal ``.02``: float64 has ~16
-# significant digits and that value needs 19. Two decimals, or a decimal and an integer
-# (DuckDB's ``Decimal`` sum against Batcher's ``int64``), are compared as decimal256 at the
-# wider scale, which represents both sides without rounding.
-_DEC = "dec:"
-_DEC_PRECISION = 76
-_DEC_MAX_SCALE = 38  # keeps 38 integer digits free: every decimal128 and every int64 fits
-
-
-def _is_dec(cls: str) -> bool:
-    return cls.startswith(_DEC)
-
-
-def _scale(cls: str) -> int:
-    return int(cls[len(_DEC) :])
-
-
-def _class_of(dtype: pa.DataType) -> str:
-    """The comparison class of one engine's column type."""
-    if pa.types.is_boolean(dtype):
-        return _BOOL
-    if pa.types.is_integer(dtype):
-        return _INT
-    if pa.types.is_decimal(dtype):
-        return f"{_DEC}{min(dtype.scale, _DEC_MAX_SCALE)}"
-    if pa.types.is_floating(dtype):
-        return _FLOAT
-    return _STR
-
-
-def _widen(a: str, b: str) -> str:
-    """Reconcile two engines' classes for the same column.
-
-    Exact classes stay exact where both sides can be represented without rounding: two
-    decimals widen to the larger scale, and an integer joins a decimal at its scale. Only a
-    genuine float on either side makes the column tolerance-compared, and anything mixed
-    with a non-numeric class falls back to string equality.
-    """
-    if a == b:
-        return a
-    if _is_dec(a) and _is_dec(b):
-        return f"{_DEC}{max(_scale(a), _scale(b))}"
-    if _is_dec(a) and b == _INT:
-        return a
-    if _is_dec(b) and a == _INT:
-        return b
-    numeric = {_INT, _FLOAT}
-    if (a in numeric or _is_dec(a)) and (b in numeric or _is_dec(b)):
-        return _FLOAT
-    return _STR
-
-
-def _is_exact(cls: str) -> bool:
-    """Is `cls` compared exactly (as opposed to within a float tolerance)?"""
-    return cls != _FLOAT
-
-
-def column_classes(tables: list[pa.Table]) -> dict[str, str]:
-    """The comparison class of every column, reconciled across all engines' outputs.
-
-    Columns are keyed by `canonical_column_name`: SQL identifiers are case-insensitive, and
-    for a *derived* column the engines invent different names for the same expression.
-
-    Args:
-        tables: Every engine's result for one query.
-
-    Returns:
-        Canonical column name mapped to its comparison class.
-    """
-    classes: dict[str, str] = {}
-    for table in tables:
-        for key, col_field in zip(canonical_names(table), table.schema, strict=True):
-            cls = _class_of(col_field.type)
-            classes[key] = _widen(classes[key], cls) if key in classes else cls
-    return classes
 
 
 def _canon_column(col: pa.ChunkedArray, cls: str) -> pa.Array:
@@ -289,29 +220,6 @@ def rowsets_match(ref: RowSet, oth: RowSet) -> tuple[bool, str]:
     return False, f"{first_diff} ({unmatched})"
 
 
-def type_differences(reference: pa.Table, other: pa.Table) -> list[str]:
-    """Every column whose Arrow type differs between two results, by canonical name.
-
-    The value comparison reconciles types on purpose (DuckDB's ``Decimal`` against
-    Batcher's ``int64`` is the same answer), so it cannot by itself support a claim that
-    two paths return identical *types*. This is the separate schema check that can.
-
-    Args:
-        reference: The reference result.
-        other: The result under test.
-
-    Returns:
-        ``"<column>: <ref type> vs <other type>"`` per differing column, in name order.
-    """
-    ref_types = dict(zip(canonical_names(reference), reference.schema.types, strict=True))
-    oth_types = dict(zip(canonical_names(other), other.schema.types, strict=True))
-    return [
-        f"{name}: {ref_types[name]} vs {oth_types[name]}"
-        for name in sorted(ref_types.keys() & oth_types.keys())
-        if ref_types[name] != oth_types[name]
-    ]
-
-
 def results_match(
     reference: pa.Table, other: pa.Table, *, strict_types: bool = False
 ) -> tuple[bool, str]:
@@ -360,7 +268,15 @@ class EngineResult:
     correct: bool | None = None  # None until checked
     first_ms: float | None = None
     samples_ms: list[float] = field(default_factory=list)
+    warm_ms: float | None = None
     cpu_ms: float | None = None
+    # The four checks behind `correct`, each reported on its own (`_check_against`): `names`,
+    # `types`, `values` and `order`. `types` never moves `correct`; it says whether the
+    # column types match the reference's, differ only as `promotions` permits, or differ
+    # in a way nothing has explained, and `type_differences` lists each one with its policy.
+    checks: dict[str, str] = field(default_factory=dict)
+    type_differences: list[str] = field(default_factory=list)
+    plan: str | None = None  # the plan Batcher chose, recorded after timing; see `manifest`
 
     @property
     def median_ms(self) -> float | None:
@@ -368,7 +284,7 @@ class EngineResult:
 
     @property
     def p95_ms(self) -> float | None:
-        return Timing(self.samples_ms).quantile(0.95)
+        return Timing(self.samples_ms).p95
 
 
 @dataclass
@@ -414,6 +330,42 @@ def _guarded_match(ref: RowSet, out: pa.Table, classes: dict[str, str]) -> tuple
         return rowsets_match(ref, to_rowset(out, classes))
     except (pa.ArrowException, ValueError, TypeError) as exc:
         return False, f"comparator error: {type(exc).__name__}: {exc}"
+
+
+def _check_against(
+    ref_engine: str,
+    ref: pa.Table,
+    ref_rows: RowSet,
+    out: pa.Table,
+    er: EngineResult,
+    classes: dict[str, str],
+) -> tuple[bool, str]:
+    """Check `out` against the reference on names, types and values, recording each on `er`.
+
+    Names: ``ok``, ``spelling`` (the same columns spelled differently, see `names`) or
+    ``mismatch``. Types: ``ok``, ``permitted`` (every difference has a `promotions` policy) or
+    ``unexplained``; informational, so it never decides the verdict. Values: ``ok``,
+    ``mismatch`` or ``comparator error``. A name mismatch leaves types and values ``not
+    compared``, since there are no columns to pair them on.
+    """
+    if sorted(canonical_names(out)) != sorted(canonical_names(ref)):
+        er.checks = {"names": "mismatch", "types": "not compared", "values": "not compared"}
+        names = (sorted(canonical_names(ref)), sorted(canonical_names(out)))
+        return False, f"column mismatch: {names[0]} vs {names[1]}"
+    pairs = _type_pairs(ref, out)
+    policies = [disposition(ref_engine, a, b) for _, a, b in pairs]
+    er.type_differences = [
+        f"{n}: {a} vs {b} ({p})" for (n, a, b), p in zip(pairs, policies, strict=True)
+    ]
+    ok, msg = _guarded_match(ref_rows, out, classes)
+    er.checks = {
+        "names": "ok" if sorted(out.column_names) == sorted(ref.column_names) else "spelling",
+        "types": "ok" if not pairs else (UNEXPLAINED if UNEXPLAINED in policies else "permitted"),
+        "values": "ok"
+        if ok
+        else ("comparator error" if msg.startswith("comparator") else "mismatch"),
+    }
+    return ok, msg
 
 
 def degenerate_reason(table: pa.Table) -> str | None:
@@ -478,6 +430,16 @@ def _release_engine(engine: str, lineup: list[str]) -> None:
         engines_mod.get(engine).release()
     except Exception:  # pragma: no cover - teardown must never fail a case
         pass
+
+
+def _holds_cluster(lineup: list[str]) -> bool:
+    """Whether an engine in `lineup` keeps the cluster reserved between its own calls."""
+    import engines as engines_mod
+
+    try:
+        return any(engines_mod.get(engine).holds_cluster for engine in lineup)
+    except KeyError:  # a name no adapter is registered under: a test's stand-in
+        return False
 
 
 def _lost_check(er: EngineResult) -> bool:
@@ -586,12 +548,12 @@ def compare(
         result.reference, result.classes = ref_engine, classes
         mismatches: list[str] = []
         divergent: list[str] = []
-        ref_rows = to_rowset(outputs[ref_engine], classes)
+        ref = outputs[ref_engine]
+        ref_rows = to_rowset(ref, classes)
         for engine, out in outputs.items():
-            if names[engine] != names[ref_engine]:
-                ok, msg = False, f"column mismatch: {names[ref_engine]} vs {names[engine]}"
-            else:
-                ok, msg = _guarded_match(ref_rows, out, classes)
+            ok, msg = _check_against(
+                ref_engine, ref, ref_rows, out, result.engines[engine], classes
+            )
             result.engines[engine].correct = ok
             if not ok:
                 # `msg` comes from `rowsets_match(ref, other)` and reads "<ref> vs <other>",
@@ -603,6 +565,7 @@ def compare(
                 if known is not None:
                     # A *recorded* semantic difference, not a failure. The row still does
                     # not read OK and its ratio is still withheld — see `divergences`.
+                    result.engines[engine].checks["values"] = "divergent"
                     divergent.append(
                         f"{ref_engine} != {engine}: {msg} [known: {known.reason} "
                         f"({known.citation})]"
@@ -614,6 +577,8 @@ def compare(
         # between a skipped `ORDER BY` and a timed win on it.
         for engine, out in outputs.items():
             violation = order_violation(out, list(ordered_by))
+            checked = "ok" if violation is None else "violation"
+            result.engines[engine].checks["order"] = checked if ordered_by else "n/a"
             if violation is not None:
                 result.engines[engine].correct = False
                 mismatches.append(f"{engine}: {violation}")
@@ -644,6 +609,9 @@ def compare(
             # rather than let a self-check read `OK` (or `PARTIAL`, when the others raised).
             (lone,) = outputs
             result.engines[lone].correct, result.status = None, "UNVERIFIED"
+            result.engines[lone].checks.update(
+                dict.fromkeys(("names", "types", "values"), "unchecked")
+            )
             notes = [f"only {lone} produced a result; nothing checked it"]
             if degenerate[lone]:
                 notes.append(f"and it carries no information ({degenerate[lone]})")
@@ -655,18 +623,21 @@ def compare(
 
     # Timing: only time engines that produced a result. Even on a correctness
     # FAILURE we time them (useful signal), but the row stays marked FAILED.
-    for engine in timing_order(name, list(outputs)):
-        fn = fns[engine]
-        _mark(engine)
-        try:
-            timing = bench_samples(fn, runs=runs)
-        except Exception as exc:
+    # Engines share interleaved rounds (`interleaved_samples`), unless one holds the cluster
+    # between calls: then each is timed alone and gives the cluster back before the next.
+    order = timing_order(name, list(outputs))
+    for block in [[e] for e in order] if _holds_cluster(order) else [order]:
+        timings, failed = interleaved_samples(
+            {e: fns[e] for e in block}, runs, name, on_start=_mark
+        )
+        for engine, exc in failed.items():
             result.engines[engine].error = f"timing failed: {exc}"
-        else:
+        for engine, timing in timings.items():
             er = result.engines[engine]
-            er.ms, er.samples_ms = timing.best, timing.wall_ms
+            er.ms, er.samples_ms, er.warm_ms = timing.best, timing.wall_ms, timing.warm_ms
             er.cpu_ms = timing.cpu_ms[timing.wall_ms.index(timing.best)]
-        _release_engine(engine, engines)
+        for engine in block:
+            _release_engine(engine, engines)
 
     if result.status == "OK" and any(e.error and e.error != "n/a" for e in result.engines.values()):
         # At least one engine errored out (but others agreed). Flag it.

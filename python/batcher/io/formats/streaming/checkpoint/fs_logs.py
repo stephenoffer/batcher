@@ -118,9 +118,15 @@ class FileOffsetLog(_FileLog):
 class FileCommitLog(_FileLog):
     """Which micro-batches completed and were durably written to the sink."""
 
-    def commit(self, batch_id: int, sink_token: str | None = None) -> None:
-        """Mark ``batch_id`` durably committed (idempotent)."""
-        self._store(batch_id, {"sink_token": sink_token})
+    def commit(
+        self,
+        batch_id: int,
+        sink_token: str | None = None,
+        state_head: tuple[int, int] | None = None,
+    ) -> None:
+        """Mark ``batch_id`` durably committed (idempotent), with the state it depends on."""
+        head = list(state_head) if state_head is not None else None
+        self._store(batch_id, {"sink_token": sink_token, "state_head": head})
 
     def last_committed(self) -> int | None:
         """The highest committed batch id, or ``None`` if none committed yet."""
@@ -130,6 +136,12 @@ class FileCommitLog(_FileLog):
         """What the sink reported writing for `batch_id`, or `None`."""
         document = self._load(batch_id)
         return None if document is None else document.get("sink_token")
+
+    def state_head(self, batch_id: int) -> tuple[int, int] | None:
+        """The state chain's newest file as `batch_id` committed it, or None if it named none."""
+        document = self._load(batch_id)
+        head = None if document is None else document.get("state_head")
+        return (int(head[0]), int(head[1])) if head is not None else None
 
     def is_committed(self, batch_id: int) -> bool:
         """Whether ``batch_id`` has been committed."""

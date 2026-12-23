@@ -298,7 +298,10 @@ def test_an_expanding_moment_survives_a_large_offset(agg, offset):
         ([1.0, 2.0, float("nan"), 4.0], 0.5),  # never reaches the NaN: stays exact
         ([1.0, float("inf")], 1.0),  # exactly on an infinite element: was NaN
         ([1.0, float("inf")], 0.5),
-        ([-1.7e308, 1.7e308], 0.25),
+        # [-1.7e308, 1.7e308] at 0.25 is no longer here: it brackets nothing non-finite, and
+        # equality with DuckDB passed or failed by how DuckDB was built.
+        # test_diff_quantile_interpolation holds it to the convex form exactly and to a stated
+        # bound of the exact value (QA03).
     ],
 )
 def test_an_exact_quantile_matches_duckdb_around_non_finite_values(duck, values, q):

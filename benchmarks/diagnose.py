@@ -17,6 +17,11 @@ found the sf10 join regression recorded in `BENCHMARK_RESULTS.md`:
     a cold run that costs 70x the warm ones, which is exactly what it did for TPC-H q5.
 ``mem``
     Peak RSS sampled from a side thread, so a run that is killed still reports how far it got.
+``coverage``
+    One query profiled, its wall-clock accounting (`explain(analyze=True)`'s "where the time
+    went") held against an independent sample of the main thread's stack every millisecond.
+    The two agree when every part the profile names takes the share the sample saw, and the
+    sample's unphased share bounds what the profile calls ``uncovered``.
 
 Run from `benchmarks/`:
 
@@ -24,15 +29,18 @@ Run from `benchmarks/`:
     python3 diagnose.py executors --scale 10 --only q5
     python3 diagnose.py time --scale 10 --query tpch-q5 --repeat 3
     python3 diagnose.py mem --scale 10 --query tpch-q5 --executor materializing
+    python3 diagnose.py coverage --scale 10 --query tpcds-q5 --repeat 5
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import batcher as bt
@@ -197,6 +205,109 @@ def cmd_mem(args: argparse.Namespace) -> int:
     return 0
 
 
+#: Which part of a run a sampled stack is in: the *nearest* enclosing frame that is one of
+#: these functions, as the profile charges a nested run to its own phases and a phase only for
+#: what it spent besides them. Read off the code that runs rather than the phase recorder, so
+#: it is an independent account of the clock. Inside the executing phase the engine call itself
+#: is told apart (`_sampled_part`).
+_SAMPLED_PARTS = {
+    "reuse_common_subplans": "subplan reuse",
+    "planning_source_stats": "reading stats",
+    "_optimize": "optimizing",  # the phase wraps this whole call, NDV seeding included
+    "_admit": "admission",
+    "_execute_in_memory": "executing",
+    "run_chunked": "executing",
+    "spill_to_disk": "executing",
+}
+
+
+def _engine_call_line() -> int:
+    """The line of `core.executor` that makes the metered native call."""
+    import inspect
+
+    from batcher.core import executor
+
+    lines, first = inspect.getsourcelines(executor.execute_local_metered)
+    hit = next(i for i, line in enumerate(lines) if "_native.execute_plan_metered(" in line)
+    return first + hit
+
+
+def _sampled_part(frame, call_line: int) -> str:
+    innermost = frame
+    while frame is not None:
+        part = _SAMPLED_PARTS.get(frame.f_code.co_name)
+        if part is not None:
+            in_engine = (
+                innermost.f_code.co_name == "execute_local_metered"
+                and innermost.f_lineno == call_line
+            )
+            return "engine" if part == "executing" and in_engine else part
+        frame = frame.f_back
+    return "unphased"
+
+
+def _sample(seen: Counter, stop: threading.Event, thread: int, call_line: int) -> None:
+    """Weigh, every millisecond until `stop`, which part `thread` is in by the time since.
+
+    Weighted by the gap rather than counted: this thread needs the GIL to wake, and while the
+    main thread runs Python it gets it back only at the switch interval (5 ms) against every
+    millisecond while the engine runs with the GIL released. Counted, a Python-heavy phase was
+    under-sampled several-fold (optimization read 9% of samples against 33% of the clock).
+    """
+    last = time.perf_counter()
+    while not stop.wait(0.001):
+        now = time.perf_counter()
+        seen[_sampled_part(sys._current_frames().get(thread), call_line)] += now - last
+        last = now
+
+
+def _profiled_parts(profile) -> dict[str, float]:
+    """The profile's own accounting, in the sampler's categories, in milliseconds."""
+    usage = profile.usage
+    engine = usage.setup_ms + usage.wall_ms + usage.finish_ms + usage.ffi_ms
+    parts = Counter({"engine": engine, "uncovered": profile.uncovered_ms})
+    for name, label, ms in profile.phases:
+        parts["executing" if name.startswith("core.execute") else label] += ms
+    parts["executing"] = max(0.0, parts["executing"] - engine)
+    return dict(parts)
+
+
+def cmd_coverage(args: argparse.Namespace) -> int:
+    from batcher.api.terminal.profile import run_profiled
+    from suites.standard.tpcds import QUERIES as TPCDS
+
+    suite = "tpcds" if args.query.startswith("tpcds-") else "tpch"
+    sess = _session(src.load_tables(suite, args.scale, None))
+    sql = (TPCDS if suite == "tpcds" else QUERIES)[args.query]
+    call_line, main = _engine_call_line(), threading.get_ident()
+    sess.sql(sql).collect()  # warm: imports, first-use initialisation, the plan memo
+    for run in range(args.repeat):
+        ds = sess.sql(sql)
+        seen: Counter[str] = Counter()
+        stop = threading.Event()
+        sampler = threading.Thread(target=_sample, args=(seen, stop, main, call_line), daemon=True)
+        sampler.start()
+        profile = run_profiled(ds._plan, ds._sources, ds.columns)
+        stop.set()
+        sampler.join()
+        total = sum(seen.values()) or 1
+        parts = _profiled_parts(profile)
+        print(
+            json.dumps(
+                {
+                    "query": args.query,
+                    "run": run,
+                    "total_ms": round(profile.total_ms, 3),
+                    "sampled_ms": round(total * 1000, 3),
+                    "profile_share": {k: round(v / profile.total_ms, 4) for k, v in parts.items()},
+                    "sampled_share": {k: round(v / total, 4) for k, v in seen.items()},
+                }
+            ),
+            flush=True,
+        )
+    return 0
+
+
 def main() -> int:
     # Refuse to time a dev-profile engine: it is 8-60x slower, so a number taken from one
     # compares an unoptimized Batcher against release competitors. `BENCH_ALLOW_DEBUG_BUILD=1`
@@ -216,13 +327,14 @@ def main() -> int:
     p.add_argument("--query", default="tpch-q5")
     p.add_argument("--executor", choices=("streaming", "materializing"), default="streaming")
     p.add_argument("--parallelism", type=int, default=0, help="worker count; 0 = all cores")
-    p.add_argument("command", choices=("decompose", "executors", "time", "mem"))
+    p.add_argument("command", choices=("decompose", "executors", "time", "mem", "coverage"))
     args = p.parse_args()
     return {
         "decompose": cmd_decompose,
         "executors": cmd_executors,
         "time": cmd_time,
         "mem": cmd_mem,
+        "coverage": cmd_coverage,
     }[args.command](args)
 
 

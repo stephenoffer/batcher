@@ -98,7 +98,19 @@ jobs:
           echo "running $(printf '%s' "$files" | wc -w) files"
           echo "files=$files" >> "$GITHUB_OUTPUT"
 
+      # The frameworks this job installs, so one that cannot be imported fails the job up
+      # front instead of letting every test that needs it skip (`tests/_skip_ledger.py`).
       - name: Framework tests
         # `thread`, not the default `signal`: see the distributed step in ci.yml.
+        env:
+          BATCHER_EXPECTED_BACKENDS: torch,torchvision,tensorflow
+          BATCHER_SKIP_LEDGER: ${{ runner.temp }}/skip-ledger.json
         run: pytest ${{ steps.suites.outputs.files }} -q --timeout=600 --timeout-method=thread -p no:randomly
         timeout-minutes: 45
+
+      - name: Upload the skip ledger
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: skip-ledger-ml-frameworks
+          path: ${{ runner.temp }}/skip-ledger.json

@@ -119,8 +119,9 @@ try:
     bt.read.parquet(bad, schema_mode="union").to_pydict()
 except SchemaError as err:
     print(err)
-# column 'amount' has incompatible types across files: int64 vs string (no non-lossy
-# common type). Cast explicitly or use schema_mode='latest'.
+# column 'amount' has incompatible types across files: int64 in .../bad/a.parquet vs
+# string in .../bad/b.parquet (no non-lossy common type). Cast explicitly or use
+# schema_mode='latest'.
 ```
 
 Somebody started writing amounts as `"12.00 USD"`. This is a data contract violation, and the read failing is the correct outcome. Fix it upstream, or quarantine that file, or accept `schema_mode="latest"` and handle the string yourself. Do not paper over it in the reader.

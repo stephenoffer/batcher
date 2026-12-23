@@ -30,7 +30,7 @@ from typing import Any
 
 from batcher._internal import events
 from batcher._internal.errors import ResourceError
-from batcher._internal.logging import get_logger
+from batcher._internal.logging import get_logger, note_suppressed
 
 __all__ = ["SpeculationPolicy", "gather_with_backups", "stragglers_to_backup"]
 
@@ -140,6 +140,35 @@ def stragglers_to_backup(
     return (urgent + laggards)[: policy.max_backups]
 
 
+#: How long an abandoned stage waits for the calls already running to return. Long enough
+#: for a partition's work to finish; bounded, so a wedged worker cannot hold the cancel.
+_DRAIN_S = 60.0
+
+
+def abandon(refs: list[Any]) -> None:
+    """Cancel the calls in `refs` that have not started, and wait a bounded time for the rest.
+
+    What a barrier does when its query is cancelled. A queued task or actor call is cancelled
+    outright; a running Flight-worker call cannot be interrupted mid-call, so it is waited for,
+    up to `_DRAIN_S`. The wait is what makes the cancel safe rather than merely fast: the
+    caller's cleanup evicts the plan's buckets and releases the fleet as the error unwinds, and
+    a call still writing a bucket while that happens leaves it published on an actor with
+    nothing left to read or evict it.
+
+    Args:
+        refs: The stage's outstanding `ObjectRef`s.
+    """
+    import ray
+
+    for ref in refs:
+        try:
+            ray.cancel(ref)
+        except Exception as exc:  # cancelling is cleanup; the cancellation is the answer
+            note_suppressed("carbonite", "cancel an abandoned stage task", exc)
+    if refs:
+        ray.wait(list(refs), num_returns=len(refs), timeout=_DRAIN_S)
+
+
 def gather_with_backups(
     refs: list[Any],
     relaunch: Callable[[int], Any],
@@ -148,6 +177,7 @@ def gather_with_backups(
     on_failure: Callable[[int, Any, Exception], Any] | None = None,
     doomed_slots: Callable[[], frozenset[int]] | None = None,
     stage: str = "",
+    cancelled: Callable[[], None] | None = None,
 ) -> list[Any]:
     """Gather `len(refs)` Ray results, launching backups for stragglers.
 
@@ -170,6 +200,11 @@ def gather_with_backups(
     `stragglers_to_backup`). Polled rather than passed once because a drain notice arrives
     *during* the barrier — that is the whole point of it — so a set captured at entry would
     be empty in every case worth acting on.
+
+    `cancelled()`, when given, is called on each wake and raises to abandon the stage: the
+    barrier cancels what has not started, drains what has (`abandon`) and re-raises. Passed
+    in because the query's cancellation state is the executor's, which this layer may not
+    import; `dist` supplies it.
 
     `stage` labels the `PARTITION` event published as each slot lands. This barrier is the
     one place on the distributed path that knows both how many partitions a stage has and
@@ -200,6 +235,12 @@ def gather_with_backups(
     stall_warnings = 0
 
     while len(result_of) < n:
+        if cancelled is not None:
+            try:
+                cancelled()
+            except BaseException:
+                abandon(pending)
+                raise
         if not pending:
             # Nothing left to wait on, yet some slot has no result. `ray.wait([])` returns
             # immediately, so continuing would spin this loop at 100% of a core with no

@@ -13,6 +13,7 @@ mod case;
 mod chunk;
 mod compress;
 mod dialect;
+mod digest;
 mod dynamic;
 mod groups;
 mod html;
@@ -580,23 +581,18 @@ pub(crate) fn eval_str(
         | StrFunc::Mask
         | StrFunc::MaskByClass => super::security::eval_security(func, s, pattern, start, length)?,
         StrFunc::Hex => Arc::new(map_str(s, hex_encode)),
+        // Fixed-width digests, written straight into one buffer (`digest`).
         StrFunc::Md5 => {
             use md5::{Digest, Md5};
-            Arc::new(map_str(s, |v| {
-                hex_lower(Md5::digest(v.as_bytes()).as_slice())
-            }))
+            Arc::new(digest::hex_digests(s, func, |v: &[u8]| Md5::digest(v))?)
         }
         StrFunc::Sha1 => {
             use sha1::{Digest, Sha1};
-            Arc::new(map_str(s, |v| {
-                hex_lower(Sha1::digest(v.as_bytes()).as_slice())
-            }))
+            Arc::new(digest::hex_digests(s, func, |v: &[u8]| Sha1::digest(v))?)
         }
         StrFunc::Sha256 => {
             use sha2::{Digest, Sha256};
-            Arc::new(map_str(s, |v| {
-                hex_lower(Sha256::digest(v.as_bytes()).as_slice())
-            }))
+            Arc::new(digest::hex_digests(s, func, |v: &[u8]| Sha256::digest(v))?)
         }
         StrFunc::Sha224 | StrFunc::Sha384 | StrFunc::Sha512 => {
             Arc::new(map_str(s, |v| sha2_hex(func, v.as_bytes())))

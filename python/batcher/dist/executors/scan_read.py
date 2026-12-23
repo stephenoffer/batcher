@@ -276,20 +276,38 @@ def _scannable_fragments(splits):
     return frags or None
 
 
-def _scan_cache_key(splits, projection, predicate) -> tuple | None:
+def planned_version(splits) -> str | None:
+    """The version of every file `splits` reads, as the process planning the read sees it.
+
+    The worker's scan cache keys on this, so it is computed where the splits are planned
+    and shipped with them, never re-derived on the worker. A worker's own stat can be
+    stale: an NFS client caches a file's attributes for seconds, so a node that did not
+    write a just-overwritten file still reports its old size and mtime. On an 8-node NFSv4
+    cluster every other node did, in every round, and its key matched the old entry.
+    Opening the file would revalidate it, but costs a round trip per file on the warm path
+    the cache exists for: 2,000 files measured 12.6 ms by stat and 2,180 ms by open.
+
+    The planner's view is also the one the splits describe, since their row-groups come
+    from the footer it read. What this cannot see is a write by *another* node inside the
+    attribute-cache window, which the planner's own listing and footer cache miss as well.
+
+    Returns:
+        A hex digest, or None when the splits are not cacheable or a file cannot be
+        identified; the worker then reads uncached.
+    """
+    paths = sorted({path for path, _ in _scannable_fragments(splits) or ()})
+    return files_version(paths, resolve_filesystem(paths[0])) if paths else None
+
+
+def _scan_cache_key(splits, projection, predicate, version: str) -> tuple:
     """A stable key for a partition's decoded batches: which row-groups, which columns,
     which pushed predicate, and which version of each file.
 
     `identity()` encodes file + row-groups; the projection and predicate are part of the
     result, so they must be part of the key. So is the version: `FileSink` writes
     deterministic names, so an overwrite reuses every path, and a key without it served a
-    rewritten file's previous rows from any worker that had read the old one. `None` when a
-    file cannot be identified, because nothing could then tell a later rewrite apart; the
-    caller reads uncached."""
-    paths = sorted({path for path, _ in _scannable_fragments(splits) or ()})
-    version = files_version(paths, resolve_filesystem(paths[0])) if paths else None
-    if version is None:
-        return None
+    rewritten file's previous rows from any worker that had read the old one. It is the
+    driver's `planned_version`, not this worker's stat, for the reason that function gives."""
     ids = tuple(sorted(s.identity() for s in splits))
     proj = tuple(projection) if projection is not None else ()
     return (ids, version, proj, repr(predicate))
@@ -341,7 +359,7 @@ def _scan_cache_put(key, batches, nbytes) -> None:
             _SCAN_CACHE_BYTES -= evb
 
 
-def _read_split_batches(splits, projection, predicate, on_read_error="error"):
+def _read_split_batches(splits, projection, predicate, on_read_error="error", version=None):
     """Stream `splits`' decoded batches, serving from the worker's scan cache when warm.
 
     On a persistent (session-fleet) worker, the SAME splits route here on every query
@@ -349,23 +367,23 @@ def _read_split_batches(splits, projection, predicate, on_read_error="error"):
     storage and caches the result and later reads of the same data + projection +
     predicate skip S3 and decode entirely — the warm path runs at compute speed, where
     Batcher beats the read-bound competition. A Parquet file is *not* immutable under its
-    name (an overwrite reuses `part-00000.parquet`), so the key carries each file's size and
-    mtime and a rewrite misses. Falls through to a normal (uncached) read when caching is
-    off, the splits aren't cacheable row-groups, a file cannot be stat-ed, or the partition
-    exceeds the cache budget (then it just streams).
+    name (an overwrite reuses `part-00000.parquet`), so the key carries `version`, the
+    `planned_version` the caller's planner computed, and a rewrite misses. Falls through to
+    a normal (uncached) read when caching is off, the splits aren't cacheable row-groups,
+    no `version` was given, or the partition exceeds the cache budget (then it just streams).
+    A caller that forgets the version therefore reads slower, never stale.
 
     Under ``on_read_error="skip"`` the read bypasses the cache and the coalesced bulk
     scans for the per-split reader, so an unreadable split is skipped in isolation without
     poisoning a cache entry (see `_read_split_batches_uncached`)."""
-    if on_read_error == "skip" or not (
-        _scan_cache_cap() > 0 and splits and _scannable_fragments(splits) is not None
+    if (
+        on_read_error == "skip"
+        or version is None
+        or not (_scan_cache_cap() > 0 and splits and _scannable_fragments(splits) is not None)
     ):
         yield from _read_split_batches_uncached(splits, projection, predicate, on_read_error)
         return
-    key = _scan_cache_key(splits, projection, predicate)
-    if key is None:
-        yield from _read_split_batches_uncached(splits, projection, predicate)
-        return
+    key = _scan_cache_key(splits, projection, predicate, version)
     cached = _scan_cache_get(key)
     if cached is not None:
         yield from cached

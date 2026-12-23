@@ -21,7 +21,7 @@ import pyarrow as pa
 from batcher._internal.errors import FormatError, IOError, SchemaError, unknown_value
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.logging import note_suppressed
-from batcher.config.env import env_float, env_int
+from batcher.config.env import env_int
 from batcher.io._backend import _has_wildcard
 from batcher.io._concurrent import (
     is_local_path,
@@ -33,7 +33,7 @@ from batcher.io.base._options import BASE_SOURCE_ALIASES, BASE_SOURCE_OPTIONS
 from batcher.io.base._paths import normalize_source_path
 from batcher.io.base._readahead import ordered_readahead
 from batcher.io.base._tolerance import ErrorPolicy
-from batcher.io.base._transient import with_retry
+from batcher.io.base._transient import with_read_retry
 from batcher.io.detect import compression_for_path
 from batcher.io.filesystem import resolve_filesystem
 from batcher.io.splits import FileSplit, MultiFileSplit, Split, pack_files
@@ -78,16 +78,6 @@ _ITER_READAHEAD_BYTES = env_int("BATCHER_READAHEAD_BYTES", 512 << 20, floor=1 <<
 # whole source by definition, so extra concurrency there only widens the transient decode
 # working set.
 _REMOTE_READ_CONCURRENCY = env_int("BATCHER_REMOTE_READ_CONCURRENCY", 32, floor=2)
-# Attempts (including the first) for a read that fails *transiently* — an object-store
-# throttle, 5xx, or dropped connection. 3 absorbs the blips a cloud SDK would absorb on its
-# own without masking a real outage for long; 1 disables retrying. Non-transient failures
-# (404/403/malformed) never consume an attempt, so a genuine error still fails on the first
-# try. See `_transient.py` for why the classification, not the count, is the load-bearing part.
-_READ_RETRY_ATTEMPTS = env_int("BATCHER_READ_RETRY_ATTEMPTS", 3, floor=1)
-# First retry's backoff ceiling in seconds, doubling per round with equal jitter. Jitter
-# matters more than the base here: a wide scan retries hundreds of files at once, and
-# without decorrelation a single throttle turns into a synchronized stampede.
-_READ_RETRY_BACKOFF_S = env_float("BATCHER_READ_RETRY_BACKOFF_S", 0.5, floor=0.0)
 # File count past which `splits()` stops reading a footer per file to plan sub-file splits.
 # The footer sweep is the driver's serial prologue to a distributed scan: it is worth ~100ms
 # of object-store latency per file (pooled, but still O(files) requests), which is a good
@@ -736,10 +726,12 @@ class FileSource(ABC):
         # fan-out happens at all — see `row_count` for why fanning a *local* metadata
         # sweep out across threads makes it slower, not faster.
         read = read_each_file(self._fs, files, lambda _fs, f: self._tolerant_file_schema(f))
-        schemas = [s for s in read if s is not None]
-        if not schemas:
+        readable = [(s, f) for s, f in zip(read, files, strict=True) if s is not None]
+        if not readable:
             raise self._all_files_unreadable(len(files))
-        return unify_schemas(schemas, self._schema_mode)
+        return unify_schemas(
+            [s for s, _ in readable], self._schema_mode, sources=[f for _, f in readable]
+        )
 
     def _all_files_unreadable(self, n_files: int) -> SchemaError:
         """The error when `on_error="skip"` has skipped the entire source.
@@ -939,7 +931,7 @@ class FileSource(ABC):
         fast. Local reads are unaffected in practice: nothing on local disk classifies as
         transient.
         """
-        return with_retry(op, attempts=_READ_RETRY_ATTEMPTS, backoff_base_s=_READ_RETRY_BACKOFF_S)
+        return with_read_retry(op)
 
     def _tolerant_iter_file(
         self, path: str, projection: list[str] | None

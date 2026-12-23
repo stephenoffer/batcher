@@ -67,7 +67,9 @@ def test_compare_keeps_every_repetition_and_the_first_call() -> None:
         assert er.first_ms is not None
         assert er.cpu_ms is not None
         assert er.median_ms is not None
-        assert er.p95_ms == max(er.samples_ms)
+        assert er.warm_ms is not None
+        # Four runs: a nearest-rank p95 would just be the slowest one, so none is given.
+        assert er.p95_ms is None
 
 
 def test_a_wrong_infinite_answer_fails_the_row() -> None:

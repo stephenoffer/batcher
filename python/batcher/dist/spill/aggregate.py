@@ -29,6 +29,7 @@ import pyarrow as pa
 
 from batcher._internal.native import engine
 from batcher.config import active_config
+from batcher.core.runtime import check_cancelled
 from batcher.dist.executor import _relabel_single_source, _single_source
 from batcher.dist.executors.plan_analysis import (
     _empty_agg_table,
@@ -42,6 +43,7 @@ from batcher.dist.spill.buckets import (
     over_envelope,
     regrace,
     reserved_bucket,
+    retry_salt,
     spill_scratch,
     split_salt,
 )
@@ -462,6 +464,7 @@ def execute_spilling_aggregate(
             map_predicate(agg, source_id),
             spill_chunk_bytes(),
         ):
+            check_cancelled("aggregating spilled input")  # one engine call per chunk
             partial = nat.execute_plan_aggregated(
                 map_ir, [chunk], group_keys_json, aggregates_json, cfg_json, False
             )
@@ -578,10 +581,21 @@ def _reduce_agg_bucket(store, handle, gk, aj, nat, key_idx, n_keys, out, depth):
             _sub_bucket_tag(handle.path, depth),
             n_sub=_SUB_BUCKETS,
         )
+        if len(subs) == 1:  # one piece: retry once, then it goes to the floor (`retry_salt`)
+            subs = regrace(
+                nat,
+                store,
+                next(iter(subs.values())),
+                key_idx,
+                retry_salt(depth),
+                _sub_bucket_tag(handle.path, depth) + "r",
+                n_sub=_SUB_BUCKETS,
+            )
+        level = _MAX_SPILL_RECURSION if len(subs) == 1 else depth + 1
         for sb in range(_SUB_BUCKETS):
             h = subs.get(sb)
             if h is not None:
-                _reduce_agg_bucket(store, h, gk, aj, nat, key_idx, n_keys, out, depth + 1)
+                _reduce_agg_bucket(store, h, gk, aj, nat, key_idx, n_keys, out, level)
         return
 
     with reserved_bucket(store, handle) as partials:

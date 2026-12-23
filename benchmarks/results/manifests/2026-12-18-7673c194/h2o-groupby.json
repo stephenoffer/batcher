@@ -1,0 +1,911 @@
+{
+  "fingerprint": {
+    "host": "ip-10-0-188-109",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+    "cpu_count_logical": 64,
+    "cpu_count_available": 45,
+    "memory_bytes": 193273528320,
+    "kernel": "Linux-6.8.0-1069-aws-x86_64-with-glibc2.35",
+    "python": "3.11.15",
+    "batcher": "0.1.0",
+    "engine": "0.1.0",
+    "engine_profile": "release",
+    "git_sha": "7673c194",
+    "source": {
+      "sha": "7673c194e8ab834dfc61acfafe2a7795dd70d64a",
+      "dirty_digest": null
+    },
+    "packages": {
+      "duckdb": "2.0.1",
+      "polars": "1.40.0",
+      "pyarrow": "24.0.0",
+      "numpy": "2.2.6",
+      "daft": "0.7.26",
+      "pyspark": null,
+      "ray": "2.58.0",
+      "pandas": "2.3.3"
+    },
+    "environment_sha256": "513876e729d40cbae98a0775f5e9b0ff7eef63d83cd6c3243774d94040aca1bd",
+    "load_per_core_at_start": 0.16429036458333332,
+    "argv": [
+      "--benchmark",
+      "h2o-groupby",
+      "--scale",
+      "1",
+      "--engines",
+      "batcher,duckdb,polars",
+      "--json-out",
+      "/mnt/local_storage/bt-results/ev05-board-7673c194/step01.json"
+    ]
+  },
+  "args": {
+    "benchmark": "h2o-groupby",
+    "engines": "batcher,duckdb,polars",
+    "tier": "single",
+    "scale": 1.0,
+    "partitions": 8,
+    "source": null,
+    "family": null,
+    "only": null,
+    "skip": null,
+    "memory_bytes": null,
+    "spill_dir": null,
+    "scan": false,
+    "isolate": false,
+    "isolate_case": null,
+    "list": false,
+    "allow_debug_build": false,
+    "repeat": 1,
+    "json_out": "/mnt/local_storage/bt-results/ev05-board-7673c194/step01.json",
+    "allow_busy_box": false
+  },
+  "manifest": {
+    "datasets": {
+      "h2o-groupby": {
+        "registered": [
+          "h2o-gb-q1",
+          "h2o-gb-q2",
+          "h2o-gb-q3",
+          "h2o-gb-q4",
+          "h2o-gb-q5",
+          "h2o-gb-q6",
+          "h2o-gb-q7",
+          "h2o-gb-q8",
+          "h2o-gb-q9",
+          "h2o-gb-q10"
+        ],
+        "not_run": [],
+        "inputs": {
+          "kind": "generated",
+          "generator": "datagen.build_groupby",
+          "scale": 1.0
+        }
+      }
+    },
+    "wall_s": 69.21,
+    "shape": "single64",
+    "plans": {
+      "f9e73ae0de9928a61d97a5888ce35bc50c5784939bb9534e501f8979b9d4fcbe": "query plan (planned)                     2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                         ESTIMATE  NOTES\naggregate  [by id1 \u00b7 sum]         est\u2248100  (learned)\n\u2514\u2500 scan  [source 0]        est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 4768 MB/s (learned)",
+      "4a46df02d35da4f4e6165154c3e2303b0ffab392fb83b4eeeb16aed00c2ebcf1": "query plan (planned)                          2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                              ESTIMATE  NOTES\naggregate  [by id1, id2 \u00b7 sum]       est\u22481,005  (learned)\n\u2514\u2500 scan  [source 0]             est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 4768 MB/s (learned)",
+      "8b0269b5100bfd27836419a7efeaaef3b54016fbe801130262874a05b7696d3f": "query plan (planned)                           2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                               ESTIMATE  NOTES\naggregate  [by id3 \u00b7 sum, mean]     est\u2248100,204  (learned)\n\u2514\u2500 scan  [source 0]              est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 4768 MB/s (learned)",
+      "7fbd0e3b142f086e5789b39bb1943ac615238cc288e0542de3405cf7b9fc87d2": "query plan (planned)                                  2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                      ESTIMATE  NOTES\naggregate  [by id4 \u00b7 mean, mean, mean]          est\u224899  (learned)\n\u2514\u2500 scan  [source 0]                     est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 7429 MB/s (learned)",
+      "e011dc60f82d1d3d9b7b102144cd407030b338d5a0e06adfefd174c1aa44756d": "query plan (planned)                               2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                   ESTIMATE  NOTES\naggregate  [by id6 \u00b7 sum, sum, sum]     est\u2248100,216  (learned)\n\u2514\u2500 scan  [source 0]                  est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 7429 MB/s (learned)",
+      "03f15b13007f6921ea178db825cf38b2a43c7f02b781655333e72047246a1607": "query plan (planned)                                     2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                         ESTIMATE  NOTES\naggregate  [by id4, id5 \u00b7 median, stddev]         est\u2248990  (learned)\n\u2514\u2500 scan  [source 0]                        est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 7429 MB/s (learned)",
+      "9899781804e67f0a935528eb82a8d89a1082f809ebd02dc40cc087b7f8277a62": "query plan (planned)                             3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                 ESTIMATE  NOTES\nproject                               est\u2248100,204  (learned)\n\u2514\u2500 aggregate  [by id3 \u00b7 max, min]     est\u2248100,204  (learned)\n   \u2514\u2500 scan  [source 0]             est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 7429 MB/s (learned)",
+      "5b068d9c7c8119f4c92699b3ba78178ef211206ffb3bc63229f28d28f69dd3e6": "query plan (planned)                                                      3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                  ESTIMATE  NOTES\nproject                                est\u2248200,432  (default)\n\u2514\u2500 window  [over id6 \u00b7 row_number]     est\u2248200,432  (default)\n   \u2514\u2500 scan  [source 0]              est\u224810,000,000  (exact)  pushed[NOT (v3 IS NULL)]\n\ndecisions:\n  - [core/io] source read at 7429 MB/s (learned)",
+      "12b89a0d78011c713991ada9f8be59efd1940191148a3cafbc47745619371b28": "query plan (planned)                              3 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                  ESTIMATE  NOTES\nproject                                  est\u22481,000  (learned)\n\u2514\u2500 aggregate  [by id2, id4 \u00b7 corr]       est\u22481,000  (learned)\n   \u2514\u2500 scan  [source 0]              est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 7429 MB/s (learned)",
+      "56ae0824b271c988aa98e83ef2843163d686911e742e720502d35522516ea355": "query plan (planned)                                                          2 operators\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nOPERATOR                                                              ESTIMATE  NOTES\naggregate  [by id1, id2, id3, id4, id5, id6 \u00b7 sum, count_star]  est\u224810,000,000  (learned)\n\u2514\u2500 scan  [source 0]                                             est\u224810,000,000  (exact)\n\ndecisions:\n  - [core/io] source read at 7429 MB/s (learned)"
+    }
+  },
+  "runs": [
+    [
+      {
+        "name": "h2o-gb-q1",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 6.833443999994415,
+            "error": null,
+            "correct": true,
+            "first_ms": 175.80753500004676,
+            "samples_ms": [
+              7.83837000000176,
+              7.8525660000536845,
+              7.684243000028346,
+              7.074563999992733,
+              6.833443999994415
+            ],
+            "cpu_ms": 95.89302100000019,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "v1: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "f9e73ae0de9928a61d97a5888ce35bc50c5784939bb9534e501f8979b9d4fcbe"
+          },
+          "duckdb": {
+            "ms": 10.133185999961825,
+            "error": null,
+            "correct": true,
+            "first_ms": 13.728019000041058,
+            "samples_ms": [
+              10.133185999961825,
+              10.948460999998133,
+              12.203177000003507,
+              10.228181999991648,
+              10.270409999975527
+            ],
+            "cpu_ms": 275.0147910000003,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 17.611267999996016,
+            "error": null,
+            "correct": true,
+            "first_ms": 40.10500399999728,
+            "samples_ms": [
+              20.580031000008603,
+              18.94124699998656,
+              18.96990300002699,
+              17.611267999996016,
+              19.633568000017476
+            ],
+            "cpu_ms": 373.6788269999991,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id1: string vs large_string (unexplained)",
+              "v1: decimal128(38, 0) vs int32 (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q2",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 25.800295000010465,
+            "error": null,
+            "correct": true,
+            "first_ms": 76.63827900000797,
+            "samples_ms": [
+              26.816533999976855,
+              26.41137900002377,
+              27.57620400001315,
+              26.691225999968538,
+              25.800295000010465
+            ],
+            "cpu_ms": 579.7488869999938,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "v1: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "4a46df02d35da4f4e6165154c3e2303b0ffab392fb83b4eeeb16aed00c2ebcf1"
+          },
+          "duckdb": {
+            "ms": 19.303745999991406,
+            "error": null,
+            "correct": true,
+            "first_ms": 19.702053999992586,
+            "samples_ms": [
+              19.89109499999131,
+              21.183523999980025,
+              19.303745999991406,
+              19.517525000026126,
+              19.74641399999655
+            ],
+            "cpu_ms": 547.5152200000011,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 74.14473699998325,
+            "error": null,
+            "correct": true,
+            "first_ms": 95.26481900002182,
+            "samples_ms": [
+              85.21936699997923,
+              89.85814099997924,
+              74.14473699998325,
+              83.0067879999774,
+              83.13707199999953
+            ],
+            "cpu_ms": 3955.274432000003,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id1: string vs large_string (unexplained)",
+              "id2: string vs large_string (unexplained)",
+              "v1: decimal128(38, 0) vs int32 (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q3",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 55.04728000005343,
+            "error": null,
+            "correct": true,
+            "first_ms": 174.28796799998736,
+            "samples_ms": [
+              56.9865510000227,
+              57.817994999993516,
+              55.77180700004192,
+              57.78980300004832,
+              55.04728000005343
+            ],
+            "cpu_ms": 1025.3048560000052,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "v1: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "8b0269b5100bfd27836419a7efeaaef3b54016fbe801130262874a05b7696d3f"
+          },
+          "duckdb": {
+            "ms": 40.18570100004126,
+            "error": null,
+            "correct": true,
+            "first_ms": 58.080681999967965,
+            "samples_ms": [
+              41.201203000014175,
+              40.70770700002413,
+              40.855584999974326,
+              42.33192899999949,
+              40.18570100004126
+            ],
+            "cpu_ms": 1125.7477000000051,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 81.73210000001063,
+            "error": null,
+            "correct": true,
+            "first_ms": 94.72634799999469,
+            "samples_ms": [
+              83.13722300005111,
+              81.73210000001063,
+              83.0503560000011,
+              97.94390800004749,
+              93.863338999995
+            ],
+            "cpu_ms": 3607.2987010000047,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id3: string vs large_string (unexplained)",
+              "v1: decimal128(38, 0) vs int32 (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q4",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 8.584467999980916,
+            "error": null,
+            "correct": true,
+            "first_ms": 116.97037200002569,
+            "samples_ms": [
+              8.945266000011998,
+              8.584467999980916,
+              9.104106999984651,
+              8.966307000036977,
+              9.309040000005098
+            ],
+            "cpu_ms": 127.50742499999035,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id4: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "7fbd0e3b142f086e5789b39bb1943ac615238cc288e0542de3405cf7b9fc87d2"
+          },
+          "duckdb": {
+            "ms": 5.643312999950467,
+            "error": null,
+            "correct": true,
+            "first_ms": 6.004544000006717,
+            "samples_ms": [
+              5.643312999950467,
+              5.658422999999857,
+              6.046210000022256,
+              5.949614000030579,
+              6.05274500003361
+            ],
+            "cpu_ms": 128.79189900000654,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 14.76572399997167,
+            "error": null,
+            "correct": true,
+            "first_ms": 15.370880000034504,
+            "samples_ms": [
+              15.091330000018388,
+              15.747900999997455,
+              16.327377999971304,
+              14.76572399997167,
+              17.792987999996512
+            ],
+            "cpu_ms": 205.76318300000196,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q5",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 36.536385999966114,
+            "error": null,
+            "correct": true,
+            "first_ms": 106.60402700000304,
+            "samples_ms": [
+              37.47215800001413,
+              38.28557799999999,
+              36.92192299996577,
+              39.35546900004283,
+              36.536385999966114
+            ],
+            "cpu_ms": 657.3842869999993,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id6: int32 vs int64 (boundary-widening)",
+              "v1: decimal128(38, 0) vs int64 (hugeint-sum)",
+              "v2: decimal128(38, 0) vs int64 (hugeint-sum)"
+            ],
+            "plan": "e011dc60f82d1d3d9b7b102144cd407030b338d5a0e06adfefd174c1aa44756d"
+          },
+          "duckdb": {
+            "ms": 46.19331899999679,
+            "error": null,
+            "correct": true,
+            "first_ms": 53.390043999968384,
+            "samples_ms": [
+              54.99796100002641,
+              49.25321299998586,
+              46.19331899999679,
+              47.82186500000307,
+              49.704499000029045
+            ],
+            "cpu_ms": 942.0944999999961,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 40.156187000036425,
+            "error": null,
+            "correct": true,
+            "first_ms": 42.69882200003394,
+            "samples_ms": [
+              41.9573659999628,
+              40.156187000036425,
+              44.20428099996343,
+              44.94671000003336,
+              41.833747999987736
+            ],
+            "cpu_ms": 2080.3246090000016,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "v1: decimal128(38, 0) vs int32 (unexplained)",
+              "v2: decimal128(38, 0) vs int32 (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q6",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 38.57402699998147,
+            "error": null,
+            "correct": true,
+            "first_ms": 111.53913399999738,
+            "samples_ms": [
+              40.6530079999925,
+              41.37348699998711,
+              39.27929899998617,
+              43.5396599999649,
+              38.57402699998147
+            ],
+            "cpu_ms": 929.2231369999797,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id4: int32 vs int64 (boundary-widening)",
+              "id5: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "03f15b13007f6921ea178db825cf38b2a43c7f02b781655333e72047246a1607"
+          },
+          "duckdb": {
+            "ms": 50.50683199999639,
+            "error": null,
+            "correct": true,
+            "first_ms": 53.76093900002843,
+            "samples_ms": [
+              52.87289000000328,
+              57.971694999991996,
+              52.87235500003362,
+              55.47315899997329,
+              50.50683199999639
+            ],
+            "cpu_ms": 1182.4506099999894,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 79.94749300002013,
+            "error": null,
+            "correct": true,
+            "first_ms": 72.33483900000692,
+            "samples_ms": [
+              79.94749300002013,
+              82.58296900004325,
+              82.62989199999993,
+              89.04606699996975,
+              85.53876000001992
+            ],
+            "cpu_ms": 3451.384324000003,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q7",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 57.36027599999716,
+            "error": null,
+            "correct": true,
+            "first_ms": 62.2494090000032,
+            "samples_ms": [
+              57.36027599999716,
+              59.54231299995172,
+              58.92068999997946,
+              58.179186000018035,
+              58.493500999986736
+            ],
+            "cpu_ms": 1054.1134940000063,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "range_v1_v2: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "9899781804e67f0a935528eb82a8d89a1082f809ebd02dc40cc087b7f8277a62"
+          },
+          "duckdb": {
+            "ms": 39.04862899997852,
+            "error": null,
+            "correct": true,
+            "first_ms": 40.8730339999579,
+            "samples_ms": [
+              40.50006100004566,
+              39.60067399998479,
+              39.5589590000327,
+              39.951549000022624,
+              39.04862899997852
+            ],
+            "cpu_ms": 1097.4090969999963,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 70.44476199996552,
+            "error": null,
+            "correct": true,
+            "first_ms": 91.04732000002969,
+            "samples_ms": [
+              82.98965500000577,
+              70.44476199996552,
+              86.75431599999683,
+              87.77634500000886,
+              94.77400399998714
+            ],
+            "cpu_ms": 3544.2634329999973,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id3: string vs large_string (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q8",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 40.699338000024454,
+            "error": null,
+            "correct": true,
+            "first_ms": 60.37147699998968,
+            "samples_ms": [
+              44.98673599999847,
+              40.699338000024454,
+              41.14310099998875,
+              44.18853299995362,
+              41.62376799996537
+            ],
+            "cpu_ms": 649.7883570000056,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id6: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "5b068d9c7c8119f4c92699b3ba78178ef211206ffb3bc63229f28d28f69dd3e6"
+          },
+          "duckdb": {
+            "ms": 63.032188000022416,
+            "error": null,
+            "correct": true,
+            "first_ms": 68.77803999998378,
+            "samples_ms": [
+              69.12162200001148,
+              65.6883320000361,
+              66.67412799998829,
+              64.66453999996702,
+              63.032188000022416
+            ],
+            "cpu_ms": 1731.3396749999868,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 243.07734399997116,
+            "error": null,
+            "correct": true,
+            "first_ms": 321.791453000003,
+            "samples_ms": [
+              255.3017190000446,
+              243.07734399997116,
+              247.90575700001227,
+              293.42389200002117,
+              250.2767259999814
+            ],
+            "cpu_ms": 2319.2410249999966,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q9",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 38.60022899999649,
+            "error": null,
+            "correct": true,
+            "first_ms": 44.726820999983374,
+            "samples_ms": [
+              39.896237999982986,
+              41.484980000007,
+              40.30391700001701,
+              38.60022899999649,
+              39.27267099999199
+            ],
+            "cpu_ms": 737.5398210000412,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id4: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "12b89a0d78011c713991ada9f8be59efd1940191148a3cafbc47745619371b28"
+          },
+          "duckdb": {
+            "ms": 22.043810000013764,
+            "error": null,
+            "correct": true,
+            "first_ms": 23.9373169999908,
+            "samples_ms": [
+              23.623118999978487,
+              22.373426999990897,
+              22.043810000013764,
+              22.641550000003008,
+              22.503705000019636
+            ],
+            "cpu_ms": 597.5929569999892,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 232.80746699998645,
+            "error": null,
+            "correct": true,
+            "first_ms": 254.4604479999748,
+            "samples_ms": [
+              245.77404299998307,
+              236.89795600000707,
+              232.80746699998645,
+              249.76151499998878,
+              249.78670199999442
+            ],
+            "cpu_ms": 3685.7279500000286,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id2: string vs large_string (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      },
+      {
+        "name": "h2o-gb-q10",
+        "status": "OK",
+        "note": "",
+        "engines": {
+          "batcher": {
+            "ms": 123.16981600002919,
+            "error": null,
+            "correct": true,
+            "first_ms": 133.26159500002177,
+            "samples_ms": [
+              136.8798130000073,
+              135.05751100001362,
+              126.71530000000075,
+              124.41749499998878,
+              123.16981600002919
+            ],
+            "cpu_ms": 2667.6266580000174,
+            "checks": {
+              "names": "ok",
+              "types": "permitted",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "id4: int32 vs int64 (boundary-widening)",
+              "id5: int32 vs int64 (boundary-widening)",
+              "id6: int32 vs int64 (boundary-widening)"
+            ],
+            "plan": "56ae0824b271c988aa98e83ef2843163d686911e742e720502d35522516ea355"
+          },
+          "duckdb": {
+            "ms": 189.75626400003875,
+            "error": null,
+            "correct": true,
+            "first_ms": 214.2831630000046,
+            "samples_ms": [
+              230.4917110000133,
+              226.98141899996926,
+              203.63887999997132,
+              189.75626400003875,
+              225.1791369999978
+            ],
+            "cpu_ms": 3237.9652130000522,
+            "checks": {
+              "names": "ok",
+              "types": "ok",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [],
+            "plan": null
+          },
+          "polars": {
+            "ms": 342.4591840000062,
+            "error": null,
+            "correct": true,
+            "first_ms": 447.2989669999947,
+            "samples_ms": [
+              404.47405200001185,
+              345.4069640000057,
+              375.14608599997246,
+              362.0179720000465,
+              342.4591840000062
+            ],
+            "cpu_ms": 9444.40337599997,
+            "checks": {
+              "names": "ok",
+              "types": "unexplained",
+              "values": "ok",
+              "order": "n/a"
+            },
+            "type_differences": [
+              "count: int64 vs uint32 (unexplained)",
+              "id1: string vs large_string (unexplained)",
+              "id2: string vs large_string (unexplained)",
+              "id3: string vs large_string (unexplained)"
+            ],
+            "plan": null
+          }
+        }
+      }
+    ]
+  ],
+  "summaries": [
+    [
+      {
+        "engine": "duckdb",
+        "value": 1.0203409891115365,
+        "included": 10,
+        "excluded": {},
+        "batcher_total_ms": 431.2055590000341,
+        "engine_total_ms": 485.8469879999916,
+        "worst": [
+          "h2o-gb-q9",
+          1.7510688488048294
+        ],
+        "wins": 5
+      },
+      {
+        "engine": "polars",
+        "value": 0.4242044589252859,
+        "included": 10,
+        "excluded": {},
+        "batcher_total_ms": 431.2055590000341,
+        "engine_total_ms": 1197.1462659999474,
+        "worst": [
+          "h2o-gb-q5",
+          0.9098569542953113
+        ],
+        "wins": 10
+      }
+    ]
+  ]
+}

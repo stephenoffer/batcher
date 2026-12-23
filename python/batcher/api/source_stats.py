@@ -87,7 +87,9 @@ _RESIDENT_SUBSET_CACHE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _EXACT_KEYS_CACHE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
-def build_estimator(sources: list[Source], hub: MetadataHub | None):
+def build_estimator(
+    sources: list[Source], hub: MetadataHub | None, plan: LogicalPlan | None = None
+):
     """A `CardinalityEstimator` configured exactly as the optimizer configures its own.
 
     Anything in the conductor that wants to *reason* about a plan's size before executing
@@ -97,25 +99,31 @@ def build_estimator(sources: list[Source], hub: MetadataHub | None):
     same per-source statistics, which is three couplings and exactly the kind of thing
     that drifts when it is spelled out twice.
 
+    Given the `plan` it will estimate, a fresh in-memory source bounds only the columns that
+    plan reads (`required_columns_per_source`): four of lineitem's sixteen for a `CUBE` over it,
+    each bounds pass ~46 ms at 10M rows. The estimator consults no other column, so its
+    estimates are those of the full collection. Narrowing further, to the columns
+    `column_bounds_needed` names, is not equivalent: it leaves a `DISTINCT`'s columns unbounded,
+    which moves its estimated rows, and it ran TPC-DS q87 and q73 10-13% slower at sf1.
+    Without a plan it bounds every column.
+
     Args:
         sources: The plan's bound inputs.
         hub: The metadata hub, or `None` for a cold estimator with no learned corrections.
+        plan: The plan the estimator will be asked about, when the caller has it.
 
     Returns:
         The estimator, ready to `estimate(node)`.
     """
     from batcher.config import active_config
-    from batcher.kyber import load_learned_stats
+    from batcher.kyber import load_learned_stats, required_columns_per_source
     from batcher.kyber.cardinality import CardinalityEstimator
 
     cfg = active_config()
     learned = load_learned_stats(hub) if hub is not None else {}
-    return CardinalityEstimator(
-        sources,
-        learned,
-        cfg.optimizer.cardinality,
-        source_stats=collect_source_stats(sources, hub),
-    )
+    read = None if plan is None else set().union(*required_columns_per_source(plan).values())
+    stats = collect_source_stats(sources, hub, need_columns=read)
+    return CardinalityEstimator(sources, learned, cfg.optimizer.cardinality, source_stats=stats)
 
 
 def collect_source_stats(
@@ -675,7 +683,12 @@ def persist_written_source_stats(table: pa.Table, path: str, fmt: str) -> None:
         from batcher.config import active_config
 
         cols = table.schema.names
-        ndv, _quants, _bytes = core.column_statistics(table.to_batches(), cols)
+        # Distinct counts only: they are all this records. `column_statistics` also builds a
+        # KLL quantile sketch per column, ~7x the HLL's cost, over every row written, and its
+        # quantiles and widths were discarded here. Profiled on Anyscale, writing seven
+        # `lineitem` columns spent about a third of its CPU in those sketches. The HLL is the
+        # same one, so the counts are bit-identical.
+        ndv = core.column_ndv(table.to_batches(), cols)
         index_on = active_config().optimizer.build_bloom_index
         blooms = _build_bloom_index(table, cols) if index_on else {}
         # A bloom over a governed column is a membership oracle for its values, so it must

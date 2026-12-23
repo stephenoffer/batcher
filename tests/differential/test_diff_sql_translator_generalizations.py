@@ -21,6 +21,7 @@ Every comparison is positional on a unique `id`.
 from __future__ import annotations
 
 import hashlib
+import re
 
 import pyarrow as pa
 import pytest
@@ -59,7 +60,19 @@ _LISTS = pa.table(
     ["list_contains(l, x)", "list_contains(l, x + 1)", "list_has(l, x)", "list_contains(s, y)"],
 )
 def test_list_contains_with_a_per_row_value_matches_duckdb(duck, expr):
-    _check(duck, f"SELECT id, {expr} AS r FROM t ORDER BY id", t=_LISTS)
+    query = f"SELECT id, {expr} AS r FROM t ORDER BY id"
+    duck.register("t", _LISTS)
+    want = duck.sql(query).fetchall()
+    if int(duckdb.__version__.split(".")[0]) >= 2:
+        # DuckDB 2.0 answers false for an empty list searched for a NULL value, where 1.x and
+        # Batcher answer NULL; Batcher keeps the 1.x answer (decided 2026-12-20).
+        lists_col, probe_col = re.match(r"\w+\((\w+), (\w+)", expr).groups()
+        lists, probes = _LISTS.column(lists_col).to_pylist(), _LISTS.column(probe_col).to_pylist()
+        want = [
+            (i, None) if r is False and lists[i - 1] == [] and probes[i - 1] is None else (i, r)
+            for i, r in want
+        ]
+    assert _rows(bt.sql(query, t=_LISTS).collect()) == want
 
 
 _DOCS = pa.table(

@@ -145,7 +145,9 @@ def test_extract_all_missing_empty_turns_a_null_element_into_empty(duck):
         duck, f"regexp_extract_all(s, '{pattern}', 1)", data
     )
     assert _values(bt.col("s").str.extract_all(pattern, 1, missing="empty"), data) == _duck(
-        duck, f"list_transform(regexp_extract_all(s, '{pattern}', 1), x -> coalesce(x, ''))", data
+        duck,
+        f"list_transform(regexp_extract_all(s, '{pattern}', 1), lambda x: coalesce(x, ''))",
+        data,
     )
 
 
@@ -274,9 +276,16 @@ def _osa(a: bytes, b: bytes) -> int:
 @pytest.mark.parametrize("target", ["abc", "", "hello", "ca"])
 def test_restricted_damerau_levenshtein_is_optimal_string_alignment(duck, target):
     data = {"s": ["ca", "abc", "", None, "teh", "hlelo", "héllo"]}
-    assert _values(bt.col("s").str.damerau_levenshtein(target), data) == _duck(
-        duck, "damerau_levenshtein(s, ?)", data, [target]
-    )
+    want = _duck(duck, "damerau_levenshtein(s, ?)", data, [target])
+    if int(duckdb.__version__.split(".")[0]) >= 2:
+        # DuckDB 2.0 counts characters where 1.x and Batcher count bytes, so it differs on
+        # non-ASCII text only; Batcher keeps the 1.x answer (decided 2026-12-20). On these
+        # inputs the restricted and full distances agree, so `_osa` states both sides.
+        for k, w in enumerate(data["s"]):
+            if w is not None and not w.isascii():
+                assert want[k] == _osa(w, target), "DuckDB 2.0 counts characters"
+                want[k] = _osa(w.encode(), target.encode())
+    assert _values(bt.col("s").str.damerau_levenshtein(target), data) == want
     got = _values(bt.col("s").str.damerau_levenshtein(target, restricted=True), data)
     want = [None if w is None else _osa(w.encode(), target.encode()) for w in data["s"]]
     assert got == want

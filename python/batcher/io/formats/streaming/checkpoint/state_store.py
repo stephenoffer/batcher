@@ -23,6 +23,13 @@ as `_EVICTED_META` (`core/streaming/folds/windowed.py`). This paragraph said the
 stale sentence had already been copied into `tools/diagrams/state_store.py` and onto the
 figure it draws.
 
+**A chain is linked, so recovery can tell a whole one from a broken one.** Each file records,
+in its own schema metadata, the CRC-32 of the file written before it in the chain (`_LINK`),
+and each commit records the chain's newest file the same way (`head`). Recovery walks back
+from the committed head and refuses at the first file that is missing or is not the one
+recorded. Chosen by name alone, a deleted delta was a hole and a replaced base a different
+starting state, and both resumed with wrong totals and no error.
+
 Local and remote are written differently, and `location.py` says why: a local write is
 fsynced and renamed and the directory fsynced, because the engine snapshots state and
 *then* records the commit; on an object store a PUT is durable when it returns and there is
@@ -33,12 +40,15 @@ both, because none of them has a durability ordering to preserve.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import zlib
 from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 from pyarrow import ipc
 
+from batcher._internal.errors import CommitError
 from batcher._internal.paths import open_private, private_dir
 from batcher.io.formats.streaming.checkpoint.location import CheckpointDir, is_local_location
 
@@ -46,6 +56,13 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
 __all__ = ["StateStore"]
+
+#: Schema-metadata key holding a state file's link: ``{"prev": [batch_id, crc32]}`` for the
+#: file written before it in the chain, or ``{"prev": null}`` for the first.
+_LINK = b"batcher.state.link"
+
+#: A state file's identity: its batch id and the CRC-32 of its bytes.
+Head = tuple[int, int]
 
 
 def _sync_dir(directory: str) -> None:
@@ -78,7 +95,28 @@ def _parts(state: pa.RecordBatch | Iterable[pa.RecordBatch]) -> Iterator[pa.Reco
             yield batch
 
 
-def _write_parts(sink: Any, parts: Iterator[pa.RecordBatch]) -> bool:
+class _Crc32:
+    """A write-through proxy for a file handle that keeps the CRC-32 of what passed."""
+
+    __slots__ = ("_fh", "crc")
+
+    def __init__(self, fh: Any) -> None:
+        self._fh = fh
+        self.crc = 0
+
+    def write(self, data: bytes) -> int:
+        self.crc = zlib.crc32(data, self.crc)
+        return self._fh.write(data)
+
+    def flush(self) -> None:
+        self._fh.flush()
+
+    @property
+    def closed(self) -> bool:
+        return self._fh.closed
+
+
+def _write_parts(sink: Any, parts: Iterator[pa.RecordBatch], link: bytes) -> bool:
     """Write every part into one Arrow IPC file on `sink`; False when there was nothing.
 
     The file's schema is the **first** part's, and later parts are rebound to it. That is not
@@ -97,7 +135,9 @@ def _write_parts(sink: Any, parts: Iterator[pa.RecordBatch]) -> bool:
         for batch in parts:
             if writer is None:
                 schema = batch.schema
-                writer = ipc.new_file(sink, schema)
+                writer = ipc.new_file(
+                    sink, schema.with_metadata({**(schema.metadata or {}), _LINK: link})
+                )
                 writer.write_batch(batch)
                 continue
             writer.write_batch(
@@ -111,7 +151,7 @@ def _write_parts(sink: Any, parts: Iterator[pa.RecordBatch]) -> bool:
     return writer is not None
 
 
-def _serialize(state: pa.RecordBatch | Iterable[pa.RecordBatch]) -> bytes:
+def _serialize(state: pa.RecordBatch | Iterable[pa.RecordBatch], link: bytes) -> bytes:
     """A snapshot as an Arrow IPC file, in memory — the object-store path.
 
     A PUT needs the whole object, so the remote tier buffers where the local one streams. A
@@ -119,14 +159,24 @@ def _serialize(state: pa.RecordBatch | Iterable[pa.RecordBatch]) -> bytes:
     checkpoint; see `StateStore._write` for the local path that does not.
     """
     sink = pa.BufferOutputStream()
-    _write_parts(sink, _parts(state))
+    _write_parts(sink, _parts(state), link)
     return sink.getvalue().to_pybytes()
+
+
+def _broken(batch_id: int, committed: int, problem: str) -> CommitError:
+    """The error for a state file the committed chain needs and cannot have."""
+    return CommitError(
+        f"checkpoint state for micro-batch {batch_id} {problem}. The running state micro-batch "
+        f"{committed} committed is built from it, so it cannot be restored, and recovery stops "
+        "before reading any input. Put the file back from a copy of the checkpoint, or start "
+        "the query on a new checkpoint location, which reprocesses from the source's start."
+    )
 
 
 class StateStore:
     """Per-micro-batch Arrow-IPC snapshots of the running state under a directory."""
 
-    __slots__ = ("_dir", "_local")
+    __slots__ = ("_dir", "_floor", "_head", "_local")
 
     def __init__(self, directory: str) -> None:
         from batcher.io.filesystem import local_path
@@ -140,6 +190,23 @@ class StateStore:
             private_dir(self._local)
         # Built for both, because reads, listing and deletes go through it either way.
         self._dir = CheckpointDir(self._local if self._local is not None else directory)
+        # The newest file of the chain this store wrote or restored, and the batch id of its
+        # oldest: what the next delta links to, and what pruning must keep.
+        self._head: Head | None = None
+        self._floor: int | None = None
+
+    @property
+    def head(self) -> Head | None:
+        """The newest file of the current chain, for the commit to record; None if none."""
+        return self._head
+
+    def reset(self) -> None:
+        """Start the next chain from nothing, because nothing of the last one was committed.
+
+        A run that wrote state for its first micro-batch and stopped before committing it
+        leaves that uncommitted file as the head; the next entry must not link to it.
+        """
+        self._head = self._floor = None
 
     #: Zero-padded so a lexical listing is also a numeric one, which is what lets the
     #: object-store backend order files without parsing every name twice.
@@ -202,7 +269,9 @@ class StateStore:
             batch_id: The micro-batch this snapshot belongs to.
             state: The running state to persist.
         """
-        self._write(self._name(batch_id), state)
+        crc = self._write(self._name(batch_id), state, None)
+        if crc is not None:
+            self._head, self._floor = (batch_id, crc), batch_id
         # A restart can leave the *other* kind of file for this id behind: run 1 recorded a
         # delta for batch 58, crashed before committing it, and run 2 reprocessed 58 and
         # snapshotted instead. Both would then sit under one batch id, and which one a chain
@@ -222,31 +291,45 @@ class StateStore:
             batch_id: The micro-batch this delta belongs to.
             delta: The partial that micro-batch folded in.
         """
-        self._write(self._delta_name(batch_id), delta)
+        crc = self._write(self._delta_name(batch_id), delta, self._head)
+        if crc is not None:
+            if self._head is None:  # a chain that starts from empty state
+                self._floor = batch_id
+            self._head = (batch_id, crc)
         self._dir.remove(self._name(batch_id))  # see `snapshot` — one file per batch id
 
-    def _write(self, name: str, state: pa.RecordBatch | Iterable[pa.RecordBatch]) -> None:
+    def _write(
+        self, name: str, state: pa.RecordBatch | Iterable[pa.RecordBatch], prev: Head | None
+    ) -> int | None:
         """Land one state file atomically, and durably where the filesystem needs it.
 
         The local path writes the parts **straight into the temp file**, so peak memory is one
         part rather than the whole snapshot. That matters now that a windowed fold can spill:
         its state is deliberately larger than the memory cap, and serializing it into a buffer
         first would put all of it back in memory at every checkpoint.
+
+        Returns:
+            The CRC-32 of the file's bytes, computed as they are written, or None when there
+            was nothing to write.
         """
+        link = json.dumps({"prev": list(prev) if prev is not None else None}).encode()
         if self._local is None:
-            self._dir.write(name, _serialize(state))
-            return
+            payload = _serialize(state, link)
+            self._dir.write(name, payload)
+            return zlib.crc32(payload)
         path = os.path.join(self._local, name)
         tmp = f"{path}.tmp"
         with open_private(tmp) as fh:
-            wrote = _write_parts(fh, _parts(state))
+            sink = _Crc32(fh)
+            wrote = _write_parts(sink, _parts(state), link)
             fh.flush()
             os.fsync(fh.fileno())
         if not wrote:
             os.remove(tmp)
-            return
+            return None
         os.replace(tmp, path)
         _sync_dir(self._local)
+        return sink.crc
 
     def restore(self, batch_id: int) -> pa.RecordBatch | None:
         """Reload the whole running state as of `batch_id`, or None if there is none.
@@ -274,7 +357,7 @@ class StateStore:
         chain = self.restore_chain(batch_id)
         return chain[0] if chain else None
 
-    def restore_chain(self, batch_id: int) -> list[pa.RecordBatch]:
+    def restore_chain(self, batch_id: int, head: Head | None = None) -> list[pa.RecordBatch]:
         """The base snapshot for `batch_id` and every delta recorded after it, oldest first.
 
         The base is the newest snapshot **at or before** `batch_id`, not the one named by it.
@@ -288,28 +371,87 @@ class StateStore:
         never committed, so replaying them would fold in a micro-batch the query is about to
         re-read — double-counting every row of it.
 
+        The chain is walked back from its newest file through the link each file records, so
+        a file that is missing, or is not the file the next one was written after, is named
+        rather than skipped. `head` is the newest file as the last commit recorded it, which
+        also catches a deleted newest delta and a stray snapshot no commit chose; read by
+        name, it needs no directory listing. Without it (a commit from before commits named
+        their state) the walk starts from the newest file at or before `batch_id`. A file
+        from before files were linked ends the walk, and what lies below it is found by name
+        as it always was. The store then continues the chain it restored.
+
         Args:
             batch_id: The last committed micro-batch.
+            head: The chain's newest file as that commit recorded it, if it did.
 
         Returns:
             The batches to combine, base first. Empty when no state was ever written.
-        """
-        index = self._index()
-        base_id: int | None = None
-        for bid, is_delta in index:
-            if not is_delta and bid <= batch_id:
-                base_id = bid
-        chain: list[pa.RecordBatch] = []
-        if base_id is not None:
-            chain.extend(self._read(self._name(base_id)))
-        floor = -1 if base_id is None else base_id
-        for bid, is_delta in index:
-            if is_delta and floor < bid <= batch_id:
-                chain.extend(self._read(self._delta_name(bid)))
-        return chain
 
-    def _read(self, name: str) -> list[pa.RecordBatch]:
-        """Every batch in one state file, oldest part first.
+        Raises:
+            CommitError: A file the committed chain is built from is missing or replaced.
+        """
+        index: dict[int, bool] | None = None
+        if head is None:
+            index = self._index_by_id()
+            named = self._named_chain(index, batch_id)
+            if not named:
+                self._head = self._floor = None
+                return []
+            cursor: tuple[int, int | None] | None = (named[-1], None)
+        else:
+            cursor = head
+        files: list[tuple[int, list[pa.RecordBatch]]] = []
+        while cursor is not None:
+            bid, expected = cursor
+            found = self._load(bid)
+            if found is None:
+                raise _broken(bid, batch_id, "is missing")
+            batches, crc, prev, linked = found
+            if expected is not None and crc != expected:
+                raise _broken(bid, batch_id, "is not the file the chain recorded")
+            if not files:
+                self._head = (bid, crc)
+            files.append((bid, batches))
+            if not linked:
+                index = index if index is not None else self._index_by_id()
+                for below in reversed(self._named_chain(index, bid)[:-1]):
+                    old = self._read(self._file(below, index[below]))
+                    files.append((below, old[0] if old is not None else []))
+                break
+            cursor = prev
+        files.reverse()
+        self._floor = files[0][0]
+        return [batch for _, batches in files for batch in batches]
+
+    def _index_by_id(self) -> dict[int, bool]:
+        """``{batch_id: is_delta}`` from one listing; a snapshot wins an id holding both."""
+        index: dict[int, bool] = {}
+        for bid, is_delta in self._index():
+            index[bid] = index.get(bid, True) and is_delta
+        return index
+
+    @staticmethod
+    def _named_chain(index: dict[int, bool], batch_id: int) -> list[int]:
+        """The chain for `batch_id` by name alone: the newest snapshot at or before it, then
+        every delta after that snapshot up to it, ascending."""
+        bases = [bid for bid, is_delta in index.items() if not is_delta and bid <= batch_id]
+        floor = max(bases, default=-1)
+        deltas = [bid for bid, is_delta in index.items() if is_delta and floor < bid <= batch_id]
+        return ([floor] if bases else []) + sorted(deltas)
+
+    def _file(self, batch_id: int, is_delta: bool) -> str:
+        return self._delta_name(batch_id) if is_delta else self._name(batch_id)
+
+    def _load(self, batch_id: int) -> tuple[list[pa.RecordBatch], int, Head | None, bool] | None:
+        """`_read` of `batch_id`'s file, whichever kind it is, or None when there is none."""
+        for name in (self._name(batch_id), self._delta_name(batch_id)):
+            found = self._read(name)
+            if found is not None:
+                return found
+        return None
+
+    def _read(self, name: str) -> tuple[list[pa.RecordBatch], int, Head | None, bool] | None:
+        """One state file: its batches, oldest part first, its CRC-32, and its link.
 
         A list rather than a single batch because a snapshot is now multi-part: a windowed
         fold that has spilled writes its resident state and each spilled run into one file.
@@ -319,15 +461,32 @@ class StateStore:
         Rebuilding from the reader's schema when the file holds no batches keeps the payload
         that lives in the schema *metadata* — where the windowed fold's watermark rides,
         precisely so it needs no sidecar file — and keeps a zero-row snapshot a snapshot.
+        The link is taken back off, so a fold sees exactly the metadata it wrote.
+
+        Returns:
+            ``(batches, crc, prev, linked)``, where `prev` is the file this one was written
+            after and `linked` is False for a file from before files were linked; or None
+            when `name` is not there.
         """
-        if not self._dir.exists(name):
-            return []
-        with self._dir.open_reader(name) as fh:
-            reader = ipc.open_file(fh)
-            schema = reader.schema
-            table = reader.read_all()
-        batches = table.to_batches()
-        return batches or [pa.RecordBatch.from_pylist([], schema=schema)]
+        payload = self._dir.read(name)
+        if payload is None:
+            return None
+        reader = ipc.open_file(pa.py_buffer(payload))
+        metadata = dict(reader.schema.metadata or {})
+        link = metadata.pop(_LINK, None)
+        prev = json.loads(link)["prev"] if link is not None else None
+        schema = (
+            reader.schema.with_metadata(metadata) if metadata else reader.schema.remove_metadata()
+        )
+        batches = [
+            b.replace_schema_metadata(metadata or None) for b in reader.read_all().to_batches()
+        ]
+        return (
+            batches or [pa.RecordBatch.from_pylist([], schema=schema)],
+            zlib.crc32(payload),
+            (prev[0], prev[1]) if prev is not None else None,
+            link is not None,
+        )
 
     def prune(self, keep_through: int) -> None:
         """Delete state files no recovery can still need (bounded ``state/`` directory).
@@ -359,6 +518,11 @@ class StateStore:
         for bid, is_delta in index:
             if not is_delta and bid <= keep_through:
                 floor = bid
+        # The chain this store wrote or restored is what was committed, so its oldest file is
+        # the floor. The newest snapshot by name can be a stray no commit chose, from a run
+        # that died after writing it, and taking it as the floor deleted the real chain.
+        if self._floor is not None:
+            floor = min(floor, self._floor)
         for bid, is_delta in index:
             if bid < floor:
                 self._dir.remove(self._delta_name(bid) if is_delta else self._name(bid))

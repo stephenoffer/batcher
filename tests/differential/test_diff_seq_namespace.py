@@ -2,7 +2,7 @@
 
 DuckDB has no genomics functions, so the oracle here is DuckDB's *general* string vocabulary
 spelling out the same definition independently: ``reverse(translate(...))`` for a reverse
-complement, ``list_transform(range(...), i -> substring(...))`` for k-mers, arithmetic on
+complement, ``list_transform(range(...), lambda i: substring(...))`` for k-mers, arithmetic on
 ``ascii()`` for Phred decoding. That is a genuinely independent implementation — a different
 engine, a different algorithm, written from the definition rather than from the kernel — which
 is the whole value of a differential test. Where a definition has no DuckDB spelling at all
@@ -143,7 +143,7 @@ def test_base_counts_match_a_delete_and_measure_per_base(duck):
 
 
 def test_kmers_match_a_sliding_substring(duck):
-    """`kmers(3)` == `list_transform(range(1, len-1), i -> substring(s, i, 3))`.
+    """`kmers(3)` == `list_transform(range(1, len-1), lambda i: substring(s, i, 3))`.
 
     The empty-list case matters and is covered by the short and empty rows: DuckDB's `range`
     goes empty exactly where the engine's window loop does.
@@ -154,7 +154,8 @@ def test_kmers_match_a_sliding_substring(duck):
     assert_same(
         out,
         duck.sql(
-            "SELECT list_transform(range(1, len(s) - 1), i -> substring(s, i, 3)) AS v, row FROM t"
+            "SELECT list_transform(range(1, len(s) - 1), lambda i: substring(s, i, 3)) AS v, "
+            "row FROM t"
         ),
     )
 
@@ -168,7 +169,7 @@ def test_kmers_upper_case_their_input(duck):
         out,
         duck.sql(
             "SELECT list_transform(range(1, len(s) - 1), "
-            "i -> upper(substring(s, i, 3))) AS v, row FROM t"
+            "lambda i: upper(substring(s, i, 3))) AS v, row FROM t"
         ),
     )
 
@@ -204,7 +205,7 @@ def test_find_motif_matches_a_position_scan(duck):
         out,
         duck.sql(
             "SELECT list_filter(range(1, len(s) + 1), "
-            "i -> substring(s, i, 6) = 'GAATTC') AS v, row FROM t"
+            "lambda i: substring(s, i, 6) = 'GAATTC') AS v, row FROM t"
         ),
     )
 
@@ -218,7 +219,7 @@ def test_phred_quality_matches_ascii_arithmetic(duck):
         out,
         duck.sql(
             "SELECT list_transform(range(1, len(s) + 1), "
-            "i -> ascii(substring(s, i, 1)) - 33) AS v, row FROM t"
+            "lambda i: ascii(substring(s, i, 1)) - 33) AS v, row FROM t"
         ),
     )
 
@@ -232,7 +233,7 @@ def test_mean_quality_matches_the_average_of_those_scores(duck):
         out,
         duck.sql(
             "SELECT list_avg(list_transform(range(1, len(s) + 1), "
-            "i -> ascii(substring(s, i, 1)) - 33)) AS v, row FROM t"
+            "lambda i: ascii(substring(s, i, 1)) - 33)) AS v, row FROM t"
         ),
     )
 
@@ -250,7 +251,7 @@ def test_mean_quality_honours_a_non_default_offset(duck):
         out,
         duck.sql(
             "SELECT list_avg(list_transform(range(1, len(s) + 1), "
-            "i -> ascii(substring(s, i, 1)) - 64)) AS v, row FROM t"
+            "lambda i: ascii(substring(s, i, 1)) - 64)) AS v, row FROM t"
         ),
     )
 
@@ -269,7 +270,8 @@ def test_expected_errors_matches_the_summed_error_probabilities(duck):
         duck.sql(
             "SELECT CASE WHEN s IS NULL THEN NULL ELSE "
             "coalesce(list_sum(list_transform(range(1, len(s) + 1), "
-            "i -> pow(10, -(ascii(substring(s, i, 1)) - 33) / 10.0))), 0.0) END AS v, row FROM t"
+            "lambda i: pow(10, -(ascii(substring(s, i, 1)) - 33) / 10.0))), 0.0) END AS v, "
+            "row FROM t"
         ),
     )
 
@@ -288,10 +290,10 @@ def test_max_homopolymer_matches_a_run_length_scan(duck):
         out,
         duck.sql(
             "SELECT CASE WHEN s IS NULL THEN NULL ELSE "
-            "coalesce(list_max(list_transform(range(1, len(s) + 1), i -> "
-            "  len(list_filter(range(i, len(s) + 1), j -> "
+            "coalesce(list_max(list_transform(range(1, len(s) + 1), lambda i: "
+            "  len(list_filter(range(i, len(s) + 1), lambda j: "
             "    upper(substring(s, j, 1)) = upper(substring(s, i, 1)) AND "
-            "    len(list_filter(range(i, j + 1), m -> "
+            "    len(list_filter(range(i, j + 1), lambda m: "
             "      upper(substring(s, m, 1)) != upper(substring(s, i, 1)))) = 0)))), 0) "
             "END AS v, row FROM t"
         ),

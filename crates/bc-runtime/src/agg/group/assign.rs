@@ -90,9 +90,10 @@ pub(crate) fn assign_groups(
     // its predecessor, so there is no table to build and no probe to pay. It is attempted on
     // every aggregate rather than gated on a planner flag, because it *establishes* the
     // ordering (see `runs`) instead of trusting a `sorted_by` declaration that nothing
-    // enforces on write — and unordered input declines within a few comparisons. The ids and
-    // first-seen representatives are identical to the hash paths below, so this is a pure
-    // short-circuit.
+    // enforces on write — and unordered input declines within a few comparisons. A key that
+    // comes in long runs without being sorted (an `unpivot`'s `variable`) is served here too,
+    // hashing one row per run. The ids and first-seen representatives are identical to the
+    // hash paths below, so this is a pure short-circuit.
     if let Some(assigned) = super::runs::assign_groups_runs(group_keys, num_rows)? {
         return Ok(assigned);
     }

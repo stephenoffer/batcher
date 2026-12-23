@@ -73,6 +73,8 @@ q = bt.read.files_incremental(
 
 An option the reader doesn't accept is refused when the query is built, not when the file carrying it arrives.
 
+Each pass lists the watched path through the same `filesystem` and `storage_options` the reads use. A listing that finds the path empty or missing is an idle pass: an `available_now()` query ends there, and a processing-time query waits for its next trigger. A listing that fails is not an idle pass. A denied listing fails the query. A throttle or a dropped connection is retried with the same budget as a file read, `BATCHER_READ_RETRY_ATTEMPTS` (3 attempts by default), and fails the query only once that budget is spent. [`tests/integration/test_streaming_listing_failures.py`](https://github.com/stephenoffer/batcher/blob/main/tests/integration/test_streaming_listing_failures.py) covers each case.
+
 Kinesis, Pulsar and Event Hubs share one `starting_position=` option, `"earliest"` or `"latest"`, and map it onto their own vocabulary (Kinesis's `ShardIteratorType`, Pulsar's `InitialPosition`, Event Hubs' offset sentinel). Each connector's native spelling still works. Kafka takes the Spark spelling, `starting_offsets=`, which accepts the same two values or a `{partition: offset}` map.
 
 The `rate` source generates `(value, timestamp)` rows, so you can try the API without external infrastructure. `num_rows` bounds it and `pace=False` removes the one-second cadence:
@@ -211,7 +213,7 @@ print(
 
 ### Size the files a stream leaves behind
 
-A file-sink stream writes one file per micro-batch, so file size is whatever the trigger interval happened to produce. Over days that is the small-files problem in its purest form. `max_rows_per_file` caps each output file and splits a micro-batch across as many files as it needs. The chunk index joins the batch id in the name, so a replayed epoch still recognizes its own output.
+A file-sink stream writes one file per micro-batch, so file size is whatever the trigger interval happened to produce. Over days that is the small-files problem in its purest form. `max_rows_per_file` caps each output file and splits a micro-batch across as many files as it needs. The chunk index joins the batch id in the name. A micro-batch replayed after a crash is written whole: the chunks a dead attempt left are deleted first, so restarting with a different cap, or replaying rows that come back in another order, can't write a row twice or drop one. A micro-batch's files appear one at a time, so a reader that scans the directory while one is being written can see part of it. [`tests/io/test_streaming_capped_replay.py`](https://github.com/stephenoffer/batcher/blob/main/tests/io/test_streaming_capped_replay.py) kills a write after part 2 of 4 and restarts it with each cap.
 
 ```python
 import glob

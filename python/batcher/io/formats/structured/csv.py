@@ -27,7 +27,11 @@ from batcher.io.formats.structured._csv_options import (
     resolve_read_options,
     resolve_write_options,
 )
-from batcher.io.formats.structured._csv_ranges import record_aligned_starts
+from batcher.io.formats.structured._csv_ranges import (
+    header_names,
+    parse_record_range,
+    record_aligned_starts,
+)
 from batcher.io.splits import FileSplit, Split, read_aligned_range
 
 __all__ = ["CSVRangeSplit", "CSVSink", "CSVSource"]
@@ -321,8 +325,9 @@ class CSVSource(FileSource):
         The CSV counterpart of `JSONSource._read_by_path`; `parse_range_bytes` says why. A cut
         inside a quoted field would split a record, so the ranges start where
         `record_aligned_starts` proves a record does, the proof the distributed split uses.
-        Each range after the first is parsed with the header line prepended and with this
-        source's own options, types pinned to its schema, so the result is the single read's.
+        Each range after the first is parsed under the header line's column names and with
+        this source's own options, types pinned to its schema, so the result is the single
+        read's.
 
         Returns:
             The batches in file order, or None to read the file whole: when
@@ -349,25 +354,20 @@ class CSVSource(FileSource):
         starts = self._record_starts(path, size, chunk)
         if starts is None:
             return None
+        names = header_names(header, self._parse_kwargs(None, pin_types=False, path=path))
         tables = parse_each(
             pairwise([*starts, size]),
-            lambda r: self._parse_range(path, r[0], r[1], header, projection),
+            lambda r: self._parse_range(path, r[0], r[1], names, projection),
         )
         return [batch for table in tables for batch in table.to_batches()]
 
     def _parse_range(
-        self, path: str, start: int, end: int, header: bytes, projection: list[str] | None
+        self, path: str, start: int, end: int, names: list[str], projection: list[str] | None
     ) -> pa.Table:
         """Bytes `[start, end)` of `path`, a whole number of records, parsed on this thread."""
-        import io
-
-        import pyarrow.csv as pacsv
-
-        data = read_aligned_range(path, start, end)
         kwargs = self._parse_kwargs(projection, pin_types=True, path=path)
-        kwargs["read_options"].use_threads = False
         with mismatch_reported(path):
-            return pacsv.read_csv(io.BytesIO(header + data if start else data), **kwargs)
+            return parse_record_range(path, start, end, names, kwargs)
 
     def _read_table(
         self, fh: IO[Any], projection: list[str] | None, path: str

@@ -19,7 +19,7 @@ use arrow::array::{
     UInt32Array,
 };
 use arrow::buffer::OffsetBuffer;
-use arrow::compute::take;
+use arrow::compute::{is_not_null, take};
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Field, Float64Type, Int64Type};
 use arrow::row::{RowConverter, SortField};
 
@@ -27,6 +27,7 @@ use super::{bucket_values_into_list, QuantileInterpolation};
 use crate::error::RuntimeError;
 
 mod select;
+pub(crate) mod share;
 
 /// Partial state for MEDIAN: each group's non-null values as one `List` column.
 pub(crate) fn median_state(
@@ -34,6 +35,18 @@ pub(crate) fn median_state(
     group_ids: &[u32],
     num_groups: usize,
 ) -> Result<ArrayRef, RuntimeError> {
+    // One group holds every kept row in row order, which is the column itself: there is no
+    // scatter to do, and `group_ids` (all zero, or empty for a global aggregate) says nothing.
+    // Scattering it anyway copied an ungrouped quantile's whole input once per morsel.
+    if num_groups == 1 {
+        let kept = match values.nulls().filter(|n| n.null_count() > 0) {
+            None => values.clone(),
+            Some(_) => arrow::compute::filter(values.as_ref(), &is_not_null(values.as_ref())?)?,
+        };
+        let field = Arc::new(Field::new("item", kept.data_type().clone(), true));
+        let offsets = OffsetBuffer::from_lengths([kept.len()]);
+        return Ok(Arc::new(ListArray::try_new(field, offsets, kept, None)?));
+    }
     // A null-free column keeps every row, so there is nothing to select: bucket it as it is.
     // Gathering it through `0..n` first was a full copy of the column that reordered nothing —
     // one of the several per-value copies a grouped MEDIAN over TPC-H `lineitem` paid.
@@ -161,14 +174,22 @@ pub(crate) fn merge_median(
         row_start[g + 1] += row_start[g];
         out_offsets[g + 1] += out_offsets[g];
     }
+    let total = out_offsets[num_groups] as usize;
+    let field = Arc::new(Field::new("item", child.data_type().clone(), true));
+    // Rows that already arrive in group order -- every global merge, whose rows are all group 0
+    // -- are where the stable sort below would put them, and a list's values are contiguous
+    // row after row, so the merged values are the partials' values as they lie: a slice.
+    if group_ids.is_sorted() {
+        let ordered = child.slice(offs[0] as usize, total);
+        let list = ListArray::try_new(field, OffsetBuffer::new(out_offsets.into()), ordered, None)?;
+        return Ok(Arc::new(list));
+    }
     let mut cursor = row_start[..num_groups].to_vec();
     let mut rows = vec![0u32; group_ids.len()];
     for (row, &g) in group_ids.iter().enumerate() {
         rows[cursor[g as usize]] = row as u32;
         cursor[g as usize] += 1;
     }
-    let total = out_offsets[num_groups] as usize;
-    let field = Arc::new(Field::new("item", child.data_type().clone(), true));
     let ordered = match child.data_type() {
         DataType::Float64 if child.null_count() == 0 => {
             copy_row_slices::<Float64Type>(child, offs, &rows, total)
@@ -436,9 +457,17 @@ fn interpolate(lo_val: f64, hi_val: f64, frac: f64, interpolation: QuantileInter
 ///
 /// A convex combination, not `lo + (hi - lo) * frac`. The difference of two large
 /// opposite-signed doubles overflows to infinity, so `quantile_cont(x, 0.25)` over
-/// {-1.7e308, 1.7e308} returned **inf** where the answer is -8.5e307 — which is what DuckDB
-/// returns. This form scales each endpoint by a weight in [0, 1] and never forms their
-/// difference, so a finite input cannot produce an infinite quantile.
+/// {-1.7e308, 1.7e308} returned **inf** where the exact answer is -8.5e307. This form scales
+/// each endpoint by a weight in [0, 1] and never forms their difference, so a finite input
+/// cannot produce an infinite quantile.
+///
+/// It is within 2.5 ulp of `max(|lo|, |hi|)` of the exact interpolation of the doubles it is
+/// given: `1 - frac`, both products and the sum each round by at most half an ulp of that
+/// magnitude, and the sum can cross a power of two. `tests/_harness.py`'s
+/// `linear_quantile_error_ulps` checks the bound in rational arithmetic. Over
+/// {-1.7e308, 1.7e308} at 0.25 this returns -8.499999999999999e307, half an ulp of 1.7e308
+/// from the exact value. DuckDB on an arm64 Mac returns -8.5e307, so the two are held to the
+/// bound, not to equality (`tests/differential/test_diff_quantile_interpolation.py`).
 ///
 /// At `frac == 0` the position is exactly an element, which is the answer as-is: the
 /// combination would compute `lo * 1 + lo * 0`, and `inf * 0` is NaN, so `quantile_cont`
@@ -814,6 +843,38 @@ mod tests {
         }
     }
 
+    /// One group's state is built without the scatter: it must be the list the scatter builds
+    /// for a group that every row maps to, nulls dropped, over a sliced input as well.
+    #[test]
+    fn one_group_is_the_list_the_scatter_builds() {
+        use arrow::array::{Int64Array, StringArray};
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(Float64Array::from(vec![
+                Some(3.0),
+                None,
+                Some(-0.0),
+                Some(f64::NAN),
+                None,
+            ])),
+            Arc::new(Int64Array::from(vec![Some(4), Some(1), Some(4)])),
+            Arc::new(StringArray::from(vec![None, Some("b"), Some("a")])),
+            Arc::new(Int64Array::from(Vec::<i64>::new())),
+        ];
+        for values in columns {
+            let sliced = values.slice(values.len().min(1), values.len().saturating_sub(1));
+            for v in [values, sliced] {
+                let ids = vec![0u32; v.len()];
+                let one = median_state(&v, &ids, 1).unwrap();
+                // A second group, which no row maps to, sends the same rows through the scatter.
+                let scattered = median_state(&v, &ids, 2).unwrap();
+                assert_eq!(one.len(), 1);
+                assert_eq!(one.data_type(), scattered.data_type());
+                let (a, b) = (one.as_list::<i32>(), scattered.as_list::<i32>());
+                assert_eq!(a.value(0).to_data(), b.value(0).to_data(), "{v:?}");
+            }
+        }
+    }
+
     /// The merge as it was before the row-slice copy: flatten to one `(group, value)` pair per
     /// element, then bucket every element. The oracle the new merge must reproduce exactly.
     fn merge_by_flatten(state: &ArrayRef, group_ids: &[u32], num_groups: usize) -> ArrayRef {
@@ -825,12 +886,21 @@ mod tests {
     /// `merge_median` is element-for-element the flatten-and-bucket merge, on the shapes where
     /// a row-slice copy could go wrong: groups interleaved across rows, a merged group with no
     /// rows, empty lists, a sliced (non-contiguous) list state, null children (kept by
-    /// `array_agg`), and every child type the copy and the `take` fallback each handle.
+    /// `array_agg`), and every child type the copy and the `take` fallback each handle. Group
+    /// ids already in order take the slicing path instead of the copy, so both orders run.
     #[test]
     fn the_row_slice_merge_equals_the_flatten_merge() {
-        use arrow::array::{Int64Array, StringArray};
         let lens = [3usize, 0, 2, 1, 4, 0, 2, 5];
-        let groups = [2u32, 0, 2, 3, 0, 2, 3, 0]; // group 1 receives no rows
+        for groups in [
+            [2u32, 0, 2, 3, 0, 2, 3, 0], // group 1 receives no rows
+            [0u32, 0, 2, 2, 2, 3, 3, 3], // in order, and group 1 receives no rows
+        ] {
+            merge_matches_flatten(&lens, &groups);
+        }
+    }
+
+    fn merge_matches_flatten(lens: &[usize], groups: &[u32]) {
+        use arrow::array::{Int64Array, StringArray};
         let n: usize = lens.iter().sum();
         let children: Vec<ArrayRef> = vec![
             Arc::new(Float64Array::from_iter_values(
@@ -848,7 +918,7 @@ mod tests {
         ];
         for child in children {
             let mut offsets = vec![0i32];
-            for &l in &lens {
+            for &l in lens {
                 offsets.push(offsets.last().unwrap() + l as i32);
             }
             let field = Arc::new(Field::new("item", child.data_type().clone(), true));
@@ -856,8 +926,8 @@ mod tests {
                 ListArray::try_new(field, OffsetBuffer::new(offsets.into()), child, None).unwrap(),
             );
             assert_eq!(
-                merge_median(&whole, &groups, 4).unwrap().as_ref(),
-                merge_by_flatten(&whole, &groups, 4).as_ref(),
+                merge_median(&whole, groups, 4).unwrap().as_ref(),
+                merge_by_flatten(&whole, groups, 4).as_ref(),
             );
             // A slice: its offsets no longer start at zero or end at the child's length.
             let part = whole.slice(2, 5);

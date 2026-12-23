@@ -282,7 +282,7 @@ def _run_relational_scoped(
     phases.begin("carbonite.validate")
     mark = time.perf_counter()
     rm, verdict, must_spill = _admit(opt, decisions, ctx, owner, distributed=distributed)
-    phases.record("carbonite.validate", time.perf_counter() - mark)
+    phases.record("carbonite.validate", time.perf_counter() - mark, profile=ctx.profile)
 
     if distributed:
         result = execute_distributed(
@@ -323,7 +323,7 @@ def _run_relational_scoped(
         phases.begin("core.execute.spilled")
         mark = time.perf_counter()
         spilled = spill_to_disk(logical_opt, sources, ctx, rm, opt, verdict)
-        phases.record("core.execute.spilled", time.perf_counter() - mark)
+        phases.record("core.execute.spilled", time.perf_counter() - mark, profile=ctx.profile)
         if spilled is not None:
             _close_resident_free_loops(
                 plan, logical_opt, ctx, rm, sources, spilled.num_rows, decisions, started=started
@@ -364,7 +364,7 @@ def _run_relational_scoped(
             phases.begin("core.execute.spilled")
             mark = time.perf_counter()
             spilled = measured_spill_collect(logical_opt, sources, parts, ctx, watch)
-            phases.record("core.execute.spilled", time.perf_counter() - mark)
+            phases.record("core.execute.spilled", time.perf_counter() - mark, profile=ctx.profile)
             if spilled is not None:
                 rows = spilled.num_rows
                 _close_resident_free_loops(
@@ -382,7 +382,7 @@ def _run_relational_scoped(
         phases.begin("core.execute")
         mark = time.perf_counter()
         table = _execute_in_memory(logical_opt, plan, opt, ctx, resolved)
-        phases.record("core.execute", elapsed := time.perf_counter() - mark)
+        phases.record("core.execute", elapsed := time.perf_counter() - mark, profile=ctx.profile)
         kyber.plan_cache.record_outcome(opt, elapsed * 1e3)  # the memo's regret guard
         note_one_shot_ops(opt)  # what the run had to guess, for the staging gate
 

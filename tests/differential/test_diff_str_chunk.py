@@ -41,7 +41,7 @@ def _oracle_sql(size: int, overlap: int) -> str:
           ELSE list_transform(
             range(0, CASE WHEN length(d) <= {size} THEN 1
                      ELSE cast(ceil((length(d) - {size})::DOUBLE / {stride}) AS INT) + 1 END),
-            i -> substring(d, i * {stride} + 1, {size}))
+            lambda i: substring(d, i * {stride} + 1, {size}))
         END AS r FROM docs
     """
 

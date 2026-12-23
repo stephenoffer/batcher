@@ -415,6 +415,31 @@ Three results differ from DuckDB's on purpose. Each is a case where Batcher answ
 | `jaro_similarity` and `jaro_winkler_similarity` on non-ASCII text | Batcher measures in *characters*, DuckDB in bytes. `jaro_similarity('ünïcödé', 'abc')` is 0.492 here and 0.475 there, because DuckDB counts the seven-character string as eleven bytes. The character reading is the one the algorithm is defined on. ASCII arguments agree exactly. |
 | `DATE + INTERVAL` with a calendar unit | Batcher returns a DATE, DuckDB widens to a TIMESTAMP. The calendar value is the same. Cast explicitly if you need DuckDB's type. |
 
+### Rounding and DuckDB 2.0
+
+`round(x, n)` on a DOUBLE multiplies by 10 to the power `n` in double arithmetic, rounds half away from zero, and divides back, as DuckDB 1.5 does. On a DECIMAL it rounds the exact decimal value. A numeric literal such as `1.005` is a DOUBLE in Batcher and a DECIMAL in DuckDB, so `round(1.005, 2)` is 1.0 here and 1.01 there. Cast to DECIMAL when you want the decimal you wrote rounded exactly:
+
+```python
+out = bt.sql(
+    "SELECT round(1.775::DOUBLE, 2) AS a, round(1.005::DOUBLE, 2) AS b, "
+    "round(1.005::DECIMAL(10, 3), 2) AS c"
+)
+print(out.to_pydict())
+# {'a': [1.78], 'b': [1.0], 'c': [Decimal('1.01')]}
+```
+
+DuckDB 2.0 changed some answers that DuckDB 1.5 and Batcher share. The tests compare against DuckDB 1.5, and Batcher keeps these answers:
+
+| Construct | Batcher and DuckDB 1.5 | DuckDB 2.0 |
+|---|---|---|
+| `round(x, n)` on a DOUBLE | Scales, then rounds: `round(1.775::DOUBLE, 2)` is 1.78 | Rounds the double's exact binary value, as Python's `round` does: 1.77 |
+| `s ~ 'b'` | Matches the whole string, so `'abc' ~ 'b'` is false | Matches anywhere in the string, as PostgreSQL does |
+| Integer division by zero, `1 // 0` | NULL | Raises an error unless wrapped in `TRY` |
+| `list_contains([], NULL)` | NULL | false |
+| `damerau_levenshtein` on non-ASCII text | Counts bytes: `damerau_levenshtein('héllo', 'hello')` is 2 | Counts characters: 1 |
+
+DuckDB 2.0 also returns NULL for the skewness of a column whose values are all equal, which Batcher already did and DuckDB 1.5 did not.
+
 ## See also
 
 - {doc}`Model and AI functions in SQL <sql-model-functions>`: `ML_PREDICT`, `AI_GENERATE`, and `AI_EXTRACT`.

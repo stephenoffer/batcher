@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 from decimal import Decimal
+from fractions import Fraction
 
 import pyarrow as pa
 
@@ -329,6 +330,39 @@ def assert_tables_equal(actual: pa.Table, expected: pa.Table, *, ordered: bool =
         key = lambda t: tuple((v is None, str(type(v)), str(v)) for v in t)  # noqa: E731
         a, e = sorted(a, key=key), sorted(e, key=key)
     assert a == e, f"\nactual:   {a}\nexpected: {e}"
+
+
+#: How far a linear quantile may sit from the exact interpolation, in units in the last place
+#: of the larger bracketing value's magnitude (`linear_quantile_error_ulps`).
+LINEAR_QUANTILE_ULPS = 2.5
+
+
+def linear_quantile_error_ulps(values: list[float], q: float, got: float) -> float:
+    """How many ulps of the larger bracketing value `got` sits from the exact linear quantile.
+
+    The reference is exact: the two order statistics and the fraction between them, taken as
+    the doubles they are, interpolated in rational arithmetic, so it depends on no formula and
+    no rounding. The engine's convex form ``lo * (1 - frac) + hi * frac`` rounds ``1 - frac``,
+    both products and their sum, each by at most half an ulp of the larger magnitude, and the
+    sum can cross a power of two, which doubles its last step: hence `LINEAR_QUANTILE_ULPS`.
+    The position and fraction are computed as the engine computes them, so they are not part
+    of the error. A position on an element gives that element exactly, so its error is 0.
+
+    Raises:
+        ValueError: When a bracketing value is not finite. A quantile beside NaN or an
+            infinity is matched exactly instead, not bounded.
+    """
+    ordered = sorted(values)
+    pos = q * (len(ordered) - 1)
+    rank = math.floor(pos)
+    frac = pos - rank
+    lo, hi = ordered[rank], ordered[min(rank + 1, len(ordered) - 1)]
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError(f"{lo} and {hi} bracket the quantile; compare it exactly instead")
+    if not math.isfinite(got):
+        return math.inf
+    exact = Fraction(lo) * (1 - Fraction(frac)) + Fraction(hi) * Fraction(frac)
+    return float(abs(Fraction(got) - exact) / Fraction(math.ulp(max(abs(lo), abs(hi)))))
 
 
 def one_row(duck_relation) -> tuple:

@@ -20,7 +20,8 @@ import pytest
 import batcher as bt
 from batcher import col
 from batcher.kyber.optimizer import Optimizer
-from batcher.kyber.rules.pushdown import _column_constraints, infer_join_predicates
+from batcher.kyber.rules.pushdown import infer_join_predicates
+from batcher.kyber.rules.pushdown.constraints import column_constraints
 from batcher.plan.logical import Filter, Join
 
 pytestmark = pytest.mark.unit
@@ -64,9 +65,9 @@ def test_a_full_join_mirrors_nothing():
 
 def test_a_constraint_is_traced_through_a_group_key():
     grouped = _key_filtered_left().group_by("k").agg(s=col("a").sum())
-    found = _column_constraints(grouped._plan, "k")
+    found = column_constraints(grouped._plan, "k")
     assert found, "a constraint below a group key holds for every group"
-    assert _column_constraints(grouped._plan, "s") == [], "an aggregate output proves nothing"
+    assert column_constraints(grouped._plan, "s") == [], "an aggregate output proves nothing"
 
 
 def test_a_group_key_constraint_mirrors_across_an_inner_join():

@@ -441,9 +441,26 @@ fn path_to<'a>(from: &'a RelOp, target: &RelOp) -> Vec<&'a RelOp> {
 /// anti join's output does not carry the right side's columns at all. Restricting to `Inner` is
 /// what makes "the value came from one input row" true without further reasoning.
 fn sink_target<'a>(probe: &'a RelOp, key: &str) -> (&'a RelOp, String) {
+    sink_until(probe, key, None)
+}
+
+/// The column of `build` a probe key's value is read from, when [`sink_target`]'s descent from
+/// `probe` passes through `build`: the inner join above it takes the value from one of that build
+/// side's rows (see [`sink_target`] for why), so every value the key holds is one `build` holds in
+/// that column.
+fn build_column(probe: &RelOp, key: &str, build: &RelOp) -> Option<String> {
+    let (node, name) = sink_until(probe, key, Some(build));
+    std::ptr::eq(node, build).then_some(name)
+}
+
+/// [`sink_target`], stopping early at `stop` if the descent reaches it.
+fn sink_until<'a>(probe: &'a RelOp, key: &str, stop: Option<&RelOp>) -> (&'a RelOp, String) {
     let mut node = probe;
     let mut name = key.to_string();
     loop {
+        if stop.is_some_and(|stop| std::ptr::eq(node, stop)) {
+            return (node, name);
+        }
         match node {
             RelOp::Filter { input, .. } => node = input,
             RelOp::Project { input, exprs } => {
@@ -655,6 +672,13 @@ const MIN_RESTRICTED_PER_PROVIDER_ROW: usize = 4;
 /// the `part` key set it is ~43M rows. At sf1000 the unrestricted builds were 78 GB against a
 /// 65 GB envelope; the plan was refused and run in passes, then killed.
 ///
+/// A probe key can also be one that a lower join on the spine takes from its build rows
+/// ([`build_column`]). It then holds only values that build side holds in that column, which
+/// restricts in the same way. TPC-H q5 is that shape: its join on `(c_custkey, c_nationkey)`
+/// probes with an `s_nationkey` carried up from the `supplier ⋈ nation ⋈ region` build, whose
+/// 199,889 rows at sf100 hold the five nations of ASIA, so the 15M-row `customer` build needs
+/// only the fifth of its rows in those nations.
+///
 /// The cost is ordering: a restricted build waits for its provider instead of being prepared
 /// beside it. So only a build side that scans [`MIN_RESTRICTED_PER_PROVIDER_ROW`] times its
 /// provider's rows, and at least [`MIN_RESTRICTED_BUILD_ROWS`], is delayed; scanned rows are an
@@ -716,7 +740,9 @@ pub(crate) fn restrict_builds(
     out
 }
 
-/// The first key position of join `t` traced to the same node and column as one of join `f`'s.
+/// The first key position of join `t` traced to the same node and column as one of join `f`'s,
+/// or, failing that, the first whose value an inner join on `t`'s probe side takes from `f`'s
+/// build rows ([`build_column`]).
 fn shared_key(
     joins: &[SpineJoin<'_>],
     traced: &[Vec<Option<(&RelOp, String)>>],
@@ -734,6 +760,19 @@ fn shared_key(
                     column: joins[t].right_keys[j].clone(),
                 });
             }
+        }
+    }
+    // `None` in `traced` marks a join that may not be reduced, so `t` must not be here either.
+    for (j, key) in joins[t].left_keys.iter().enumerate() {
+        if traced[t][j].is_none() {
+            continue;
+        }
+        if let Some(provider_key) = build_column(joins[t].probe, key, joins[f].build) {
+            return Some(BuildRestriction {
+                provider: f,
+                provider_key,
+                column: joins[t].right_keys[j].clone(),
+            });
         }
     }
     None
@@ -1622,5 +1661,90 @@ mod tests {
         providers.sort_unstable();
         assert_eq!(providers, [("p_pk", "ps_pk"), ("s_sk", "ps_sk")]);
         assert!(out[0].is_empty() && out[2].is_empty());
+    }
+
+    /// TPC-H q5's shape: the upper join probes with a column the lower join takes from its build
+    /// rows, so the lower build restricts the upper one on that column. The control keys the
+    /// upper join on a probe-side column instead, which the lower build says nothing about.
+    #[test]
+    fn a_build_restricts_on_a_column_it_hands_up_the_spine() {
+        let out = |side, name: &str, alias: &str| bc_ir::JoinOutputCol {
+            side,
+            name: name.into(),
+            alias: alias.into(),
+        };
+        let lower = RelOp::HashJoin {
+            left: Box::new(scan(0)),
+            right: Box::new(scan(1)),
+            left_keys: vec!["l_sk".into()],
+            right_keys: vec!["s_sk".into()],
+            join_type: JoinType::Inner,
+            output: vec![
+                out(bc_ir::JoinSide::Left, "l_ck", "l_ck"),
+                out(bc_ir::JoinSide::Right, "s_nk", "nk"),
+            ],
+            strategy: bc_ir::JoinStrategy::Hash,
+        };
+        let customer = scan(2);
+        let sources = vec![
+            vec![i64_batch(&[("l_sk", vec![1]), ("l_ck", vec![1])])],
+            vec![i64_batch(&[
+                ("s_sk", (0..1_000).collect()),
+                ("s_nk", (0..1_000).map(|i| i % 5).collect()),
+            ])],
+            vec![i64_batch(&[
+                ("c_ck", (0..300_000).collect()),
+                ("c_nk", (0..300_000).map(|i| i % 25).collect()),
+            ])],
+        ];
+        let RelOp::HashJoin { left, right, .. } = &lower else {
+            unreachable!()
+        };
+        let lower_keys = (vec!["l_sk".to_string()], vec!["s_sk".to_string()]);
+        let restricted = |upper_keys: &(Vec<String>, Vec<String>)| {
+            let joins = vec![
+                SpineJoin {
+                    probe: left,
+                    build: right,
+                    left_keys: &lower_keys.0,
+                    right_keys: &lower_keys.1,
+                    join_type: JoinType::Inner,
+                },
+                SpineJoin {
+                    probe: &lower,
+                    build: &customer,
+                    left_keys: &upper_keys.0,
+                    right_keys: &upper_keys.1,
+                    join_type: JoinType::Inner,
+                },
+            ];
+            let mut out = restrict_builds(&joins, &sources);
+            assert!(out[0].is_empty(), "the provider is prepared first");
+            out.swap_remove(1)
+        };
+        let keys = |l: &[&str], r: &[&str]| {
+            let owned = |k: &[&str]| k.iter().map(|k| (*k).to_string()).collect::<Vec<_>>();
+            (owned(l), owned(r))
+        };
+        let by_nation = restricted(&keys(&["l_ck", "nk"], &["c_ck", "c_nk"]));
+        let r = by_nation
+            .first()
+            .expect("customer is restricted by the supplier build");
+        assert_eq!(
+            (r.provider, r.provider_key.as_str(), r.column.as_str()),
+            (0, "s_nk", "c_nk")
+        );
+        let digest = r.digest(&sources[1][0]).expect("an Int64 key set digests");
+        let kept = apply(std::slice::from_ref(&digest), sources[2][0].clone()).unwrap();
+        assert_eq!(
+            kept.num_rows(),
+            60_000,
+            "the customers of the five nations held"
+        );
+        let by_customer = restricted(&keys(&["l_ck"], &["c_ck"]));
+        assert!(
+            by_customer.is_empty(),
+            "a probe-side column restricts nothing"
+        );
     }
 }

@@ -1,0 +1,152 @@
+"""The support status of each capability awaiting a live run, and the proof its badge needs.
+
+`tests/PENDING_VERIFICATION.md` lists every public capability that has passed only against
+fakes, each with the command that would run it against the real system (review action CN01).
+This reads that list and does two things.
+
+``check``: every entry's commands name test files that exist, and every environment variable a
+command sets is one its test file reads, so the command runs the test rather than skipping it.
+An entry with no such command must say ``Missing fixture:`` and why.
+
+``render``: writes `tests/SUPPORT_STATUS.md`, one row per entry with its badge. The badge reads
+``live-verified`` only from evidence: a JUnit file at ``tests/live_runs/<id>.xml`` from the
+entry's own test file, with at least one test passed and none skipped or failed, written within
+`EXPIRES_DAYS`. A pass against fakes, or a live test that skipped for want of credentials, cannot
+earn it, and a pass past its expiry reads ``expired``.
+
+Usage:
+    python tools/support_status.py check
+    python tools/support_status.py render
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import re
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+PENDING = REPO / "tests" / "PENDING_VERIFICATION.md"
+STATUS = REPO / "tests" / "SUPPORT_STATUS.md"
+LIVE_RUNS = REPO / "tests" / "live_runs"
+
+#: How long a live run keeps an entry's badge: a service changes under a connector.
+EXPIRES_DAYS = 90
+
+_ENTRY = re.compile(r"^- (AP-\d+) (.+?)(?:: | \()")
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One capability on the pending list."""
+
+    id: str
+    name: str
+    commands: tuple[str, ...]
+    missing_fixture: str | None
+
+    @property
+    def tests(self) -> list[str]:
+        return sorted({t for cmd in self.commands for t in re.findall(r"tests/[\w/]+\.py", cmd)})
+
+
+def entries(text: str | None = None) -> list[Entry]:
+    """Every entry of the pending list, in its order."""
+    out = []
+    for line in (text if text is not None else PENDING.read_text()).splitlines():
+        found = _ENTRY.match(line)
+        if not found:
+            continue
+        run = line.split(" Run: ", 1)[1] if " Run: " in line else ""
+        commands = tuple(c for c in re.findall(r"`([^`]+)`", run) if "pytest" in c)
+        missing = re.search(r"Missing fixture: ([^.]+)", line)
+        out.append(Entry(found[1], found[2], commands, missing[1] if missing else None))
+    return out
+
+
+def problems(entry: Entry) -> list[str]:
+    """Why `entry` has neither a runnable command nor a stated missing fixture."""
+    if not entry.commands:
+        return [] if entry.missing_fixture else [f"{entry.id}: no command and no missing fixture"]
+    out = []
+    for cmd in entry.commands:
+        for test in re.findall(r"tests/[\w/]+\.py", cmd):
+            path = REPO / test
+            if not path.is_file():
+                out.append(f"{entry.id}: {test} does not exist")
+                continue
+            source = path.read_text()
+            for var in re.findall(r"\b([A-Z][A-Z0-9_]+)=", cmd):
+                if var not in source:
+                    out.append(f"{entry.id}: {test} never reads {var}, so the command skips it")
+    return out
+
+
+def badge(entry: Entry, today: dt.date, live_runs: Path = LIVE_RUNS) -> tuple[str, str]:
+    """``(badge, last live run)`` for `entry`, from its evidence file alone."""
+    evidence = live_runs / f"{entry.id}.xml"
+    if not evidence.is_file():
+        return "unverified: fakes only", ""
+    root = ET.parse(evidence).getroot()
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+    stamps = [s.get("timestamp") for s in suites if s.get("timestamp")]
+    passed = skipped = failed = 0
+    modules = {t.removesuffix(".py").replace("/", ".") for t in entry.tests}
+    for case in root.iter("testcase"):
+        owner = case.get("classname", "")
+        if not any(owner == m or owner.startswith(f"{m}.") for m in modules):
+            continue  # a test that is not this entry's live test proves nothing about it
+        if case.find("skipped") is not None:
+            skipped += 1
+        elif case.find("failure") is not None or case.find("error") is not None:
+            failed += 1
+        else:
+            passed += 1
+    if not stamps or passed == 0 or skipped or failed:
+        return "unverified: the recorded run did not pass live", ""
+    ran = dt.datetime.fromisoformat(min(stamps)).date()
+    if (today - ran).days > EXPIRES_DAYS:
+        return f"expired: live run {ran}", ran.isoformat()
+    return "live-verified", ran.isoformat()
+
+
+def render(today: dt.date | None = None) -> str:
+    """The status page, one row per entry."""
+    today = today or dt.date.today()
+    lines = [
+        "# Support status",
+        "",
+        "Generated by `tools/support_status.py render` from `PENDING_VERIFICATION.md` and",
+        "`live_runs/`; do not edit. A badge reads live-verified only from a recorded live run of",
+        f"the entry's own test that passed with nothing skipped, within {EXPIRES_DAYS} days.",
+        "",
+        "| Entry | Capability | Status | Last live run | Command |",
+        "|---|---|---|---|---|",
+    ]
+    for entry in entries():
+        status, ran = badge(entry, today)
+        missing = f"missing fixture: {entry.missing_fixture}"
+        command = f"`{entry.commands[0]}`" if entry.commands else missing
+        lines.append(f"| {entry.id} | {entry.name} | {status} | {ran} | {command} |")
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=("check", "render"))
+    args = parser.parse_args()
+    if args.command == "check":
+        found = [p for entry in entries() for p in problems(entry)]
+        print("\n".join(found) or f"support status: {len(entries())} entries, all runnable")
+        return 1 if found else 0
+    STATUS.write_text(render())
+    print(f"wrote {STATUS.relative_to(REPO)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

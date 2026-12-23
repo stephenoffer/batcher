@@ -23,7 +23,7 @@ from _harness import assert_same
 pytestmark = pytest.mark.differential
 
 #: DuckDB's spelling of "how many words", reused by the oracles that divide by it.
-WC = "len(list_filter(str_split_regex(s, '\\s+'), x -> x != ''))"
+WC = "len(list_filter(str_split_regex(s, '\\s+'), lambda x: x != ''))"
 
 # Every shape that could separate a whitespace split from a regex: runs of spaces, tabs and
 # newlines, leading and trailing whitespace, an all-blank string, an empty string, and null.
@@ -55,7 +55,7 @@ def test_word_count_still_matches_the_regex_it_replaced(duck):
     assert_same(
         out,
         duck.sql(
-            "SELECT len(list_filter(regexp_split_to_array(s, '\\s+'), x -> x != '')) AS v,"
+            "SELECT len(list_filter(regexp_split_to_array(s, '\\s+'), lambda x: x != '')) AS v,"
             " row FROM t"
         ),
     )
@@ -69,7 +69,8 @@ def test_word_count_matches_a_split_and_measure(duck):
     assert_same(
         out,
         duck.sql(
-            "SELECT len(list_filter(str_split_regex(s, '\\s+'), x -> x != '')) AS v, row FROM t"
+            "SELECT len(list_filter(str_split_regex(s, '\\s+'), lambda x: x != '')) AS v, "
+            "row FROM t"
         ),
     )
 
@@ -112,9 +113,9 @@ def test_alpha_word_ratio_matches_a_filtered_word_list(duck):
     assert_same(
         out,
         duck.sql(
-            "SELECT len(list_filter(w, x -> regexp_matches(x, '[a-zA-Z]'))) * 1.0 "
+            "SELECT len(list_filter(w, lambda x: regexp_matches(x, '[a-zA-Z]'))) * 1.0 "
             "/ nullif(len(w), 0) AS v, row FROM ("
-            "  SELECT list_filter(str_split_regex(s, '\\s+'), x -> x != '') AS w, row FROM t)"
+            "  SELECT list_filter(str_split_regex(s, '\\s+'), lambda x: x != '') AS w, row FROM t)"
         ),
     )
 
@@ -128,21 +129,21 @@ def test_bullet_and_ellipsis_line_ratios_match_a_filtered_line_list(duck):
     assert_same(
         bullets,
         duck.sql(
-            "SELECT len(list_filter(l, x -> regexp_matches("
+            "SELECT len(list_filter(l, lambda x: regexp_matches("
             "  x, '^[-*\\x{2022}\\x{2023}\\x{2043}\\x{2219}]'))) * 1.0 "
             "/ nullif(len(l), 0) AS v, row FROM ("
-            "  SELECT list_filter(list_transform(str_split(s, chr(10)), x -> trim(x)),"
-            "                     x -> x != '') AS l, row FROM t)"
+            "  SELECT list_filter(list_transform(str_split(s, chr(10)), lambda x: trim(x)),"
+            "                     lambda x: x != '') AS l, row FROM t)"
         ),
     )
     ellipses = ds.select(v=bt.col("s").str.ellipsis_line_ratio(), row=bt.col("row")).collect()
     assert_same(
         ellipses,
         duck.sql(
-            "SELECT len(list_filter(l, x -> x LIKE '%...' OR x LIKE '%…')) * 1.0 "
+            "SELECT len(list_filter(l, lambda x: x LIKE '%...' OR x LIKE '%…')) * 1.0 "
             "/ nullif(len(l), 0) AS v, row FROM ("
-            "  SELECT list_filter(list_transform(str_split(s, chr(10)), x -> trim(x)),"
-            "                     x -> x != '') AS l, row FROM t)"
+            "  SELECT list_filter(list_transform(str_split(s, chr(10)), lambda x: trim(x)),"
+            "                     lambda x: x != '') AS l, row FROM t)"
         ),
     )
 
@@ -157,9 +158,9 @@ def test_stopword_count_matches_a_distinct_membership_count(duck):
         duck.sql(
             "SELECT CASE WHEN s IS NULL THEN NULL ELSE len(list_filter("
             "  ['the','be','to','of','and','that','have','with'],"
-            "  sw -> list_contains(list_distinct(list_transform("
-            "     list_filter(str_split_regex(lower(s), '\\s+'), x -> x != ''),"
-            "     x -> regexp_replace(x, '^[^a-z0-9]+|[^a-z0-9]+$', '', 'g'))), sw))) END"
+            "  lambda sw: list_contains(list_distinct(list_transform("
+            "     list_filter(str_split_regex(lower(s), '\\s+'), lambda x: x != ''),"
+            "     lambda x: regexp_replace(x, '^[^a-z0-9]+|[^a-z0-9]+$', '', 'g'))), sw))) END"
             " AS v, row FROM t"
         ),
     )

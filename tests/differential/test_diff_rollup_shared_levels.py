@@ -11,14 +11,19 @@ the grand total groups a key by.
 
 from __future__ import annotations
 
+import math
 import re
 from decimal import Decimal
 
+import numpy as np
 import pyarrow as pa
 import pytest
 
 import batcher as bt
 from _harness import assert_same_for_query
+from batcher.api import multi_group
+from batcher.plan.logical import Aggregate, Join, Window
+from batcher.plan.visitor import walk
 
 pytestmark = pytest.mark.differential
 
@@ -47,6 +52,8 @@ _AGGS = (
     "avg(f.v) AS av, avg(f.f) AS af"
 )
 
+_PLAIN_AGGS = "count(*) AS n, count(f) AS nf, sum(f) AS s, min(f) AS lo, max(f) AS hi, avg(f) AS af"
+
 _RANKED = (
     "SELECT d.region, d.city, sum(f.v) AS s, grouping(d.region) + grouping(d.city) AS lvl, "
     "rank() OVER (PARTITION BY grouping(d.region) + grouping(d.city), "
@@ -72,12 +79,26 @@ _QUERIES = [
     "HAVING count(*) > 1",
 ]
 
+# A plain table, which shares the finest aggregate only once it is large enough to pay for the
+# extra run; `_shared` lowers that floor so these eight rows take the shared path. Both keys
+# hold genuine nulls, which a level's subtotal null must not merge with.
+_PLAIN_QUERIES = [
+    f"SELECT k, v, {_PLAIN_AGGS} FROM fact GROUP BY CUBE(k, v)",
+    f"SELECT k, v, {_PLAIN_AGGS} FROM fact WHERE v > 1000 GROUP BY ROLLUP(k, v)",
+    f"SELECT k, {_PLAIN_AGGS} FROM fact GROUP BY GROUPING SETS ((k), ())",
+]
+
 
 def _session() -> bt.Session:
     s = bt.Session()
     s.register("fact", _FACT)
     s.register("dim", _DIM)
     return s
+
+
+@pytest.fixture
+def _shared(monkeypatch):
+    monkeypatch.setattr(multi_group, "_MIN_SHARED_ROW_LEVELS", 0)
 
 
 @pytest.mark.parametrize("query", _QUERIES)
@@ -88,35 +109,57 @@ def test_shared_levels_match_duckdb(duck, query):
     assert_same_for_query(got, duck.sql(query), query)
 
 
-def test_the_levels_really_share_one_aggregate():
-    """The positive control: without it every case above could pass on the old lowering."""
-    from batcher.plan.logical import Aggregate
-    from batcher.plan.visitor import walk
+@pytest.mark.parametrize("query", _PLAIN_QUERIES)
+def test_plain_shared_levels_match_duckdb(duck, query, _shared):
+    duck.register("fact", _FACT)
+    got = _session().sql(query).collect()
+    assert_same_for_query(got, duck.sql(query), query)
+    assert _shared_aggregates(_session().sql(query)._plan), "the case must take the shared path"
 
-    plan = _session().sql(_QUERIES[0])._plan
-    shared = [
+
+def _shared_aggregates(plan) -> list[Aggregate]:
+    return [
         n
         for n in walk(plan)
         if isinstance(n, Aggregate)
         and any(re.fullmatch(r"__lvl_\d+", s.alias) for s in n.aggregates)
     ]
+
+
+def test_the_levels_really_share_one_aggregate():
+    """The positive control: without it every case above could pass on the old lowering."""
+    shared = _shared_aggregates(_session().sql(_QUERIES[0])._plan)
     assert len(shared) == 3, "ROLLUP(a, b) has three levels, each reading the shared aggregate"
     assert len({id(n) for n in shared}) == 1, "the levels must read one and the same aggregate"
 
 
+@pytest.mark.parametrize(("extra", "shares"), [(0, False), (1, True)])
+def test_a_plain_table_shares_once_it_pays(extra, shares):
+    """No join or aggregate beneath the levels: the shared form applies past a size floor.
+
+    It used to apply only above a join or an aggregate, so a `CUBE` over a plain table grouped
+    the whole input once per level: eight full group-bys for a three-key cube over 6M rows.
+    Below the floor, the extra engine run the shared aggregate costs outweighs the re-reads it
+    saves, and each level groups the input on its own.
+    """
+    # CUBE(k, v) has four levels, so three re-reads of every row are at stake.
+    rows = math.ceil(multi_group._MIN_SHARED_ROW_LEVELS / 3) - 1 + extra
+    table = pa.table({"k": np.arange(rows) % 7, "v": np.arange(rows) % 5})
+    s = bt.Session()
+    s.register("t", table)
+    shared = _shared_aggregates(s.sql("SELECT k, v, sum(v) AS s FROM t GROUP BY CUBE(k, v)")._plan)
+    if shares:
+        assert len(shared) == 4, "CUBE(k, v) has four levels, each reading the shared aggregate"
+        assert len({id(n) for n in shared}) == 1
+    else:
+        assert shared == []
+
+
 def test_windowed_levels_share_one_aggregate():
     """The windowed levels read the shared aggregate too, not three copies of the join."""
-    from batcher.plan.logical import Aggregate, Join, Window
-    from batcher.plan.visitor import walk
-
     plan = _session().sql(_RANKED)._plan
     assert any(isinstance(n, Window) for n in walk(plan)), "the case must carry its window"
-    shared = [
-        n
-        for n in walk(plan)
-        if isinstance(n, Aggregate)
-        and any(re.fullmatch(r"__lvl_\d+", s.alias) for s in n.aggregates)
-    ]
+    shared = _shared_aggregates(plan)
     assert len(shared) == 3 and len({id(n) for n in shared}) == 1
     joins = {id(n) for n in walk(plan) if isinstance(n, Join)}
     assert len(joins) == 1, "the join runs once, under the shared aggregate"

@@ -69,7 +69,7 @@ def _optimize(plan, sources, ctx, *, hardware=None):
     # attempt for a missed count()/is_empty() collected them, so a terminal op reads each
     # source's footer once across both passes.
     source_stats = planning_source_stats(sources, ctx.hub, plan, ctx.source_stats)
-    phases.record("collect_source_stats", time.perf_counter() - mark)
+    phases.record("collect_source_stats", time.perf_counter() - mark, profile=ctx.profile)
 
     phases.begin("kyber.optimize_full")
     mark = time.perf_counter()
@@ -82,7 +82,7 @@ def _optimize(plan, sources, ctx, *, hardware=None):
     result = kyber.optimize_full(
         plan, sources=sources, hub=ctx.hub, source_stats=source_stats, hardware=hardware
     )
-    phases.record("kyber.optimize_full", time.perf_counter() - mark)
+    phases.record("kyber.optimize_full", time.perf_counter() - mark, profile=ctx.profile)
     return result
 
 

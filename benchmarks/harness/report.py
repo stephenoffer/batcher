@@ -10,6 +10,7 @@ report with it.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import signal
@@ -18,6 +19,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from .compare import ENGINE_MARK, CompareResult, EngineResult, _lost_check
+from .promotions import UNEXPLAINED
 
 if TYPE_CHECKING:  # `summary` imports this module for `cell_status`
     from .summary import Summary
@@ -142,6 +144,8 @@ def print_table(results: list[CompareResult], engines: list[str]) -> None:
         for r in notes:
             print(f"[{r.status}] {r.name}: {r.note}")
 
+    print_type_differences(results)
+
     # Say what the refusal means, but only when one is on screen — an unexplained `n/c`
     # reads as a missing timing, which is the one thing it is not.
     print_distribution(results, engines)
@@ -155,6 +159,30 @@ def print_table(results: list[CompareResult], engines: list[str]) -> None:
             "information (the engines agree; nothing was compared), UNVERIFIED a result\n"
             "      nothing checked."
         )
+
+
+def print_type_differences(results: list[CompareResult]) -> None:
+    """Count the columns typed differently from the reference, and list any no policy explains.
+
+    A type difference never fails a row (`promotions`), so without this line a column that
+    changed type would pass unseen. Silent when there are none.
+    """
+    found = [
+        (r.name, engine, diff)
+        for r in results
+        for engine, er in r.engines.items()
+        for diff in er.type_differences
+    ]
+    if not found:
+        return
+    unexplained = [f for f in found if f[2].endswith(f"({UNEXPLAINED})")]
+    print()
+    print(
+        f"type differences from the reference: {len(found) - len(unexplained)} permitted by a "
+        f"policy in harness/promotions.py, {len(unexplained)} unexplained"
+    )
+    for case, engine, diff in unexplained:
+        print(f"  {case} {engine}: {diff}")
 
 
 def run_failures(results: list[CompareResult]) -> list[CompareResult]:
@@ -181,12 +209,13 @@ def run_failures(results: list[CompareResult]) -> list[CompareResult]:
 
 
 def print_distribution(results: list[CompareResult], engines: list[str]) -> None:
-    """Print first-call, median, p95 and in-process CPU per engine beside the best-of-N.
+    """Print each phase of every engine's timing: first call, warm-up, best, median, p95, CPU.
 
     The main table is best-of-N, the optimistic tail. This one is what a reader needs to
     judge it: the cold first call (the only run that meets empty caches and no learned
-    state), the median and 95th percentile of the timed runs, and the CPU time the best run
-    used in this process — a wall-clock win bought with more cores shows up here.
+    state), the warm-up (the first run on a warm plan), the median and 95th percentile of the
+    timed rounds, and the CPU time the best run used in this process: a wall-clock win bought
+    with more cores shows up here. The p95 is ``-`` below `P95_MIN_SAMPLES` rounds.
     """
     rows = []
     for r in results:
@@ -194,11 +223,11 @@ def print_distribution(results: list[CompareResult], engines: list[str]) -> None
             er = r.engines.get(e)
             if er is None or not er.samples_ms:
                 continue
-            cells = [er.first_ms, er.ms, er.median_ms, er.p95_ms, er.cpu_ms]
+            cells = [er.first_ms, er.warm_ms, er.ms, er.median_ms, er.p95_ms, er.cpu_ms]
             rows.append([r.name, e, *("-" if v is None else f"{v:.1f}" for v in cells)])
     if not rows:
         return
-    headers = ["query", "engine", "first_ms", "best_ms", "median_ms", "p95_ms", "cpu_ms"]
+    headers = ["query", "engine", "first_ms", "warm_ms", "best_ms", "median_ms", "p95_ms", "cpu_ms"]
     widths = [max(len(h), *(len(row[i]) for row in rows)) for i, h in enumerate(headers)]
     print()
     print("timing distribution (cpu_ms is in-process only; out-of-process engines under-report):")
@@ -264,8 +293,12 @@ def case_payload(result: CompareResult) -> dict[str, Any]:
                 "error": er.error,
                 "correct": er.correct,
                 "first_ms": er.first_ms,
+                "warm_ms": er.warm_ms,
                 "samples_ms": er.samples_ms,
                 "cpu_ms": er.cpu_ms,
+                "checks": er.checks,
+                "type_differences": er.type_differences,
+                "plan": er.plan,
             }
             for name, er in result.engines.items()
         },
@@ -284,6 +317,7 @@ def write_run_record(
     args: dict[str, Any],
     runs: list[list[CompareResult]],
     summaries: list[list[Summary]],
+    manifest: dict[str, Any] | None = None,
 ) -> None:
     """Write a whole run -- machine, arguments, and every case of every repeat -- as JSON.
 
@@ -292,11 +326,22 @@ def write_run_record(
     each repeat's cases with their per-sample timings, *including* the ``FAILED``, ``ERROR``
     and ``KILLED`` rows a geomean leaves out, because a denominator nobody can see is the
     thing a published ratio is most often wrong about.
+
+    `manifest` is what else a reader needs to reproduce the run (see ``manifest.py``). A
+    plan is stored once under ``plans``, keyed by its SHA-256, and each case names its plan
+    by that key: repeats and recurring plans would otherwise copy the same text many times.
     """
+    plans: dict[str, str] = {}
+    cases = [[case_payload(r) for r in run] for run in runs]
+    for engine in (e for run in cases for case in run for e in case["engines"].values()):
+        if engine["plan"] is not None:
+            key = hashlib.sha256(engine["plan"].encode()).hexdigest()
+            plans[key], engine["plan"] = engine["plan"], key
     record = {
         "fingerprint": fingerprint,
         "args": args,
-        "runs": [[case_payload(r) for r in run] for run in runs],
+        "manifest": {**(manifest or {}), "plans": plans},
+        "runs": cases,
         "summaries": [[dataclasses.asdict(s) for s in run] for run in summaries],
     }
     with open(path, "w", encoding="utf-8") as fh:
@@ -319,7 +364,11 @@ def _parse_result(line: str) -> CompareResult:
             correct=er.get("correct"),
             first_ms=er.get("first_ms"),
             samples_ms=list(er.get("samples_ms") or []),
+            warm_ms=er.get("warm_ms"),
             cpu_ms=er.get("cpu_ms"),
+            checks=dict(er.get("checks") or {}),
+            type_differences=list(er.get("type_differences") or []),
+            plan=er.get("plan"),
         )
     return result
 

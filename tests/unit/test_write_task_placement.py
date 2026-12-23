@@ -35,7 +35,8 @@ def _sched(task_cpus: float = 0.5) -> dict:
     query. Removing the share here keeps those assertions reading as they did rather than
     restating it four times.
     """
-    opts = _write_task_scheduling(task_cpus)
+    with _write_task_scheduling(task_cpus) as scheduling:
+        opts = dict(scheduling)
     assert opts.pop("num_cpus") == task_cpus
     return opts
 
@@ -52,6 +53,8 @@ def fleet(monkeypatch):
         return state["yielded"]
 
     monkeypatch.setattr(mod, "yield_session_fleet", yield_session_fleet)
+    # A full cluster, which is the only case these accommodations exist for.
+    monkeypatch.setattr(mod, "cluster_can_place", lambda needed_cpus: False)
     monkeypatch.setattr(mod, "held_placement_group", lambda: state["pg"])
     return state
 

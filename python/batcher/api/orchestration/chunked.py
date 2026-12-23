@@ -147,7 +147,7 @@ def run_chunked(
         feedback=ctx.hub,
         profile=ctx.profile,
     )
-    phases.record("core.execute.chunked", time.perf_counter() - mark)
+    phases.record("core.execute.chunked", time.perf_counter() - mark, profile=ctx.profile)
     if batches is None:
         return None
     return pa.Table.from_batches(

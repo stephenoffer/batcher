@@ -138,6 +138,9 @@ fn execute_plan_metered(
     engine_config: &str,
     query_id: Option<&str>,
 ) -> PyResult<(Vec<PyArrowType<RecordBatch>>, String)> {
+    // Timed so a profile can name the plan parse and input normalization (`setup_ns`)
+    // and the output assembly (`finish_ns`), both outside the executor's own `wall_ns`.
+    let setup_started = std::time::Instant::now();
     let ExecSetup {
         plan,
         sources,
@@ -147,6 +150,7 @@ fn execute_plan_metered(
         budget,
         materialize_fits,
     } = prepare_exec(plan_json, sources, engine_config, query_id)?;
+    let setup_ns = elapsed_ns(setup_started);
     // Started outside `detach` (pyo3 0.25's `allow_threads`) so it brackets *everything* the executor does,
     // including a streaming-to-materializing hand-off. This is the one boundary that sees
     // every tier, which is why the whole-execution resource measurement is taken here rather
@@ -181,12 +185,20 @@ fn execute_plan_metered(
             }
         })
         .map_err(errors::interp_to_pyerr)?;
-    let metrics = metrics.with_query(query_watch);
+    let mut metrics = metrics.with_query(query_watch);
+    let finish_started = std::time::Instant::now();
     let out = bc_interp::coalesce_small_batches(rebase_nested_offsets(narrow_output(out, &narrow)));
+    metrics.query.setup_ns = setup_ns;
+    metrics.query.finish_ns = elapsed_ns(finish_started);
     Ok((
         out.into_iter().map(PyArrowType).collect(),
         metrics.to_json(),
     ))
+}
+
+/// Nanoseconds since `started`, saturating rather than wrapping on an absurd interval.
+fn elapsed_ns(started: std::time::Instant) -> u64 {
+    u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Shared setup for the execute entry points: parse the plan + engine config and
@@ -414,7 +426,7 @@ pub(crate) fn to_pyerr<E: std::fmt::Display>(e: E) -> PyErr {
 /// the join key (every group is whole in this bucket, so it can be finalized here),
 /// `false` to emit partial state for a cross-bucket `combine_finalize` on the driver.
 #[pyfunction]
-#[pyo3(signature = (plan_json, sources, group_keys_json, aggregates_json, engine_config="", finalize=false))]
+#[pyo3(signature = (plan_json, sources, group_keys_json, aggregates_json, engine_config="", finalize=false, query_id=None))]
 fn execute_plan_aggregated(
     py: Python<'_>,
     plan_json: &str,
@@ -423,6 +435,7 @@ fn execute_plan_aggregated(
     aggregates_json: &str,
     engine_config: &str,
     finalize: bool,
+    query_id: Option<&str>,
 ) -> PyResult<PyArrowType<RecordBatch>> {
     let ExecSetup {
         plan,
@@ -430,7 +443,7 @@ fn execute_plan_aggregated(
         opts,
         narrow,
         ..
-    } = prepare_exec(plan_json, sources, engine_config, None)?;
+    } = prepare_exec(plan_json, sources, engine_config, query_id)?;
     let group_keys = parse_group_keys(group_keys_json)?;
     let aggregates = parse_aggregates(aggregates_json)?;
     let out = py.detach(|| {

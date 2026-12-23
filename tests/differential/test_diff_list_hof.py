@@ -25,13 +25,13 @@ def _data():
 def test_transform_matches_duckdb(duck):
     duck.register("t", _data())
     got = bt.from_arrow(_data()).select(r=col("a").list.transform(element() * 2 + 1)).collect()
-    assert_same(got, duck.sql("SELECT list_transform(a, x -> x * 2 + 1) AS r FROM t"))
+    assert_same(got, duck.sql("SELECT list_transform(a, lambda x: x * 2 + 1) AS r FROM t"))
 
 
 def test_filter_matches_duckdb(duck):
     duck.register("t", _data())
     got = bt.from_arrow(_data()).select(r=col("a").list.filter(element() > 2)).collect()
-    assert_same(got, duck.sql("SELECT list_filter(a, x -> x > 2) AS r FROM t"))
+    assert_same(got, duck.sql("SELECT list_filter(a, lambda x: x > 2) AS r FROM t"))
 
 
 def test_transform_then_filter_chains():

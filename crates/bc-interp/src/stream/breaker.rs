@@ -335,7 +335,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
                 // Measured rather than estimated, which matters: the planner's fallback for an
                 // unmeasured column is half the row count, and acting on that would fire the
                 // exit on exactly the shape where the dense direct-map already wins by 4.9x.
-                // This is the same shape `agg_par.rs` uses to pick an aggregate strategy on a
+                // This is the same shape `agg_par::shape_from_sample` uses to pick an aggregate strategy on a
                 // measured reduction ratio.
                 //
                 // So: drain the rest and dedup the ordinary way. `parallel_distinct` emits

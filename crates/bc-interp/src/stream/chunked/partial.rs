@@ -252,6 +252,69 @@ mod tests {
         }
     }
 
+    /// Hands out its units in order and cancels `token` once `cancel_after` have been read.
+    struct CancelMidway {
+        units: Vec<Vec<RecordBatch>>,
+        token: Option<bc_resource::CancelToken>,
+        cancel_after: usize,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::stream::UnitSource for CancelMidway {
+        fn units(&self) -> usize {
+            self.units.len()
+        }
+        fn read(&self, unit: usize) -> Result<Vec<RecordBatch>, InterpError> {
+            let read = self
+                .reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            if read == self.cancel_after {
+                self.token.as_ref().map(bc_resource::CancelToken::cancel);
+            }
+            Ok(self.units[unit].clone())
+        }
+    }
+
+    /// One worker folding eight units, with the cancel landing after the second is read.
+    fn fold_cancelled_midway(cancel: bool) -> (Result<(), InterpError>, usize) {
+        let token = cancel.then(bc_resource::CancelToken::new);
+        let src = CancelMidway {
+            units: (0..8)
+                .map(|c| vec![fact(c * 1_000, (c + 1) * 1_000)])
+                .collect(),
+            token: token.clone(),
+            cancel_after: 2,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let opts = ExecOptions {
+            cancel: token,
+            ..ExecOptions::default()
+        };
+        let got =
+            partial_aggregate_units(&map(1.0), &keys(), &aggs(), &carrier(), 0, &src, 1, &opts);
+        let reads = src.reads.load(std::sync::atomic::Ordering::Relaxed);
+        (got.map(|_| ()), reads)
+    }
+
+    /// The fold checked for a cancel once, before it began, and a worker's range is its whole
+    /// share of the partition: a Flight worker folding the map side of a cancelled distributed
+    /// aggregate read the rest of its partition before it noticed.
+    #[test]
+    fn a_cancel_stops_the_fold_between_morsels() {
+        let (uncancelled, all) = fold_cancelled_midway(false);
+        assert!(
+            uncancelled.is_ok() && all == 8,
+            "the control folds every unit: {all}"
+        );
+        let (got, reads) = fold_cancelled_midway(true);
+        assert!(matches!(got, Err(InterpError::Cancelled)), "{got:?}");
+        assert!(
+            reads < 8,
+            "the fold read all {reads} units after the cancel"
+        );
+    }
+
     #[test]
     fn no_units_is_the_typed_empty_partial() {
         let (partial, _) = partial_aggregate_units(

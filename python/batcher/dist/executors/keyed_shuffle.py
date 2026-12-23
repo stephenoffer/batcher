@@ -105,8 +105,7 @@ def keyed_row_shuffle(
         with no `above` — a `MaterializedSource` over the reducers' output, which owns
         `work_dir` and reclaims it on `cleanup()`.
     """
-    from batcher.carbonite.resilience import gather_with_backups
-    from batcher.dist.executors.ray_runtime import speculation_policy
+    from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
     from batcher.dist.shuffle_io import distributed_work_dir
 
     _ensure_ray(workers)

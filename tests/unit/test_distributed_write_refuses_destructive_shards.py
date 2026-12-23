@@ -15,6 +15,8 @@ turn, which is exactly the order in which shard 0 got its write in before the ot
 
 from __future__ import annotations
 
+import contextlib
+
 import pyarrow as pa
 import pytest
 
@@ -92,7 +94,9 @@ def written(monkeypatch) -> list[int]:
         ray_runtime, "gather_map_results", lambda launch, n, **_k: [launch(i) for i in range(n)]
     )
     monkeypatch.setattr(dist_write, "_write_task_cpus", lambda: 1.0)
-    monkeypatch.setattr(dist_write, "_write_task_scheduling", lambda cpus: {})
+    monkeypatch.setattr(
+        dist_write, "_write_task_scheduling", lambda cpus: contextlib.nullcontext({})
+    )
     monkeypatch.setattr(
         partition_io, "partition_descriptors", lambda source, workers, **_k: [{}] * workers
     )

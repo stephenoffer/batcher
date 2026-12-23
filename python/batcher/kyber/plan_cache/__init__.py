@@ -34,6 +34,22 @@ Three more things go into the key, each because it can change the plan Kyber cho
   smoothed average moved in its fourth decimal. The `MetadataHub` itself is keyed by object
   identity, so resetting it invalidates every entry.
 
+Every input is one of three kinds, and the kind decides how the key may treat it:
+
+* **Result-changing**: the plan's IR with each scan's schema (`LogicalPlan.content_key`, so
+  a column's type, a timestamp's zone included), the governance rewrite (`enforce` runs when
+  the scan is created, so it is part of the plan), and the sources' identity. Keyed exactly.
+* **Proof-changing**: the data facts a zone-map or metadata proof reads (bounds, counts, exact
+  distinct counts, blooms) in `source_stats`, collected per content version of each source.
+  Keyed exactly, with the measured distributions removed (`keys._measured_free`).
+* **Cost-only**: the learning generation, the cost calibration, read costs and measured column
+  distributions, bucketed so that jitter keeps hitting; and the execution, memory and
+  distributed settings the resource annotation reads, which are not keyed at all.
+
+A plan holding a user function has no IR and never runs the full optimizer, so it never
+enters the memo. Batcher has no collation setting. A change of each kind is held against
+the memo by `tests/unit/test_plan_cache_semantic_boundaries.py`.
+
 A hit returns exactly what a miss computes. Correctness does not depend on the key being
 *complete* in the "captures every input" sense — an over-broad key would return a plan
 optimized for slightly different statistics, which is still a **semantically correct** plan

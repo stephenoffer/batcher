@@ -21,6 +21,7 @@ Three responsibilities, one per module:
 from __future__ import annotations
 
 from .accepted import AcceptedResult
+from .classes import column_classes
 from .compare import (
     FLOAT_ATOL,
     FLOAT_RTOL,
@@ -29,17 +30,16 @@ from .compare import (
     CompareResult,
     EngineResult,
     RowSet,
-    column_classes,
     compare,
     results_match,
     rowsets_match,
     timing_order,
     to_rowset,
-    type_differences,
 )
 from .divergences import KNOWN_DIVERGENCES, Divergence, explain
 from .names import canonical_column_name, canonical_names
 from .order import OrderKey, order_keys_of, order_violation
+from .promotions import type_differences
 from .report import (
     RESULT_PREFIX,
     case_payload,

@@ -163,3 +163,35 @@ def test_narrowed_and_full_statistics_produce_the_same_plan(build, label):
     assert _narrowed_plan(dataset).to_ir() == with_full.to_ir(), (
         f"{label}: narrowed statistics produced a different plan than full ones"
     )
+
+
+@pytest.mark.parametrize(
+    ("build", "label"),
+    [
+        (lambda ds: ds.filter(col("x") > 2).select("y").distinct(), "distinct-over-filter"),
+        (lambda ds: ds.select("g", "y").distinct(), "distinct"),
+        (lambda ds: ds.group_by("g").agg(n=col("y").count()), "group-by"),
+        (lambda ds: ds.join(ds.select("g", z="y"), on="g").select("x", "z"), "self-join"),
+    ],
+)
+def test_an_estimator_given_its_plan_estimates_as_a_full_one(build, label):
+    """`build_estimator(..., plan)` bounds only the columns `plan` reads, a cost saving only.
+
+    The common-subplan analysis prices candidates with these row counts, so a column the
+    narrowing drops and the estimator then reads moves a reuse decision. Narrowing to the columns
+    `column_bounds_needed` names instead left TPC-DS q87 and q73 10-13% slower at sf1.
+    """
+    from batcher import core
+    from batcher.api.source_stats import build_estimator
+    from batcher.kyber import required_columns_per_source
+
+    hub = core.default_hub()
+    dataset = build(_ds())
+    full = build_estimator(dataset._sources, hub)
+    given = build_estimator(dataset._sources, hub, dataset._plan)
+    read = set().union(*required_columns_per_source(dataset._plan).values())
+    for node in walk(dataset._plan):
+        want, got = full.estimate(node), given.estimate(node)
+        assert got.rows == want.rows, f"{label}: {type(node).__name__} rows moved"
+        for name in read & set(want.columns):
+            assert got.columns.get(name) == want.columns[name], f"{label}: {name} moved"

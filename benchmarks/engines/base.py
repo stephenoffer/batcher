@@ -79,6 +79,11 @@ class Engine:
         needs to own `ray.init` take it.
         """
 
+    #: Whether the engine keeps the cluster reserved between its own calls. The harness then
+    #: times it in a block of its own and releases it (`release`) before another engine runs,
+    #: rather than interleaving the engines' rounds.
+    holds_cluster: bool = False
+
     def release(self) -> None:
         """Give up cluster-wide resources this engine is holding. Default: nothing.
 

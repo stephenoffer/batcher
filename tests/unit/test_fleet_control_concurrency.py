@@ -37,6 +37,7 @@ _CONTROL = {
     "drain_metrics": "the per-stage measurement pull the cost model learns from",
     "set_grant": "re-granting a warm fleet before the next query borrows it",
     "set_shm_peers": "`fleet._fleet` telling each worker whether a peer shares its node",
+    "cancel_plan": "the shuffle barrier stopping the calls a cancelled query has running",
 }
 
 #: Methods that run a shuffle stage. These are what the control group exists to not wait for,

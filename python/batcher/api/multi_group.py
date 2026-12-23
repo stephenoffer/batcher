@@ -24,7 +24,9 @@ finest aggregate is what reuse then materializes once. It is built here, where t
 stacked, rather than as a Kyber rule, because reuse matches repeated subtrees on the plan as
 written -- a sharing only the optimizer could see would never be materialized. Only aggregates
 with a partial form qualify (`agg_pushdown._PREAGG_MERGE`, plus `mean` as its sum/count pair
-over a numeric column); anything else keeps one independent aggregate per level.
+over a numeric column); anything else keeps one independent aggregate per level. So does a
+plain in-memory input too small to pay for the extra engine run the shared aggregate costs
+(`_pays_to_share`).
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from batcher.plan.logical import (
     LogicalPlan,
     Project,
     Projection,
+    Scan,
     Union,
     Window,
     share_sources,
@@ -57,6 +60,7 @@ from batcher.plan.visitor import walk
 
 if TYPE_CHECKING:
     from batcher.api.dataset import Dataset
+    from batcher.io.source import Source
 
 __all__ = ["MultiLevelGroupBy", "cube_levels", "grouping_bits", "rollup_levels", "stack_levels"]
 
@@ -149,7 +153,7 @@ def stack_levels(frames: Sequence[Dataset]) -> Dataset:
 
     plans, sources = share_sources([(f._plan, f._sources) for f in frames])
     union = Union(tuple(plans), False)
-    return Dataset(_share_level_input(union) or union, sources)
+    return Dataset(_share_level_input(union, sources) or union, sources)
 
 
 class MultiLevelGroupBy:
@@ -269,17 +273,48 @@ class MultiLevelGroupBy:
 #: Prefix of the shared aggregate's partial columns; also what marks a union already rewritten.
 _PARTIAL = "__lvl_"
 
+#: Below this many rows times extra levels, a plain in-memory input is cheaper to re-group per
+#: level than to summarize once. The shared aggregate is materialized by an engine round trip
+#: of its own (`api.subplan_reuse`), a fixed ~6 ms, and saves one re-read of the input per level
+#: past the first, ~1.2 ns a row. Fitted on a three-key `CUBE` (eight levels) over slices of
+#: TPC-H sf1 lineitem on a 64-core Anyscale node, warm, per-level against shared: 600 rows
+#: 4.4 against 10.7 ms, 600K rows 12.0 against 13.3 ms, 6M rows 60 against 17 ms.
+_MIN_SHARED_ROW_LEVELS = 5_000_000
 
-def _share_level_input(node: Union) -> LogicalPlan | None:
+
+def _pays_to_share(base: LogicalPlan, sources: Sequence[Source], levels: int) -> bool:
+    """Whether summarizing `base` once costs less than every level grouping it on its own.
+
+    A join or an aggregate in `base` always pays: each level would re-run it (TPC-DS q22's
+    11.7M-row inventory join, five times). A plain input pays once its rows, re-read by every
+    level past the first, outweigh the fixed cost of the shared run. Only a resident source
+    is counted, because its count is free; a file's would open every footer while the query
+    is still being built, and re-reading a file per level costs more than re-grouping memory.
+    """
+    rows = 0
+    for node in walk(base):
+        if isinstance(node, Join | Aggregate):
+            return True
+        if isinstance(node, Scan):
+            source = sources[node.source_id]
+            count = source.row_count() if getattr(source, "resident", False) else None
+            if count is None:
+                return True
+            rows += count
+    return rows * (levels - 1) >= _MIN_SHARED_ROW_LEVELS
+
+
+def _share_level_input(node: Union, sources: Sequence[Source]) -> LogicalPlan | None:
     """`UNION ALL` of aggregates over one input -> one finest aggregate, rolled up per level.
 
-    Applies only when every branch is an aggregate (under an optional projection) over a
-    structurally identical input that contains a join or an aggregate -- a cheap input is
-    cheaper to re-read than to summarize -- and every group key is a column or a typed null
-    of one. Result-invariant: each level merges exact partials of its own aggregates.
+    Applies when every branch is an aggregate (under an optional projection) over a
+    structurally identical input that is costly enough to summarize once (`_pays_to_share`),
+    and every group key is a column or a typed null of one. Result-invariant: each level
+    merges exact partials of its own aggregates.
 
     Args:
         node: The stacked levels.
+        sources: The relations `node`'s scans are bound to.
 
     Returns:
         The union with each level computed from the shared finest aggregate, or None.
@@ -291,7 +326,7 @@ def _share_level_input(node: Union) -> LogicalPlan | None:
         return None
     aggregates: list[Aggregate] = [level for level in levels if level is not None]
     base = aggregates[0].input
-    if _is_shared_partial(base) or not any(isinstance(n, Join | Aggregate) for n in walk(base)):
+    if _is_shared_partial(base) or not _pays_to_share(base, sources, len(aggregates)):
         return None
     base_key = structural_key(base)
     if base_key is None or any(structural_key(a.input) != base_key for a in aggregates[1:]):

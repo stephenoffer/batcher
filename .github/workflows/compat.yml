@@ -1,0 +1,124 @@
+name: Compatibility
+
+# The gate (`ci.yml`) tests the dependency set `uv.lock` pins, so a new release cannot turn it
+# red without a commit that relocks. That is the right gate and it stays. What it cannot say
+# is whether the ranges `pyproject.toml` publishes still hold: DuckDB 2.0 and PyArrow 26 each
+# broke tests and a user path while every gate run stayed green.
+#
+# This workflow is that half, scheduled and never blocking a merge. Each lane moves exactly one
+# package off the lock, to the floor `pyproject.toml` allows, to its newest release, or to its
+# newest pre-release, and runs the deterministic suite the coverage gate runs. One package per
+# lane is what lets a red lane name its cause; `tools/compat_lane.py report` writes the failing
+# tests and the deepest frame of Batcher's own code each one reached to the job summary.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Build the engine once
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Create a virtualenv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install just
+        uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
+
+      - name: Install the locked set and build the engine
+        run: |
+          python -m pip install --upgrade pip 'uv==0.11.7'
+          uv export --locked --no-hashes --no-emit-project --extra dev -o "$RUNNER_TEMP/constraints.txt"
+          pip install -c "$RUNNER_TEMP/constraints.txt" -e '.[dev]'
+          just build
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine
+          path: python/batcher/_native.abi3.so
+
+  lane:
+    name: ${{ matrix.package }} at ${{ matrix.bound }}
+    needs: engine
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [pyarrow, numpy, sqlglot, polars, duckdb]
+        bound: [floor, latest, next]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Create a virtualenv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "PYTHONPATH=$GITHUB_WORKSPACE/python" >> "$GITHUB_ENV"
+
+      - name: Install just
+        uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
+
+      # The locked set, as the gate installs it, but without `-e .`: that would compile the
+      # engine again in every lane. The `engine` job's build is put in place instead.
+      - name: Install the locked set
+        run: |
+          python -m pip install --upgrade pip 'uv==0.11.7'
+          uv export --locked --no-hashes --no-emit-project --extra dev -o "$RUNNER_TEMP/locked.txt"
+          pip install -r "$RUNNER_TEMP/locked.txt"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: engine
+          path: python/batcher
+
+      - name: Move ${{ matrix.package }} to its ${{ matrix.bound }}
+        run: python tools/compat_lane.py move ${{ matrix.package }} ${{ matrix.bound }}
+
+      - name: Record the resolved dependency set
+        run: pip freeze > "$RUNNER_TEMP/resolved-requirements.txt"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: resolved-${{ matrix.package }}-${{ matrix.bound }}
+          path: ${{ runner.temp }}/resolved-requirements.txt
+
+      - name: Run the deterministic suite
+        env:
+          BATCHER_SKIP_LEDGER: ${{ runner.temp }}/skip-ledger.json
+        run: pytest $(just --evaluate COV_PATHS) -q --junitxml="$RUNNER_TEMP/junit.xml"
+
+      - name: Upload the skip ledger
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: skip-ledger-${{ matrix.package }}-${{ matrix.bound }}
+          path: ${{ runner.temp }}/skip-ledger.json
+
+      - name: Say what broke
+        if: ${{ !cancelled() }}
+        run: python tools/compat_lane.py report ${{ matrix.package }} "$RUNNER_TEMP/junit.xml" >> "$GITHUB_STEP_SUMMARY"

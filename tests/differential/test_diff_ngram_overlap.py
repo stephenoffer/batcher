@@ -94,7 +94,7 @@ def test_token_ngrams_matches_a_duckdb_windowed_split(duck):
     expected = duck.sql(
         r"""
         WITH toks AS (
-          SELECT id, list_filter(regexp_split_to_array(trim(txt), '\s+'), x -> x <> '') AS t
+          SELECT id, list_filter(regexp_split_to_array(trim(txt), '\s+'), lambda x: x <> '') AS t
           FROM docs
         )
         SELECT id, list(gram ORDER BY i) AS grams FROM (

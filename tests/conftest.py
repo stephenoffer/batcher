@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+import _skip_ledger
+
 _DOCS_TESTS = Path(__file__).parent / "docs"
 
 # The heavy optional backends `ci.yml` deliberately does NOT install (it runs `.[dev]`):
@@ -51,12 +53,15 @@ def _backend_available(name: str) -> bool:
 
 _MISSING_BACKENDS = frozenset(b for b in _OPTIONAL_BACKENDS if not _backend_available(b))
 
+#: Which optional backends this environment has, as the skip ledger records it (`_skip_ledger`).
+_BACKENDS = {b: b not in _MISSING_BACKENDS for b in _OPTIONAL_BACKENDS}
+
 #: Node ids of the failures `pytest_runtest_makereport` turned into skips this session.
 _CONVERTED_SKIPS: list[str] = []
 
 
-def _is_absent_backend_error(exc: BaseException | None) -> bool:
-    """True if `exc`, or an error it wraps, is "an absent optional backend is not installed".
+def _absent_backend(exc: BaseException | None) -> str | None:
+    """The absent optional backend `exc`, or an error it wraps, says is not installed, if any.
 
     Three shapes reach here: a bare ``import torch``/``import ray`` raises
     ``ModuleNotFoundError`` (``.name`` set by the import system); ``collect(distributed=True)``
@@ -72,15 +77,16 @@ def _is_absent_backend_error(exc: BaseException | None) -> bool:
         if isinstance(exc, ModuleNotFoundError):
             root = (exc.name or "").split(".")[0]
             if root in _MISSING_BACKENDS:
-                return True
+                return root
         if type(exc).__name__ in {"BackendError", "MissingDependencyError"}:
             # Whole words only: as a substring, "ray" matched every "array" and "ndarray",
             # and "torch" matched a `torch_predictor` usage error, skipping real failures.
             msg = str(exc).lower()
-            if any(re.search(rf"\b{b}\b", msg) for b in _MISSING_BACKENDS):
-                return True
+            for backend in _OPTIONAL_BACKENDS:
+                if backend in _MISSING_BACKENDS and re.search(rf"\b{backend}\b", msg):
+                    return backend
         exc = exc.__cause__ or exc.__context__
-    return False
+    return None
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -101,25 +107,50 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     if not _MISSING_BACKENDS or call.excinfo is None:
         return
-    if not _is_absent_backend_error(call.excinfo.value):
+    backend = _absent_backend(call.excinfo.value)
+    if backend is None:
         return
     report = outcome.get_result()
     if report.outcome == "failed":
         report.outcome = "skipped"
-        absent = ", ".join(sorted(_MISSING_BACKENDS))
-        reason = f"Skipped: optional backend not installed ({absent})"
+        reason = f"Skipped: optional backend not installed ({backend})"
         report.longrepr = (str(item.fspath), item.location[1] or 0, reason)
         _CONVERTED_SKIPS.append(item.nodeid)
 
 
+def pytest_sessionstart(session):
+    """Stop a lane whose expected backend is missing before it can skip its way to green."""
+    _skip_ledger.require_expected_backends(_BACKENDS)
+
+
+def pytest_runtest_logreport(report):
+    """Record every skipped test for the ledger, marking those this file converted."""
+    _skip_ledger.record(report, converted=report.nodeid in _CONVERTED_SKIPS)
+
+
+def pytest_collectreport(report):
+    """Record a module skipped whole at collection, such as by a top-level `importorskip`."""
+    _skip_ledger.record(report)
+
+
 def pytest_terminal_summary(terminalreporter):
     """Say how many failures became skips, so a converted failure is never silent."""
+    _skip_ledger.summary(terminalreporter)
     if _CONVERTED_SKIPS:
         terminalreporter.write_sep(
             "-", f"{len(_CONVERTED_SKIPS)} failure(s) skipped: an optional backend is absent"
         )
         for nodeid in _CONVERTED_SKIPS:
             terminalreporter.write_line(nodeid)
+    if ray_cluster := sys.modules.get("_ray_cluster"):  # imported only if a test used Ray
+        ray_cluster.report_ray_infrastructure(terminalreporter)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Write the skip ledger, and fail the run when Ray never came up."""
+    _skip_ledger.write(_BACKENDS)
+    if ray_cluster := sys.modules.get("_ray_cluster"):
+        ray_cluster.fail_session_on_ray_infrastructure(session)
 
 
 def pytest_configure(config):

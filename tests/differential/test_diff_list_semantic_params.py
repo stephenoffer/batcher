@@ -82,7 +82,7 @@ def test_unique_and_n_unique_null_handling(duck, ints, floats, table):
         u=col("l").list.unique().list.sort(),
         u_null=col("l").list.unique(drop_nulls=False).list.sort(),
     )
-    has_null = "(len(list_filter(l, x -> x IS NULL)) > 0)"
+    has_null = "(len(list_filter(l, lambda x: x IS NULL)) > 0)"
     assert_same(
         got.collect(),
         duck.sql(
@@ -181,7 +181,7 @@ def test_flatten_propagating_a_null_inner_list(duck):
     assert_same(
         out.collect(),
         duck.sql(
-            "SELECT id, flatten(l) AS f, CASE WHEN len(list_filter(l, x -> x IS NULL)) > 0 "
+            "SELECT id, flatten(l) AS f, CASE WHEN len(list_filter(l, lambda x: x IS NULL)) > 0 "
             "THEN NULL ELSE flatten(l) END AS strict FROM fl"
         ),
     )
@@ -204,8 +204,8 @@ def test_join_with_a_null_replacement(duck):
         out.collect(),
         duck.sql(
             "SELECT id, array_to_string(l, '-') AS skip, "
-            "array_to_string(list_transform(l, x -> coalesce(x, '')), '-') AS empty, "
-            "array_to_string(list_transform(l, x -> coalesce(x, 'NA')), ',') AS marked FROM lj"
+            "array_to_string(list_transform(l, lambda x: coalesce(x, '')), '-') AS empty, "
+            "array_to_string(list_transform(l, lambda x: coalesce(x, 'NA')), ',') AS marked FROM lj"
         ),
     )
 
@@ -235,7 +235,7 @@ def test_jaccard_nonzero_matches_the_position_set_definition(duck):
     got = bt.from_arrow(tbl).select("id", nz=col("a").list.jaccard(col("b"), mode="nonzero"))
 
     def nonzero(side: str) -> str:
-        return f"list_filter(range(1, len({side}) + 1), i -> coalesce({side}[i] <> 0, false))"
+        return f"list_filter(range(1, len({side}) + 1), lambda i: coalesce({side}[i] <> 0, false))"
 
     inter = f"len(list_intersect({nonzero('a')}, {nonzero('b')}))"
     union = f"len(list_distinct(list_concat({nonzero('a')}, {nonzero('b')})))"
@@ -269,7 +269,7 @@ def test_integer_diff_is_exact_int64(duck):
     assert_same(
         out.filter(pa.compute.less(out["id"], 5)),
         duck.sql(
-            "SELECT id, list_transform(range(len(l)), i -> CASE WHEN i = 0 THEN NULL "
+            "SELECT id, list_transform(range(len(l)), lambda i: CASE WHEN i = 0 THEN NULL "
             "ELSE l[i + 1] - l[i] END) AS d FROM dl WHERE id < 5"
         ),
     )

@@ -322,7 +322,39 @@ def test_worker_runtime_env_is_none_when_the_job_already_ships_batcher(monkeypat
     from batcher.dist.executors.ray_runtime import scheduling
 
     monkeypatch.setattr(scheduling, "_JOB_SHIPS_BATCHER", True)
+    monkeypatch.setattr(scheduling, "_JOB_SHIPS_SESSION", scheduling.ray_session_key())
     assert scheduling.worker_runtime_env() is None
+
+
+def test_a_ray_started_elsewhere_ships_batcher_before_batcher_adopts_it(
+    monkeypatch, restore_config
+):
+    """The answer is about one Ray session, and a session nothing recorded was not Batcher's.
+
+    `_ensure_ray` records whether the job ships Batcher, but the hardware probe and a test's
+    preflight submit remotes before it runs. They read the process default, True, sent no
+    package, so on a Ray someone else had started a worker could not import Batcher. On dist8
+    (`prodjob_xh7nk6crqmk3xubfepee93xj4y`) the preflight's probe actor failed that way and every
+    distributed module skipped as unverified.
+    """
+    from batcher.dist.executors.ray_runtime import scheduling
+
+    _with_distributed(trust_cluster_image=False)
+    monkeypatch.setattr(scheduling, "_JOB_SHIPS_BATCHER", True)  # the process default
+    monkeypatch.setattr(scheduling, "_JOB_SHIPS_SESSION", None)
+    monkeypatch.setattr(scheduling, "ray_session_key", lambda: "02000000@node-a")
+    monkeypatch.setattr(
+        "ray._private.runtime_env.py_modules.upload_py_modules_if_needed",
+        lambda rt, include_gitignore=False: {"py_modules": ["gcs://_ray_pkg_1.zip"]},
+    )
+    _reset_rt_cache(scheduling)
+    try:
+        assert scheduling.worker_runtime_env() == {"py_modules": ["gcs://_ray_pkg_1.zip"]}
+        # The control: once Batcher records that it started this session, nothing is shipped.
+        scheduling.set_job_ships_batcher(True)
+        assert scheduling.worker_runtime_env() is None
+    finally:
+        _reset_rt_cache(scheduling)
 
 
 def test_ray_session_key_is_none_when_ray_is_down_or_the_api_drifts(monkeypatch):

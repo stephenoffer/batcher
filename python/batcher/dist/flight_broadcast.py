@@ -580,7 +580,7 @@ def _bounded_build_side(nat, build_plan, source: Source, proj, pred, cfg_json: s
     if splits is None:
         return nat.execute_plan(build_ir, [read_source(source, proj, pred)], cfg_json)
 
-    from batcher.dist.executors.scan_read import _read_split_batches
+    from batcher.dist.executors.scan_read import _read_split_batches, planned_version
 
     out: list[pa.RecordBatch] = []
     held = 0
@@ -597,7 +597,8 @@ def _bounded_build_side(nat, build_plan, source: Source, proj, pred, cfg_json: s
             held = total_retained_bytes(out)
         return held <= budget
 
-    for batch in _read_split_batches(splits, proj, pred):
+    # Planned and read in this one process, so its own view of the files is the right key.
+    for batch in _read_split_batches(splits, proj, pred, version=planned_version(splits)):
         chunk.append(batch)
         chunk_bytes += retained_bytes(batch)
         if chunk_bytes >= chunk_target and not drain():

@@ -106,6 +106,13 @@ class Divergence:
 
 _VERDICTS = ("batcher", "reference", "undefined")
 
+# How the comparator begins every message of one kind. A suite-wide entry signed with one of
+# these matches every such failure on every query, so it is refused. The `USING` join's key
+# order was once recorded that way, and once columns were paired by name rather than by
+# position it no longer matched the reordering it described, only genuinely different column
+# sets, each of which then read DIVERGENT instead of FAILED.
+_GENERIC_SIGNATURES = ("column mismatch", "comparator error")
+
 
 def _validate(entries: tuple[Divergence, ...]) -> tuple[Divergence, ...]:
     """Refuse an entry that records a difference without recording what is known about it.
@@ -132,6 +139,12 @@ def _validate(entries: tuple[Divergence, ...]) -> tuple[Divergence, ...]:
                 f"divergence {d.case!r}: needs a `signature` pinning it to the specific "
                 "difference. Without one the entry matches every mismatch between these "
                 "two engines and silences failures nobody has looked at."
+            )
+        if not d.case and d.signature.strip() in _GENERIC_SIGNATURES:
+            raise ValueError(
+                f"divergence {d.signature!r}: a suite-wide entry signed with the comparator's "
+                "own prefix matches every failure of that kind. Name the case, or sign it "
+                "with the specific difference."
             )
         if not d.case and len(d.signature) < 8:
             raise ValueError(
@@ -231,20 +244,6 @@ KNOWN_DIVERGENCES: tuple[Divergence, ...] = _validate(
             case="",
             engine="duckdb",
             versus="batcher",
-            signature="column mismatch",
-            verdict="batcher",
-            reason=(
-                "A `USING` join's coalesced key column comes first in Batcher's output, "
-                "then the left table's remaining columns, then the right's. DuckDB keeps "
-                "the key at its left-table index instead. Batcher follows the standard and "
-                "PostgreSQL agrees with Batcher; this shows up only under `SELECT *`."
-            ),
-            citation="SQL:2016 part 2, section 7.7 <joined table>, syntax rule 1.b",
-        ),
-        Divergence(
-            case="",
-            engine="duckdb",
-            versus="batcher",
             signature="var_samp",
             verdict="batcher",
             reason=(
@@ -272,6 +271,27 @@ KNOWN_DIVERGENCES: tuple[Divergence, ...] = _validate(
             citation=(
                 "ISO/IEC 9075-2:2016 7.11 <window clause> (window frame extent); measured "
                 "on polars 1.40.0, sf1, 2026-10-07"
+            ),
+        ),
+        Divergence(
+            case="tpcds-q78",
+            engine="batcher",
+            versus="duckdb",
+            signature="column 'ratio'",
+            verdict="batcher",
+            reason=(
+                "`ratio` is `round((ss_qty*1.00)/(coalesce(ws_qty,0)+coalesce(cs_qty,0)),2)`, "
+                "a round of a DOUBLE. Batcher keeps DuckDB 1.5's rule: scale by 100 in double "
+                "arithmetic, round half away from zero, scale back, so 71/40, 61/40, 53/40 and "
+                "78/80 give 1.78, 1.53, 1.33 and 0.98. DuckDB 2.0 rounds the double's exact "
+                "binary value, which sits a hair under each tie, and gives 1.77, 1.52, 1.32 "
+                "and 0.97. Every other column agrees. Batcher's rule is the decided policy "
+                "(review action UX10, 2026-12-20); against DuckDB 1.5.4, the version the test "
+                "oracle pins, the two agree and this entry never fires."
+            ),
+            citation=(
+                "tests/differential/test_diff_round_policy.py; DuckDB 2.0.1 on TPC-DS sf10, "
+                "BENCHMARK_RESULTS.md (2026-12-16 and 2026-12-18 boards)"
             ),
         ),
     )

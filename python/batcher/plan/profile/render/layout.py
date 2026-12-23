@@ -204,6 +204,8 @@ def _accounting(profile: QueryProfile, opts: RenderOptions) -> list[str]:
     style = opts.style
     lines = [style("head", "where the time went")]
     cpu_note = f"  ({duration_ms(ops_cpu)} cpu across workers)" if ops_cpu > ops_wall * 1.05 else ""
+    if profile.phases and not profile.distributed:
+        return lines + _breakdown(profile, opts, ops_wall, cpu_note)
     if ops_wall > total:
         # Overlapping operators, or a `threads` the engine did not record. Either way the
         # wall clock cannot be split between operators and everything else.
@@ -225,6 +227,57 @@ def _accounting(profile: QueryProfile, opts: RenderOptions) -> list[str]:
             f"  elsewhere   {pad(duration_ms(rest), 9, align='right')}"
             f"  {pad(percent(rest / total), 5, align='right')}  {style(role, note)}"
         )
+    return lines
+
+
+def _breakdown(
+    profile: QueryProfile, opts: RenderOptions, ops_wall: float, cpu_note: str
+) -> list[str]:
+    """The wall clock by measured part, ending in what no phase accounts for.
+
+    What used to be one "elsewhere" figure is named here from two sources. The engine
+    reports its own executor time and, either side of it, the plan parse with the input
+    normalization and the output assembly; the call's own timing leaves the FFI crossing
+    (`QueryUsage`). The control plane records each phase it runs (`profile.phases`). The
+    engine's figures sit inside the executing phase, so that phase contributes only what
+    it spent around the engine call, and the phases are sequential, so what they do not
+    sum to is `uncovered`: time this profile cannot attribute, reported rather than spread.
+    """
+    usage, total = profile.usage, profile.total_ms
+    rows: list[tuple[str, float, str]] = []
+    if usage.wall_ms > 0 and ops_wall <= usage.wall_ms:
+        rows.append(("operators", ops_wall, f"of {duration_ms(total)}{cpu_note}"))
+        rows.append(("engine, other", usage.wall_ms - ops_wall, "in the engine, outside operators"))
+    elif usage.wall_ms > 0:
+        rows.append(("engine", usage.wall_ms, f"operators overlap, not split{cpu_note}"))
+    rows.append(("engine setup", usage.setup_ms, "plan parse, input normalization"))
+    rows.append(("result output", usage.finish_ms, "narrowing, coalescing the batches"))
+    rows.append(("FFI crossing", usage.ffi_ms, "batches across the boundary, the GIL"))
+    executing = 0.0
+    named: dict[str, float] = {}  # a phase that ran more than once is one line, summed
+    for name, label, ms in profile.phases:
+        if name.startswith("core.execute"):
+            executing += ms
+        else:
+            named[label] = named.get(label, 0.0) + ms
+    rows.extend((label, ms, "") for label, ms in named.items())
+    engine = usage.setup_ms + usage.wall_ms + usage.finish_ms + usage.ffi_ms
+    if executing:
+        rows.append(("executing, other", max(0.0, executing - engine), "around the engine call"))
+    style = opts.style
+    lines = [
+        f"  {pad(name, 17)}{pad(duration_ms(ms), 9, align='right')}"
+        f"  {pad(percent(ms / total), 5, align='right')}  {style('muted', note)}"
+        for name, ms, note in rows
+        if ms > 0
+    ]
+    uncovered = profile.uncovered_ms
+    role = "warn" if uncovered / total > 0.05 else "muted"
+    lines.append(
+        f"  {pad('uncovered', 17)}{pad(duration_ms(uncovered), 9, align='right')}"
+        f"  {pad(percent(uncovered / total), 5, align='right')}"
+        f"  {style(role, 'no recorded phase accounts for it')}"
+    )
     return lines
 
 

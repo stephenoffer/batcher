@@ -98,6 +98,13 @@ class TestCommitLog:
         assert _agree(commit_logs, lambda log: log.is_committed(3)) is True
         assert _agree(commit_logs, lambda log: log.sink_token(3)) == "delta:3:120"
 
+    def test_a_commit_names_the_state_head_it_depends_on(self, commit_logs) -> None:
+        _both(commit_logs, lambda log: log.commit(3, "t"))
+        _both(commit_logs, lambda log: log.commit(4, None, (4, 2**32 - 1)))
+        assert _agree(commit_logs, lambda log: log.state_head(3)) is None
+        assert _agree(commit_logs, lambda log: log.state_head(4)) == (4, 2**32 - 1)
+        assert _agree(commit_logs, lambda log: log.state_head(5)) is None
+
     def test_a_commit_with_no_token_is_still_a_commit(self, commit_logs) -> None:
         """A batch that wrote no rows commits with a NULL token, not with no row."""
         _both(commit_logs, lambda log: log.commit(1))

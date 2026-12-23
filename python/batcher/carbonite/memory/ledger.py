@@ -36,7 +36,18 @@ def memory_ledger() -> dict[str, int | None]:
     One foreign category *is* measured exactly: `pyarrow_allocated_bytes` is what pyarrow's
     default memory pool holds, the Arrow buffers built on the Python side (a `from_pydict`
     source, a UDF's output batch). Batches the engine produced were allocated by Rust and
-    cross the FFI zero-copy, so they are not in that figure and are not double-counted.
+    cross the FFI zero-copy, so they are not in that figure and are not double-counted. It
+    is read from the allocator, so a buffer counts once however many slices share it.
+
+    **How the figures overlap.** ``resident = file_backed + anonymous``. `unaccounted_bytes`
+    (resident less accounted) *contains* both the mapped file pages and pyarrow's buffers, so
+    the two are reported beside it, not added to it. `file_backed_bytes` is the engine's own
+    library, memory-mapped reads, and a shared-memory object store mapped into this process;
+    the kernel can drop a clean one, which it cannot do with the rest. `unattributed_bytes`
+    is what is left of the resident set once reservations, pyarrow's buffers and mapped pages
+    are taken out: Python objects a UDF holds, engine buffers outside a reservation, and
+    allocator pages freed but not returned. Not measured here: those three separately,
+    device memory (the GPU tier reports its own), and an object store's own process.
 
     Examples:
         .. doctest::
@@ -44,16 +55,19 @@ def memory_ledger() -> dict[str, int | None]:
             >>> from batcher.carbonite.memory.ledger import memory_ledger
             >>> sorted(memory_ledger())  # doctest: +NORMALIZE_WHITESPACE
             ['accounted_bytes', 'cgroup_unreclaimable_bytes', 'control_plane_reserved_bytes',
-             'engine_reserved_bytes', 'pyarrow_allocated_bytes', 'resident_bytes',
-             'unaccounted_bytes']
+             'engine_reserved_bytes', 'file_backed_bytes', 'pyarrow_allocated_bytes',
+             'resident_bytes', 'unaccounted_bytes', 'unattributed_bytes']
 
     Returns:
         `control_plane_reserved_bytes` and `engine_reserved_bytes` (`None` when that pool
         does not exist yet), `accounted_bytes` (their maximum), `pyarrow_allocated_bytes`
         (Python-side Arrow buffers, never reserved in either pool), `resident_bytes` (this
         process's RSS, `None` without a reader), `cgroup_unreclaimable_bytes` (the whole
-        container's anonymous memory, `None` outside a cgroup), and `unaccounted_bytes`
-        (`resident - accounted`, floored at 0; `None` when RSS is unreadable).
+        container's anonymous memory, `None` outside a cgroup), `unaccounted_bytes`
+        (`resident - accounted`, floored at 0; `None` when RSS is unreadable),
+        `file_backed_bytes` (resident mapped-file pages, `None` off Linux), and
+        `unattributed_bytes` (`resident - file_backed - accounted - pyarrow_allocated`,
+        floored at 0; `None` when RSS is unreadable).
     """
     pool = current_process_pool()
     control = pool.used if pool is not None else None
@@ -61,12 +75,18 @@ def memory_ledger() -> dict[str, int | None]:
     engine_used = int(engine["used_bytes"]) if engine is not None else None
     accounted = max(control or 0, engine_used or 0)
     resident = probe.process_rss_bytes()
+    pyarrow = pa.total_allocated_bytes()
+    mapped = probe.process_file_backed_bytes()
     return {
         "control_plane_reserved_bytes": control,
         "engine_reserved_bytes": engine_used,
         "accounted_bytes": accounted,
-        "pyarrow_allocated_bytes": pa.total_allocated_bytes(),
+        "pyarrow_allocated_bytes": pyarrow,
         "resident_bytes": resident,
         "cgroup_unreclaimable_bytes": probe.cgroup_current_bytes(),
         "unaccounted_bytes": None if resident is None else max(0, resident - accounted),
+        "file_backed_bytes": mapped,
+        "unattributed_bytes": (
+            None if resident is None else max(0, resident - (mapped or 0) - accounted - pyarrow)
+        ),
     }

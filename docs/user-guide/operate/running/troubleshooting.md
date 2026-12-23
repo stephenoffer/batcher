@@ -230,6 +230,13 @@ print(bt.cancel_query("q-already-finished"))
 `False` means the query had already finished. That isn't an error, because a cancel racing a
 completion has no correct loser.
 
+A cancelled query stops at its next boundary: a morsel or an operator in the engine, the next
+batch of a `map_batches` stage, the next input chunk or spilled bucket of an out-of-core
+operator. It gives back what it held on the way out: its memory reservations, its admission
+slot and its spill files, and a cancelled `write.parquet` to one file leaves none behind.
+[`tests/integration/test_cancel_releases_capacity.py`](https://github.com/stephenoffer/batcher/blob/main/tests/integration/test_cancel_releases_capacity.py)
+cancels each of those phases and checks each of those.
+
 ```{note}
 This covers a query running in *this* process. On a distributed run the driver cancels its
 own execution and the Ray tasks it launched, but there is no cluster-wide admission queue to

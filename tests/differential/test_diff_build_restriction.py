@@ -3,7 +3,8 @@
 Two joins on one probe spine that test the same probe column (TPC-H q9: `lineitem` against the
 "green" `part` rows on `l_partkey`, then against `partsupp` on `(l_partkey, l_suppkey)`) let the
 larger build drop the rows the smaller one refutes before it is hashed
-(`bc_interp::stream::runtime_filter::restrict_builds`). Each query is held to DuckDB with the
+(`bc_interp::stream::runtime_filter::restrict_builds`), as can a probe column one join takes from
+its build rows (TPC-H q5's `s_nationkey`). Each query is held to DuckDB with the
 restriction forced on and with every runtime filter switched off, over a streamed Parquet probe
 and an in-memory one, with NULL keys on both sides, an emptied build, and a `LEFT` join that must
 not be restricted.
@@ -51,6 +52,15 @@ _QUERIES = [
     # A LEFT join keeps unmatched probe rows, so its build must not be restricted.
     "SELECT count(*) AS n, count(ps_cost) AS m, sum(ps_cost) AS v "
     "FROM lineitem JOIN part ON l_pk = p_pk LEFT JOIN partsupp ON l_pk = ps_pk AND l_sk = ps_sk "
+    "WHERE p_name LIKE '%green%'",
+    # q5's shape: `partsupp` is probed with `p_pk`, which the `part` build hands up the spine, so
+    # the `part` build restricts it on a column that is not the probe-side key of either join.
+    "SELECT l_flag, count(*) AS n, sum(l_qty * ps_cost) AS v "
+    "FROM lineitem JOIN part ON l_pk = p_pk JOIN partsupp ON ps_pk = p_pk AND ps_sk = l_sk "
+    "WHERE p_name LIKE '%green%' GROUP BY l_flag",
+    # The same as a LEFT join, which must not be restricted.
+    "SELECT count(*) AS n, count(ps_cost) AS m, sum(ps_cost) AS v "
+    "FROM lineitem JOIN part ON l_pk = p_pk LEFT JOIN partsupp ON ps_pk = p_pk AND ps_sk = l_sk "
     "WHERE p_name LIKE '%green%'",
 ]
 

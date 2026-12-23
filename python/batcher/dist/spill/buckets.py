@@ -49,7 +49,9 @@ __all__ = [
     "over_envelope",
     "regrace",
     "reserved_bucket",
+    "reserved_buckets",
     "resident_bytes",
+    "retry_salt",
     "spill_scratch",
     "split_salt",
 ]
@@ -155,6 +157,9 @@ class BucketWriters:
         Returns:
             None.
         """
+        from batcher.core.runtime import check_cancelled
+
+        check_cancelled("spilling")  # once per partitioned batch, the unit a stage writes in
         for bucket, batches in enumerate(partitions):
             for batch in batches:
                 self.write(bucket, batch)
@@ -252,6 +257,30 @@ GRACE_DEPTH = 3
 GRACE_SUB_BUCKETS = 8
 
 
+def retry_salt(depth: int) -> int:
+    """The salt for a second try at a split that left every row in one sub-bucket.
+
+    One such split can be bad luck, two keys sharing a sub-bucket under one salt, so it is
+    retried once with a salt no level uses. A second split that also leaves one piece is a
+    bucket one key holds, which no hash divides, and it goes to the recursion floor at once:
+    each further level only rewrote and re-read it whole, for nothing.
+
+    Args:
+        depth: The depth of the split being retried.
+
+    Returns:
+        An odd salt different from `split_salt` at every depth the recursion reaches.
+
+    Examples:
+        .. doctest::
+
+            >>> from batcher.dist.spill.buckets import GRACE_DEPTH, retry_salt, split_salt
+            >>> retry_salt(0) not in {split_salt(d) for d in range(GRACE_DEPTH + 1)}
+            True
+    """
+    return split_salt(GRACE_DEPTH + 1 + depth)
+
+
 def over_envelope(handle: SpillHandle | None, depth: int, *, max_depth: int = GRACE_DEPTH) -> bool:
     """Whether `handle` should be re-split before being read, at recursion `depth`.
 
@@ -339,6 +368,37 @@ def regrace(
 
 
 @contextmanager
+def reserved_buckets(
+    store: TieredSpillStore, *handles: SpillHandle | None
+) -> Iterator[list[list[pa.RecordBatch] | None]]:
+    """Several buckets read whole under one reservation of their combined resident size.
+
+    One admission, not one per bucket. A reservation that does not fit waits for memory or
+    the over-budget slot (`reserve_resident`), so holding the first bucket's while waiting
+    for the second's is how two readers each end up holding what the other needs.
+
+    Args:
+        store: The store holding the buckets.
+        *handles: The buckets, any of which may be `None`.
+
+    Yields:
+        Each bucket's batches, in order, or `None` for a `None` handle.
+    """
+    from batcher.carbonite import reserve_resident
+    from batcher.core.runtime import check_cancelled
+
+    check_cancelled("reading spilled buckets")
+    with reserve_resident(sum(resident_bytes(h) for h in handles)):
+        read = [list(store.read_stream(h)) if h is not None else None for h in handles]
+        try:
+            yield read
+        finally:
+            for batches in read:
+                if batches:
+                    batches.clear()
+
+
+@contextmanager
 def reserved_bucket(
     store: TieredSpillStore, handle: SpillHandle | None
 ) -> Iterator[list[pa.RecordBatch] | None]:
@@ -363,6 +423,9 @@ def reserved_bucket(
     if handle is None:
         yield None
         return
+    from batcher.core.runtime import check_cancelled
+
+    check_cancelled("reading a spilled bucket")
     with store.read_reserved(handle) as stream:
         batches = list(stream)
         try:

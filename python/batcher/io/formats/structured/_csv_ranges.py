@@ -17,6 +17,9 @@ search for the quotes in each, with the parity worked out only at the newlines n
 and it is only worth doing where reading the file is cheap for the planner: a local file. A
 remote file is read as one split rather than paying a second full download on the driver.
 Correctness wins over the parallelism the ranges would buy.
+
+Once cut, a range is parsed on the thread that reads it (`parse_record_range`), under the
+column names of the header line (`header_names`) rather than with that line in front of it.
 """
 
 from __future__ import annotations
@@ -24,10 +27,11 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 
 from batcher.io.stats.file_identity import FileMetaCache, file_identity
 
-__all__ = ["record_aligned_starts"]
+__all__ = ["header_names", "parse_record_range", "record_aligned_starts"]
 
 _BLOCK_BYTES = 8 << 20
 _STARTS = FileMetaCache(4096)
@@ -138,3 +142,53 @@ def _byte(char: str | None) -> int | None:
         return None
     encoded = char.encode()
     return encoded[0] if len(encoded) == 1 else None
+
+
+def header_names(header: bytes, kwargs: dict[str, Any]) -> list[str]:
+    """The column names pyarrow reads from `header`, a CSV file's first line.
+
+    Args:
+        header: The line, with its line end.
+        kwargs: The source's ``read_options`` and ``parse_options``; anything else is ignored.
+
+    Returns:
+        The names in file order, as a parse of the whole file would name its columns.
+    """
+    import pyarrow.csv as pacsv
+
+    reader = pa.BufferReader(header)
+    return pacsv.read_csv(
+        reader, read_options=kwargs["read_options"], parse_options=kwargs["parse_options"]
+    ).column_names
+
+
+def parse_record_range(
+    path: str, start: int, end: int, names: list[str], kwargs: dict[str, Any]
+) -> pa.Table:
+    """Bytes ``[start, end)`` of local file `path`, a whole number of records, parsed here.
+
+    Neither the read nor the parse holds the GIL: the bytes come from one positional read
+    and pyarrow parses them from an Arrow buffer, with its own threads off. A range after
+    the first is parsed under the header's `names`. Prepending the header line instead
+    copied the range once more while holding the GIL, and pyarrow then read it from a
+    Python file object, taking the GIL for every block: with 45 ranges, a 6M-row file read
+    at about a third of its cores (`csv_phases`, Anyscale).
+
+    Args:
+        path: The file, local, as a bare path or a ``file://`` URI.
+        start: The first byte of the range, a record start.
+        end: One past its last byte, the next record start or the file size.
+        names: The header's column names (`header_names`), used when `start` is past it.
+        kwargs: `pyarrow.csv.read_csv` keyword arguments; its ``read_options`` is updated.
+
+    Returns:
+        The range's rows.
+    """
+    import pyarrow.csv as pacsv
+
+    with pa.OSFile(path.removeprefix("file://"), "rb") as fh:
+        data = fh.read_at(end - start, start)
+    kwargs["read_options"].use_threads = False
+    if start:
+        kwargs["read_options"].column_names = names
+    return pacsv.read_csv(pa.BufferReader(data), **kwargs)

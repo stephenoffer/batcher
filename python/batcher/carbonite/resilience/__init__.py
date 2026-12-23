@@ -61,6 +61,7 @@ from batcher.carbonite.resilience.replication import assign_replica_hosts
 from batcher.carbonite.resilience.speculative import (
     STALL_WARN_AFTER_S,
     SpeculationPolicy,
+    abandon,
     gather_with_backups,
     stragglers_to_backup,
     warn_barrier_stalled,
@@ -84,6 +85,7 @@ __all__ = [
     "SourcePlacement",
     "SpeculationPolicy",
     "TargetHealth",
+    "abandon",
     "assign_replica_hosts",
     "classify_failure",
     "collective_findings",

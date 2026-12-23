@@ -153,8 +153,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: just lint-aliases
 
+      # Each Python step writes a skip ledger (`tests/_skip_ledger.py`): every skip, its
+      # reason, and whether the conftest turned a failure into it. A skip is a test that did
+      # not run, so the record of which and why is uploaded with the run.
       - name: Python tests + coverage gate
         if: ${{ !cancelled() }}
+        env:
+          BATCHER_SKIP_LEDGER: ${{ runner.temp }}/skip-ledger-cov-gate.json
         run: just cov-gate
 
       # `cov-gate` runs the deterministic subset only (COV_PATHS), which excludes
@@ -173,8 +178,17 @@ jobs:
       # prevents is the one that wastes the most time to diagnose.
       - name: Integration tests (no coverage instrumentation)
         if: ${{ !cancelled() }}
+        env:
+          BATCHER_SKIP_LEDGER: ${{ runner.temp }}/skip-ledger-integration.json
         run: pytest tests/integration -q --timeout=300
         timeout-minutes: 30
+
+      - name: Upload the skip ledgers
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: skip-ledger-gate
+          path: ${{ runner.temp }}/skip-ledger-*.json
 
   # `rust-version` in Cargo.toml is a promise to anyone building from source, and the other
   # jobs install `stable`, which says nothing about it. It said 1.88 while a locked dependency
@@ -297,12 +311,23 @@ jobs:
       # Python, so a test blocked inside a Ray or engine call never reaches it. A trial run of
       # shard 4 showed exactly that: 39 silent minutes, then the job's own timeout. The thread
       # method dumps every thread's stack, naming the test, and exits.
+      # This job installs Ray, so a Ray that cannot be imported fails it up front
+      # (`BATCHER_EXPECTED_BACKENDS`) rather than letting every distributed test skip.
       - name: Distributed tests
         env:
           RAY_ADDRESS: local
           RAY_DEDUP_LOGS: "0"
+          BATCHER_EXPECTED_BACKENDS: ray
+          BATCHER_SKIP_LEDGER: ${{ runner.temp }}/skip-ledger.json
         run: pytest ${{ steps.suites.outputs.files }} -q --timeout=600 --timeout-method=thread -p no:randomly
         timeout-minutes: 45
+
+      - name: Upload the skip ledger
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: skip-ledger-distributed-${{ matrix.shard }}
+          path: ${{ runner.temp }}/skip-ledger.json
 
       # The invariant the whole distributed design rests on: a result must be identical
       # whether produced on one node or many. On shard 1 only, and last, so a failure here

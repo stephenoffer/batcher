@@ -261,9 +261,8 @@ def _run_join_shards(
     """
     import ray
 
-    from batcher.carbonite.resilience import gather_with_backups
     from batcher.config import active_config
-    from batcher.dist.executors.ray_runtime import speculation_policy
+    from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
     from batcher.dist.gpu.resources import gpu_shard_options, shard_node_affinity
     from batcher.dist.gpu.shards import ShardReport, is_memory_failure, run_subdivided
     from batcher.dist.gpu.tasks import gpu_join_task, gpu_task_options

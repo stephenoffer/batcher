@@ -32,6 +32,66 @@ __all__ = ["RELAUNCH", "check_complete", "gather_in_windows", "run_bucket_reduce
 RELAUNCH = -1
 
 
+#: How often a reduce barrier wakes to ask whether its query was cancelled. It waited in a
+#: bare `ray.get` before, which nothing could interrupt short of the stage finishing.
+_CANCEL_POLL_S = 0.5
+
+
+def gather_with_backups(refs: list[Any], relaunch: Callable[[int], Any], *args: Any, **kwargs: Any):
+    """`carbonite.resilience.gather_with_backups`, abandoned when this query is cancelled.
+
+    The shuffle barrier lives in Carbonite, which may not read the executor's query state, so
+    it takes the cancellation probe as an argument. This is the form every `dist` stage calls,
+    so no stage can leave the probe out.
+
+    Args:
+        refs: The stage's task `ObjectRef`s, one per slot.
+        relaunch: Re-issues slot `i`'s task and returns its new `ObjectRef`.
+        *args: Passed through to the barrier.
+        **kwargs: Passed through to the barrier.
+
+    Returns:
+        One result per slot, in slot order.
+    """
+    from batcher.carbonite.resilience import gather_with_backups as gather
+
+    stage = kwargs.get("stage") or "shuffle stage"
+    return gather(refs, relaunch, *args, cancelled=lambda: _check(stage), **kwargs)
+
+
+def _check(stage: str) -> None:
+    """Raise if this query was cancelled, first telling the fleet to stop its native work.
+
+    The barrier can stop waiting and cancel what has not started, but a worker call already
+    running is out of `ray.cancel`'s reach and would hold its worker to the end. So the
+    workers are told to cancel the query's shuffle plan, which their engine calls poll.
+    """
+    from batcher._internal.errors import QueryCancelledError
+    from batcher.core.runtime import check_cancelled
+
+    try:
+        check_cancelled(stage)
+    except QueryCancelledError:
+        from batcher.dist.fleet.eviction import cancel_plan_on_workers, fleet_actors_for_eviction
+        from batcher.dist.fleet.plan_id import query_plan_id
+
+        plan_id = query_plan_id()
+        if plan_id is not None:  # only a query's own fence: a fleet's default id is shared
+            cancel_plan_on_workers(fleet_actors_for_eviction(), plan_id)
+        raise
+
+
+def _stop_if_cancelled(refs: list[Any]) -> None:
+    """Abandon `refs` and raise if this query was cancelled; otherwise do nothing."""
+    from batcher.carbonite.resilience import abandon
+
+    try:
+        _check("reduce")
+    except BaseException:
+        abandon(refs)
+        raise
+
+
 def gather_in_windows(launch: Callable[[Any], Any], items: list[Any], workers: int) -> list[Any]:
     """`ray.get` over `items`, with at most a window of them launched at once.
 
@@ -72,7 +132,12 @@ def gather_in_windows(launch: Callable[[Any], Any], items: list[Any], workers: i
 
     window = _reduce_window(workers)
     if len(items) <= window:
-        return list(ray.get([launch(item) for item in items]))
+        refs = [launch(item) for item in items]
+        pending = list(refs)
+        while pending:
+            _stop_if_cancelled(pending)
+            _, pending = ray.wait(pending, num_returns=len(pending), timeout=_CANCEL_POLL_S)
+        return list(ray.get(refs))
     results: list[Any] = [None] * len(items)
     # `ObjectRef -> the index its result belongs at`, so completion order never reaches the
     # caller. `ray.wait` reports refs in the order they finished, which is precisely the
@@ -91,7 +156,8 @@ def gather_in_windows(launch: Callable[[Any], Any], items: list[Any], workers: i
 
     _fill()
     while inflight:
-        done, rest = ray.wait(inflight, num_returns=1)
+        _stop_if_cancelled(inflight)
+        done, rest = ray.wait(inflight, num_returns=1, timeout=_CANCEL_POLL_S)
         inflight = rest
         for ref in done:
             # `ray.get` on the settled ref, so a task failure raises here exactly as it did
@@ -174,11 +240,7 @@ def run_bucket_reduce(
         One entry per bucket, mapping the bucket index to the reducer's payload.
     """
     from batcher._internal.errors import ResourceError
-    from batcher.carbonite.resilience import (
-        ShuffleRecovery,
-        SourcePlacement,
-        gather_with_backups,
-    )
+    from batcher.carbonite.resilience import ShuffleRecovery, SourcePlacement
     from batcher.dist.executors.ray_runtime import (
         blame_host_for_reduce_failure,
         draining_workers,

@@ -223,7 +223,9 @@ def wired_tree(monkeypatch):
     from batcher.dist.executors import aggregate
 
     monkeypatch.setattr(
-        resilience, "gather_with_backups", lambda refs, _s, _p, stage="": [r.value for r in refs]
+        resilience,
+        "gather_with_backups",
+        lambda refs, _s, _p, stage="", **_kw: [r.value for r in refs],
     )
     return aggregate
 

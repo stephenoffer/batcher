@@ -26,6 +26,7 @@ import os
 import threading
 import time
 from collections import deque
+from collections.abc import Iterator
 
 import pyarrow as pa
 
@@ -1096,7 +1097,8 @@ def _clamped_to_fleet_bundles(shares: list[float], sched: dict) -> list[float]:
     return [min(s, ceiling) for s in shares]
 
 
-def _placeable_scheduling(needed_cpus: float) -> dict:
+@contextlib.contextmanager
+def _placeable_scheduling(needed_cpus: float) -> Iterator[dict]:
     """Make room for this stage's tasks against a fleet holding the whole cluster.
 
     A shuffle fleet reserves every schedulable core (one worker per node, holding that
@@ -1118,23 +1120,35 @@ def _placeable_scheduling(needed_cpus: float) -> dict:
     Never raises: a stage that cannot be helped is left exactly where it was, and the
     barrier's own stall reporting says so.
 
+    The second answer binds the tasks to the fleet's placement group for as long as they
+    run, so the fleet is leased for that long (`lease_for_tasks`): a task bound to a group
+    the fleet's idle timer or a stall relief has since removed is never placed, and the
+    barrier waits on it forever. A context manager for that reason, held around the stage's
+    submissions and its gather.
+
     Args:
         needed_cpus: The largest single CPU ask among the tasks about to be submitted.
 
-    Returns:
+    Yields:
         Ray `.options(...)` scheduling kwargs, empty when the open cluster can place them.
     """
-    from batcher.dist.fleet import held_placement_group, yield_session_fleet
+    from batcher.dist.fleet import (
+        cluster_can_place,
+        held_placement_group,
+        lease_for_tasks,
+        yield_session_fleet,
+    )
 
+    pg, opts = None, {}
     try:
-        if yield_session_fleet(needed_cpus):
-            return {}
-        pg = held_placement_group()
-        if pg is None:
-            return {}
-        from batcher.dist.executors.ray_runtime import fleet_task_options
+        # Room on the open cluster first: the fleet's reservation is the last resort, never a
+        # place to send a stage the cluster could have run (`cluster_can_place`).
+        if not cluster_can_place(needed_cpus) and not yield_session_fleet(needed_cpus):
+            pg = held_placement_group()
+            if pg is not None:
+                from batcher.dist.executors.ray_runtime import fleet_task_options
 
-        opts = fleet_task_options(pg)
+                opts = fleet_task_options(pg)
         if opts:
             log_kv(
                 get_logger("dist"),
@@ -1143,10 +1157,16 @@ def _placeable_scheduling(needed_cpus: float) -> dict:
                 reason="the cluster's CPU is held by a fleet carrying a published intermediate",
                 needed_cpus=needed_cpus,
             )
-        return opts
     except Exception as exc:  # a scheduling courtesy, never a failure
         note_suppressed("dist", "make room for a task stage beside the fleet", exc)
-        return {}
+        opts = {}
+    if not opts:
+        yield {}
+        return
+    with lease_for_tasks(pg):
+        # Re-read under the lease, which nothing can tear down: a fleet released between the
+        # choice above and the lease leaves the open cluster, not a group nothing can join.
+        yield opts if held_placement_group() is pg else {}
 
 
 def _run_pool_stage(
@@ -1357,55 +1377,55 @@ def _distributed_map(
         shares = _adaptive_task_cpus(partitions, plan, hub)
         # A held shuffle fleet reserves the cluster's whole CPU capacity, and these tasks
         # are submitted outside it — so they are unplaceable, not merely slow.
-        placeable = _placeable_scheduling(max(shares) if shares else 1.0)
-        # Resolve SPREAD vs Ray's locality-aware DEFAULT against the live cluster: SPREAD
-        # only where these right-sized (often sub-node) tasks would otherwise pack onto one
-        # node and idle the rest, DEFAULT (restoring argument locality) when packing isn't a
-        # risk or the cluster is large enough that DEFAULT's balancing suffices. On a
-        # heterogeneous cluster this also keeps a CPU-only map fleet off GPU nodes.
-        # `placeable` is empty unless the cluster is full, and then it *replaces* the
-        # SPREAD/DEFAULT choice below: a strategy that cannot be scheduled is not a
-        # placement preference to be balanced against, it is the whole question.
-        if placeable:
-            # Ray checks a task's WHOLE request against a SINGLE bundle, so a share sized to a
-            # node does not merely queue inside an envelope-sized fleet, it raises at submit:
-            # `Cannot schedule _map_udf_task ... {'CPU': 16.0} cannot fit into any bundles ...
-            # [{'CPU': 8.0}, ...]`. The query fails rather than running slowly, which is the
-            # opposite of what this fallback is for. `fleet_task_headroom` is the CPU those
-            # bundles actually keep unclaimed for these tasks, so it is the ceiling.
-            shares = _clamped_to_fleet_bundles(shares, placeable)
-        sched = placeable or _map_scheduling_options(env, shares)
-        plan_ref = _shared_arg(plan0)
-        cfg_for = _engine_config_cache()
+        with _placeable_scheduling(max(shares) if shares else 1.0) as placeable:
+            # Resolve SPREAD vs Ray's locality-aware DEFAULT against the live cluster: SPREAD
+            # only where these right-sized (often sub-node) tasks would otherwise pack onto one
+            # node and idle the rest, DEFAULT (restoring argument locality) when packing isn't a
+            # risk or the cluster is large enough that DEFAULT's balancing suffices. On a
+            # heterogeneous cluster this also keeps a CPU-only map fleet off GPU nodes.
+            # `placeable` is empty unless the cluster is full, and then it *replaces* the
+            # SPREAD/DEFAULT choice below: a strategy that cannot be scheduled is not a
+            # placement preference to be balanced against, it is the whole question.
+            if placeable:
+                # Ray checks a task's WHOLE request against a SINGLE bundle, so a share sized to a
+                # node does not merely queue inside an envelope-sized fleet, it raises at submit:
+                # `Cannot schedule _map_udf_task ... {'CPU': 16.0} cannot fit into any bundles ...
+                # [{'CPU': 8.0}, ...]`. The query fails rather than running slowly, which is the
+                # opposite of what this fallback is for. `fleet_task_headroom` is the CPU those
+                # bundles actually keep unclaimed for these tasks, so it is the ceiling.
+                shares = _clamped_to_fleet_bundles(shares, placeable)
+            sched = placeable or _map_scheduling_options(env, shares)
+            plan_ref = _shared_arg(plan0)
+            cfg_for = _engine_config_cache()
 
-        def _launch(idx):
-            # Intra-task workers = this task's own CPU share (>=1); cluster-wide
-            # parallelism is the many tasks, not a full-width pool inside each one.
-            workers = max(1, round(shares[idx]))
-            # Ship the DRIVER's engine config, with the engine's rayon width pinned to this
-            # task's own CPU grant. Every other distributed operator does this; the map path
-            # did not, so a worker fell back to its own `active_config()` — whose
-            # `parallelism: 0` means "use every core on this box". Dozens of concurrent map
-            # tasks on a 16-core node each opened a 16-thread pool: hundreds of threads
-            # thrashing 16 cores, and the session config (morsel size, memory budget)
-            # silently ignored on every distributed scan.
-            # The skew-adaptive share is the CPU-only task's grant. An *accelerator* task's
-            # grant comes from `opts` instead (zero — see `_gpu_options`), so `opts` is
-            # applied after it rather than before: spelling the share last overrode the
-            # accelerator zero and put a custom-resource stage (a TPU/Trainium task, which
-            # takes this branch because it wants no actor pool) back behind the CPU
-            # reservation the zero exists to escape.
-            return _map_udf_task.options(**{"num_cpus": shares[idx], **opts, **sched}).remote(
-                plan_ref, partitions[idx], workers, cfg_for(shares[idx]), write_spec, idx
+            def _launch(idx):
+                # Intra-task workers = this task's own CPU share (>=1); cluster-wide
+                # parallelism is the many tasks, not a full-width pool inside each one.
+                workers = max(1, round(shares[idx]))
+                # Ship the DRIVER's engine config, with the engine's rayon width pinned to this
+                # task's own CPU grant. Every other distributed operator does this; the map path
+                # did not, so a worker fell back to its own `active_config()` — whose
+                # `parallelism: 0` means "use every core on this box". Dozens of concurrent map
+                # tasks on a 16-core node each opened a 16-thread pool: hundreds of threads
+                # thrashing 16 cores, and the session config (morsel size, memory budget)
+                # silently ignored on every distributed scan.
+                # The skew-adaptive share is the CPU-only task's grant. An *accelerator* task's
+                # grant comes from `opts` instead (zero — see `_gpu_options`), so `opts` is
+                # applied after it rather than before: spelling the share last overrode the
+                # accelerator zero and put a custom-resource stage (a TPU/Trainium task, which
+                # takes this branch because it wants no actor pool) back behind the CPU
+                # reservation the zero exists to escape.
+                return _map_udf_task.options(**{"num_cpus": shares[idx], **opts, **sched}).remote(
+                    plan_ref, partitions[idx], workers, cfg_for(shares[idx]), write_spec, idx
+                )
+
+            # `task_cpus` is the smallest share any of these tasks asks for, so the
+            # submit-ahead window counts tasks rather than cores. A stage of many small
+            # partitions runs several tasks per core, and a cores-derived window would cap
+            # its concurrency at a fraction of what the cluster can hold.
+            results = gather_map_results(
+                _launch, len(partitions), task_cpus=min(shares) if shares else 1.0, stage="map"
             )
-
-        # `task_cpus` is the smallest share any of these tasks asks for, so the
-        # submit-ahead window counts tasks rather than cores. A stage of many small
-        # partitions runs several tasks per core, and a cores-derived window would cap
-        # its concurrency at a fraction of what the cluster can hold.
-        results = gather_map_results(
-            _launch, len(partitions), task_cpus=min(shares) if shares else 1.0, stage="map"
-        )
 
     if write_spec is not None:
         # Only locators and each shard's schema came back. Merging the locators is a

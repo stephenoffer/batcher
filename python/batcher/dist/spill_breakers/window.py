@@ -24,6 +24,7 @@ from batcher.dist.spill.buckets import (
     over_envelope,
     regrace,
     reserved_bucket,
+    retry_salt,
     spill_scratch,
     split_salt,
 )
@@ -159,10 +160,21 @@ def _window_bucket(nat, store, handle, win_json, cfg_json, pk_indices, depth):
             f"win_d{depth}_{id(handle):x}",
             n_sub=_WINDOW_SUB_BUCKETS,
         )
+        if len(subs) == 1:  # one piece: retry once, then it goes to the floor (`retry_salt`)
+            subs = regrace(
+                nat,
+                store,
+                next(iter(subs.values())),
+                pk_indices,
+                retry_salt(depth),
+                f"win_d{depth}r_{id(handle):x}",
+                n_sub=_WINDOW_SUB_BUCKETS,
+            )
+        level = _MAX_WINDOW_SPLIT_DEPTH if len(subs) == 1 else depth + 1
         for sb in range(_WINDOW_SUB_BUCKETS):
             h = subs.get(sb)
             if h is not None:
-                yield from _window_bucket(nat, store, h, win_json, cfg_json, pk_indices, depth + 1)
+                yield from _window_bucket(nat, store, h, win_json, cfg_json, pk_indices, level)
         return
 
     # Released once consumed, so peak scratch is the outstanding buckets rather than the whole

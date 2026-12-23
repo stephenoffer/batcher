@@ -135,13 +135,16 @@ def task_options(env: SchedulingEnvelope | None) -> dict:
 # itself — a local cluster shares the driver's modules, a remote one got the
 # self-shipped `runtime_env`). When False (a foreign `ray.init` ran before batcher),
 # batcher attaches its package to each remote via `worker_runtime_env` instead.
+# `_JOB_SHIPS_SESSION` is the Ray session the answer was recorded for.
 _JOB_SHIPS_BATCHER = True
+_JOB_SHIPS_SESSION: str | None = None
 
 
 def set_job_ships_batcher(value: bool) -> None:
     """Record whether the active Ray job already makes batcher importable on workers."""
-    global _JOB_SHIPS_BATCHER
+    global _JOB_SHIPS_BATCHER, _JOB_SHIPS_SESSION
     _JOB_SHIPS_BATCHER = value
+    _JOB_SHIPS_SESSION = ray_session_key()
 
 
 def job_ships_batcher() -> bool:
@@ -152,8 +155,13 @@ def job_ships_batcher() -> bool:
     is what `lifecycle._report_attachment` reports. An accessor rather than a direct read of
     the global, because `set_job_ships_batcher` rebinds it and a from-import would freeze the
     value another module saw at import time.
+
+    Answered for the running Ray session only. `_ensure_ray` records it, and the hardware
+    probe and a test's preflight submit remotes before that runs: reading the process default
+    there sent no package to workers of a Ray someone else had started, which then could not
+    import Batcher. A session nothing was recorded for is one Batcher did not start.
     """
-    return _JOB_SHIPS_BATCHER
+    return _JOB_SHIPS_BATCHER and ray_session_key() == _JOB_SHIPS_SESSION
 
 
 # Cache the uploaded-package runtime_env (one GCS upload, reused by every task/actor),
@@ -241,7 +249,7 @@ def worker_runtime_env() -> dict | None:
     GCS instead of handing every remote a URI the new cluster cannot resolve.
     """
     global _WORKER_RT_ENV, _WORKER_RT_ENV_SESSION
-    if _JOB_SHIPS_BATCHER or active_config().distributed.trust_cluster_image:
+    if job_ships_batcher() or active_config().distributed.trust_cluster_image:
         return None
     session = ray_session_key()
     if _WORKER_RT_ENV is not None and session == _WORKER_RT_ENV_SESSION:

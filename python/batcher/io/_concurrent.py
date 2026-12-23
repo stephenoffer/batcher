@@ -10,6 +10,8 @@ matching the ``base.FileSource`` footer/read pool.
 
 from __future__ import annotations
 
+import os
+import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
@@ -112,6 +114,12 @@ def parse_range_bytes(fs: Any, path: str) -> tuple[int, int] | None:
 def parse_each(items: Iterable[Item], parse: Callable[[Item], T]) -> list[T]:
     """``parse(item)`` for every item, on up to one thread per usable core, in item order.
 
+    The threads are the process's (`_parse_pool`), not the call's. A pool per call started
+    its threads one at a time on every read, each waiting for the GIL while the ones before
+    it ran: on Anyscale a 6M-row CSV read spent about 100 ms of its 187 starting threads,
+    more than the parsing took. A call made from one of those threads runs its items in
+    place rather than queueing behind itself.
+
     Args:
         items: The ranges to parse.
         parse: Parses one range. pyarrow releases the GIL while it parses.
@@ -119,11 +127,37 @@ def parse_each(items: Iterable[Item], parse: Callable[[Item], T]) -> list[T]:
     Returns:
         The results, in the order of `items`.
     """
+    items = list(items)
+    if len(items) <= 1 or threading.current_thread().name.startswith(_PARSE_THREAD):
+        return [parse(item) for item in items]
+    return list(_parse_pool().map(parse, items))
+
+
+#: The name prefix of `_parse_pool`'s threads, which is how `parse_each` recognizes a call
+#: made from one of them.
+_PARSE_THREAD = "batcher-parse"
+_parse_pools: dict[int, ThreadPoolExecutor] = {}
+_parse_pools_lock = threading.Lock()
+
+
+def _parse_pool() -> ThreadPoolExecutor:
+    """The process's parse pool, one thread per usable core, made on first use.
+
+    Keyed by process id: a forked child inherits the pool object but none of its threads,
+    and submitting to it would wait forever for workers that do not exist.
+    """
     from batcher._internal.hardware import available_cpu_count
 
-    items = list(items)
-    with ThreadPoolExecutor(max_workers=max(1, min(available_cpu_count(), len(items)))) as pool:
-        return list(pool.map(parse, items))
+    pid = os.getpid()
+    with _parse_pools_lock:
+        pool = _parse_pools.get(pid)
+        if pool is None:
+            _parse_pools.clear()
+            pool = ThreadPoolExecutor(
+                max_workers=max(1, available_cpu_count()), thread_name_prefix=_PARSE_THREAD
+            )
+            _parse_pools[pid] = pool
+        return pool
 
 
 def listed_sizes(fs: Any, files: list[str]) -> list[int] | None:

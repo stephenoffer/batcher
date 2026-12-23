@@ -38,8 +38,10 @@ __all__ = [
     "ShuffleFleet",
     "acquire_fleet",
     "borrows_session_fleet",
+    "cluster_can_place",
     "current_fleet",
     "held_placement_group",
+    "lease_for_tasks",
     "release_fleet",
     "release_session_fleet",
     "release_session_lease",
@@ -469,6 +471,42 @@ def release_session_lease() -> None:
 
 
 @contextlib.contextmanager
+def lease_for_tasks(pg):
+    """Hold the session fleet while a stage's tasks run inside its reservation `pg`.
+
+    A stage of plain Ray tasks that cannot be placed against a warm fleet is scheduled
+    *into* the fleet's placement group (`dist.executors.map._placeable_scheduling`), and a
+    task bound to a placement group can only ever run in it. Unleased, the fleet could be
+    torn down under the stage: by its idle timer, or by the barrier's own stall relief
+    (`yield_session_fleet`). The tasks running in it were then killed and resubmitted into a
+    group that no longer existed, where Ray leaves them pending for good on an otherwise
+    idle cluster. Measured on dist8: `_map_udf_task` in `PENDING_NODE_ASSIGNMENT` for 15
+    minutes with every placement group removed and 16 of 16 CPUs free on all eight workers.
+
+    An operator lease for the stage's length (`_SESSION_LEASES`), so the fleet is neither
+    resizable nor timed out while the tasks need it. A `pg` that is not the session fleet's
+    (the query's own fleet, or one already gone) is not leased here.
+
+    Args:
+        pg: The placement group the stage's tasks are scheduled into.
+    """
+    global _SESSION_LEASES, _SESSION_TIMER
+
+    with _SESSION_LOCK:
+        held = _SESSION is not None and pg is not None and getattr(_SESSION, "pg", None) is pg
+        if held:
+            if _SESSION_TIMER is not None:
+                _SESSION_TIMER.cancel()
+                _SESSION_TIMER = None
+            _SESSION_LEASES += 1
+    try:
+        yield
+    finally:
+        if held:
+            release_session_lease()
+
+
+@contextlib.contextmanager
 def session_fleet_lease():
     """Hold the session fleet for the lifetime of one distributed query.
 
@@ -570,6 +608,24 @@ def _free_cluster_cpus() -> float:
     except Exception as exc:
         note_suppressed("dist", "read the cluster's free CPU", exc)
         return float("inf")
+
+
+def cluster_can_place(needed_cpus: float) -> bool:
+    """Whether some node can place a plain task of `needed_cpus` outside any reservation.
+
+    `yield_session_fleet` answers `False` both when the open cluster already has room and when
+    the fleet cannot be handed back, and a caller that read every `False` as the second ran its
+    stage *inside* the fleet's placement group on a cluster with room to spare: on dist8, map
+    tasks pending against a two-worker fleet's bundles with 15 or 16 of 16 CPUs free on every
+    node. This is the first question; the fleet is only the answer when it is `False`.
+
+    Args:
+        needed_cpus: The largest single CPU ask among the tasks about to be submitted.
+
+    Returns:
+        True when the most free CPU on any one node covers it, or the cluster cannot be read.
+    """
+    return _free_cluster_cpus() >= needed_cpus
 
 
 def yield_session_fleet(needed_cpus: float) -> bool:

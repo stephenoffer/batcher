@@ -32,11 +32,13 @@ from ._faults import (
 
 __all__ = ["gather_map_results", "map_barrier"]
 
-#: How often the map barrier wakes while nothing has completed, so a stage that cannot be
-#: scheduled can be *reported* rather than waited on in silence. Only the reporting cadence:
-#: a wake with no result costs one `ray.wait` round-trip and changes no scheduling decision,
-#: so it is well below the two-minute warning threshold and well above a spin.
-_STALL_POLL_S = 5.0
+#: How often the map barrier wakes while nothing has completed: to ask whether its query was
+#: cancelled, and so a stage that cannot be scheduled is *reported* rather than waited on in
+#: silence. A wake with no result costs one `ray.wait` round-trip and changes no scheduling
+#: decision, and the stall report is reckoned off the clock, so waking often moves neither.
+#: It was 5 s when it served only the report; a cancelled map or inference stage then ran
+#: every partition to the end, because nothing on this loop asked.
+_CANCEL_POLL_S = 0.5
 
 
 def _pending_window(task_cpus: float = 1.0) -> int:
@@ -297,6 +299,7 @@ def gather_map_results(
     import time
 
     from batcher.carbonite.resilience import STALL_WARN_AFTER_S, warn_barrier_stalled
+    from batcher.core.runtime import check_cancelled
 
     barrier_started = time.monotonic()
     stall_warnings = 0
@@ -304,7 +307,16 @@ def gather_map_results(
     finished = 0
     completed = 0
     while inflight:
-        done, _ = ray.wait(list(inflight), num_returns=1, timeout=_STALL_POLL_S)
+        try:
+            check_cancelled(stage or "distributed stage")
+        except BaseException:
+            # Stateless tasks, so cancelling them loses nothing a rerun would not recompute,
+            # and leaves no slot or worker held past the query that asked for them.
+            from batcher.carbonite.resilience import abandon
+
+            abandon(list(inflight))
+            raise
+        done, _ = ray.wait(list(inflight), num_returns=1, timeout=_CANCEL_POLL_S)
         if not done:
             waited = time.monotonic() - barrier_started
             if not finished and waited > STALL_WARN_AFTER_S * (stall_warnings + 1):

@@ -240,7 +240,7 @@ def test_array_agg_ignore_nulls(duck, shape, path):
         .with_columns(r=col("r").list.sort())
     )
     want = duck.sql(
-        "SELECT g, list_sort(list_filter(list(i), e -> e IS NOT NULL)) AS r FROM t GROUP BY g"
+        "SELECT g, list_sort(list_filter(list(i), lambda e: e IS NOT NULL)) AS r FROM t GROUP BY g"
     )
     assert_same(got, want)
 

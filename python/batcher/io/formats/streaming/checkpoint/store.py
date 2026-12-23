@@ -119,10 +119,15 @@ class CheckpointStore:
             self.state.snapshot_delta(batch_id, delta)
 
     def commit(self, batch_id: int, sink_token: str | None = None) -> None:
-        """Mark `batch_id` durably done (the last step of the micro-batch)."""
+        """Mark `batch_id` durably done (the last step of the micro-batch).
+
+        The commit names the running state's newest file, so recovery rebuilds exactly the
+        chain this batch committed or refuses (`StateStore.restore_chain`). An epoch that
+        wrote no state carries the previous head forward.
+        """
         if self._owner is not None:
             self._owner.verify()
-        self.commits.commit(batch_id, sink_token)
+        self.commits.commit(batch_id, sink_token, self.state.head)
 
     def prune_state(self, keep_through: int) -> None:
         """Delete running-state snapshots older than `keep_through` (bounded state dir).

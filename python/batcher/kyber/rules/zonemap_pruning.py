@@ -516,7 +516,7 @@ def implied_by_bounds(
     level down over the `Scan`, so the conjunct was added, pushed, dropped, and inferred
     again for the whole iteration budget.
 
-    So the column is followed down the same path `_column_constraints` follows it up:
+    So the column is followed down the same path `column_constraints` follows it up:
     through row-preserving operators, through a projection that merely renames it, and into
     the originating side of an inner join, re-phrased at each step, asking the same oracle
     the deleting rule asks. Anything else (a computed projection, an aggregate, a non-inner

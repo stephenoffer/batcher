@@ -58,8 +58,26 @@ def _collect(dataset):
     return dataset.collect(distributed=True, num_partitions=_PARTITIONS, backend=_BACKEND)
 
 
+@dataclasses.dataclass(frozen=True)
+class _SessionRunner:
+    """A session's SQL runner that can also say which plan Batcher chose for a query.
+
+    The plan is asked for after the timed runs, never inside them: `explain()` optimizes the
+    query again, which would add its cost to a sample.
+    """
+
+    session: bt.Session
+
+    def __call__(self, query: str) -> pa.Table:
+        return _collect(self.session.sql(query))
+
+    def plan(self, query: str) -> str:
+        return self.session.sql(query).explain()
+
+
 class BatcherEngine(Engine):
     name = "batcher"
+    holds_cluster = _DISTRIBUTED  # the warm session fleet reserves the cluster (`release`)
     tier = "both"
     supports_sql = True
 
@@ -93,7 +111,7 @@ class BatcherEngine(Engine):
         session = bt.Session()
         for name, tbl in tables.items():
             session.register(name, tbl)
-        return lambda query: _collect(session.sql(query))
+        return _SessionRunner(session)
 
     def sql_runner_scan(self, uris: dict[str, str], rename: Rename | None = None) -> SqlRunner:
         session = bt.Session()
@@ -103,7 +121,7 @@ class BatcherEngine(Engine):
             if cols:
                 scan = scan.rename(cols)
             session.register(name, scan)
-        return lambda query: _collect(session.sql(query))
+        return _SessionRunner(session)
 
     def scan_sql_runner(self, glob: str) -> SqlRunner:
         def run(query: str) -> pa.Table:

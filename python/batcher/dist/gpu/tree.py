@@ -208,8 +208,7 @@ def _run_tree_shards(descriptors: list[list[dict]], spec: dict, split_leaf: int)
     """
     import ray
 
-    from batcher.carbonite.resilience import gather_with_backups
-    from batcher.dist.executors.ray_runtime import speculation_policy
+    from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
     from batcher.dist.gpu.shards import ShardReport, is_memory_failure, run_subdivided
     from batcher.dist.gpu.tasks import gpu_task_options, gpu_tree_task
 

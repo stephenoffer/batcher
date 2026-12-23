@@ -158,6 +158,14 @@ def test_union_of_a_boolean_with_an_integer(duck):
     assert_same(ds.collect(), duck.sql("SELECT * FROM flags UNION ALL SELECT * FROM counts"))
 
 
+def test_union_of_a_boolean_with_a_double(duck):
+    flags = _register(duck, "bflags", pa.table({"v": pa.array([True, False], pa.bool_())}))
+    rates = _register(duck, "rates", pa.table({"v": pa.array([1.5, -0.0], pa.float64())}))
+    ds = flags.union(rates)
+    assert ds.schema.field("v").type == pa.float64()
+    assert_same(ds.collect(), duck.sql("SELECT * FROM bflags UNION ALL SELECT * FROM rates"))
+
+
 def test_string_concat_does_not_promote_its_operands(duck):
     """`||` renders each operand on its own terms, so the lattice must not reach it.
 

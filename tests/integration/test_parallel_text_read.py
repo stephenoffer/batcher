@@ -128,6 +128,21 @@ def test_a_projection_reads_back_as_the_whole_file_projected(tmp_path, pools, ra
     assert parallel.equals(whole)
 
 
+def test_a_byte_order_mark_and_crlf_line_ends_read_back_as_the_whole_file(tmp_path, pools, ranges):
+    """A range after the first takes its column names from the header parsed on its own, so
+    the mark and the carriage return that end that line must not reach a name."""
+    path = tmp_path / "rows.csv"
+    _write_csv(path)
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
+    pools(4)
+    whole = bt.read.csv(path).collect()
+    pools(1)
+    parallel = bt.read.csv(path).collect()
+    assert ranges.count("csv") > 1
+    assert whole.column_names == ["id", 'the "text", quoted', "maybe", "flag"]
+    assert parallel.equals(whole)
+
+
 def test_the_csv_text_round_trips_with_its_quoted_newlines(tmp_path, pools, ranges):
     path = tmp_path / "rows.csv"
     _write_csv(path)

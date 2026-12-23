@@ -35,6 +35,7 @@ __all__ = [
     "bounded_iteration",
     "cancel_query",
     "cancellable",
+    "check_cancelled",
     "current_query_id",
     "default_hub",
     "expire_query",
@@ -43,7 +44,7 @@ __all__ = [
     "query_time_remaining",
     "reset_default_hub",
     "running_queries",
-    "timed_terminal",
+    "terminal_scope",
 ]
 
 _T = TypeVar("_T")
@@ -151,15 +152,40 @@ def cancellable(call: Callable[[_A], _T], stage: str) -> Callable[[_A], _T]:
         return call
 
     def checked(batch: _A) -> _T:
-        if not state.cancelled.is_set() and _overdue(state):
-            # Read off the clock, not only the timer's flag: a `budget_s` scope has no timer.
-            state.timed_out = True
-        if state.cancelled.is_set() or state.timed_out:
-            state.stage = stage
-            raise _cancelled_error(state)
+        _raise_if_stopped(state, stage)
         return call(batch)
 
     return checked
+
+
+def check_cancelled(stage: str) -> None:
+    """Raise if the query on this thread has been cancelled or has run out of time.
+
+    For the Python-side loops a query runs that are not per-batch user calls -- staging
+    batches to spill buckets, reading the buckets back, feeding a writer -- which the
+    engine's morsel check cannot reach. A cancel used to be sent and then ignored there:
+    a spilled sort or a file write ran to its end. Outside a query scope it does nothing,
+    which is what a Ray worker sees.
+
+    Args:
+        stage: Names the loop, for the timeout message.
+
+    Raises:
+        QueryCancelledError: When the query was cancelled or passed its timeout.
+    """
+    state = _states.get(_current_query.get())
+    if state is not None:
+        _raise_if_stopped(state, stage)
+
+
+def _raise_if_stopped(state: _QueryState, stage: str) -> None:
+    """Raise `state`'s cancellation, or its timeout read off the clock, if either is due."""
+    if not state.cancelled.is_set() and _overdue(state):
+        # Read off the clock, not only the timer's flag: a `budget_s` scope has no timer.
+        state.timed_out = True
+    if state.cancelled.is_set() or state.timed_out:
+        state.stage = stage
+        raise _cancelled_error(state)
 
 
 def _overdue(state: _QueryState) -> bool:
@@ -223,17 +249,17 @@ def _timeout_error(timeout_s: float | None, stage: str, query_id: str = "") -> E
 
 
 @contextmanager
-def timed_terminal() -> Iterator[None]:
-    """Open a query scope for a whole terminal operation when a query timeout is set.
+def terminal_scope() -> Iterator[None]:
+    """Open a query scope for a whole terminal operation, so all of it can be cancelled.
 
-    A no-op without `execution.query_timeout_s`, so a terminal op runs exactly as it
-    always has. With one, the scope opens before optimization and admission rather than
-    around execution alone, so the limit bounds the whole operation the user called --
-    including a `map_batches` pipeline, which never opens the relational scope.
+    The scope opens before optimization and admission rather than around execution alone,
+    so `cancel_query`, Ctrl-C and `execution.query_timeout_s` reach the whole operation the
+    user called. It used to open only when a timeout was set, and the relational scope
+    inside covered the rest; but three paths never enter that one -- a `map_batches`
+    pipeline, an explicit `collect(spill=True)`, and a driver-executed plan -- so without
+    a timeout they ran with no id in `running_queries` and nothing could stop them. Scopes
+    nest by reusing the outer id, so the relational path is unchanged.
     """
-    if active_config().execution.query_timeout_s is None:
-        yield
-        return
     with query_scope():
         yield
 

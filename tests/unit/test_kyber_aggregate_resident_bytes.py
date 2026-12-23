@@ -12,7 +12,7 @@ partial and the live partial state is the size of the input again. Measured on t
 RSS ~2.4 GB against a 537 MB envelope, and the query was never routed out of core because the
 estimate said 38 MB.
 
-`agg_par.rs` states this exact asymmetry about *CPU* -- "when grouping does not reduce, the
+`agg_par/mod.rs` states this exact asymmetry about *CPU* -- "when grouping does not reduce, the
 pre-aggregation is pure overhead" -- and it had never been applied to memory.
 
 These tests pin both ends, because a fix that only raised the wide case would make every

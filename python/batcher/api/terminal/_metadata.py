@@ -143,11 +143,11 @@ def _fast_sample(src: Source, projection: list[str] | None = None) -> list[pa.Re
         # list of descriptors, nothing is read until the loop below, and that loop stops on
         # the byte cap. What this selection costs when it over-selects is bounded by the
         # reader's own look-ahead window, not by the size of `chosen`.
-        from batcher.dist.executors.scan_read import _read_split_batches
+        from batcher.dist.executors.scan_read import _read_split_batches, planned_version
 
         out: list[pa.RecordBatch] = []
         n = nbytes = 0
-        for b in _read_split_batches(chosen, projection, None):
+        for b in _read_split_batches(chosen, projection, None, version=planned_version(chosen)):
             out.append(b)
             n += b.num_rows
             nbytes += b.nbytes

@@ -381,6 +381,39 @@ impl MemoryPool {
         }
     }
 
+    /// Grow `used` by `bytes` even past the limit, refusing only when the machine is short.
+    ///
+    /// The one admission a caller makes when nothing within the envelope can make progress: a
+    /// spilled bucket larger than the whole envelope, which no amount of waiting will let fit.
+    /// The caller lets one such read through at a time. Charging it, where it used to run
+    /// unaccounted after a refused [`MemoryPool::try_reserve_bytes`], is what lets every other
+    /// reservation see the memory it takes. A machine already short is still refused, as
+    /// `try_reserve_bytes` refuses it, because past the envelope that is where a kill follows.
+    pub fn force_reserve_bytes(&self, bytes: usize) -> ResourceResult<()> {
+        if bytes > 0 && headroom::low().is_some() {
+            self.denied.fetch_add(1, Ordering::Relaxed);
+            return Err(ResourceError::Exhausted {
+                requested: bytes,
+                available: 0,
+                limit: self.limit(),
+            });
+        }
+        let mut cur = self.used.load(Ordering::Acquire);
+        loop {
+            let new = cur.saturating_add(bytes);
+            match self
+                .used
+                .compare_exchange_weak(cur, new, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    self.observe_peak(new);
+                    return Ok(());
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
     /// Raise the lifetime high-water mark to `used` if it is a new maximum.
     ///
     /// `fetch_max` rather than a load-compare-store: the reservation path is lock-free and
@@ -620,6 +653,22 @@ mod tests {
 
         pool.release_bytes(400);
         assert_eq!(pool.used(), 0);
+    }
+
+    #[test]
+    fn a_forced_reservation_is_charged_past_the_limit_and_released() {
+        let pool = MemoryPool::new(1000);
+        pool.try_reserve_bytes(600).unwrap();
+        pool.force_reserve_bytes(900).unwrap();
+        assert_eq!(pool.used(), 1500);
+        assert_eq!(pool.available(), 0);
+        assert_eq!(pool.peak_used(), 1500);
+        // Everyone else now sees the forced bytes: nothing more fits until they go.
+        assert!(pool.try_reserve_bytes(1).is_err());
+        pool.release_bytes(900);
+        assert_eq!(pool.used(), 600);
+        pool.try_reserve_bytes(400).unwrap();
+        assert_eq!(pool.over_released(), 0);
     }
 
     #[test]

@@ -41,10 +41,31 @@ revenue.collect()                                   # one machine
 revenue.collect(distributed=True, num_workers=8)    # a Ray cluster, same plan
 ```
 
-It's quick. On TPC-H sf1 it finishes in a quarter of DuckDB's time and about half of Polars',
-both reading the same Arrow input. It also covers more than tables. Streams, lakehouse
-tables, video frames and model inference all go through the same plan, and the optimizer
-remembers what it measured, so a query you run every night gets a better plan over time.
+It's quick, though not yet everywhere. Each figure below is Batcher's
+time over the other engine's, as a geometric mean across the suite, so below 1.0 means Batcher
+took less time:
+
+| Measured | Suite | Input | Against | Batcher / other |
+|---|---|---|---|---:|
+| 2026-12-18 | H2O.ai join, 1e7 rows, all 5 queries | loaded into memory before timing | DuckDB 2.0.1 · Polars 1.40.0 | 0.73 · 0.38 |
+| 2026-12-18 | TPC-DS sf10, 97 of 99 queries compared | loaded into memory before timing | DuckDB 2.0.1 | 1.08 |
+| 2026-12-18 | ClickBench, 100M rows, all 43 queries | read from Parquet inside the timing | DuckDB 2.0.1 | 1.02 |
+| 2026-12-17 | TPC-H sf1, all 22 queries | loaded into memory before timing | DuckDB 2.0.1 | 0.74 |
+| 2026-12-17 | TPC-H sf100, all 22 queries | read from Parquet inside the timing | DuckDB 2.0.1 | 1.00 |
+| 2026-09-13, historical | TPC-H sf1, all 22 queries | the same Arrow tables, in memory | DuckDB · Polars, versions not recorded | 0.25 · 0.54 |
+
+The 2026-12-18 rows are the [latest board](benchmarks/BENCHMARK_RESULTS.md), drawn from run
+records that hold the commit, the hash of every input file and the command behind each number,
+so it can be checked and rerun. The 2026-12-17 rows are the TPC-H board recorded the day before,
+which names its job but predates run records; at sf100 it is parity within one run's spread, not
+a win. The 2026-09-13 row is an older in-memory measurement, kept for history: it predates run
+records, and it was taken against DuckDB reading the same Arrow, not DuckDB on its own storage;
+against DuckDB's own storage the same run read 0.72. See [the benchmarks](https://stephenoffer.github.io/batcher/benchmarks/index.html)
+for every suite and how each number was gated.
+
+It also covers more than tables. Streams, lakehouse tables, video frames and model inference all
+go through the same plan, and the optimizer remembers what it measured, so a query you run every
+night gets a better plan over time.
 
 ## Install
 

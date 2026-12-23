@@ -321,8 +321,9 @@ class TieredSpillStore:
         compressible bucket can be many times smaller than what it occupies once read, so
         budgeting against the file size under-reserves by exactly the compression ratio.
 
-        Advisory rather than blocking, as `reserve_resident` explains. The reservation lasts
-        for the block, so a caller that computes over the batches does it inside the block:
+        Always charged, as `reserve_resident` explains: a read that does not fit waits briefly
+        or goes over the envelope as the one read allowed past it. The reservation lasts for
+        the block, so a caller that computes over the batches does it inside the block:
         releasing it when the read returns leaves the step that needs the memory unaccounted.
 
         Args:

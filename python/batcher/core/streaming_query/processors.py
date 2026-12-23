@@ -260,9 +260,11 @@ class AggregateProcessor:
         """
         if self._previous is None:
             return 0
-        from batcher.plan.types import retained_bytes
+        from batcher.plan.types import total_retained_bytes
 
-        return sum(retained_bytes(batch) for batch in self._previous.to_batches())
+        # Per buffer: the result's batches can be slices of one parent, which per-batch
+        # sums charged once per slice.
+        return total_retained_bytes(self._previous.to_batches())
 
     def state_metrics(self) -> tuple[StateOperatorProgress, ...]:
         """This operator's retained state after the last micro-batch.

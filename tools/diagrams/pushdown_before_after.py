@@ -3,7 +3,7 @@
 
 Source of truth:
 
-* `python/batcher/kyber/rules/pushdown.py` — `rewrite_predicate`, registered as the
+* `python/batcher/kyber/rules/pushdown/predicates.py` — `rewrite_predicate`, registered as the
   whole-plan `predicate_pushdown` rule in `Phase.PUSHDOWN`. Its module docstring states
   the split exactly: the predicate is split on `AND`, each conjunct that references only
   one side of the join is rewritten into that side's column names and attached beneath

@@ -157,11 +157,15 @@ def promote(a: pa.DataType, b: pa.DataType) -> pa.DataType | None:
     if (_is_float(a) or _is_int(a)) and (_is_float(b) or _is_int(b)):
         return pa.float64()
     # Boolean widens into a number, as DuckDB does (`SELECT true UNION SELECT 1` is
-    # INTEGER, with `true` reading as 1). It never widens into anything else.
+    # INTEGER, with `true` reading as 1). It never widens into anything else, and not into
+    # a decimal, which arrow has no cast for. Into a float it widens as the engine's float
+    # arm already did: declining that here refused at plan time a union the engine runs.
     if pa.types.is_boolean(a) and _is_int(b):
         return pa.int64()
     if _is_int(a) and pa.types.is_boolean(b):
         return pa.int64()
+    if (pa.types.is_boolean(a) and _is_float(b)) or (_is_float(a) and pa.types.is_boolean(b)):
+        return pa.float64()
     temporal = _promote_temporal(a, b)
     if temporal is not None:
         return temporal

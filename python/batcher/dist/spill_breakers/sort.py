@@ -193,11 +193,15 @@ def iter_ordered_buckets(store, handle, key_name, nulls_first, descending, depth
     """
     if over_envelope(handle, depth, max_depth=_MAX_ORDERED_SPLIT_DEPTH):
         subs = _range_regrace(store, handle, key_name, nulls_first, descending, depth)
+        # A range split's boundaries come from the bucket's own keys, so a piece it left whole
+        # would be cut at the same boundaries again: no further level divides it, and each one
+        # re-read (and, past a boundary, rewrote) the whole bucket for nothing.
+        level = _MAX_ORDERED_SPLIT_DEPTH if sum(sub is not None for sub in subs) <= 1 else depth + 1
         order = range(len(subs) - 1, -1, -1) if descending else range(len(subs))
         for i in order:
             if subs[i] is not None:
                 yield from iter_ordered_buckets(
-                    store, subs[i], key_name, nulls_first, descending, depth + 1
+                    store, subs[i], key_name, nulls_first, descending, level
                 )
         return
     try:

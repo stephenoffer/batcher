@@ -1,6 +1,157 @@
 # Batcher CPU benchmark results
 
-## A composite key's runtime filter tests the column its probe's range says is selective: TPC-DS q93 1.8x faster, TPC-H q5 at sf10 Parquet under DuckDB (2026-12-23, latest)
+## The review's second milestone on eight nodes, continued: a map stage that hung, a preflight that skipped, and cancels that reach the workers (2026-12-23, latest)
+
+The M2 series' last distributed changes, after the rebase onto main: a stage of plain Ray tasks runs inside the warm fleet's reservation only when the cluster has no room outside it, and holds a lease on the fleet while it does (`abb02c87`, `af676eb6`); a cancelled map, UDF, write or shuffle stage stops waiting, cancels what has not started and drains what has (`d6e6ac26`, `76350043`); a cancel reaches the engine work already running inside each Flight worker (`b4caeca4`); and a Ray that Batcher did not start gets the package from the first remote it is sent (`a5b7ed42`). CI runs no distributed path, so these are `dist8` jobs, the shape the sections below describe (8 x m5d.4xlarge workers, an m6i.2xlarge head, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each building the engine in release from the commit it ran. Commits are named by their shas on main; every job but the last ran the same changes before the last rebase onto it.
+
+| Job | Commit | Result |
+|---|---|---|
+| `prodjob_6ryylud7d65erp7hh78x2fehjf` | `3ade9ce0` | Four tests of `test_diff_distributed_map_stage.py` each hit the 900 s timeout; terminated |
+| `prodjob_xh7nk6crqmk3xubfepee93xj4y` | `76350043` | The ten formerly hanging modules 35 passed, `tests/differential -k distributed` 652 passed; the integration step 40 passed and 111 skipped: the session preflight's probe actor could not import Batcher |
+| `prodjob_1n991m9prdwjfa54dueyi7wqsu` | `a5b7ed42` | Every step passed: 35, 151 integration, 94 unit with Ray present, 652 |
+| `prodjob_mwj2279bf6dz77xt3z49ul6puj` | `a5b7ed42`, rebased onto `358825f3` | Every step passed: 35, 151, 94, 652 |
+| `prodjob_iy2pkvuyqizp6kkpcyr54smz9t` | `a5b7ed42`, on main `32b83803` | Every step passed: 35, 170 integration with `test_failed_stage_feedback.py`, 108 unit with `test_flight_worker_metering.py`, 652 |
+
+The hang was in placement. The snapshot the job took every two minutes showed the map tasks bound to the fleet's placement group, no CPU free inside its bundles, and 15 or 16 of 16 free on every node outside it. `yield_session_fleet` returned False both when the fleet could not be handed back and when the cluster had room for the stage, and the map stage read both as "run inside the fleet". It now asks the cluster first.
+
+The skips were order-dependent. Whether the job ships Batcher to its workers was recorded only when Batcher's own Ray bring-up ran, and its default said yes. The preflight runs after the test's own `ray.init`, before that bring-up, so its probe actor went out without the package. The pre-rebase run of these suites put `test_distributed_spilling.py` first, which lets Batcher start Ray itself, and passed; this one put `test_distributed.py` first and skipped. The hardware probe that planning runs had the same problem: the second job logged that no worker answered it, just before Batcher first uploaded its package, and the warning is gone from the last two.
+
+### Cancel-to-idle with the cancel inside the workers
+
+`cancel_to_idle.py --rows 4000000 --repeats 60 --distributed`, as in the section below, for the distributed aggregate on four workers:
+
+| Job | Cancel reaches | Cancelled | Ran to completion past the cancel | Finished first | p50 s | p99 s | max s | Left held |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `prodjob_z1f1rsc8jjabadt86bu9qtcpyl` (below) | nothing | 0 | 51 | 9 | 0.136 | 0.271 | 0.275 | nothing |
+| `prodjob_xh7nk6crqmk3xubfepee93xj4y` | the driver's barriers | 26 | 31 | 3 | 0.067 | 0.169 | 0.194 | see below |
+| `prodjob_1n991m9prdwjfa54dueyi7wqsu` | the barriers and the workers | 27 | 31 | 2 | 0.071 | 0.132 | 0.137 | see below |
+| `prodjob_mwj2279bf6dz77xt3z49ul6puj` | the barriers and the workers | 26 | 25 | 9 | 0.072 | 0.117 | 0.118 | nothing |
+| `prodjob_iy2pkvuyqizp6kkpcyr54smz9t` | the barriers and the workers | 27 | 29 | 4 | 0.071 | 0.131 | 0.137 | see below |
+
+The barrier change is what moved the counts: about half of the cancels that reach a distributed aggregate now stop it, where before none did. The worker-side change does not show at this size. Each worker's share of 4,000,000 rows takes tens of milliseconds, so a cancel that misses has almost always landed after the last barrier, not inside a worker's call. What shows it is `crates/bc-interp/src/stream/chunked/partial.rs`'s `a_cancel_stops_the_fold_between_morsels`, which fails on the fold that polled once per worker range, and `tests/unit/test_shuffle_worker_cancel.py`. A run large enough for the worker calls to dominate has not been made.
+
+In three of the four jobs since the barrier change, 50, 60 and 43 of the 60 comparisons found `ray_tasks` at 0 against 2, 6 and 4 in the count taken before the first cancel. That is fewer tasks running after the cancels than before them, not something a cancel left behind. The baseline is taken straight after the warm-up runs, and in `prodjob_mwj2279bf6dz77xt3z49ul6puj` it matched.
+
+To reproduce, check out `a5b7ed42` and submit:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name m2c-dist --shape dist8 \
+  --env LD_LIBRARY_PATH=/home/ray/anaconda3/lib --timeout-h 4 \
+  --step "pytest tests/integration/test_distributed.py tests/integration/test_flight_shuffle.py tests/integration/test_distributed_spilling.py tests/integration/test_spill_leases.py tests/integration/test_distributed_read_after_overwrite.py tests/integration/test_governed_route_equivalence.py tests/integration/test_cancel_releases_capacity.py tests/integration/test_features_distributed_equivalence.py -q -rf --timeout 900" \
+  --step "pytest tests/unit/test_shuffle_worker_cancel.py tests/unit/test_fleet_control_concurrency.py tests/unit/test_dist_runtime_env.py -q -rf" \
+  --step "sh python -u -m pytest tests/differential -k distributed -p no:randomly --timeout 600 -q -rf" \
+  --step "sh python benchmarks/cluster/anyscale/../../carbonite/cancel_to_idle.py --rows 4000000 --repeats 60 --distributed"
+```
+
+## A failed distributed stage teaches nothing: F5b's eight-node run (2026-12-23)
+
+`dd8c6da3` merges the adaptive-audit work's `f67a2714` (F5b) and `fbe27c38` onto main at
+`43284a2c`. F5b keeps worker measurements per query plan id; a failed stage poisons its query's
+id on the fleet, so a late, queued or still-fetching task cannot report into a later drain, and
+each drain takes only its own query's documents. A declined broadcast cancels its queued probes
+and waits for the running ones before the shuffle starts, the Flight global window now drains
+and learns, the disk shuffles record their map phase only after the reduce, and nested
+`measure_energy` blocks learn each stage once and never from a block that raised. `fbe27c38`
+keeps the decode placement tests off a Ray cluster an earlier test left running.
+
+Job `land-f5b` (`prodjob_bxiz9v24ascnk6prii4zcc4ewp`) ran the merge on `dist8`, eight
+`m5d.4xlarge` workers under an `m6i.2xlarge` head with no CPUs, with the engine built from the
+tree submitted:
+
+| Step | Result |
+|---|---|
+| `tests/integration/test_failed_stage_feedback.py`, `num_workers=2`, disk transport included | 19 passed |
+| `test_distributed_feedback.py`, `test_distributed_global_window_totals.py` | 40 passed |
+| `test_flight_worker_metering.py`, `test_failure_evidence.py`, `test_learned_observation_merge.py` | 58 passed |
+| `tests/differential -k distributed`, 600 s per test | 651 passed, 4 skipped, 1 failed |
+
+The failure is `test_diff_distributed_map_stage.py::test_map_then_distinct_matches_duckdb`
+timing out in `gather_map_results`, waiting on `ray.wait`: the hang the NFS entry below records
+on main, with the same counts. F5b changes no file on that path. The eight disk-transport cases
+passed, so the disk shuffle's work dir is visible from every node of this cluster.
+
+Before the merge its author ran, locally and on one node, the new tests (19 integration and 35
+unit, every failure-path test failing on the parent for its intended reason) and 213 related
+test files, whose failures all fail on the parent too or pass alone. An independent review of
+the `measure_energy` change found no defect; one an earlier review found in the nested case is
+what F5b fixes.
+
+Not measured: the shuffle now starts after a declined broadcast only when the slowest running
+probe finishes, so a benchmark query that declines a broadcast may move. Not run on the merge:
+the full `test-py` suite.
+
+## A join's build side restricted by a column a lower build hands up: TPC-H q5 at sf100 1.06x faster (2026-12-23)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `e10f23c2`. The arms alternated on, off, off, on, best of two runs per arm, every answer checked against DuckDB. In both arms the only TPC-DS cases not OK are q17 (`DEGENERATE`) and q78 (a wrong answer), as in earlier runs.
+
+`restrict_builds` lets a large build side drop the rows another join's key set refutes before it is hashed, when the two joins' probe keys trace to the same scan column. It now also restricts by a column that a lower join on the probe spine takes from its build rows (`build_column` in `crates/bc-interp/src/stream/runtime_filter/`), because every value that column carries up the spine is one of that build's. TPC-H q5 joins `customer` on `(c_custkey, c_nationkey)` with an `s_nationkey` carried up from the 199,889-row `supplier ⋈ nation ⋈ region` build, so the 15M-row `customer` build keeps only the customers of the five ASIA nations. A per-operator profile of q5 at sf100 (`diag-ops-sf100`, `prodjob_vris4va7lzz34fmi81zt3r7362`) puts that join at 2,182 ms, where the profile without the change (`diag-edge-pq`) had 3,452.
+
+Job `ab-restrict` (`prodjob_hd4qxnmidcrf1g2vp5bljfxmsj`), off time over on time, above 1 meaning faster: TPC-H sf1 in memory 0.984, sf10 in memory 1.010, sf10 Parquet 1.008, sf100 Parquet 1.006; TPC-DS sf10 0.997. q5 at sf100 ran 1,296.7 and 1,309.6 ms off and 1,275.8 and 1,228.0 on, against DuckDB's 1,089.3, so it still loses. The sf1 suite's largest moves, q12, q15 and q22 at 8 to 12%, are queries with no join the change can reach, and TPC-DS moves both ways by up to 13% around 0.997.
+
+### Where the other sf100 losses go
+
+The same profile job, per-operator times as `explain(analyze=True)` reports them:
+
+- **q10** spends 1,280 ms in its aggregate, which groups 11.46M joined rows into 3.88M groups on seven keys, five of them strings gathered from `customer`. The plan keeps the aggregate above the `customer` join; the estimate beneath it was 5.7M rows against the 11.46M produced.
+- **q1** spends 1,014 ms in a date filter that keeps 591.6M of 600M rows, and 1,450 ms in the aggregate over them.
+- **q7** and **q8** spend most of their time in the `lineitem` pipeline beneath their aggregates (1,103 and 1,228 ms), not in the grouping itself; q7's `orders ⋈ customer` build side, 12M rows, adds 1,025 ms.
+
+## A key that comes in long runs is grouped a run at a time: `op-unpivot` 31 -> 19 ms at sf1, within 8% of DuckDB (2026-12-23)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Job `runs-ab` alternated, on that node, two engines that differ only in
+`bc_runtime::agg::group::runs` (`520af25f`), three rounds each, and every answer passed the
+harness's check against DuckDB. The jobs built the change before the branch was rebased onto
+main at `7b683ba7`; the hash names it after that rebase.
+
+| Case (sf1) | Before | After | DuckDB | Polars |
+|---|---:|---:|---:|---:|
+| `op-unpivot` | 30.5, 30.7, 31.8 ms | **18.9, 19.9, 18.7 ms** | 17.9-18.4 ms | 91-92 ms |
+
+**Why it was slow.** Every aggregate first asks whether its key is sorted, because a sorted
+key's runs of equal values are its groups and need no hash table. An `unpivot` emits each melted
+column's rows end to end, so its `variable` column is four long runs per batch, named
+`l_quantity`, `l_extendedprice`, `l_discount`, `l_tax`: down, down, then up. The check found that
+out at the last boundary, three quarters of the way into each batch, and the batch was then
+hashed row by row anyway. A call-graph profile of the warm query (`cg-four`) put 21.5% of its
+samples in arrow's comparison kernels under `assign_groups_runs` and 47% in
+`assign_groups_bytes`, the row-by-row hashing that followed.
+
+**The change.** Once the order breaks, the scan keeps finding run boundaries with equality
+alone, and the first row of each run is grouped by the hash paths; the run's rows take that
+row's group. A value that recurs in a later run lands in the same group because the hash
+decides membership, not the run, and the group ids and representatives are the ones hashing
+every row gives. A chunk whose runs average under 16 rows declines, so unclustered input is
+still rejected after one 256-row chunk, as before.
+
+**Checked.** `bc-runtime`'s tests, clippy and fmt passed on the node. `runs-verify` ran
+`bc-interp`'s tests, which passed, and 84 differential files (aggregates, group-by, distinct,
+unpivot, reshape, window, and the new `test_diff_agg_clustered_runs.py`) on both engines: 4,793
+passed and the same 14 failed on each, twelve `array_agg(ignore_nulls)` cases, an exact quantile
+beside non-finite values, and a NaN fold the suite records as a deliberate difference from
+DuckDB. An engine that takes clustered runs for groups fails the new Rust tests and, in
+`runs-mutant2`, the new file's one-morsel and window cases. Its many-morsel group-bys pass even
+there, because the merge regroups a group split inside one partial, which is why the file has
+one-morsel cases.
+
+**What did not move.** The twelve controls read within run-to-run noise: `op-groupby-sum`,
+`op-groupby-2key`, `op-distinct-low-card`, `op-distinct-high-card`, `op-count-distinct-grouped`,
+`op-str-upper-group`, `op-having`, `op-max-by`, `op-window-sum-partition`, `op-pivot`,
+`op-rollup` and `op-str-md5`. `op-count-distinct-grouped`'s medians were 15.8 and 16.7 ms, with
+16.4 ms in both arms; its keys are rejected in the first chunk on both engines, where the change
+adds one negation and a popcount over 256 bits.
+
+**Where the other gaps' time goes.** The same profile, for the cases this did not touch:
+`op-max-by` and `op-having` (10,000 groups) each spend about a fifth of their CPU concatenating
+each worker's morsels before its partial, and another fifth with rayon's workers idle; `op-str-md5`
+spends 38% hashing and only 7.5% in its per-morsel dedup, most of the rest in the merge's regroup
+and gathers, so skipping the partials for a near-unique key would cost more than it saves. On all
+three, `explain(analyze=True)` puts most of the wall time under "elsewhere", and its own numbers
+say that is engine work it does not attribute rather than planning: for `op-max-by` its
+utilization line, 53% of 45 cores over 16 ms, is about 380 ms of CPU, against 6.5 ms it assigns
+to operators.
+
+## A composite key's runtime filter tests the column its probe's range says is selective: TPC-DS q93 1.8x faster, TPC-H q5 at sf10 Parquet under DuckDB (2026-12-23)
 
 One m6id.16xlarge per job (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `971503e0`. Each A/B ran its arms in one job on one node, alternating, best of two runs per arm, every answer checked against DuckDB. In every arm of every job here the only TPC-DS cases not OK are q17 (`DEGENERATE`) and q78 (a wrong answer), as in earlier runs.
 
@@ -47,6 +198,97 @@ The measured build read each row group's footer bounds through a new `bc-io` fun
 ### Where TPC-H q6's time goes at sf1
 
 q6 at sf1 loses by 1.5 to 1.7 ms. `diag-phases-sf1` (`prodjob_8rl3ifefajrjufyvm7ce4pcbrg`), medians of 400 runs: `collect` 4.83 ms, of which 1.48 is Python and 3.24 the engine call, whose executor clocks 2.23 ms of wall time; DuckDB answers in 2.9 to 3.2. The Python share is 3.9 of 28.8 ms for q21, 3.3 of 12.95 for q5, 2.4 of 6.74 for q14 and 2.0 of 10.2 for q1. A cProfile of q6 (`prodjob_p5mlb15tq7w94qyeu3fetyrekv`) spreads the Python over about 200 functions, none above about 0.2 ms a query. The 1 ms between the engine call and its executor's clock is not yet attributed.
+
+## CSV ranges parsed without the GIL: `op-read-csv` 259 -> 59 ms at sf1, 2.3x faster than DuckDB (2026-12-22)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Each job alternated, on that node, two engines that differ only in the change it measures (named
+in the last column), three rounds each, and every answer passed the harness's check against
+DuckDB. Jobs `parsepool-ab` and `writestats-ab` built the branch before it was rebased onto main at
+`2468dfb9`, and every job here built it before its rebase onto `7b683ba7`; the hashes name the
+same changes after both.
+
+| Case (sf1) | Before | After | DuckDB | Polars | Change |
+|---|---:|---:|---:|---:|---|
+| `op-read-csv` | 259.0, 257.8, 259.8 ms | 188.9, 199.7, 195.2 ms | 133.8-137.9 ms | 150-161 ms | the ranges run on one pool per process (`parsepool-ab`, `5caea51c`) |
+| `op-read-csv` | 199.8, 193.5, 197.2 ms | **56.8, 57.4, 60.5 ms** | 133.7-133.9 ms | 162-194 ms | each range read and parsed without the GIL (`csv-nogil-ab`, `dd676816`) |
+| `op-read-ndjson` | 269.0, 268.0, 268.4 ms | **247.0, 245.7, 251.6 ms** | 119.5 ms | 243-248 ms | the ranges run on one pool per process (`parsepool-ab`, `5caea51c`) |
+| `op-write-parquet` | 256.0, 251.3, 249.0 ms | **215.3, 213.6, 214.1 ms** | 114.0-117.1 ms | 104-105 ms | a written file's statistics measure distinct counts only (`writestats-ab`, `d003ed01`) |
+
+**The CSV ranges.** A large local CSV is parsed as 45 record-aligned ranges on Batcher's own
+threads. Each range used to copy its bytes while holding the GIL: every range after the first had
+the header line concatenated in front of it, and pyarrow then read each from a `BytesIO`, taking
+the GIL for every block. A range is now one positional read parsed from an Arrow buffer, and a range after the
+first is parsed under the header's column names (`_csv_ranges.parse_record_range`). The phase
+timings (`csv_phases`, both arms in `csv-nogil-ab`) show what the GIL had been costing: the ranges'
+parse CPU, summed, fell from 2,400-3,700 ms to 980-1,080 ms, the read of all of them from
+127-172 ms to 41-53 ms, and pyarrow's own parse per range from 37-53 ms to 19-20 ms.
+
+**The parse pool.** A read made a thread pool per call and started its threads one at a time, each
+waiting for the GIL behind the ones before it; a cProfile put about 100 ms of a 187 ms read in
+starting them. The ranges now run on one pool per process.
+
+**The written file's statistics.** A write records each column's distinct count for a later read of
+its path. It built them with `column_statistics`, which also sketches every column's quantiles and
+then discarded them; `column_ndv` builds the same HyperLogLog alone. CPU per write fell from about
+4,270 to about 3,030 ms.
+
+**What did not work.** Encoding 16 row groups per parallel step of the Parquet encoder, rather than
+`threads / columns` of them (7 here), on the theory that each step waited on its slowest string
+column: `op-write-parquet` went from 210-218 to 252-255 ms in `pqsteps-ab`, and the change was
+reverted. A step's time grew with the row groups in it. Measured in `write-cpu`, the encode spends
+about 197 ms of wall time and 2,430 ms of CPU, so about 12 busy cores, where the distinct-count
+sketch over the same table keeps about 38 busy (19 ms, 725 ms).
+
+**What did not move.** `op-groupby-sum` and `op-filter-project` read within run-to-run noise.
+
+**What is still behind.** `op-read-ndjson` is 2.1x DuckDB, and its profile is pyarrow's JSON parser
+(rapidjson and its handlers) almost throughout. `op-write-parquet` is 1.8x DuckDB, and its profile is the `parquet`
+crate's encoders, about 9% of it in hash-table growth.
+
+## A distributed read after an overwrite on NFS: the worker scan cache keys on the driver's file version (2026-12-22)
+
+The fix for the stale read the entry below found and did not fix. At `7ebe994c` a Ray worker
+keyed its decoded-batch scan cache on the files' size and mtime from its own `stat`, which on the
+`dist8` NFS mount still reports a just-overwritten file's old attributes. The entry below has the
+failing runs, the probe and the cost of stat-ing through an open instead.
+
+The worker no longer stats. The driver computes the files' version once, where it plans the
+splits (`dist/executors/scan_read.py::planned_version`), and ships it with them: in the split
+manifests and descriptors, the aligned units and the local-broadcast recipe. A read shipped
+without a version is not cached. On that cluster the driver's own `stat` was the fresh one, 798
+bytes where every worker read 782, and the splits' row groups come from the footer it read, so
+it is also the version the plan describes. It costs the driver one `files_version` per scan,
+12.6 ms over 2,000 files on the NFS mount by the entry below's table, and the worker nothing.
+
+**The recorded runs.** Both on `dist8` (eight `m5d.4xlarge` workers, a head with no CPUs, test
+files on `/mnt/cluster_storage`), with the engine built from the tree submitted. Job
+`prodjob_jn4u6kimh21my3i3223c2g1r9s` ran the change as `08724b63`, cut from `7ebe994c`; job
+`prodjob_yv8ddwmcgz5edeajejscrrnhg2` ran it rebased onto `2468dfb9`, as committed here:
+
+| Step | `08724b63` | rebased |
+|---|---|---|
+| `tests/unit/test_scan_cache_rewritten_file.py` | 11 passed | 11 passed |
+| `test_distributed_read_after_overwrite.py`, run 1 | 2 passed, 30.7 s | 2 passed, 31.0 s |
+| `test_distributed_read_after_overwrite.py`, run 2 | 2 passed, 22.1 s | 2 passed, 21.5 s |
+| `test_distributed_read_after_overwrite.py`, run 3 | 2 passed, 17.7 s | not run |
+
+The rebased tree also ran `tests/differential -k distributed` with a 600 s per-test timeout (job
+`prodjob_vmqzbd9c8i6b3523c318is38qx`): 651 passed, 4 skipped, 1 failed. The failure is
+`test_diff_distributed_map_stage.py::test_map_then_distinct_matches_duckdb` timing out in
+`gather_map_results`, the same hang the entry below records on main and on the branch, at the
+same call. A worker no longer stats anything here, so the hang does not come from the scan
+cache's key. The file passed on its own (`prodjob_yv8ddwmcgz5edeajejscrrnhg2`, 6 passed) and
+after `test_diff_distributed_join.py` twice (`prodjob_yqtt6lc1gapncvf9xvdy4iyrww`), so what it
+needs from the tests before it is not yet known.
+
+Each run of the integration file holds two tests: the twelve-round overwrite, and a positive
+control that the workers' scan caches gain hits over three repeated reads of an unchanged file.
+Without the control, the overwrite test would pass just as well with the cache never used. It
+failed locally with `planned_version` made to return `None`.
+
+Not covered: a write by *another* node inside the attribute-cache window is invisible to the
+driver too, as it already is to the driver's listing and footer cache.
 
 ## Merging `perf/beat-competitors` into main: the eight-node gate, and a stale read main's scan-cache fix does not close on NFS (2026-12-22)
 
@@ -210,6 +452,176 @@ and on q6 the gathers were 37% of the query. Reading the column at the kept indi
 DuckDB's selection vector, made q6 slower: 4.8 to 5.4 ms at sf1 and 17.6 to 19.8 ms at sf10 in
 memory (job `ab-select`), every suite within 1%.
 
+## Where a Q5 profile's wall clock goes, checked against a stack sample (OB01, 2026-12-22)
+
+Review action OB01 asks that a Q5 profile identify its dominant phase, agree with an independent sampled trace, and leave under 5% of the wall clock unaccounted on serialized controls. `explain(analyze=True)` now names the engine's setup, executor time and output assembly, the FFI crossing, and each control-plane phase, and reports the rest as `uncovered` (`2338d05a`, `8559c4aa`, `231d7dba`). `benchmarks/diagnose.py coverage` profiles a query while a side thread samples the main thread's stack every millisecond. The sampler attributes each sample to the nearest enclosing phase function, or to the engine call itself, or to nothing, and weighs it by the time since the last sample.
+
+Three `single64` jobs ran on one m6id.16xlarge (Intel Xeon Platinum 8375C, 45 of 64 cores available to the job). Each profiled TPC-DS q5 and TPC-H q5 at sf10, one unprofiled warm-up then five profiled runs, serially. The commits are named by their shas after the rebase onto main; the jobs ran the same changes before it:
+
+| Job | Commit | What it showed |
+|---|---|---|
+| `prodjob_uakl55l1w137lgmt9u9jw97lu8` | `befd211d` | Warm runs under 5% uncovered; the first profiled run of TPC-DS q5 left 48% uncovered |
+| `prodjob_6qkv2iwy1bh23n93crkaazpi35` | `8559c4aa` | Common-subplan reuse timed as a phase, but its nested runs' phases counted inside it, so the phases summed to about twice the clock |
+| `prodjob_tqwus68idk4gbkyuv11t2vl7l4` | `231d7dba` | The numbers below |
+
+The second job also exposed a flaw in the sampler rather than the profile. The sampler counted samples, and its thread needs the GIL to wake, which a Python-bound main thread yields only every 5 ms against every millisecond while the engine runs with the GIL released. Counted, TPC-H q5's first-run optimization read 9% of samples against 33% of its clock. Weighing each sample by the elapsed time removed the bias.
+
+The third job, profile share against sampled share, for the parts that carry the clock:
+
+| Query | Run | Wall | Engine | Shared subplans | Optimizing | Uncovered / unphased |
+|---|---|---:|---|---|---|---|
+| TPC-DS q5 | first | 783 ms | 42.8% / 42.9% | 47.4% / 47.1% | 9.0% / 8.4% | 0.2% / 0.0% |
+| TPC-DS q5 | 1 to 4 | 304 to 315 ms | 96.5 to 96.7% / 97.2 to 98.2% | 1.1 to 1.3% / 0 to 0.9% | 0.3% / 0% | 0.5 to 0.7% / 0.5 to 1.4% |
+| TPC-H q5 | first | 110 ms | 65.4% / 68.2% | | 31.0% / 30.2% | 2.2% / 1.5% |
+| TPC-H q5 | 1 to 4 | 71 to 78 ms | 94.5 to 95.5% / 95.8 to 96.9% | | 0.4% / 0% | 2.5 to 3.2% / 3.1 to 4.2% |
+
+Every run leaves under 5% of its clock uncovered, and the profile and the sample name the same dominant phase on every run: shared subplans on TPC-DS q5's first run, the engine on every warm run, and the engine then optimization on TPC-H q5's first. Within each run the two agree to within about 3 points on every part.
+
+Two limits. The sampler can see only Python frames, so "engine" is one indivisible part to it: the profile's split of engine time into operators, setup, output and FFI is not independently checked here. And these are single-node runs; a distributed profile keeps the single "elsewhere" remainder, because its phases are not recorded per worker.
+
+To reproduce, check out `231d7dba` and submit:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name ob01-coverage --shape single64 --timeout-h 2 \
+  --step "sh python benchmarks/diagnose.py coverage --scale 10 --query tpcds-q5 --repeat 5" \
+  --step "sh python benchmarks/diagnose.py coverage --scale 10 --query tpch-q5 --repeat 5"
+```
+
+## The review's second milestone on eight nodes: spill reads that do not fit, fruitless splits, and what a cancel leaves (2026-12-22)
+
+MM03, MM04 and MM09 changed `dist/`: a spilled read that does not fit the pool is charged rather than refused, a split that leaves a bucket in one piece is retried once with another salt and then read at the floor, and every terminal operation is cancellable, with the spill loops polling for it. CI runs no distributed path, so these are three `dist8` jobs on `review/m2-evidence`, the shape the M1 record above describes (8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each with the engine built in release from the commit named. The commits are named by their shas after the rebase onto main; the jobs ran the same changes before it.
+
+| Job | Commit | Step | Result |
+|---|---|---|---|
+| `prodjob_gvt7t5c499djwqr5gsj26p61pg` | `210de6ce` | `test_denied_read_decision`, `test_diff_spill_fruitless_splits`, `test_cancel_releases_capacity`, `test_spill_leases`, `test_spilling`, `test_carbonite_skew_out_of_core` | 121 passed |
+| | | `test_distributed_spilling`, `test_distributed`, `test_flight_shuffle` | 10 passed, 109 skipped: the Ray preflight failed |
+| | | `cancel_to_idle.py`, before `870c1bc8` | superseded: it timed only the cancels that ended the query |
+| `prodjob_4z8pebibvfizh7ddzjn6gpupru` | `870c1bc8` | the six single-node files above | 121 passed |
+| | | the three distributed files | **119 passed** |
+| | | `cancel_to_idle.py --distributed` | single-node rows complete; the distributed row failed |
+| `prodjob_z1f1rsc8jjabadt86bu9qtcpyl` | `bcd7f891` | the three distributed files | **119 passed** |
+| | | `cancel_to_idle.py --rows 4000000 --repeats 60 --distributed` | all seven rows complete |
+
+Two of the failures were in the tooling, and one in the engine. The first job's skips came from the session preflight added for QA06: its probe actor served Flight on loopback, which the driver cannot dial once the actor lands on another node, so every distributed module skipped as unverified (fixed in `98995e1c`). The second job's distributed row failed because the benchmark set a driver-side `/tmp/tmpXXXX/spill` as `memory.spill_dir`, and a Flight worker's bounded reduce assumed that root existed on its own node; it now creates it, as the single-node scratch path does (`bcd7f891`).
+
+### Cancel-to-idle
+
+Each workload ran on a thread over 4,000,000 rows, with a 256 MiB pool and the result cache off, and was cancelled at a uniformly random point of the time it stays registered as running, 60 times. A cancel that reached a running query is timed to the thread returning, whatever the query did next; one that arrived after the query had finished is counted and not timed. After every cancel the buffer pool, the engine pool, the admission slot, the query registry, the spill directory and the count of running Ray tasks were compared with their figures from before.
+
+| Workload | Registered s | Cancelled | Ran to completion past the cancel | Finished first | p50 s | p99 s | max s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| native aggregate | 0.116 | 14 | 43 | 3 | 0.021 | 0.070 | 0.071 |
+| native sort | 0.177 | 4 | 54 | 2 | 0.062 | 0.154 | 0.154 |
+| spilled aggregate | 0.049 | 0 | 58 | 2 | 0.031 | 0.048 | 0.048 |
+| spilled sort | 0.859 | 57 | 1 | 2 | 0.055 | 0.353 | 0.359 |
+| python batch function | 0.191 | 50 | 3 | 7 | 0.006 | 0.063 | 0.067 |
+| file write | 0.380 | 2 | 56 | 2 | 0.195 | 0.351 | 0.352 |
+| distributed aggregate (4 workers) | 0.313 | 0 | 51 | 9 | 0.136 | 0.271 | 0.275 |
+
+Nothing was left held after any of the 420 cancels: every figure returned to its value from before, the running Ray task count included. That is the half of MM09's acceptance this run can show.
+
+The other half is weaker than the table's p99s suggest. Where a cancel stops the work, at the spilled sort's runs and between a Python function's batches, it does. Elsewhere most queries ran to their end after the cancel reached them: 54 of 60 native sorts, 56 of 60 file writes, and every distributed aggregate the cancel reached. Their cancel-to-idle is the time the query had left, so it is bounded by the query's length rather than by a poll, and at 4M rows that length is under half a second. A long distributed query does not stop when cancelled; it finishes. Propagating the cancel into the driver's wait on its Ray tasks and into the engine's longer native kernels, as MM09's proposal names, is not done.
+
+To reproduce, check out `bcd7f891` and submit:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name m2b-spill-cancel --shape dist8 \
+  --env LD_LIBRARY_PATH=/home/ray/anaconda3/lib --timeout-h 2 \
+  --step "pytest tests/integration/test_distributed_spilling.py tests/integration/test_distributed.py tests/integration/test_flight_shuffle.py -q -rf" \
+  --step "sh python benchmarks/cluster/anyscale/../../carbonite/cancel_to_idle.py --rows 4000000 --repeats 60 --distributed"
+```
+
+## Pivot, `drop_nulls`, `max_by`, row ids and `md5`: five operator gaps narrowed at sf1 (2026-12-21)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Each job alternated, on that node, two engines that differ only in the change it measures (named
+in the last column), and every answer passed the harness's check against DuckDB. A `perf` profile
+of each case found the cost first. Job `all-vs-head` then alternated the base (`dd533ff1`) against
+all of the changes together.
+
+The jobs built these commits before the branch was rebased onto main, at `2468dfb9` from
+`f0e47008` and then at `7b683ba7`. The hashes here name the same changes after both rebases.
+
+| Case (sf1) | Before | After | DuckDB | Polars | Change |
+|---|---:|---:|---:|---:|---|
+| `op-pivot` | 45.0, 60.9 ms | **28.6, 28.0 ms** | 25.6-25.8 ms | 121-135 ms | `CASE WHEN p THEN c ELSE NULL` as `c` under a mask (`case-mask-ab`, `e859c450`) |
+| `op-drop-nulls` | 7.7, 7.6 ms | **4.7, 5.4 ms** | 4.2-4.5 ms | | a global aggregate takes the filter's mask and gathers only what it reads (`global-mask-ab`, `54f3a840`) |
+| `op-max-by` | 21.6, 19.4 ms | **17.0, 17.3 ms** | 8.1-8.7 ms | | the fused aggregate applies the plain one's shape rule (`fused-shape-ab`, `255cff8b`) |
+| `op-with-row-index` | best of 3: 20.2 ms | **10.2 ms** | | 25.0 ms | row-id morsels numbered across the pool (`rowid-ab`, `a8fe4fbf`) |
+| `op-str-md5` | best of 3: 121.5 ms | **110.2 ms** | 72-74 ms | | hex digests written into one buffer (`digest-ab`, `f85851ce`) |
+
+CPU per run fell with wall time: `op-pivot` ~1,000 -> ~400 ms, `op-drop-nulls` ~96 -> ~37,
+`op-max-by` ~325 -> ~210.
+
+**Pivot.** Every cell of a `pivot`, and every `FILTER (WHERE p)` aggregate, is
+`CASE WHEN p THEN c ELSE NULLIF(c, c) END`. The general CASE path gathered `c`'s selected rows,
+scattered them back and zipped them with a null array: 65% of `op-pivot`'s profile. A column
+`THEN` with that typed-null `ELSE` is now `c` itself with its validity ANDed with the selection
+(`bc_expr::eval::branch::case::masked_column`).
+
+**`drop_nulls`.** The filter's pipeline gathered every column of a morsel it kept less than 90%
+of, `l_shipmode`'s strings included, for a `count`/`sum` that read neither. A global aggregate now
+takes the mask whatever it keeps (`pipeline::masked_stream`) and gathers only the columns it reads
+(`folds::gather_read`).
+
+**`max_by`.** Under a projection the aggregate runs fused, and the fused path partitioned the whole
+relation whenever one morsel did not reduce, where the plain path also asks whether a worker's share
+does. Both now apply `agg_par::shape_from_sample`, which a 10,000-group key answers with one partial
+per worker.
+
+**What did not move.** TPC-H over five alternating rounds per arm (`tpch-5round`, all changes):
+geomean 0.999 of best times and 0.987 of medians. TPC-DS 0.996 and the H2O groupby suite 0.911 in
+`all-vs-head`. `op-quantile-grouped`, `op-median-grouped`, `op-having`, `op-groupby-sum`,
+`op-groupby-2key`, `op-groupby-multi-int`, `op-join-agg`, `op-filter-project`, `op-unpivot` and `op-stddev-grouped` read
+within run-to-run noise.
+
+**What is still behind.** `op-max-by` is 2.1x DuckDB in `all-vs-head` (16.2 ms against 7.8), and the grouping on a 10,000-value key is
+most of it: `op-having`, the same key with a plain `SUM`, is 11.8 ms against 6.3. `op-str-md5` is
+1.5-1.7x DuckDB; MD5's compression is 23% of its profile and the distinct count's grouping about a
+quarter. `op-unpivot` is 1.7x DuckDB: grouping 24M rows on the repeated measure-name string is 41% of
+its profile. `op-pivot` is now 1.1x DuckDB.
+
+The global streaming fold also weighs a list state by the values it carries (`folds::held`), so a
+global median or quantile no longer re-copies its growing list every 32 morsels. No benchmark here
+runs long enough per shard to show it at sf1; the change is held to its rule by a unit test only.
+
+## Quantiles of one column share one value list and one selection: `op-quantile` 61 -> 31 ms at sf1 (2026-12-21)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Jobs `quantile-ab` and `quantile-ab2` ran the base engine (`83aa52f3`) and the change as alternating
+steps on that node, two runs each, and every answer passed the harness's check against DuckDB.
+
+The jobs built these commits before the branch was rebased onto main, at `2468dfb9` from
+`f0e47008` and then at `7b683ba7`. The hashes here name the same changes after both rebases.
+
+`395982f8`. `op-quantile` asks for the median, p90 and p99 of the 6M `l_extendedprice` values. Each
+fraction is its own aggregate, and each built its own list of the column's values: copied into place
+per morsel, concatenated per shard and again across shards, and merged each time. A `perf` profile
+of the base put about 40% of the samples in those copies (`memmove`, `bucket_values_into_list`) and
+25% in the parallel selection, which read the whole list twice per fraction.
+
+The median family's aggregates over one input array now build and merge one list
+(`agg::median::share`). A single group's list wraps the column instead of scattering it, and a merge
+whose rows already arrive in group order slices the values instead of copying them. Quantiles that
+share a list are then finalized together: one sample, one counting pass and one filtering pass for
+every fraction (`select::select_rank_sets`).
+
+Best of five warm runs:
+
+| Case (sf1) | Before | Shared list only | After | DuckDB | Polars |
+|---|---:|---:|---:|---:|---:|
+| `op-quantile` | 61.2, 61.4 ms | 35.6, 35.0 ms | **31.0, 30.0 ms** | 149-177 ms | 20.5-20.9 ms |
+
+The middle column is job `quantile-ab`, which had the shared list but not the joint selection. CPU
+time per run fell from ~440 ms to ~220 with the shared list and to ~150 with both. `op-quantile` is
+still 1.5x Polars: in the new profile the two parallel passes are 47% of the samples and `memmove`
+12%.
+
+The cases that ask one fraction per column did not move, as nothing in them is shared:
+`op-quantile-grouped` read 28.4-28.6 ms after against 28.2-28.6 before, `op-median-grouped`
+28.4-28.9 against 28.1-28.4, and the `op-stddev-grouped` control 9.3-9.6 against 9.0-9.2. H2O
+groupby q6 (a median over 10,000 groups, 1e7 rows) read 33.6 ms against 35.3 in one round each.
+
 ## TPC-DS sf10 under DuckDB, 0.975x to 0.979x; q37 and q82 4.7x faster (2026-12-21)
 
 One m6id.16xlarge per job, DuckDB 2.0.1. Each change's A/B ran its arms in one job on one node,
@@ -357,6 +769,75 @@ idle workers take the next shard, lost everywhere (job `ab-overshard`, both arms
 alternately): H2O groupby 0.950x to 1.059x DuckDB, TPC-H sf1 in memory 0.733x to 0.788x, sf10 in
 memory 0.977x to 1.087x, and q9 itself slower. The per-shard cost of a pipeline and a partial
 outweighs the tail it shortens.
+
+## A list's min and max read off its values: `op-list-reduce` 25 -> 7 ms at sf1, ahead of DuckDB (2026-12-19)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
+Job `list-ab` ran the base engine (`80a40c44`, from the build cache) and the new one as alternating
+steps on that node, two runs each, and every answer passed the harness's check against DuckDB.
+
+The jobs built these commits before the branch was rebased onto main, at `2468dfb9` from
+`f0e47008` and then at `7b683ba7`. The hashes here name the same changes after both rebases.
+
+`0401467e`. `list.min()` and `list.max()` over a non-float child sorted every row to read one end
+of it. A `perf` profile of `op-list-reduce` put arrow's sort at 21% of the samples and the per-row
+slice, index array and allocation about as much again. A primitive child whose native order is its
+sort order (integers, dates, decimals, timestamps, times, durations) is now scanned straight off its
+value buffer (`list_reduce::scanned_extremes`); strings and the rest still sort.
+
+| Case (sf1) | Before | After | DuckDB | Polars |
+|---|---:|---:|---:|---:|
+| `op-list-reduce` | 25.6, 23.2 ms | **6.4, 6.9 ms** | 9.1-12.9 ms | 27.7-29.6 ms |
+
+CPU time fell from ~364 ms to ~78. `op-list-reduce` went from 1.98x and 2.07x DuckDB to 0.61x and
+0.76x. The two list cases that call neither function did not move: `op-list-contains` read 5.5-5.9 ms
+in both arms, still 1.4x DuckDB, and `op-list-sort-unique` 28.7-34.1 ms against 28.9-29.7.
+
+## A cube over one table summarizes it once: `op-cube` 58 -> 22 ms, `op-rollup` 18 -> 10 ms at sf1 (2026-12-19)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1. Each job ran the
+base (`9ac5daaf`) and the change as alternating steps on that node, and every answer passed the
+harness's check against DuckDB.
+
+The jobs built these commits before the branch was rebased onto main, at `2468dfb9` from
+`f0e47008` and then at `7b683ba7`. The hashes here name the same changes after both rebases.
+
+`80a40c44`. A `CUBE` or `ROLLUP` over a plain table grouped the whole input once per level: eight
+full group-bys for a three-key cube. The levels already shared one finest aggregate of partial
+states above a join or an aggregate (`api.multi_group`); they now share it over a plain input too,
+once its rows times the levels past the first reach 5M (`_MIN_SHARED_ROW_LEVELS`). Below that the
+extra engine run that materializes the shared aggregate, about 6 ms, costs more than the re-reads
+it saves: shared unconditionally, a 600-row cube took 10.7 ms against 4.4 (job `cube-sizes`). The
+reuse analysis in front of that run bounded every column of a fresh in-memory source; it now bounds
+only the columns the plan reads (`build_estimator(..., plan)`).
+
+Job `estimator-ab2`, best of five warm runs. The cube rows are
+`ds.cube("l_returnflag", "l_linestatus", "l_shipmode").agg(rev=col("l_extendedprice").sum())` over
+the first `n` rows of sf1 `lineitem` bound with `bt.from_arrow`, each size in a fresh process whose
+first run is the cold one:
+
+| Case | Before | After | DuckDB |
+|---|---:|---:|---:|
+| `op-cube` | 58.2 ms | **22.0 ms** | 15.6 ms |
+| `op-rollup` | 17.9 ms | **10.1 ms** | 8.3 ms |
+| cube, 6M rows | 58.7 ms | **18.0 ms** | |
+| cube, 2M rows | 23.8 ms | **15.6 ms** | |
+| cube, 600K rows | 14.2 ms | 13.0 ms | |
+| cube, 60K rows | 6.4 ms | 6.8 ms | |
+| cube, 600 rows | 4.4 ms | 4.4 ms | |
+| cube, 6M rows, cold | 261 ms | **230 ms** | |
+
+`op-cube`'s CPU time fell from 1,466 ms to 173. **Both remain slower than DuckDB**, 1.41x and 1.22x.
+The new arm's 600-row cold run read 329 ms. It was the job's first process, and in `cube-gate-ab` a
+second new arm, run later, read 107 ms against the base's 108.
+
+TPC-DS at sf1, two runs per arm: warm geomean 1.016 of the base, best-run totals 1,843 against
+1,822 ms, cold first runs 36.7 against 37.9 s. Queries the change cannot reach moved as far:
+q3 1.17, q96 1.12 and q73 1.09 read each table once and hold no rollup, and the reuse analysis
+builds no estimator for a plan with no repeated subtree. **TPC-DS sf1 is flat within this node's
+noise.** Bounding only the columns `column_bounds_needed` names, an earlier version of the change,
+left a `DISTINCT`'s columns unbounded and ran q87 and q73 10-13% slower in job `cube-gate-ab`; q87
+now reads 0.93 of the base.
 
 ## TPC-DS sf10: 98 of 99 answers right and 1.196x to 1.141x DuckDB; H2O groupby 0.964x (2026-12-19)
 
@@ -521,6 +1002,45 @@ Job `prodjob_hyuq1ycx9s6kggmr9m4dt1whq3`, `gpu4small` (A10G), code `0d214b9b`, r
 The pool descended once and never failed again at the limit it found (I2, I3). The reserved reading is exactly the 1 GiB the worker held, read from `torch.cuda` at the first failure before the cache was released. No size was attempted twice, so `classify_oom` called a genuine CUDA out-of-memory "too large" rather than fragmentation. An earlier attempt, `prodjob_8y76i4db7vywu19vpmmf5npqnf`, never reached the device: the script started Ray with a bare `ray.init`, which ships no code, and the task could not import `batcher`.
 
 Not run: a `gpu_shadow_verify=True` run. None of these changes is under `core/gpu_plan/`, and this kit installs no cuDF.
+## A board drawn from run records, every number linked to the run that produced it (2026-12-18)
+
+One Anyscale job, `prodjob_hl75j4tfechhjlaeskg2q3ebxu` on `single64` (one m6id.16xlarge), ran commit `7673c194`, the change that is `cee73374` after the rebase onto main, with nothing uncommitted, against DuckDB 2.0.1 and Polars 1.40.0. It is the first board here that `benchmarks/manifest.py` drew instead of one typed by hand. Every cell links the run record it was computed from, in `results/manifests/2026-12-18-7673c194/`. Each record holds the full commit, the SHA-256 of every local input file with its rows, row groups and codec, the plan Batcher chose for each SQL case, every registered case of the suite, and every case's samples, checks and errors. A ratio is the geomean of Batcher's time over the comparator's, below 1.0 a win, and its denominator counts every case the run selected, failed ones included.
+
+The job ran before paired rounds (EV06) landed, so each ratio is best-of-N and says so. That is the statistic of the boards below, so the rows compare with theirs. The next board reports the paired median with its interval.
+
+| Suite | vs DuckDB | vs Polars | Wins vs DuckDB | Worst vs DuckDB | Not compared | Code |
+|---|---:|---:|---:|---|---|---|
+| operators 1 | [0.740 (best-of-N)](results/manifests/2026-12-18-7673c194/operators.json) | [0.153 (best-of-N)](results/manifests/2026-12-18-7673c194/operators.json) | [52 of 101](results/manifests/2026-12-18-7673c194/operators.json) | [op-cube 4.26x](results/manifests/2026-12-18-7673c194/operators.json) | [1 DIVERGENT, 4 duckdb n/a](results/manifests/2026-12-18-7673c194/operators.json) | [7673c194](results/manifests/2026-12-18-7673c194/operators.json) |
+| h2o-groupby 1 | [1.020 (best-of-N)](results/manifests/2026-12-18-7673c194/h2o-groupby.json) | [0.424 (best-of-N)](results/manifests/2026-12-18-7673c194/h2o-groupby.json) | [5 of 10](results/manifests/2026-12-18-7673c194/h2o-groupby.json) | [h2o-gb-q9 1.75x](results/manifests/2026-12-18-7673c194/h2o-groupby.json) |  | [7673c194](results/manifests/2026-12-18-7673c194/h2o-groupby.json) |
+| h2o-join 1 | [0.730 (best-of-N)](results/manifests/2026-12-18-7673c194/h2o-join.json) | [0.380 (best-of-N)](results/manifests/2026-12-18-7673c194/h2o-join.json) | [5 of 5](results/manifests/2026-12-18-7673c194/h2o-join.json) | [h2o-join-q4 0.84x](results/manifests/2026-12-18-7673c194/h2o-join.json) |  | [7673c194](results/manifests/2026-12-18-7673c194/h2o-join.json) |
+| tpcds 10 | [1.085 (best-of-N)](results/manifests/2026-12-18-7673c194/tpcds.json) |  | [39 of 99](results/manifests/2026-12-18-7673c194/tpcds.json) | [tpcds-q5 5.59x](results/manifests/2026-12-18-7673c194/tpcds.json) | [1 DEGENERATE, 1 FAILED](results/manifests/2026-12-18-7673c194/tpcds.json) | [7673c194](results/manifests/2026-12-18-7673c194/tpcds.json) |
+| clickbench 1 scan | [1.023 (best-of-N)](results/manifests/2026-12-18-7673c194/clickbench.json) |  | [15 of 43](results/manifests/2026-12-18-7673c194/clickbench.json) | [cb-q24 4.24x](results/manifests/2026-12-18-7673c194/clickbench.json) |  | [7673c194](results/manifests/2026-12-18-7673c194/clickbench.json) |
+
+Read the rows with these conditions:
+
+- **ClickBench is not the ClickBench of the earlier boards.** This run scanned all 100 parts of the mirror (`tools/mirror_bench_data.py --dataset clickbench --parts 100`) from local NVMe with `--scan`. The earlier boards do not record how they loaded it, and the in-memory default is one part of the 100 (`BENCH_CLICKBENCH_PARTS=1`), so their 0.535 and this 1.023 measure different workloads. That is exactly the gap a run record closes.
+- **TPC-DS q78 FAILED** on DuckDB 2.0.1's rounding of `round(1.775::DOUBLE, 2)`, as on the 12-15 board. Its ratio is withheld and it stays in the 99. The disposition is UX10's.
+- **TPC-DS q17 returned zero rows at sf10** on every engine, so it compared nothing (`DEGENERATE`). The sf0.1 fixture added for EV09 does not cover it, because q17 returns a row at sf0.1.
+- **The operator mix reads TPC-H sf1 from S3**, so its record names the source rather than hashing it. Four of its cases have no DuckDB form and one is a recorded divergence.
+- H2O groupby and join are generated by `datagen` with a fixed seed, so the commit and the scale identify their data.
+
+TPC-DS ran with `--isolate`, so it compares with the 12-15 board's isolated 1.206, not with the 12-16 in-process 1.272.
+
+To reproduce it, check out `cee73374` and submit the same plan; each record's `fingerprint.argv` holds its step's arguments:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name ev05-board --shape single64 --timeout-h 5 \
+  --step "bench --benchmark operators --scale 1 --engines batcher,duckdb,polars" \
+  --step "bench --benchmark h2o-groupby --scale 1 --engines batcher,duckdb,polars" \
+  --step "bench --benchmark h2o-join --scale 1 --engines batcher,duckdb,polars" \
+  --step "sh python tools/mirror_bench_data.py --dataset clickbench --parts 100 --out /mnt/local_storage/mirror" \
+  --step "bench --benchmark clickbench --scan --source /mnt/local_storage/mirror/clickbench --engines batcher,duckdb" \
+  --step "bench --benchmark tpcds --scale 10 --isolate --engines batcher,duckdb"
+python benchmarks/cluster/anyscale/fetch.py <job-id>
+python benchmarks/manifest.py board bt-job-results/<job-id>/step*.json
+```
+
+The job installs DuckDB and Polars from open ranges (`duckdb>=1.0`, `polars>=1.0` in `jobmain.py`), so which releases a later run gets depends on the day and the image: this one got Polars 1.40.0 although 2.2.0 exists. Pin them with `--pip` to compare like for like; the records name the versions each run used.
 
 ## The review's first milestone on eight nodes: spill leases and a streaming restart that acknowledges only what it committed (2026-12-17)
 

@@ -24,6 +24,8 @@ re-runs both the chain and the whole phase unfiltered to prove it.
 
 from __future__ import annotations
 
+import json
+
 from batcher._internal.logging import get_logger
 from batcher._internal.registry import MISSING, IdentityMemo
 from batcher.kyber.optimizer.expr_dispatch import (
@@ -242,7 +244,12 @@ def _run_phase(
     uses_shapes = bool(expr_type_index(rules)) and not _verifying
     shapes = expr_shapes(plan) if uses_shapes else None
     original = plan  # kept for the cross-check below, which re-runs the phase unfiltered
-    for _ in range(max_iterations):
+    # Every plan this phase has produced, with its IR, so a return to any of them is seen at
+    # once rather than at the cap: comparing with the previous plan alone let an A/B
+    # alternation run every iteration and hand back whichever plan the cap's parity chose.
+    history: list[tuple[LogicalPlan, object]] = []
+    cycle: tuple[int, int] | None = None
+    for iteration in range(max_iterations):
         updated = _apply_rules(
             plan,
             _applicable(rules, present, shapes),
@@ -260,6 +267,16 @@ def _run_phase(
         if updated_ir == current_ir:  # equal-but-new tree (an unconditional rebuilder)
             converged = True
             break
+        history.append((plan, current_ir))
+        repeat = next((i for i, (_, ir) in enumerate(history) if ir == updated_ir), None)
+        if repeat is not None:
+            # A plan this phase already produced: the rules cycle, and no later iteration
+            # reaches anything new. Keep the cycle's smallest plan, so the result is the same
+            # at every cap, and name what rewrites it.
+            cycle = (iteration, repeat)
+            plan, current_ir = min(history[repeat:], key=lambda member: _canonical(member[1]))
+            changed = plan is not original
+            break
         refreshed = _present(updated)
         refreshed_shapes = expr_shapes(updated) if uses_shapes else None
         if refreshed != present or refreshed_shapes != shapes:
@@ -270,7 +287,9 @@ def _run_phase(
             expr_noop.clear()
         plan, current_ir, present, shapes = updated, updated_ir, refreshed, refreshed_shapes
         changed = True
-    if fuse and not converged:
+    if cycle is not None:
+        _warn_cycle(history[cycle[1]][0], rules, ctx, *cycle)
+    elif fuse and not converged:
         # The iteration cap was hit while the plan was still changing. The plan a query
         # gets then depends on `fixpoint_iterations`, which means some rule in this phase
         # is non-confluent or oscillating. Results stay correct (every rule is
@@ -281,11 +300,10 @@ def _run_phase(
         # bisect plan shapes until one reproduces it. `Phase`'s own docstring promises these
         # phases converge "because their rules are confluent", so a warning here is that
         # invariant breaking, and which phase broke it is the whole lead.
-        phases = sorted({rule.phase.name for rule in rules})
         get_logger("kyber").warning(
             "%s phase did not reach a fixpoint in %d iterations; plan quality may depend on "
             "`OptimizerConfig.fixpoint_iterations` (a non-confluent rule?)",
-            "/".join(phases) if phases else "a",
+            _phase_label(rules),
             max_iterations,
         )
     if VERIFY_EXPR_MATCHES and uses_shapes and not _verifying:
@@ -293,6 +311,41 @@ def _run_phase(
     # `current_ir` tracks the latest plan's IR, so when the phase changed the plan it
     # is exactly the returned plan's IR; on a no-op phase we computed nothing new.
     return plan, (current_ir if changed else None)
+
+
+def _canonical(ir: object) -> tuple[int, str]:
+    """A total order on fingerprints, smaller plans first, for picking a cycle's member."""
+    text = json.dumps(ir, sort_keys=True, default=str) if not isinstance(ir, str) else ir
+    return len(text), text
+
+
+def _phase_label(rules: list[Rule]) -> str:
+    """The phase a non-convergence warning names: which phase broke is the whole lead."""
+    return "/".join(sorted({rule.phase.name for rule in rules})) or "a"
+
+
+def _warn_cycle(
+    cycling: LogicalPlan, rules: list[Rule], ctx: OptimizerContext, iteration: int, repeat: int
+) -> None:
+    """Warn that a phase returned to a plan, naming each rule that rewrites that plan alone.
+
+    Applying every rule once more is paid only when a cycle is found, which is rare, so the
+    per-iteration loop pays nothing for it.
+    """
+    before = _fingerprint(cycling)
+    witnesses = [
+        rule.name
+        for rule in rules
+        if _fingerprint(_apply_rules(cycling, [rule], ctx, fuse=False)) != before
+    ]
+    get_logger("kyber").warning(
+        "%s phase did not reach a fixpoint: iteration %d repeats the plan of iteration %d, "
+        "rewritten by %s; kept the smallest plan of the cycle (a non-confluent rule?)",
+        _phase_label(rules),
+        iteration,
+        repeat,
+        ", ".join(witnesses) or "no single rule",
+    )
 
 
 def _verify_prefilter_kept_the_phase(

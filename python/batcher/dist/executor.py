@@ -2876,9 +2876,8 @@ def _distributed_asof(
     above: list[LogicalPlan], asof: AsofJoin, sources: list[Source], workers: int
 ) -> pa.Table:
     """Co-partition both sides by the `by` keys and ASOF-join each bucket in parallel."""
-    from batcher.carbonite.resilience import gather_with_backups
     from batcher.dist.executors.join import _join_map_task, _join_reduce_task
-    from batcher.dist.executors.ray_runtime import speculation_policy
+    from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
     from batcher.dist.shuffle_io import read_ipc
 
     _ensure_ray(workers)
@@ -3187,10 +3186,9 @@ def _distributed_asof_keyless(
     """
     import os
 
-    from batcher.carbonite.resilience import gather_with_backups
     from batcher.dist.executors.join import _join_reduce_task
     from batcher.dist.executors.partition_io import merge_boundaries, sample_probs
-    from batcher.dist.executors.ray_runtime import speculation_policy
+    from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
     from batcher.dist.executors.sort import _sample_task
     from batcher.dist.shuffle_io import distributed_work_dir, read_ipc, write_ipc
 

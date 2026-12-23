@@ -28,9 +28,9 @@ from batcher.kyber.rules.equi_expr_keys import (
     expr_key_pair,
 )
 from batcher.kyber.rules.joins.outer_float import semijoin_goes_first
+from batcher.kyber.rules.pushdown.constraints import column_constraints
 from batcher.kyber.rules.zonemap_pruning import implied_by_bounds
 from batcher.kyber.stats.constants import constant_value
-from batcher.kyber.stats.selectivity import comparison_col_side
 from batcher.plan.expr_ir import Binary, Col, Expr, Lit, referenced_columns, remap_columns
 from batcher.plan.expr_rewrite import (
     combine_conjuncts,
@@ -38,17 +38,13 @@ from batcher.plan.expr_rewrite import (
     split_conjuncts,
     substitute_columns,
 )
-from batcher.plan.ir_tags import COMPARISON_OPS
 from batcher.plan.logical import (
     Aggregate,
-    Distinct,
     Filter,
     Join,
     JoinOutputCol,
-    Limit,
     LogicalPlan,
     Project,
-    Sample,
     Sort,
     Window,
     is_cartesian_key_pair,
@@ -292,12 +288,12 @@ def infer_join_predicates(node: Join, ctx: OptimizerContext) -> LogicalPlan | No
     changed = False
     for lk, rk in zip(node.left_keys, node.right_keys, strict=True):
         if ("left", "right") in mirrors:
-            left_cons = _column_constraints(node.left, lk)
+            left_cons = column_constraints(node.left, lk)
             if left_cons:
                 new_right, added = _add_inferred(new_right, rk, left_cons, lk, ctx)
                 changed = changed or added
         if ("right", "left") in mirrors:
-            right_cons = _column_constraints(node.right, rk)
+            right_cons = column_constraints(node.right, rk)
             if right_cons:
                 new_left, added = _add_inferred(new_left, lk, right_cons, rk, ctx)
                 changed = changed or added
@@ -486,63 +482,6 @@ def _semijoin_onto(target: LogicalPlan, semi: Join, left_keys: tuple[str, ...]) 
     )
 
 
-def _column_constraints(side: LogicalPlan, col: str) -> list[Expr]:
-    """Constant `col OP literal` constraints provably true for column `col` of `side`'s
-    output, found by tracing `col` *down* through the subtree.
-
-    Following the column through filters (collect), through row-preserving operators
-    (sort/limit/sample/distinct), through a projection that merely renames it, and into
-    the originating side of a join is what makes inference *transitive*: a constraint deep
-    under a chain of joins (`a.k = b.k = c.k AND a.k > 10`) reaches every member. A group
-    key is followed into its aggregate's input. Renames are followed by name, never guessed
-    — a projection that *computes* `col`, or a join side that may be null-extended, stops
-    the trace, so a found constraint always holds for `side`'s output rows. Constraints are
-    rephrased onto `col` so the caller can mirror them across the join's key pair.
-    """
-    if isinstance(side, Filter):
-        # Conjuncts constraining `col` itself; `col` passes a filter unchanged, so
-        # constraints below it apply too. (Already phrased on `col` — no remap.)
-        here = [c for c in split_conjuncts(side.predicate) if _sole_constrained_column(c) == col]
-        return here + _column_constraints(side.input, col)
-    if isinstance(side, (Sort, Limit, Sample, Distinct)):
-        return _column_constraints(side.input, col)
-    if isinstance(side, Project):
-        for item in side.items:
-            if item.alias == col and isinstance(item.expr, Col):  # pure rename `col ← src`
-                src = item.expr.name
-                return [remap_columns(c, {src: col}) for c in _column_constraints(side.input, src)]
-        return []
-    if isinstance(side, Join):
-        for o in side.output:
-            # An output column carries its input's values exactly when its side is never
-            # null-extended: both sides of an inner join, the preserved side of an outer one,
-            # and the left of a semi/anti join, which only filters it.
-            if o.alias == col and o.side in _UNEXTENDED.get(side.join_type, ()):
-                child = side.left if o.side == "left" else side.right
-                below = _column_constraints(child, o.name)
-                return [remap_columns(c, {o.name: col}) for c in below]
-        return []
-    if isinstance(side, Aggregate):
-        # A group key's values are drawn from its input's, so a constraint every input row
-        # satisfies, every group satisfies. TPC-DS q78's `ss_sold_year` is the `d_year`
-        # group key of an aggregate over `date_dim` filtered to one year.
-        for key in side.group_keys:
-            if key.alias == col and isinstance(key.expr, Col):
-                below = _column_constraints(side.input, key.expr.name)
-                return [remap_columns(c, {key.expr.name: col}) for c in below]
-        return []
-    return []  # Scan / Window / Union / a null-extended join side: stop the trace
-
-
-#: Per join type, the sides whose output columns are never null-extended.
-_UNEXTENDED = {
-    "inner": ("left", "right"),
-    "left": ("left",),
-    "right": ("right",),
-    "semi": ("left",),
-    "anti": ("left",),
-}
-
 #: Per join type, the directions a key constraint may be mirrored in, as (from, to) sides.
 #: A constraint proven on one side's key holds on every row that side contributes, so the
 #: other side's rows failing it can never match. That licenses filtering the *other* side
@@ -556,17 +495,6 @@ _MIRRORS = {
     "semi": (("left", "right"),),
     "anti": (("left", "right"),),
 }
-
-
-def _sole_constrained_column(conj: Expr) -> str | None:
-    """The column name of a `col OP literal` conjunct that references only that one
-    column (an inferable constant constraint), else None."""
-    if not isinstance(conj, Binary) or conj.op not in COMPARISON_OPS:
-        return None
-    cs = comparison_col_side(conj)
-    if cs is not None and referenced_columns(conj) == {cs[0]}:
-        return cs[0]
-    return None
 
 
 def _add_inferred(
@@ -623,7 +551,7 @@ def _proven_below(target: LogicalPlan, target_key: str) -> set[str]:
     re-added above, pushed down, deduplicated and re-added for the whole PUSHDOWN iteration
     budget -- the cycle `infer_join_predicates` documents, one operator further down.
     """
-    return {expr_key(c) for c in _column_constraints(target, target_key)}
+    return {expr_key(c) for c in column_constraints(target, target_key)}
 
 
 @rule(name="push_filter_through_aggregate", phase=Phase.PUSHDOWN, matches=(Filter,))

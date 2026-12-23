@@ -37,6 +37,7 @@ __all__ = [
     "cgroup_limit_bytes",
     "effective_limit_bytes",
     "proc_meminfo_available",
+    "process_file_backed_bytes",
     "process_rss_bytes",
     "read_available_bytes",
     "reset_memory_sampling",
@@ -320,11 +321,31 @@ def _proc_statm_rss_bytes() -> int | None:
     Field two of `statm` is the resident set in pages. It costs one small read and needs
     no dependency.
     """
+    return _statm_field_bytes(1)
+
+
+def process_file_backed_bytes() -> int | None:
+    """The resident pages of this process that are mapped files, or `None` off Linux.
+
+    Field three of `/proc/self/statm`: resident pages backed by a file or shared memory --
+    the engine's own library, a memory-mapped Arrow or Parquet read, a shared-memory object
+    store mapped in. They are part of the resident set and of no reservation, and unlike
+    anonymous memory the kernel can drop a clean one and read it back, so a diagnosis has to
+    tell them apart from the anonymous rest. No portable reader exists elsewhere.
+
+    Returns:
+        File-backed resident bytes, or `None` when `/proc/self/statm` is unreadable.
+    """
+    return _statm_field_bytes(2)
+
+
+def _statm_field_bytes(index: int) -> int | None:
+    """Field `index` of `/proc/self/statm`, in bytes, or `None` if unreadable."""
     raw = read_live_text("/proc/self/statm")
     if raw is None:
         return None
     try:
-        return int(raw.split()[1]) * _page_size()
+        return int(raw.split()[index]) * _page_size()
     except (ValueError, IndexError):
         return None
 

@@ -110,7 +110,7 @@ The parallel path never concatenates. On a high-cardinality string key that copy
 
 ## Partition first when grouping doesn't reduce
 
-`partial → combine` is right when grouping reduces: `GROUP BY l_returnflag` turns a 16,384-row morsel into 3 rows. When grouping doesn't reduce, as with `GROUP BY l_orderkey, l_linenumber`, every partial row survives and `combine` re-hashes the whole relation. So there is a second shape, `partition → partial → finalize` ([`agg_par.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-interp/src/agg_par.rs)): hash-partition the input by group key first, then aggregate each key-disjoint partition exactly once. It's the same composition `bc-interp::dist` runs across machines, executed across cores.
+`partial → combine` is right when grouping reduces: `GROUP BY l_returnflag` turns a 16,384-row morsel into 3 rows. When grouping doesn't reduce, as with `GROUP BY l_orderkey, l_linenumber`, every partial row survives and `combine` re-hashes the whole relation. So there is a second shape, `partition → partial → finalize` ([`agg_par/mod.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-interp/src/agg_par/mod.rs)): hash-partition the input by group key first, then aggregate each key-disjoint partition exactly once. It's the same composition `bc-interp::dist` runs across machines, executed across cores.
 
 ```text
   A.  partial → combine            grouping REDUCES  (GROUP BY l_returnflag)
@@ -196,7 +196,7 @@ On the operator benchmarks (16 cores, TPC-H `lineitem` at scale factor 1), group
 - [`crates/bc-runtime/src/agg/fused.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-runtime/src/agg/fused.rs): the fused scalar accumulators
 - [`crates/bc-runtime/src/agg/spill/mod.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-runtime/src/agg/spill/mod.rs): grace aggregation
 - `crates/bc-runtime/src/agg/{var,median,sketch,stats,argextreme,distinct,counted}.rs`: the state shapes
-- [`crates/bc-interp/src/agg_par.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-interp/src/agg_par.rs): the measured partition-vs-preaggregate decision
+- [`crates/bc-interp/src/agg_par/shape.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-interp/src/agg_par/shape.rs): the measured partition-vs-preaggregate decision
 
 ## See also
 
