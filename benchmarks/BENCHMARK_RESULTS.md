@@ -4,8 +4,9 @@
 
 One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
 Job `runs-ab` alternated, on that node, two engines that differ only in
-`bc_runtime::agg::group::runs` (`f2a05052`), three rounds each, and every answer passed the
-harness's check against DuckDB.
+`bc_runtime::agg::group::runs` (`520af25f`), three rounds each, and every answer passed the
+harness's check against DuckDB. The jobs built the change before the branch was rebased onto
+main at `7b683ba7`; the hash names it after that rebase.
 
 | Case (sf1) | Before | After | DuckDB | Polars |
 |---|---:|---:|---:|---:|
@@ -60,14 +61,15 @@ One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1,
 Each job alternated, on that node, two engines that differ only in the change it measures (named
 in the last column), three rounds each, and every answer passed the harness's check against
 DuckDB. Jobs `parsepool-ab` and `writestats-ab` built the branch before it was rebased onto main at
-`2468dfb9`; `csv-nogil-ab` built it after.
+`2468dfb9`, and every job here built it before its rebase onto `7b683ba7`; the hashes name the
+same changes after both.
 
 | Case (sf1) | Before | After | DuckDB | Polars | Change |
 |---|---:|---:|---:|---:|---|
-| `op-read-csv` | 259.0, 257.8, 259.8 ms | 188.9, 199.7, 195.2 ms | 133.8-137.9 ms | 150-161 ms | the ranges run on one pool per process (`parsepool-ab`, `59297f4a`) |
-| `op-read-csv` | 199.8, 193.5, 197.2 ms | **56.8, 57.4, 60.5 ms** | 133.7-133.9 ms | 162-194 ms | each range read and parsed without the GIL (`csv-nogil-ab`, `334cea7c`) |
-| `op-read-ndjson` | 269.0, 268.0, 268.4 ms | **247.0, 245.7, 251.6 ms** | 119.5 ms | 243-248 ms | the ranges run on one pool per process (`parsepool-ab`, `59297f4a`) |
-| `op-write-parquet` | 256.0, 251.3, 249.0 ms | **215.3, 213.6, 214.1 ms** | 114.0-117.1 ms | 104-105 ms | a written file's statistics measure distinct counts only (`writestats-ab`, `383f7780`) |
+| `op-read-csv` | 259.0, 257.8, 259.8 ms | 188.9, 199.7, 195.2 ms | 133.8-137.9 ms | 150-161 ms | the ranges run on one pool per process (`parsepool-ab`, `5caea51c`) |
+| `op-read-csv` | 199.8, 193.5, 197.2 ms | **56.8, 57.4, 60.5 ms** | 133.7-133.9 ms | 162-194 ms | each range read and parsed without the GIL (`csv-nogil-ab`, `dd676816`) |
+| `op-read-ndjson` | 269.0, 268.0, 268.4 ms | **247.0, 245.7, 251.6 ms** | 119.5 ms | 243-248 ms | the ranges run on one pool per process (`parsepool-ab`, `5caea51c`) |
+| `op-write-parquet` | 256.0, 251.3, 249.0 ms | **215.3, 213.6, 214.1 ms** | 114.0-117.1 ms | 104-105 ms | a written file's statistics measure distinct counts only (`writestats-ab`, `d003ed01`) |
 
 **The CSV ranges.** A large local CSV is parsed as 45 record-aligned ranges on Batcher's own
 threads. Each range used to copy its bytes while holding the GIL: every range after the first had
@@ -311,19 +313,19 @@ memory (job `ab-select`), every suite within 1%.
 One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
 Each job alternated, on that node, two engines that differ only in the change it measures (named
 in the last column), and every answer passed the harness's check against DuckDB. A `perf` profile
-of each case found the cost first. Job `all-vs-head` then alternated the base (`dbbaeead`) against
+of each case found the cost first. Job `all-vs-head` then alternated the base (`dd533ff1`) against
 all of the changes together.
 
-The jobs built these commits before the branch was rebased onto main at `2468dfb9`, when it
-sat on `f0e47008`. The hashes here name the same changes after that rebase.
+The jobs built these commits before the branch was rebased onto main, at `2468dfb9` from
+`f0e47008` and then at `7b683ba7`. The hashes here name the same changes after both rebases.
 
 | Case (sf1) | Before | After | DuckDB | Polars | Change |
 |---|---:|---:|---:|---:|---|
-| `op-pivot` | 45.0, 60.9 ms | **28.6, 28.0 ms** | 25.6-25.8 ms | 121-135 ms | `CASE WHEN p THEN c ELSE NULL` as `c` under a mask (`case-mask-ab`, `8fc42f19`) |
-| `op-drop-nulls` | 7.7, 7.6 ms | **4.7, 5.4 ms** | 4.2-4.5 ms | | a global aggregate takes the filter's mask and gathers only what it reads (`global-mask-ab`, `c8a52a17`) |
-| `op-max-by` | 21.6, 19.4 ms | **17.0, 17.3 ms** | 8.1-8.7 ms | | the fused aggregate applies the plain one's shape rule (`fused-shape-ab`, `1e113c27`) |
-| `op-with-row-index` | best of 3: 20.2 ms | **10.2 ms** | | 25.0 ms | row-id morsels numbered across the pool (`rowid-ab`, `22d76e99`) |
-| `op-str-md5` | best of 3: 121.5 ms | **110.2 ms** | 72-74 ms | | hex digests written into one buffer (`digest-ab`, `dc53ba85`) |
+| `op-pivot` | 45.0, 60.9 ms | **28.6, 28.0 ms** | 25.6-25.8 ms | 121-135 ms | `CASE WHEN p THEN c ELSE NULL` as `c` under a mask (`case-mask-ab`, `e859c450`) |
+| `op-drop-nulls` | 7.7, 7.6 ms | **4.7, 5.4 ms** | 4.2-4.5 ms | | a global aggregate takes the filter's mask and gathers only what it reads (`global-mask-ab`, `54f3a840`) |
+| `op-max-by` | 21.6, 19.4 ms | **17.0, 17.3 ms** | 8.1-8.7 ms | | the fused aggregate applies the plain one's shape rule (`fused-shape-ab`, `255cff8b`) |
+| `op-with-row-index` | best of 3: 20.2 ms | **10.2 ms** | | 25.0 ms | row-id morsels numbered across the pool (`rowid-ab`, `a8fe4fbf`) |
+| `op-str-md5` | best of 3: 121.5 ms | **110.2 ms** | 72-74 ms | | hex digests written into one buffer (`digest-ab`, `f85851ce`) |
 
 CPU per run fell with wall time: `op-pivot` ~1,000 -> ~400 ms, `op-drop-nulls` ~96 -> ~37,
 `op-max-by` ~325 -> ~210.
@@ -363,13 +365,13 @@ runs long enough per shard to show it at sf1; the change is held to its rule by 
 ## Quantiles of one column share one value list and one selection: `op-quantile` 61 -> 31 ms at sf1 (2026-12-21)
 
 One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
-Jobs `quantile-ab` and `quantile-ab2` ran the base engine (`4a35ba4c`) and the change as alternating
+Jobs `quantile-ab` and `quantile-ab2` ran the base engine (`83aa52f3`) and the change as alternating
 steps on that node, two runs each, and every answer passed the harness's check against DuckDB.
 
-The jobs built these commits before the branch was rebased onto main at `2468dfb9`, when it
-sat on `f0e47008`. The hashes here name the same changes after that rebase.
+The jobs built these commits before the branch was rebased onto main, at `2468dfb9` from
+`f0e47008` and then at `7b683ba7`. The hashes here name the same changes after both rebases.
 
-`57702778`. `op-quantile` asks for the median, p90 and p99 of the 6M `l_extendedprice` values. Each
+`395982f8`. `op-quantile` asks for the median, p90 and p99 of the 6M `l_extendedprice` values. Each
 fraction is its own aggregate, and each built its own list of the column's values: copied into place
 per morsel, concatenated per shard and again across shards, and merged each time. A `perf` profile
 of the base put about 40% of the samples in those copies (`memmove`, `bucket_values_into_list`) and
@@ -548,13 +550,13 @@ outweighs the tail it shortens.
 ## A list's min and max read off its values: `op-list-reduce` 25 -> 7 ms at sf1, ahead of DuckDB (2026-12-19)
 
 One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
-Job `list-ab` ran the base engine (`e760a7d2`, from the build cache) and the new one as alternating
+Job `list-ab` ran the base engine (`80a40c44`, from the build cache) and the new one as alternating
 steps on that node, two runs each, and every answer passed the harness's check against DuckDB.
 
-The jobs built these commits before the branch was rebased onto main at `2468dfb9`, when it
-sat on `f0e47008`. The hashes here name the same changes after that rebase.
+The jobs built these commits before the branch was rebased onto main, at `2468dfb9` from
+`f0e47008` and then at `7b683ba7`. The hashes here name the same changes after both rebases.
 
-`7496ca66`. `list.min()` and `list.max()` over a non-float child sorted every row to read one end
+`0401467e`. `list.min()` and `list.max()` over a non-float child sorted every row to read one end
 of it. A `perf` profile of `op-list-reduce` put arrow's sort at 21% of the samples and the per-row
 slice, index array and allocation about as much again. A primitive child whose native order is its
 sort order (integers, dates, decimals, timestamps, times, durations) is now scanned straight off its
@@ -574,10 +576,10 @@ One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1.
 base (`9ac5daaf`) and the change as alternating steps on that node, and every answer passed the
 harness's check against DuckDB.
 
-The jobs built these commits before the branch was rebased onto main at `2468dfb9`, when it
-sat on `f0e47008`. The hashes here name the same changes after that rebase.
+The jobs built these commits before the branch was rebased onto main, at `2468dfb9` from
+`f0e47008` and then at `7b683ba7`. The hashes here name the same changes after both rebases.
 
-`e760a7d2`. A `CUBE` or `ROLLUP` over a plain table grouped the whole input once per level: eight
+`80a40c44`. A `CUBE` or `ROLLUP` over a plain table grouped the whole input once per level: eight
 full group-bys for a three-key cube. The levels already shared one finest aggregate of partial
 states above a join or an aggregate (`api.multi_group`); they now share it over a plain input too,
 once its rows times the levels past the first reach 5M (`_MIN_SHARED_ROW_LEVELS`). Below that the
