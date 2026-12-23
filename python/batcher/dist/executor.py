@@ -2440,7 +2440,9 @@ def _dispatch(
                 if transport == "flight":
                     from batcher.dist.global_window import execute_global_window_flight
 
-                    return execute_global_window_flight(above, window, sources, workers)
+                    return execute_global_window_flight(
+                        above, window, sources, workers, hub=hub, metrics_out=metrics_out
+                    )
                 from batcher.dist.global_window import execute_global_window_disk
 
                 return execute_global_window_disk(above, window, sources, workers, hub)

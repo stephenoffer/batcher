@@ -139,7 +139,6 @@ def keyed_row_shuffle(
             [_map_for(mid) for mid in range(len(partitions))], _map_for, pol, stage="shuffle.map"
         )
         shuffle_paths = [paths for paths, _metrics in map_results]  # [mapper][reducer] = path
-        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
 
         def _reduce_for(r: int):
             return _reduce_task.remote(
@@ -150,7 +149,9 @@ def keyed_row_shuffle(
             [_reduce_for(r) for r in range(n_reducers)], _reduce_for, pol, stage="shuffle.reduce"
         )
         # The reduce runs the operator over a whole key partition — the breaker whose
-        # measured time and peak bytes the cost model and memory model are fit from.
+        # measured time and peak bytes the cost model and memory model are fit from. Neither
+        # phase is recorded until both have finished: a failed reduce's mappers are survivors.
+        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
         record_worker_metrics(hub, (m for _p, _n, m in reduce_results), metrics_out)
 
         if not materialize and not above:

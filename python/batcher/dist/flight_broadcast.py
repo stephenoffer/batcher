@@ -17,6 +17,7 @@ makes it scale with workers rather than flatten out.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 from collections.abc import Callable
@@ -404,7 +405,7 @@ def execute_broadcast_join_flight(
     borrows_session = borrows_session_fleet()
     actors, pg, fleet_addrs, workers, owns = acquire_fleet(workers, credits, cfg_json)
     publish = materialize is False and not above and fused_agg is None
-    keep_actors = False
+    keep_actors = failed = settled = False  # see the `finally`
     try:
         probe_proj, probe_pred = source_pushdown(probe_plan, 0)
         parts = partition_descriptors(
@@ -443,12 +444,16 @@ def execute_broadcast_join_flight(
             # runs the co-partition shuffle, which streams both sides instead of holding one
             # split's whole join. The work already done is lost, which is the price of a
             # measured check over an estimated one — and it is bounded by this budget.
+            # Nor is anything learned from it: the probes that finished are the ones that fit.
+            # Every probe is settled before the drain, the queued ones cancelled and the
+            # running ones waited for, so none reports late and the shuffle replacing them
+            # learns as any other stage does.
+            for ref in refs:
+                with contextlib.suppress(Exception):
+                    ray.cancel(ref)
+            ray.wait(refs, num_returns=len(refs))
+            failed = settled = True
             return None
-        # Drained here rather than in the caller, because both of this function's exits are
-        # inside the `try` — the `publish` branch returns while deliberately *keeping* the
-        # actors alive, so a drain placed after the call site would run for one shape and
-        # not the other. Best-effort by construction (see `drain_worker_metrics`).
-        drain_worker_metrics(actors, hub, metrics_out)
 
         if publish:
             from batcher.dist.fleet import FlightMaterializedSource
@@ -468,7 +473,13 @@ def execute_broadcast_join_flight(
                 handles, schema, src_actors, src_pg, session_lease=borrows_session and not owns
             )
         batches = [b for part in done for b in part if b.num_rows]
+    except BaseException:
+        failed = True  # what the survivors measured is not learned; see the drain
+        raise
     finally:
+        # Every exit, the declined one included, drains a fleet the next stage may reuse.
+        # `keep_actors`: a FlightMaterializedSource took them over.
+        drain_worker_metrics(actors, hub, metrics_out, failed=failed, settled=settled)
         if not keep_actors:
             release_fleet(actors, pg, owns)
 

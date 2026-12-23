@@ -136,7 +136,6 @@ def _distributed_aggregate(
         # not single-node-only). Best-effort, by operator kind.
         map_results = gather_with_backups(map_refs, _map_for, pol, stage="aggregate.map")
         shuffle_paths = [paths for paths, _metrics in map_results]
-        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
 
         # COMBINE: collapse each bucket's mapper partials through a tree of bounded-fan-in
         # combines, so no reducer reads more than `shuffle_fan_in` of them. Skipped
@@ -157,6 +156,9 @@ def _distributed_aggregate(
         result_paths = gather_with_backups(
             reduce_refs, _reduce_for, pol, stage="aggregate.reduce"
         )  # [(path, rows)]
+        # Recorded only now the reduce has finished: the mappers of a stage whose reduce
+        # failed are survivors, and learning from them alone fits the model below the failure.
+        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
 
         # Keep the result partitioned on disk for the next adaptive stage: hand back
         # a MaterializedSource over the reducer IPC files (exact row count from the

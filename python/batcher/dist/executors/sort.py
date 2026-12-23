@@ -239,7 +239,6 @@ def _distributed_sort(
             [_range_for(w) for w in range(len(partitions))], _range_for, pol, stage="sort.map"
         )
         map_paths = [paths for paths, _metrics in map_results]
-        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
 
         # REDUCE: each bucket gathers its shard from every mapper, sorts the range.
         def _reduce_for(r: int):
@@ -253,7 +252,9 @@ def _distributed_sort(
         sorted_paths = [(path, rows) for path, rows, _metrics in reduce_results]
         # The reduce task *is* the sort breaker: its `peak_bytes` is the only measurement
         # of what a distributed sort actually costs in memory, and the memory model that
-        # decides spilling is fit from exactly these rows.
+        # decides spilling is fit from exactly these rows. Neither phase is recorded until
+        # both have finished: the mappers of a stage whose reduce failed are survivors.
+        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
         record_worker_metrics(hub, (m for _path, _rows, m in reduce_results), metrics_out)
 
         # Leading-key order (reversed for a descending sort) — each bucket is globally

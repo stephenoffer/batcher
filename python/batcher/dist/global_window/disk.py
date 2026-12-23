@@ -148,7 +148,6 @@ def execute_global_window_disk(
             [_range_for(w) for w in range(len(partitions))], _range_for, pol
         )
         map_paths = [paths for paths, _metrics in map_results]
-        record_worker_metrics(hub, (m for _paths, m in map_results))
 
         # REDUCE: each bucket gathers its shard from every mapper and runs the WINDOW over
         # the range — the same generic reduce the sort uses, given a different plan.
@@ -166,7 +165,9 @@ def execute_global_window_disk(
         windowed_paths = [path for path, _rows, _metrics in reduce_results]
         # The reduce task *is* the window breaker: its `peak_bytes` is the only measurement of
         # what a distributed global window costs in memory, and the memory model that decides
-        # spilling is fit from exactly these rows.
+        # spilling is fit from exactly these rows. Neither phase is recorded until both have
+        # finished: the mappers of a stage whose reduce failed are survivors, not samples.
+        record_worker_metrics(hub, (m for _paths, m in map_results))
         record_worker_metrics(hub, (m for _path, _rows, m in reduce_results))
 
         # Walk the buckets in global key order, shifting each one's window columns to their
