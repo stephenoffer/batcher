@@ -3339,7 +3339,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/pipeline.rs` | 359 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
 | `stream/runtime_filter/choice.rs` | 162 | Which column of a composite join key its runtime filter tests. |
-| `stream/runtime_filter/mod.rs` | 741 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
+| `stream/runtime_filter/mod.rs` | 780 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
 | `stream/union_all.rs` | 114 | `UNION ALL` as a pipeline operator: yield each branch's morsels in turn, hold none of them. |
 | `union_coerce.rs` | 247 | One common column type for the branches of a set operation, before they are combined. |
 | `window_spill.rs` | 177 | Bounded-memory window execution via grace partitioning. |

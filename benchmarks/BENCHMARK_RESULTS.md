@@ -1,6 +1,22 @@
 # Batcher CPU benchmark results
 
-## A key that comes in long runs is grouped a run at a time: `op-unpivot` 31 -> 19 ms at sf1, within 8% of DuckDB (2026-12-23, latest)
+## A join's build side restricted by a column a lower build hands up: TPC-H q5 at sf100 1.06x faster (2026-12-23, latest)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `e10f23c2`. The arms alternated on, off, off, on, best of two runs per arm, every answer checked against DuckDB. In both arms the only TPC-DS cases not OK are q17 (`DEGENERATE`) and q78 (a wrong answer), as in earlier runs.
+
+`restrict_builds` lets a large build side drop the rows another join's key set refutes before it is hashed, when the two joins' probe keys trace to the same scan column. It now also restricts by a column that a lower join on the probe spine takes from its build rows (`build_column` in `crates/bc-interp/src/stream/runtime_filter/`), because every value that column carries up the spine is one of that build's. TPC-H q5 joins `customer` on `(c_custkey, c_nationkey)` with an `s_nationkey` carried up from the 199,889-row `supplier ⋈ nation ⋈ region` build, so the 15M-row `customer` build keeps only the customers of the five ASIA nations. A per-operator profile of q5 at sf100 (`diag-ops-sf100`, `prodjob_vris4va7lzz34fmi81zt3r7362`) puts that join at 2,182 ms, where the profile without the change (`diag-edge-pq`) had 3,452.
+
+Job `ab-restrict` (`prodjob_hd4qxnmidcrf1g2vp5bljfxmsj`), off time over on time, above 1 meaning faster: TPC-H sf1 in memory 0.984, sf10 in memory 1.010, sf10 Parquet 1.008, sf100 Parquet 1.006; TPC-DS sf10 0.997. q5 at sf100 ran 1,296.7 and 1,309.6 ms off and 1,275.8 and 1,228.0 on, against DuckDB's 1,089.3, so it still loses. The sf1 suite's largest moves, q12, q15 and q22 at 8 to 12%, are queries with no join the change can reach, and TPC-DS moves both ways by up to 13% around 0.997.
+
+### Where the other sf100 losses go
+
+The same profile job, per-operator times as `explain(analyze=True)` reports them:
+
+- **q10** spends 1,280 ms in its aggregate, which groups 11.46M joined rows into 3.88M groups on seven keys, five of them strings gathered from `customer`. The plan keeps the aggregate above the `customer` join; the estimate beneath it was 5.7M rows against the 11.46M produced.
+- **q1** spends 1,014 ms in a date filter that keeps 591.6M of 600M rows, and 1,450 ms in the aggregate over them.
+- **q7** and **q8** spend most of their time in the `lineitem` pipeline beneath their aggregates (1,103 and 1,228 ms), not in the grouping itself; q7's `orders ⋈ customer` build side, 12M rows, adds 1,025 ms.
+
+## A key that comes in long runs is grouped a run at a time: `op-unpivot` 31 -> 19 ms at sf1, within 8% of DuckDB (2026-12-23)
 
 One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
 Job `runs-ab` alternated, on that node, two engines that differ only in
