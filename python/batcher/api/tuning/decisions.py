@@ -21,13 +21,15 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config, config_context
 from batcher.plan.logical import Aggregate, Distinct, Join, Sort, Union, Window
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from batcher.core import ExecutionContext
     from batcher.io.source import Source
     from batcher.kyber.rules.selection import BuildSideDecision
@@ -340,17 +342,38 @@ def record_distributed(
     logical_opt: LogicalPlan,
     decisions: list[BuildSideDecision],
     wall_ms: float,
+    *,
+    plan: LogicalPlan | None = None,
+    channels: Sequence[Mapping[str, Any]] = (),
 ) -> None:
-    """Close a distributed run's learning loops: feed the join bandit its outcome.
+    """Close a distributed run's learning loops: the join bandit, and the shuffle window.
 
-    The shuffle credit window is deliberately not recorded here. The driver holds only the
-    *grant*, which is the warm start read back and clamped, and recording it taught the next
+    The window is learned from what the workers' channels measured, never from the driver's
+    grant. The grant is the warm start read back and clamped, and recording it taught the next
     run its own starting point: after a congested run took an opening 8 down to 1, the store
-    learned 8. The window a channel converged on is measured on the workers, and a recorded
-    window should come from that evidence or not at all, so the stored prior is left as it
-    was (`carbonite.policies.record_shuffle_window` is the recorder for that evidence).
+    learned 8. `carbonite.policies.record_shuffle_evidence` learns where the receivers' rounds
+    moved the window, weighted by the bytes each delivered, and nothing from a trace too short
+    to trust.
+
+    Args:
+        hub: The metadata hub, or `None` when learning is off.
+        logical_opt: The optimized plan that ran.
+        decisions: Kyber's join decisions for it.
+        wall_ms: The run's wall time.
+        plan: The plan as written, which the shuffle window is keyed by, as the grant reads
+            it (`distributed_grant`); `None` learns no window.
+        channels: One evidence record per receiving worker and stage.
     """
     record_join_outcomes(hub, logical_opt, decisions, wall_ms, distributed=True)
+    if hub is None or plan is None or not channels:
+        return
+    from batcher.carbonite.policies import record_shuffle_evidence
+    from batcher.kyber.signature import plan_signature
+
+    try:
+        record_shuffle_evidence(hub, plan_signature(plan), channels)
+    except Exception as exc:  # learning must never fail a query that finished
+        note_suppressed("api", "record the shuffle window the channels moved to", exc)
 
 
 def record_failed_run(

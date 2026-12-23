@@ -102,7 +102,11 @@ def execute_distributed(
     phases.begin("execute_distributed")
     mark = time.perf_counter()
     prof = ctx.profile
+    # Collected whether or not the query is profiled, when anything learns: besides the
+    # profile's documents, the workers report how their credit windows behaved, which the next
+    # run's warm start learns from (`record_distributed`).
     worker_metrics: list = []
+    collect = prof is not None or ctx.hub is not None
     try:
         result = dist.execute_distributed(
             logical_opt,
@@ -112,7 +116,7 @@ def execute_distributed(
             envelope=envelope,
             hub=ctx.hub,
             materialize=materialize,
-            metrics_out=worker_metrics if prof is not None else None,
+            metrics_out=worker_metrics if collect else None,
         )
     except PlanError:
         # Staging was skipped because the aligned executor claimed the plan, and it declined
@@ -125,12 +129,20 @@ def execute_distributed(
 
     phases.begin("collect_source_metadata")
     mark = time.perf_counter()
+    channels = [doc["shuffle_channel"] for doc in worker_metrics if "shuffle_channel" in doc]
     if prof is not None:
-        prof.worker_metrics = worker_metrics
+        prof.worker_metrics = [doc for doc in worker_metrics if "shuffle_channel" not in doc]
     collect_source_metadata(ctx.hub, sources, plan)
     phase("collect_source_metadata", time.perf_counter() - mark)
 
-    record_distributed(ctx.hub, logical_opt, decisions, (time.perf_counter() - started) * 1000.0)
+    record_distributed(
+        ctx.hub,
+        logical_opt,
+        decisions,
+        (time.perf_counter() - started) * 1000.0,
+        plan=plan,
+        channels=channels,
+    )
     _record_distributed_cardinality(ctx.hub, plan, sources, result)
     return result
 

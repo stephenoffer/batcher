@@ -8,7 +8,8 @@ congestion window. Both share one ceiling, which bounds the window by count *and
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.mathx import clamp
 from batcher.carbonite.memory.pressure import total_memory_bytes
@@ -24,9 +25,11 @@ if TYPE_CHECKING:
 __all__ = [
     "AIMDFlowControl",
     "StaticCreditFlowControl",
+    "converged_shuffle_window",
     "credit_ceiling",
     "learned_channel_morsel_bytes",
     "load_shuffle_window",
+    "record_shuffle_evidence",
     "record_shuffle_window",
     "shuffle_store_cap",
     "shuffle_window_is_stable",
@@ -483,6 +486,11 @@ class AIMDFlowControl:
         """How many rounds this channel has backed off on over its life."""
         return self._backoffs
 
+    @property
+    def in_slow_start(self) -> bool:
+        """Whether the window is still searching upward from where it opened."""
+        return self._slow_start
+
     def stats(self) -> dict[str, int | float]:
         """What this channel's window actually did — the shuffle's backpressure story.
 
@@ -680,3 +688,61 @@ def record_shuffle_window(
     if window <= 0:
         return
     record_smoothed_scalar(hub, scoped(_SHUFFLE_WINDOW_NS), signature, float(window), config)
+
+
+#: Counted rounds a shuffle's channels need between them before the window they moved to is
+#: evidence. Fewer, and the trace is too short to say where the control law was heading.
+_MIN_COUNTED_ROUNDS = 8
+
+
+def converged_shuffle_window(channels: Iterable[Mapping[str, Any]]) -> int | None:
+    """Where a shuffle's rounds moved the credit window, weighted by the bytes each delivered.
+
+    Each record is one receiving worker's account of one query (`ShuffleSession.channel_evidence`).
+    A round contributes the window its own turn of the control law left behind: higher when the
+    consumer starved, lower when the channel congested, unchanged when it held. So the learned
+    value moves toward what the channels asked for, never merely back to the grant they started
+    from. Rounds that grew in slow start are left out, because a doubling search overshoots by
+    design and says nothing about where the channel belongs.
+
+    Weighted by bytes because the window that carried the shuffle is the one worth starting at:
+    a receiver that moved a gigabyte asking for four credits outweighs one that moved a megabyte
+    asking for thirty-two. A trace with fewer than `_MIN_COUNTED_ROUNDS` counted rounds is too
+    short to trust, and one whose counted rounds moved no byte says nothing; both yield `None`.
+
+    Args:
+        channels: One evidence record per receiving worker.
+
+    Returns:
+        The rounded traffic-weighted window, or `None` when the evidence is too thin.
+    """
+    records = list(channels)
+    rounds = sum(int(c.get("counted_rounds", 0)) for c in records)
+    carried = sum(int(c.get("counted_bytes", 0)) for c in records)
+    if rounds < _MIN_COUNTED_ROUNDS or carried <= 0:
+        return None
+    weighted = sum(float(c.get("counted_window_bytes", 0.0)) for c in records)
+    return max(1, round(weighted / carried))
+
+
+def record_shuffle_evidence(
+    hub: MetadataHub | None,
+    signature: str,
+    channels: Iterable[Mapping[str, Any]],
+    config: Config | None = None,
+) -> None:
+    """Learn a shuffle's window from what its channels measured, or nothing when it is too thin.
+
+    The driver holds only the grant it opened with, and recording that taught the next run its
+    own starting point. This records where the receivers' control loops moved the window instead
+    (`converged_shuffle_window`). The next run's grant still clamps it to that run's ceiling.
+
+    Args:
+        hub: The metadata hub, or `None` when learning is off.
+        signature: The shuffle's stable signature, the key the grant reads it back by.
+        channels: One evidence record per receiving worker.
+        config: Config to read the smoothing weight from; defaults to the active one.
+    """
+    window = converged_shuffle_window(channels)
+    if window is not None:
+        record_shuffle_window(hub, signature, window, config)

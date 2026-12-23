@@ -534,6 +534,22 @@ try:
             return self._metrics.drain(plan, poison)
 
         @ray.method(concurrency_group="control")
+        def channel_evidence(self, plan: int, poison: bool = False) -> dict | None:
+            """What query `plan`'s rounds here did to the credit window, then forgotten.
+
+            Read after every stage of a query that learns, profiled or not, because it is
+            what the next run's warm start learns from (`ShuffleSession.channel_evidence`).
+
+            Args:
+                plan: The query's plan id.
+                poison: Its stage failed: refuse the rounds it finishes here later.
+
+            Returns:
+                The evidence, or `None` when this worker ran no round for it.
+            """
+            return self.session.channel_evidence(plan, poison)
+
+        @ray.method(concurrency_group="control")
         def set_grant(self, credits: int, engine_config: str) -> None:
             """Re-grant this worker for the query about to borrow it.
 

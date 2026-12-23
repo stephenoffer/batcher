@@ -307,7 +307,9 @@ def drain_worker_metrics(
         actors: The Flight worker handles this stage ran on.
         hub: The `FeedbackSink` to record into, or `None` to only fill `metrics_out`.
         metrics_out: When given, each worker's parsed document is appended to it for the
-            conductor's `QueryProfile`.
+            conductor's `QueryProfile`, and on a stage that finished, each worker's credit
+            window evidence as `{"shuffle_channel": ...}` (`ShuffleSession.channel_evidence`),
+            which the conductor learns the next run's window from.
         failed: The stage raised or was abandoned: drain the workers, record nothing into
             `hub`.
         settled: A failed stage's tasks have all finished or been cancelled.
@@ -326,19 +328,29 @@ def drain_worker_metrics(
     if failed:
         hub = None
 
-    pending = []
+    pending, channels = [], []
     for actor in actors:
         drain = getattr(actor, "drain_metrics", None)
         if drain is None:  # an actor from an engine that predates the drain
             continue
         with contextlib.suppress(Exception):
             pending.append(drain.remote(plan, poison))
-    if not pending:
-        return
+        # Taken on a failed stage too, thrown away, and the query poisoned as its documents are:
+        # left behind, a failed stage's rounds would be read by the next stage of the same
+        # query as its own.
+        evidence = getattr(actor, "channel_evidence", None)
+        if evidence is not None and (failed or metrics_out is not None):
+            with contextlib.suppress(Exception):
+                channels.append(evidence.remote(plan, poison) if poison else evidence.remote(plan))
     documents: list[str] = []
     for ref in pending:
         with contextlib.suppress(Exception):  # a worker that died after its work landed
             documents.extend(ray.get(ref) or [])
+    for ref in channels:
+        with contextlib.suppress(Exception):
+            channel = ray.get(ref)
+            if channel and not failed and metrics_out is not None:
+                metrics_out.append({"shuffle_channel": channel})
     try:
         record_worker_metrics(hub, documents, metrics_out)
     except Exception as exc:  # the caller's `finally` still has a fleet to release

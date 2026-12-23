@@ -15,7 +15,10 @@ what makes Carbonite a transfer sublibrary rather than glue inside the engine.
 
 from __future__ import annotations
 
+import os
 import threading
+from collections import OrderedDict, deque
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
@@ -23,6 +26,7 @@ import pyarrow as pa
 from batcher._internal.errors import RetryableShuffleError
 from batcher.carbonite.policies.congestion import (
     ChannelCongestion,
+    CongestionSignal,
     StarvationMeter,
     occupancy_from_starvation,
     probe_pressure,
@@ -34,7 +38,7 @@ from batcher.carbonite.transfer.locality import (
     locality_ratio_counts,
     select_mode,
 )
-from batcher.carbonite.transfer.peers import flow_totals, straggler_peer
+from batcher.carbonite.transfer.peers import bdp_bytes, flow_totals, straggler_peer
 from batcher.carbonite.transfer.server import FlightShuffleServer, ShuffleTicket
 
 if TYPE_CHECKING:
@@ -49,6 +53,63 @@ __all__ = ["ShuffleSession"]
 # running state. Matches the `shuffle_fan_in` config default (the same Carbonite
 # fan-in governor as the combiner tree).
 _DEFAULT_FAN_IN = 8
+
+#: Queries a session keeps channel evidence for, and remembers as poisoned. A stage takes its
+#: query's evidence when it drains, so entries pile up only where nothing takes them: a
+#: stage with no consumer, or rounds a failed stage's tasks finish after its drain.
+_EVIDENCE_QUERIES_KEPT = 64
+
+
+def _file_bytes(path: str) -> int:
+    """The size of a spilled bucket, `0` for one already gone."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+@dataclass(slots=True)
+class _ChannelEvidence:
+    """What one query's rounds on this session did to the credit window.
+
+    A round is one turn of the control law: one remote fetch, or one gather of a reducer's
+    sources. It *held*, *grew* or *backed off* according to its own turn, read under the lock
+    immediately around it, so a turn another thread took meanwhile is that thread's. A round
+    counts toward the learned window unless it grew in slow start, which is a search rather
+    than a measurement. `counted_window_bytes` is the window a counted round left behind times
+    the bytes it delivered, so dividing by `counted_bytes` gives where the rounds that carried
+    the traffic moved the window: up when they starved, down when they congested.
+    """
+
+    fetches: int = 0
+    bytes: int = 0
+    rounds: int = 0
+    counted_rounds: int = 0
+    counted_bytes: int = 0
+    counted_window_bytes: float = 0.0
+    backoffs: int = 0
+    holds: int = 0
+    grows: int = 0
+    pressured_rounds: int = 0
+
+    def round(
+        self, carried: int, before: int, after: int, signal: CongestionSignal, *, searching: bool
+    ) -> None:
+        """Fold one round in: it delivered `carried`, and its turn moved `before` to `after`."""
+        self.rounds += 1
+        self.bytes += carried
+        if after < before:
+            self.backoffs += 1
+        elif after > before:
+            self.grows += 1
+        else:
+            self.holds += 1
+        if not (searching and after > before):
+            self.counted_rounds += 1
+            self.counted_bytes += carried
+            self.counted_window_bytes += after * carried
+        if signal is CongestionSignal.CONGESTED:
+            self.pressured_rounds += 1
 
 
 class ShuffleSession:
@@ -110,6 +171,10 @@ class ShuffleSession:
         # unless a controller is present.
         self._congestion = ChannelCongestion()
         self._starvation = StarvationMeter()
+        # Per query (the ticket's plan id), because a reused fleet's session serves every
+        # query in the session, and a query's stage learns from its own channels only.
+        self._evidence: OrderedDict[int, _ChannelEvidence] = OrderedDict()
+        self._evidence_poisoned: deque[int] = deque(maxlen=_EVIDENCE_QUERIES_KEPT)
         # Shared memory writes a second (tmpfs) copy of each bucket, so it must be
         # pressure-aware. If shm is on but no monitor was supplied (the non-adaptive
         # path), attach one purely to gate the shm mirror — it drives no flow control
@@ -145,13 +210,16 @@ class ShuffleSession:
         if self._flow_control is None:
             self._credits = credits
         else:
-            self._flow_control.rewindow(credits)
+            # Under the lock a round's turn holds, so a re-grant cannot land between the window
+            # a round read before its turn and the one after, and be learned as that round's.
+            with self._stats_lock:
+                self._flow_control.rewindow(credits)
 
     def _window(self) -> int | None:
         """The credit window for the next fetch — adaptive when a controller is set."""
         return self._flow_control.window if self._flow_control is not None else self._credits
 
-    def _observe_backpressure(self) -> None:
+    def _observe_backpressure(self) -> CongestionSignal | None:
         """Feed one round's congestion verdict to the AIMD controller (if adaptive).
 
         Two independent facts decide a credit window, and this gathers both. Memory pressure past
@@ -165,14 +233,47 @@ class ShuffleSession:
         waiting for the next batch, and its complement is buffer occupancy. A saturated
         channel *holds* its window; only a starved one grows. See
         `carbonite.policies.congestion`.
+
+        Returns:
+            The round's verdict, or `None` when the window is static.
         """
         if self._flow_control is None:
-            return
+            return None
         signal = self._congestion.observe(
             pressured=probe_pressure(self._pressure),
             occupancy=occupancy_from_starvation(self._starvation.sample(flow_totals())),
         )
         self._flow_control.observe_signal(signal)
+        return signal
+
+    def _query_evidence(self, plan: int) -> _ChannelEvidence | None:
+        """Query `plan`'s evidence, under the stats lock; `None` once it is poisoned."""
+        if plan in self._evidence_poisoned:
+            return None
+        evidence = self._evidence.get(plan)
+        if evidence is None:
+            evidence = self._evidence[plan] = _ChannelEvidence()
+            while len(self._evidence) > _EVIDENCE_QUERIES_KEPT:
+                self._evidence.popitem(last=False)
+        return evidence
+
+    def _settle_round(self, sources: list[tuple[str, ShuffleTicket]], carried: int) -> None:
+        """One turn of the control law over `sources`, and its evidence for their query.
+
+        Call under the stats lock. `carried` is the bytes the round delivered: exact for a
+        fetch and for a gather that concatenates or spills, and the combined partials' size for
+        a gather that combines as it fetches, which moved more than it returns.
+        """
+        control = self._flow_control
+        before = None if control is None else control.window
+        searching = control is not None and control.in_slow_start
+        signal = self._observe_backpressure()
+        if not sources or control is None or signal is None or before is None:
+            return
+        evidence = self._query_evidence(sources[0][1].plan_id)
+        if evidence is not None:
+            evidence.fetches += len(sources)
+            evidence.round(carried, before, control.window, signal, searching=searching)
 
     @property
     def addr(self) -> str:
@@ -291,11 +392,12 @@ class ShuffleSession:
         # NETWORK (or a shared-memory miss): stream over credit-bounded Flight. The
         # process-wide pooled client reuses one channel per peer across every session's
         # fetches. The window is adaptive when a flow controller is set.
+        window = self._window()
         out = process_client().fetch(
-            addr, ticket, credits=self._window(), token=token or self._token, required=required
+            addr, ticket, credits=window, token=token or self._token, required=required
         )
         with self._stats_lock:
-            self._observe_backpressure()
+            self._settle_round([(addr, ticket)], sum(batch.nbytes for batch in out))
         return out
 
     def _count_fetch(self, n: int, *, off_network: bool, correction: bool = False) -> None:
@@ -356,6 +458,7 @@ class ShuffleSession:
         then served from a survivor rather than reported unreachable, so the driver pays no
         recompute at all. A source is `unreachable` only once every copy of it is gone.
         """
+        window = self._window()
         payload, unreachable = self._server.gather_combine(
             process_client(),
             group_keys_json,
@@ -363,14 +466,14 @@ class ShuffleSession:
             sources,
             fan_in,
             finalize,
-            credits=self._window(),
+            credits=window,
             token=self._token,
             shm=self._shm,
             replicas=replicas,
         )
         with self._stats_lock:
             self._fetches += len(sources)
-            self._observe_backpressure()
+            self._settle_round(sources, payload.nbytes if payload is not None else 0)
         return payload, unreachable
 
     def gather_to_files(
@@ -395,19 +498,21 @@ class ShuffleSession:
 
             fan_in = max(1, active_config().flow_control.shuffle_fetch_fan_in)
         fan_in = min(fan_in, max(1, len(sources)))
+        window = self._window()
         paths, unreachable = self._server.gather_to_files(
             process_client(),
             sources,
             spill_dir,
             fan_in,
-            credits=self._window(),
+            credits=window,
             token=self._token,
             shm=self._shm,
             replicas=replicas,
         )
+        carried = sum(_file_bytes(path) for path in paths)  # stat calls, kept out of the lock
         with self._stats_lock:
             self._fetches += len(sources)
-            self._observe_backpressure()
+            self._settle_round(sources, carried)
         return paths, unreachable
 
     def gather_concat(
@@ -440,11 +545,12 @@ class ShuffleSession:
 
             fan_in = max(1, active_config().flow_control.shuffle_fetch_fan_in)
         fan_in = min(fan_in, max(1, len(sources)))  # never dial more peers than exist
+        window = self._window()
         rows, unreachable = self._server.gather_concat(
             process_client(),
             sources,
             fan_in,
-            credits=self._window(),
+            credits=window,
             token=self._token,
             shm=self._shm,
             replicas=replicas,
@@ -455,7 +561,7 @@ class ShuffleSession:
         # window and the locality counter are read-modify-write, so guard just the bookkeeping.
         with self._stats_lock:
             self._fetches += len(sources)
-            self._observe_backpressure()
+            self._settle_round(sources, sum(batch.nbytes for batch in rows))
         return rows, unreachable
 
     @property
@@ -465,6 +571,44 @@ class ShuffleSession:
         Empty (no fetches yet) reports 1.0 by the shared `locality_ratio` convention.
         """
         return locality_ratio_counts(self._off_network, self._fetches)
+
+    def channel_evidence(self, plan: int, poison: bool = False) -> dict[str, int | float] | None:
+        """What query `plan`'s rounds here did to the credit window, then forget it.
+
+        Read whether or not the query is profiled: it is what the next run's warm start
+        learns from (`carbonite.policies.record_shuffle_evidence`). Taken once per stage, so a
+        later stage of the same query reports only its own rounds.
+
+        Each round's outcome is its own turn of the control law, but the controller is shared
+        with every other query on the fleet: the window a round started from is wherever their
+        turns left it, so a small query beside a large one learns a window anchored on the large
+        one's. The window, ceiling and slow-start state are the controller's at reading time.
+        The bandwidth-delay product is the process's widest path. Round-trip time and peak
+        queue depth are not measured apart from that product.
+
+        Args:
+            plan: The query's plan id, as its tickets carry it.
+            poison: The query's stage failed: refuse any round it finishes here later, which
+                the next stage of the same query would otherwise take as its own.
+
+        Returns:
+            The evidence, or `None` when the window is static or the query made no round here.
+        """
+        with self._stats_lock:
+            evidence = self._evidence.pop(plan, None)
+            if poison and plan not in self._evidence_poisoned:
+                self._evidence_poisoned.append(plan)
+        if evidence is None or self._flow_control is None or evidence.rounds == 0:
+            return None
+        control = self._flow_control.stats()
+        return {
+            **asdict(evidence),
+            "window": control["window"],
+            "ceiling": control["ceiling"],
+            "slow_start": control["slow_start"],
+            "network_limited": control["network_limited"],
+            "bdp_bytes": bdp_bytes() or 0,
+        }
 
     def stats(self) -> dict[str, int | float]:
         """Everything this session measured about its shuffle, in one reading.

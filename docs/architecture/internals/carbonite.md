@@ -288,9 +288,9 @@ recurring shuffle channel from the window past runs of that shape converged on (
 learned credit window), rather than the static `default_credits`. The AIMD controller
 still governs the window actually used from live backpressure, with hysteresis
 between `backpressure_high` and `backpressure_low` so a channel does not oscillate.
-Learning therefore moves only the *starting point*. A distributed run records no window:
-the converged window is measured on the workers and not reported to the driver, and the
-grant the driver holds is not a measurement. Single-node-equals-distributed equivalence is
+Learning therefore moves only the *starting point*. A distributed run learns it from where
+its receivers' rounds moved the window, weighted by the bytes each delivered, and never from
+the grant the driver holds, which is not a measurement. Single-node-equals-distributed equivalence is
 untouched, because a credit window only bounds in-flight batches, never the result.
 
 ### The sibling tuning layers
@@ -309,7 +309,7 @@ the other halves live in their own subsystems and are wired together by `api`:
   a pure scheduling knob under the mergeable algebra.
 - **`api/tuning`** is the conductor half. It *activates* the read-side decisions
   each subsystem exposes and *records* the measured outcomes back, closing every
-  feedback loop (join bandit, group-reduction) so the
+  feedback loop (join bandit, group-reduction, the shuffle window its receivers moved to) so the
   learning actually accrues. See the adaptive re-optimization loop in
   {doc}`/architecture/internals/execution`.
 
