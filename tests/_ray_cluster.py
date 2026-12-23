@@ -230,13 +230,28 @@ def _preflight() -> None:
             return self.server.addr
 
     _stage("task", lambda: ray.get(one.remote(), timeout=_CALL_TIMEOUT_S))
-    probe = _stage("actor", Probe.remote)
+    # The probe holds Batcher objects, so a worker must be able to import Batcher, which it
+    # gets the way the engine's own actors do when another `ray.init` ran first: shipped per
+    # actor (`worker_runtime_env`). Without it the probe failed to unpickle on any worker
+    # whose image lacks Batcher, and every distributed module skipped as unverified.
+    env = _worker_env()
+    probe = _stage("actor", lambda: (Probe.options(runtime_env=env) if env else Probe).remote())
     _stage("actor", lambda: ray.get(probe.ping.remote(), timeout=_CALL_TIMEOUT_S))
     addr = _stage("flight", lambda: ray.get(probe.serve.remote(), timeout=_CALL_TIMEOUT_S))
     rows = _stage("flight", lambda: sum(b.num_rows for b in fetch(addr, ticket)))
     if rows != 3:
         raise RayInfrastructureError("flight", f"fetched {rows} rows of the 3 served")
     ray.kill(probe)
+
+
+def _worker_env() -> dict | None:
+    """The per-actor runtime env that ships Batcher to workers, or None when not needed."""
+    try:
+        from batcher.dist.executors.ray_runtime.scheduling import worker_runtime_env
+
+        return worker_runtime_env()
+    except Exception:  # a stand-in Ray has none; the probe then reports what it can
+        return None
 
 
 def report_ray_infrastructure(terminalreporter) -> None:
