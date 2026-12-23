@@ -465,9 +465,11 @@ def _apply_udf_stream(
     # through the per-call CPU/transfer overhead that caps a single-stage inference's
     # utilization. One CUDA context is shared (safe for inference); a transient VRAM spike from
     # the extra in-flight batch is caught by the same OOM-halving in `_emit`. Order preserved.
+    completed = False
     try:
         if is_gpu:
             yield from _pipelined_emit(gen, _subs, _emit, gpu_depth)
+            completed = True
             return
         if workers <= 1:
             for batch in gen:
@@ -486,8 +488,10 @@ def _apply_udf_stream(
         # byte-budget size) so the next run seeds its cap from it instead of the default.
         # Measured against the config cap, never the learned one — see `observed_gpu`, or the
         # EMA becomes a ratchet that can only fall. Purely a starting-size hint; the size never
-        # changes what the model computes, and OOM-halving stays the in-run safety net.
-        if is_gpu and explicit is None and observed_gpu:
+        # changes what the model computes, and OOM-halving stays the in-run safety net. Only
+        # from a stage that finished: one that ran out of memory or was cancelled is not
+        # evidence for the size it was running at.
+        if completed and explicit is None and observed_gpu:
             fold_ema(_GPU_BATCH_NS, stage_sig(op), float(min(observed_gpu)))
         # Release a class model this stage owns (a plain class `fn` built here, not a prebuilt
         # instance the streaming loop owns) — deterministic teardown at stage end.

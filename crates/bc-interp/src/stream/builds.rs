@@ -205,8 +205,8 @@ pub(crate) fn prebuild_joins(
 /// 46% of the query). A flat table built once and probed by every chunk is the only shape here
 /// that hashes each build row once.
 ///
-/// `driving` is the streamed relation's `(source id, total rows)` when the caller knows it (see
-/// [`runtime_filter::plan_filters`]); its entry in `sources` is only a schema carrier.
+/// `driving` is the streamed relation when the caller knows its size (see
+/// [`runtime_filter::Driving`]); its entry in `sources` is only a schema carrier.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prebuild_joins_for_chunks(
     plan: &RelOp,
@@ -215,7 +215,7 @@ pub(crate) fn prebuild_joins_for_chunks(
     budget: usize,
     workers: usize,
     opts: Option<&crate::par::ExecOptions>,
-    driving: Option<(usize, usize)>,
+    driving: Option<runtime_filter::Driving<'_>>,
 ) -> Result<Arc<BuildCache>, InterpError> {
     let admission = Admission {
         driving: 0,
@@ -237,7 +237,7 @@ fn prebuild_with(
     workers: usize,
     opts: Option<&crate::par::ExecOptions>,
     admission: Admission,
-    driving: Option<(usize, usize)>,
+    driving: Option<runtime_filter::Driving<'_>>,
 ) -> Result<Arc<BuildCache>, InterpError> {
     let mut cache = BuildCache::new();
     collect_builds(

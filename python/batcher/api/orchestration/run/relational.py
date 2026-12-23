@@ -216,17 +216,29 @@ def _run_relational(
     # independent lookups they can disagree across an autoscale, which files a value under a
     # key nothing ever reads. One resolution, one ambient scope, both halves inside it.
     hardware = distributed_hardware() if distributed else None
+    planned: list[tuple[LogicalPlan, list[BuildSideDecision]]] = []
     with planning_for(getattr(hardware, "fingerprint", "") or ""):
-        table, decisions = _run_relational_scoped(
-            plan,
-            sources,
-            ctx,
-            hardware,
-            started,
-            owner,
-            distributed=distributed,
-            materialize=materialize,
-        )
+        try:
+            table, decisions = _run_relational_scoped(
+                plan,
+                sources,
+                ctx,
+                hardware,
+                started,
+                owner,
+                planned,
+                distributed=distributed,
+                materialize=materialize,
+            )
+        except BaseException as exc:
+            # The success closers run only when the body returns, so without this a run that
+            # ran out of memory left no trace and the next plan repeated it. Kept apart from
+            # every success statistic, inside the same machine scope they are written in.
+            from batcher.api.tuning import record_failed_run
+
+            wall_ms = (time.perf_counter() - started) * 1000.0
+            record_failed_run(ctx.hub, plan, planned, exc, wall_ms)
+            raise
     return _as_declared(plan, table), decisions
 
 
@@ -237,14 +249,20 @@ def _run_relational_scoped(
     hardware,
     started: float,
     owner,
+    planned: list[tuple[LogicalPlan, list[BuildSideDecision]]],
     *,
     distributed: bool,
     materialize: bool,
 ) -> tuple[pa.Table | Source, list[BuildSideDecision]]:
-    """The body of `_run_relational`, inside the machine-scoping context it opens."""
+    """The body of `_run_relational`, inside the machine-scoping context it opens.
+
+    Appends the optimized plan and its join decisions to `planned` once they exist, so a
+    failure after that point is charged to the strategies that ran.
+    """
     from batcher import kyber
 
     opt, logical_opt, decisions = _optimize(plan, sources, ctx, hardware=hardware)
+    planned.append((logical_opt, decisions))
     if ctx.profile is not None:
         from batcher.api.terminal.profile import record_plan
 

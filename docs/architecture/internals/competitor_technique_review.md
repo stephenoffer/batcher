@@ -440,7 +440,7 @@ quickselect, and materialize late, with the tie-break pinned against the eager o
 is the feedback edge: nothing derived from the heap reaches the scan.
 
 Batcher has the delivery mechanism for this already, which is what makes it attractive.
-`crates/bc-interp/src/stream/runtime_filter.rs` sinks a join's build-side key set down the
+`crates/bc-interp/src/stream/runtime_filter/` sinks a join's build-side key set down the
 probe pipeline to the scan, with a keep-rate gauge that switches a useless filter off. A
 top-K threshold is the same shape of object travelling the same path. The correctness care
 is in ties and nulls, and DataFusion's `build_filter_expression` is the reference for
@@ -3120,7 +3120,7 @@ on earlier entries for, by walking their inventories and grepping Batcher for ea
 
 | Spark | Batcher |
 |---|---|
-| `PlanAdaptiveDynamicPruningFilters` (DPP) | `kyber/rules/joins/rewrites.py` + `io/formats/structured/parquet/partitions.py`; and `stream/runtime_filter.rs` sinks the build-side key set **to the scan** |
+| `PlanAdaptiveDynamicPruningFilters` (DPP) | `kyber/rules/joins/rewrites.py` + `io/formats/structured/parquet/partitions.py`; and `stream/runtime_filter/` sinks the build-side key set **to the scan** |
 | `OptimizeSkewedJoin` / `OptimizeSkewInRebalancePartitions` | `dist/skew.py` (item 5 — fires unasked above ~8.4 M rows) |
 | `ReuseAdaptiveSubquery` | `kyber/common_subplan.py` (item 10i) |
 | `OptimizeMetadataOnlyQuery` | `kyber/metadata_answer.py` |
@@ -3632,7 +3632,7 @@ Recorded because each is a technique a competitor is known for, and each is easy
 mistake for a gap:
 
 - **Runtime filters / sideways information passing.** DataFusion and Spark both do this.
-  `crates/bc-interp/src/stream/runtime_filter.rs` does it, with a soundness argument
+  `crates/bc-interp/src/stream/runtime_filter/` does it, with a soundness argument
   restricting it to `Inner` and `Semi` probe sides, and a per-filter gauge that disables a
   filter whose keep-rate shows it is not earning its cost.
 - **Late-materialized top-N by quickselect.** See item 4.

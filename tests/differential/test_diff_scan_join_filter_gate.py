@@ -1,7 +1,7 @@
 """The engine's scan-level runtime join filter, under its per-join cost gate, vs DuckDB.
 
 The streaming executor digests a reducible join's build-side key set and masks the probe side's
-*scan* with it (`crates/bc-interp/src/stream/runtime_filter.rs`). It used to engage only when the
+*scan* with it (`crates/bc-interp/src/stream/runtime_filter/`). It used to engage only when the
 query's largest input held 16M rows, so no test fixture ever reached it without forcing it on.
 It is now gated per join: a probe side of at least four morsels that is at least four times its
 build side. The fixtures here are sized to clear that gate on the default setting, so these

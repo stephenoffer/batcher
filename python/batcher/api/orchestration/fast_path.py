@@ -226,8 +226,17 @@ def run_fast(
     # of skipping the orchestration.
     ctx = core.ExecutionContext(columns=columns, hub=core.default_hub(), profile=None)
     opt, logical_opt, decisions = _optimize(plan, sources, ctx)
-    resolved = resolve_sources(sources, opt, ctx)
-    table = _execute_in_memory(logical_opt, plan, opt, ctx, resolved)
+    try:
+        resolved = resolve_sources(sources, opt, ctx)
+        table = _execute_in_memory(logical_opt, plan, opt, ctx, resolved)
+    except BaseException as exc:
+        # As on the ordinary path: a run that raised is kept as failure evidence, never as
+        # nothing. A `try` costs nothing on the success path this module exists to keep short.
+        from batcher.api.tuning import record_failed_run
+
+        wall_ms = (time.perf_counter() - started) * 1000.0
+        record_failed_run(ctx.hub, plan, [(logical_opt, decisions)], exc, wall_ms)
+        raise
     learn_column_stats(ctx.hub, resolved.batches, sources, plan, resolved.complete)
     close_plan_learning_loops(
         plan, logical_opt, ctx, sources, table.num_rows, decisions, started=started

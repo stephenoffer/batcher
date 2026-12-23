@@ -101,6 +101,7 @@ fn chunked_with(
         opts,
         carrier: sources[driving].clone(),
         driving_rows: None,
+        source: None,
         pool: crate::par::pool_for(workers.max(1))?,
     };
     let mut srcs: Vec<Vec<RecordBatch>> = sources.to_vec();

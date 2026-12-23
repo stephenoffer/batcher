@@ -137,6 +137,13 @@ def _count_is_two(field: str) -> Callable[[dict], bool]:
     return lambda entry: entry[field] == 2
 
 
+def _ols_counts_two(entry: dict) -> bool:
+    """An OLS line discounts each run before the next (`kyber.ols._FORGET`): two weigh 1 + it."""
+    from batcher.kyber.ols import _FORGET
+
+    return entry["n"] == 1.0 + _FORGET
+
+
 def _recorders() -> dict[str, tuple[Callable[[MetadataHub, int], object], str, Callable]]:
     """Each learned store: how to record observation `i`, its namespace, and a both-counted check.
 
@@ -165,7 +172,7 @@ def _recorders() -> dict[str, tuple[Callable[[MetadataHub, int], object], str, C
         "backend timing": (
             lambda hub, i: record_backend_timing(hub, "cpu", 1_000 * (i + 1), 5.0 + i),
             scoped("gpu_backend_xover"),
-            _count_is_two("n"),
+            _ols_counts_two,
         ),
         "device throughput": (
             lambda hub, i: record_device_throughput(hub, "A10G", 1_000, 1.0 + i),
@@ -210,7 +217,7 @@ def _recorders() -> dict[str, tuple[Callable[[MetadataHub, int], object], str, C
         "crossover fit": (
             lambda hub, i: record_broadcast_timing(hub, "broadcast", 1e6 * (i + 1), 5.0 + i),
             scoped("tuning.broadcast_xover"),
-            _count_is_two("n"),
+            _ols_counts_two,
         ),
         "learned row count": (
             lambda hub, i: record_execution(hub, plan, 100 + i),

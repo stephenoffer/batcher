@@ -23,7 +23,7 @@ from batcher._internal.hardware.profile import HardwareProfile
 from batcher.api.terminal.gpu_backend import route
 from batcher.api.tuning import record_join_outcomes
 from batcher.config import active_config
-from batcher.dist.executors.ray_runtime import hardware_probe
+from batcher.dist.executors.ray_runtime import accelerators, hardware_probe
 from batcher.kyber.gpu.adaptive import (
     _MIN_TP_SAMPLES,
     learned_device_throughput,
@@ -93,6 +93,9 @@ def device(monkeypatch):
 
     # `route` rather than the package: `try_gpu_collect` resolves these from its own module.
     monkeypatch.setattr(route, "_cluster_gpu_count", lambda: 1)
+    # The recorder tags each run with the live cluster's device model, and a Ray cluster an
+    # earlier test left running names one, which this read (`None`) would never see.
+    monkeypatch.setattr(accelerators, "cluster_accelerator_type", lambda: None)
     monkeypatch.setattr(route, "_warm_fleet", lambda: None)
     monkeypatch.setattr(route, "_translated", translated)
     monkeypatch.setattr(

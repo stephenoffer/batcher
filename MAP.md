@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1662 Python modules across 238 packages and 361 Rust files across 14 crates.
+Covering 1663 Python modules across 238 packages and 362 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -352,7 +352,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `autoconfig.py` | 205 | Zero-config resolution: sense the machine once, and pin it for the query's scope. |
 | `chunked.py` | 578 | Run a scan-heavy plan with its largest input streamed into the engine, not read up front. |
 | `chunked_sideways.py` | 661 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
-| `fast_path.py` | 254 | The small-query fast path: Kyber and the engine, and nothing else. |
+| `fast_path.py` | 263 | The small-query fast path: Kyber and the engine, and nothing else. |
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 97 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
@@ -369,7 +369,7 @@ The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata fl
 | `execute.py` | 104 | Run an admitted plan through the local engine, and give the result its declared types. |
 | `learning_loops.py` | 151 | Close the learning loops: what a completed run measured flows back to the learners. |
 | `planning.py` | 129 | Plan and admit: one Kyber run over the plan, then one Carbonite verdict on the result. |
-| `relational.py` | 394 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
+| `relational.py` | 412 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 
 ### `batcher/api/security/` — 5 · conductor
 
@@ -406,7 +406,7 @@ Accelerator reporting (`accelerators`, `show_accelerators`, `measure_energy`).
 
 | module | lines | what it is |
 |---|---|---|
-| `energy.py` | 93 | Collecting what a pipeline drew, and folding the measurement back into what is learned. |
+| `energy.py` | 95 | Collecting what a pipeline drew, and folding the measurement back into what is learned. |
 | `node.py` | 74 | What is wrong with the *node*, as distinct from what is wrong with its accelerators. |
 | `planning.py` | 51 | What the optimizer made of the fleet — the half of a report the hardware does not say. |
 | `report.py` | 481 | Assembling the accelerator report, and saying the part a reader would otherwise miss. |
@@ -521,7 +521,7 @@ Conductor adaptive-tuning: activate the learned decisions and close the feedback
 
 | module | lines | what it is |
 |---|---|---|
-| `decisions.py` | 377 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
+| `decisions.py` | 429 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
 
 ### `batcher/ml/` — 6 · front-end
 
@@ -1242,7 +1242,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `measured_selectivity.py` | 78 | Filter selectivity derived from what Core measured, per plan signature. |
 | `measured_width.py` | 106 | Output row width derived from what Core measured, per plan signature. |
 | `metadata_answer.py` | 438 | Answer terminals from metadata alone — Kyber's metadata-first decision layer. |
-| `ols.py` | 145 | Shared OLS sufficient statistics for Kyber's learned crossover models. |
+| `ols.py` | 287 | Shared OLS sufficient statistics for Kyber's learned crossover models. |
 | `pass_base.py` | 74 | The optimizer context — shared analysis threaded through every rule. |
 | `properties.py` | 305 | Physical properties — what a plan node *delivers*, and what its parent *requires*. |
 | `registry.py` | 282 | The Kyber rule registry — where rules are discovered and assembled. |
@@ -1331,7 +1331,7 @@ Memoize the optimizer — the same query, planned once.
 | `keys.py` | 574 | The plan-cache key: an exact half that decides meaning and a learned half that decides quality. |
 | `memo.py` | 338 | The memo itself: exact-key entries, their learning rounds, lookup, store, clear. |
 | `normalized.py` | 60 | Memoize the NORMALIZE phase's output, so a re-plan does not re-derive it. |
-| `writes.py` | 136 | Advance the learning generation only when a write could change a plan. |
+| `writes.py` | 140 | Advance the learning generation only when a write could change a plan. |
 
 ### `batcher/kyber/rules/` — 3 · subsystem
 
@@ -1717,7 +1717,7 @@ Carbonite memory governance: the buffer pool, pressure sensing, estimation.
 | `learned.py` | 586 | Learned per-family memory model — turn measured `m_peak_bytes` into sizing. |
 | `ledger.py` | 72 | The memory ledger: reserved, resident, and unaccounted bytes as separate figures. |
 | `pool.py` | 422 | The buffer pool — Carbonite's reserve-before-allocate accounting. |
-| `pressure.py` | 466 | Live memory-pressure sensing — Carbonite's view of how full RAM is. |
+| `pressure.py` | 472 | Live memory-pressure sensing — Carbonite's view of how full RAM is. |
 | `probe.py` | 412 | What this process may actually allocate — host RAM, the cgroup cap, and live headroom. |
 | `reclaim.py` | 296 | Handing the allocator's arena back when a query is about to go out of core. |
 
@@ -1876,9 +1876,9 @@ Execution of pipelines containing `map_batches` (opaque Python/ML operators).
 | `lifecycle.py` | 90 | Build and tear down a `map_batches` UDF instance (Core, layer 3). |
 | `processes.py` | 457 | The warm, shared process pool that runs CPU-bound `map_batches` UDFs off the GIL. |
 | `resilience.py` | 304 | Retry and timeout policy wrapping a per-batch `map_batches` call (Core, layer 3). |
-| `sizing.py` | 286 | What the streaming UDF path learned last run, folded back into this run's sizing. |
+| `sizing.py` | 288 | What the streaming UDF path learned last run, folded back into this run's sizing. |
 | `strategy.py` | 498 | How a `map_batches` `fn` is run: threads vs processes, and the per-batch row count. |
-| `stream.py` | 522 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
+| `stream.py` | 526 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
 
 ### `batcher/governance/` — 3 · subsystem
 
@@ -2874,6 +2874,7 @@ Per-expression output-type inference — a column's Arrow type before the engine
 
 | module | lines | what it is |
 |---|---|---|
+| `failure_evidence.py` | 141 | Failed runs, kept apart from what successful runs teach. |
 | `hardware_scope.py` | 156 | Scoping learned parameters to the machine that measured them. |
 | `hub.py` | 482 | `MetadataHub` — the façade over a `MetadataBackend`. |
 | `io_stats.py` | 259 | Observed per-source I/O throughput — measured on read, captured for prediction. |
@@ -3257,7 +3258,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `bloom.rs` | 197 | Bloom-filter FFI for the distributed runtime join reduction. |
 | `chunked/dictionary.rs` | 78 | The driving scan's group-key-only string columns, handed on dictionary-encoded. |
 | `chunked/late.rs` | 441 | Late materialization for the Parquet driving scan: the plan's own `Filter`, and the runtime join filters the executor places on the scan, as… |
-| `chunked/mod.rs` | 744 | The FFI entry point for streaming one source into the engine chunk by chunk. |
+| `chunked/mod.rs` | 778 | The FFI entry point for streaming one source into the engine chunk by chunk. |
 | `chunked/ranges.rs` | 38 | Skip the row groups a runtime join filter's key range cannot reach. |
 | `chunked/resident.rs` | 152 | The plan's other Parquet scans, read by the engine before it runs instead of by the control plane. |
 | `errors.rs` | 141 | Classified engine exceptions at the PyO3 boundary. |
@@ -3322,13 +3323,13 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/breaker.rs` | 663 | The breakers: operators that must see all of their input before they can emit any output. |
 | `stream/builds.rs` | 775 | Preparing a hash join's build side once, for every worker that will probe it. |
 | `stream/chunked/dictionary_keys.rs` | 83 | Which columns of a scan a reader may hand over dictionary-encoded. |
-| `stream/chunked/drive.rs` | 147 | The chunk-driven entry points: [`execute_chunked`] and its metered twin. |
-| `stream/chunked/mod.rs` | 757 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
+| `stream/chunked/drive.rs` | 148 | The chunk-driven entry points: [`execute_chunked`] and its metered twin. |
+| `stream/chunked/mod.rs` | 765 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
 | `stream/chunked/orient.rs` | 151 | Put the driving scan on the probe spine, and map the metrics of the re-oriented plan back. |
-| `stream/chunked/partial.rs` | 99 | The map side of a distributed aggregate, with the workers reading their own units. |
+| `stream/chunked/partial.rs` | 100 | The map side of a distributed aggregate, with the workers reading their own units. |
 | `stream/chunked/schedule.rs` | 50 | Run a batch of uneven tasks across the current pool, the heaviest first, results in order. |
 | `stream/chunked/top_n.rs` | 182 | A top-N over the driving scan, materialized late: sort the narrow columns, fetch the winners. |
-| `stream/chunked/units.rs` | 83 | The driving relation as a sequence of units read on demand by the workers that scan it. |
+| `stream/chunked/units.rs` | 91 | The driving relation as a sequence of units read on demand by the workers that scan it. |
 | `stream/fanout.rs` | 76 | Slicing the input of a row-*multiplying* pipeline operator, so its output stays morsel-scale. |
 | `stream/folds.rs` | 794 | The mergeable folds a streaming breaker reduces its input with. |
 | `stream/meter.rs` | 429 | Per-operator metrics for the streaming executor. |
@@ -3337,7 +3338,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/parallel.rs` | 1836 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
 | `stream/pipeline.rs` | 359 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
-| `stream/runtime_filter.rs` | 733 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
+| `stream/runtime_filter/choice.rs` | 162 | Which column of a composite join key its runtime filter tests. |
+| `stream/runtime_filter/mod.rs` | 741 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
 | `stream/union_all.rs` | 114 | `UNION ALL` as a pipeline operator: yield each branch's morsels in turn, hold none of them. |
 | `union_coerce.rs` | 247 | One common column type for the branches of a set operation, before they are combined. |
 | `window_spill.rs` | 177 | Bounded-memory window execution via grace partitioning. |

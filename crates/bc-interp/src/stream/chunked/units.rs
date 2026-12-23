@@ -25,6 +25,14 @@ pub trait UnitSource: Sync {
     fn rows(&self) -> Option<usize> {
         None
     }
+    /// A range every value of the integer column `column` lies in, if known without reading
+    /// the relation. A Parquet footer records each file's; a source that returns `None`
+    /// leaves the runtime filter to judge a composite key's columns by the build side alone
+    /// (`runtime_filter::choice`).
+    fn column_bounds(&self, column: &str) -> Option<(i64, i64)> {
+        let _ = column;
+        None
+    }
     /// The rows of unit `unit`, in order.
     ///
     /// # Errors

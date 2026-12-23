@@ -31,10 +31,11 @@ def measure_energy() -> Iterator[EnergyLedger]:
     :func:`batcher.observe.format_energy_report`, or take the ratios off it directly.
     Recording is skipped entirely when `accelerator.energy.accounting` is off.
 
-    On the way out, every *measured* stage is folded into the learned statistics, so the next
-    run's device choice is made against what this fleet delivers rather than against a
-    datasheet ratio. Modelled stages are not: learning from them would teach the optimizer its
-    own assumptions back.
+    When the block completes, every *measured* stage is folded into the learned statistics, so
+    the next run's device choice is made against what this fleet delivers rather than against
+    a datasheet ratio. Modelled stages are not: learning from them would teach the optimizer
+    its own assumptions back. Nor is a block that raises, whose stages drew joules for work it
+    did not finish; its ledger still holds what they drew.
 
     Returns:
         A context manager yielding the `EnergyLedger` the block's stages record into.
@@ -51,10 +52,11 @@ def measure_energy() -> Iterator[EnergyLedger]:
     from batcher.core.energy import energy_scope
 
     with energy_scope() as ledger:
-        try:
-            yield ledger
-        finally:
-            _learn_from(ledger)
+        yield ledger
+        # Learned from a block that completed only: one that raised or was cancelled drew
+        # joules for work that was never finished, and folding its partial rows taught an
+        # efficiency no run achieved. Its stages stay in the ledger the caller holds.
+        _learn_from(ledger)
 
 
 def _learn_from(ledger: EnergyLedger) -> None:

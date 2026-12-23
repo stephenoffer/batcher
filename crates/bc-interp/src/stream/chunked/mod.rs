@@ -239,6 +239,7 @@ fn units_with(
         opts,
         carrier: sources[driving].clone(),
         driving_rows: src.rows(),
+        source: Some(src),
         pool: crate::par::pool_for(workers.max(1))?,
     };
     let mut srcs: Vec<Vec<RecordBatch>> = sources.to_vec();
@@ -393,15 +394,22 @@ struct Run<'o> {
     /// chunk producer cannot). The carrier stands in for the relation everywhere else, so
     /// this is the only place its size is known to the runtime-filter placement.
     driving_rows: Option<usize>,
+    /// The relation read unit by unit, which can bound a column's values without reading them.
+    source: Option<&'o dyn units::UnitSource>,
     /// The producer is not `Send` (in `bc-py` it calls back into Python), so it is only ever
     /// called on the driver thread, between the parallel steps that run inside this pool.
     pool: std::sync::Arc<rayon::ThreadPool>,
 }
 
 impl Run<'_> {
-    /// The streamed relation's `(source id, rows)` for [`prebuild_joins_for_chunks`].
-    fn driving_hint(&self) -> Option<(usize, usize)> {
-        self.driving_rows.map(|rows| (self.driving, rows))
+    /// The streamed relation, for [`prebuild_joins_for_chunks`].
+    fn driving_hint(&self) -> Option<crate::stream::runtime_filter::Driving<'_>> {
+        self.driving_rows
+            .map(|rows| crate::stream::runtime_filter::Driving {
+                id: self.driving,
+                rows,
+                source: self.source,
+            })
     }
 
     /// One view of `srcs` per shard of the current chunk, or none when the chunk is empty.

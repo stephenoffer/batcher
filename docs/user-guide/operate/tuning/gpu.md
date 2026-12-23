@@ -20,7 +20,7 @@ q.collect(backend="auto")  # let Kyber decide GPU vs CPU by estimated size
 
 `backend="auto"` sends a query to the GPU only when the estimated input is large enough to repay the device's fixed overhead: host-to-device transfer, the cuDF import, and task dispatch. Below that crossover a query stays on the CPU engine.
 
-The crossover is learned, not fixed. Every GPU or CPU group-by run records its actual input rows and wall time to the metadata hub, Kyber fits a cost line per backend, and the threshold moves to where the lines cross on your hardware. A faster GPU or a slower CPU shifts it without any configuration. Until enough runs exist for both backends, Kyber uses `distributed.gpu_min_rows`, 10,000,000 rows by default.
+The crossover is learned, not fixed. Every GPU or CPU group-by run records its actual input rows and wall time to the metadata hub, Kyber fits a cost line per backend, and the threshold moves to where the lines cross on your hardware. A faster GPU or a slower CPU shifts it without any configuration. Until enough runs exist for both backends, Kyber uses `distributed.gpu_min_rows`, 10,000,000 rows by default. When runs stop fitting a learned line, Kyber drops it and plans as it did before that line existed until it has fitted the new one, as {doc}`performance` describes.
 
 ## How a query spreads across devices
 
