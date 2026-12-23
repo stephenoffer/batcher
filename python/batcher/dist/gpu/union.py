@@ -151,9 +151,12 @@ def _run_union_shards(
     """
     import ray
 
-    from batcher.carbonite.resilience import gather_with_backups
     from batcher.config import active_config
-    from batcher.dist.executors.ray_runtime import engine_config_json, speculation_policy
+    from batcher.dist.executors.ray_runtime import (
+        engine_config_json,
+        gather_with_backups,
+        speculation_policy,
+    )
     from batcher.dist.gpu.aggregate import _await_recoveries, _Recovering
     from batcher.dist.gpu.resources import share_for_bytes
     from batcher.dist.gpu.shards import ShardReport, is_memory_failure, run_subdivided

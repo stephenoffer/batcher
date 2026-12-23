@@ -89,8 +89,7 @@ def _distributed_sort(
     would be nothing to apply it to) or the sort carries a `limit`, whose final `slice`
     needs the assembled result. Callers must handle either return type.
     """
-    from batcher.carbonite.resilience import gather_with_backups
-    from batcher.dist.executors.ray_runtime import speculation_policy
+    from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
 
     _ensure_ray(workers)
     cfg_json = engine_config_json()  # driver config → shipped to workers
@@ -354,8 +353,7 @@ def _distributed_topn(
     Returns:
         The top-`k` rows, in sort order.
     """
-    from batcher.carbonite.resilience import gather_with_backups
-    from batcher.dist.executors.ray_runtime import speculation_policy
+    from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
 
     nat = engine()
     _ensure_ray(workers)

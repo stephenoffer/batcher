@@ -987,7 +987,7 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3384 | The distributed executor — the dispatcher. |
+| `executor.py` | 3382 | The distributed executor — the dispatcher. |
 | `flight_aggregate.py` | 902 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
 | `flight_broadcast.py` | 678 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
 | `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
@@ -1013,14 +1013,14 @@ Per-operator distributed executor implementations.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 444 | Distributed aggregation over a disk Arrow-IPC shuffle. |
+| `aggregate.py` | 443 | Distributed aggregation over a disk Arrow-IPC shuffle. |
 | `distinct.py` | 196 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
-| `join.py` | 899 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
-| `keyed_shuffle.py` | 220 | Shuffle raw rows by key columns, then run one plan per bucket. |
+| `join.py` | 898 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
+| `keyed_shuffle.py` | 219 | Shuffle raw rows by key columns, then run one plan per bucket. |
 | `map.py` | 3402 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 590 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 677 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
-| `sort.py` | 532 | Distributed sort over a disk Arrow-IPC shuffle. |
+| `sort.py` | 530 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 120 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
 | `window.py` | 61 | Distributed window functions over a disk Arrow-IPC shuffle. |
 | `write.py` | 675 | Distributed write — parallel data-file writers + one driver-side commit. |
@@ -1068,7 +1068,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `metering.py` | 347 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
 | `node_markers.py` | 95 | Which custom resource names a cluster's node *classes*. |
 | `readiness.py` | 546 | Bounded waits for a Ray cluster that is not ready yet. |
-| `reduce.py` | 432 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
+| `reduce.py` | 478 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
 | `reducers.py` | 331 | How finely a shuffle divides its work — on both sides of the exchange. |
 | `scaling.py` | 796 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 811 | The metadata-driven scheduling envelope and placement-group machinery. |
@@ -1094,7 +1094,7 @@ Config-driven fault-tolerance, recovery, and skew policies for the distributed e
 
 | module | lines | what it is |
 |---|---|---|
-| `_barrier.py` | 685 | The map-stage barrier: gather partition results under worker-loss recovery. |
+| `_barrier.py` | 687 | The map-stage barrier: gather partition results under worker-loss recovery. |
 | `_drain.py` | 166 | Which workers are on a node that is going away. |
 | `_faults.py` | 513 | Config-driven fault-tolerance, recovery, and skew policies for the distributed |
 | `_topn.py` | 112 | Worker-loss recovery for the distributed top-N fold. |
@@ -1131,7 +1131,7 @@ The *global* (no-``PARTITION BY``) ordered window, in bounded memory and across 
 |---|---|---|
 | `admission.py` | 334 | Which global windows the ordered-bucket algebra covers, and why the rest are refused. |
 | `boundary.py` | 131 | The one ordered-bucket correction that reads a *neighbouring* bucket's rows. |
-| `disk.py` | 192 | Distributed *global* ordered window over a disk Arrow-IPC shuffle. |
+| `disk.py` | 191 | Distributed *global* ordered window over a disk Arrow-IPC shuffle. |
 | `flight.py` | 313 | Distributed *global* (no-``PARTITION BY``) ordered window over an Arrow Flight shuffle. |
 | `frames.py` | 247 | The explicit ``ROWS`` frames the ordered-bucket algebra carries, and the correction for them. |
 | `offsets.py` | 619 | Ordered-bucket offsetting: the algebra that makes a *global* window splittable. |
@@ -1143,17 +1143,17 @@ Multi-GPU *scheduling* for the translated GPU backend.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 513 | Run a translated GPU chain ending in an aggregate across every GPU in the cluster. |
+| `aggregate.py` | 516 | Run a translated GPU chain ending in an aggregate across every GPU in the cluster. |
 | `cudf_probe.py` | 405 | Whether this cluster's GPU workers already have cuDF, and what to do when they do not. |
 | `device_read.py` | 401 | Read a shard onto the device, instead of onto the host and then across the bus. |
 | `dispatch.py` | 355 | Get a single-device GPU run's *input* to the device without staging it on the driver. |
 | `groupby.py` | 242 | The single-key group-by fan-out that predates the plan translator. |
-| `join.py` | 370 | Run a translated join across every GPU, by splitting the probe side and broadcasting the build. |
+| `join.py` | 369 | Run a translated join across every GPU, by splitting the probe side and broadcasting the build. |
 | `resources.py` | 514 | What a GPU task asks Ray for — the fractional half of the relational fan-out. |
 | `shards.py` | 517 | What to do with a shard the device could not hold: make it smaller, not somebody else's. |
 | `tasks.py` | 581 | The Ray-side of a GPU fan-out: what a GPU worker runs, and what it is scheduled with. |
-| `tree.py` | 260 | Fan a whole plan tree out across the cluster's GPUs: split one leaf, replicate the rest. |
-| `union.py` | 208 | Run a translated union across every GPU, by sharding each of its inputs. |
+| `tree.py` | 259 | Fan a whole plan tree out across the cluster's GPUs: split one leaf, replicate the rest. |
+| `union.py` | 211 | Run a translated union across every GPU, by sharding each of its inputs. |
 
 ### `batcher/dist/gpu/fabric/` — 4 · backend
 
@@ -1762,7 +1762,7 @@ Carbonite fault tolerance: surviving a fleet where nodes and devices fail.
 | `preflight.py` | 191 | The node-level readiness checks the device probe does not cover. |
 | `recovery.py` | 135 | Shuffle recovery — the recompute-on-failure coordination loop. |
 | `replication.py` | 164 | Where each mapper's shuffle output is copied, so a lost worker costs a fetch not a recompute. |
-| `speculative.py` | 352 | Straggler mitigation — speculative backup tasks for shuffle barriers. |
+| `speculative.py` | 393 | Straggler mitigation — speculative backup tasks for shuffle barriers. |
 
 ### `batcher/carbonite/spill/` — 3 · subsystem
 

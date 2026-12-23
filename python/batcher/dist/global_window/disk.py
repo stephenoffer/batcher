@@ -66,8 +66,7 @@ def execute_global_window_disk(
     hub=None,
 ) -> pa.Table:
     """Range-partition by the order key, window each range in parallel, offset on the driver."""
-    from batcher.carbonite.resilience import gather_with_backups
-    from batcher.dist.executors.ray_runtime import speculation_policy
+    from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
 
     _ensure_ray(workers)
     cfg_json = engine_config_json()  # driver config → shipped to workers

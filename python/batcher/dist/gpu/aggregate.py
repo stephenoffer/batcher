@@ -263,8 +263,11 @@ def _run_shards(descriptors: list, shard_ops: list[dict], schema=None, gpu_count
     """
     import ray
 
-    from batcher.carbonite.resilience import gather_with_backups
-    from batcher.dist.executors.ray_runtime import engine_config_json, speculation_policy
+    from batcher.dist.executors.ray_runtime import (
+        engine_config_json,
+        gather_with_backups,
+        speculation_policy,
+    )
     from batcher.dist.gpu.resources import gpu_shard_options, shard_node_affinity
     from batcher.dist.gpu.shards import ShardReport, is_memory_failure, run_subdivided
     from batcher.dist.gpu.tasks import cpu_shard_partial, gpu_shard_partial, gpu_task_options

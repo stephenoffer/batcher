@@ -455,11 +455,11 @@ def _reduce_with_recovery(
         ShuffleLineage,
         ShuffleRecovery,
         SourcePlacement,
-        gather_with_backups,
     )
     from batcher.dist.executors.ray_runtime import (
         blame_host_for_reduce_failure,
         draining_workers,
+        gather_with_backups,
         recovery_policy,
         speculation_policy,
     )

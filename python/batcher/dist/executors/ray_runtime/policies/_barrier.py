@@ -312,7 +312,9 @@ def gather_map_results(
         except BaseException:
             # Stateless tasks, so cancelling them loses nothing a rerun would not recompute,
             # and leaves no slot or worker held past the query that asked for them.
-            _cancel_inflight(ray, inflight)
+            from batcher.carbonite.resilience import abandon
+
+            abandon(list(inflight))
             raise
         done, _ = ray.wait(list(inflight), num_returns=1, timeout=_CANCEL_POLL_S)
         if not done:

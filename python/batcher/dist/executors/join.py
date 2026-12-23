@@ -238,8 +238,8 @@ def _shuffle_join(
             predicate=right_pred,
         )
 
-        from batcher.carbonite.resilience import gather_with_backups
         from batcher.dist.executors.ray_runtime import (
+            gather_with_backups,
             runtime_bloom_join,
             skew_join_salt,
             speculation_policy,
@@ -594,8 +594,7 @@ def broadcast_probe_join(
         # identically (it writes the same `bcast_join_i` path with the same bytes).
         # Speculation is opt-in: with `speculation_max_backups == 0` (default) this is a
         # plain ordered gather, so the result is unchanged.
-        from batcher.carbonite.resilience import gather_with_backups
-        from batcher.dist.executors.ray_runtime import speculation_policy
+        from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
 
         def _probe_task(i: int):
             return _broadcast_join_task.remote(

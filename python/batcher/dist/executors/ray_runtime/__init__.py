@@ -41,7 +41,7 @@ from .policies import (
     topn_partition,
 )
 from .readiness import await_autoscale, resolve_transport
-from .reduce import gather_in_windows, run_bucket_reduce
+from .reduce import gather_in_windows, gather_with_backups, run_bucket_reduce
 from .reducers import (
     buckets_for_envelope,
     map_partitions,
@@ -93,6 +93,7 @@ __all__ = [
     "fleet_task_options",
     "gather_in_windows",
     "gather_map_results",
+    "gather_with_backups",
     "is_recoverable_task_failure",
     "is_worker_loss",
     "kill_workers",

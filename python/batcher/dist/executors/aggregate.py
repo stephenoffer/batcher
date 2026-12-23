@@ -106,8 +106,7 @@ def _distributed_aggregate(
             branch_ir = json.dumps(map_plan.to_ir())
             map_specs.extend((branch_ir, p) for p in parts)
 
-        from batcher.carbonite.resilience import gather_with_backups
-        from batcher.dist.executors.ray_runtime import speculation_policy
+        from batcher.dist.executors.ray_runtime import gather_with_backups, speculation_policy
 
         pol = speculation_policy()
 
@@ -333,7 +332,7 @@ def _tree_combine_buckets(
     if n_mappers < _TREE_MIN_MAPPERS * fan_in:
         return bucket_inputs
 
-    from batcher.carbonite.resilience import gather_with_backups
+    from batcher.dist.executors.ray_runtime import gather_with_backups
 
     level = 0
     while max((len(b) for b in bucket_inputs), default=0) > fan_in:
