@@ -409,6 +409,85 @@ and on q6 the gathers were 37% of the query. Reading the column at the kept indi
 DuckDB's selection vector, made q6 slower: 4.8 to 5.4 ms at sf1 and 17.6 to 19.8 ms at sf10 in
 memory (job `ab-select`), every suite within 1%.
 
+## Where a Q5 profile's wall clock goes, checked against a stack sample (OB01, 2026-12-22)
+
+Review action OB01 asks that a Q5 profile identify its dominant phase, agree with an independent sampled trace, and leave under 5% of the wall clock unaccounted on serialized controls. `explain(analyze=True)` now names the engine's setup, executor time and output assembly, the FFI crossing, and each control-plane phase, and reports the rest as `uncovered` (`ed9bb470`, `24d2ed79`, `3714c95e`). `benchmarks/diagnose.py coverage` profiles a query while a side thread samples the main thread's stack every millisecond. The sampler attributes each sample to the nearest enclosing phase function, or to the engine call itself, or to nothing, and weighs it by the time since the last sample.
+
+Three `single64` jobs ran on one m6id.16xlarge (Intel Xeon Platinum 8375C, 45 of 64 cores available to the job). Each profiled TPC-DS q5 and TPC-H q5 at sf10, one unprofiled warm-up then five profiled runs, serially:
+
+| Job | Commit | What it showed |
+|---|---|---|
+| `prodjob_uakl55l1w137lgmt9u9jw97lu8` | `6071d7f8` | Warm runs under 5% uncovered; the first profiled run of TPC-DS q5 left 48% uncovered |
+| `prodjob_6qkv2iwy1bh23n93crkaazpi35` | `24d2ed79` | Common-subplan reuse timed as a phase, but its nested runs' phases counted inside it, so the phases summed to about twice the clock |
+| `prodjob_tqwus68idk4gbkyuv11t2vl7l4` | `3714c95e` | The numbers below |
+
+The second job also exposed a flaw in the sampler rather than the profile. The sampler counted samples, and its thread needs the GIL to wake, which a Python-bound main thread yields only every 5 ms against every millisecond while the engine runs with the GIL released. Counted, TPC-H q5's first-run optimization read 9% of samples against 33% of its clock. Weighing each sample by the elapsed time removed the bias.
+
+The third job, profile share against sampled share, for the parts that carry the clock:
+
+| Query | Run | Wall | Engine | Shared subplans | Optimizing | Uncovered / unphased |
+|---|---|---:|---|---|---|---|
+| TPC-DS q5 | first | 783 ms | 42.8% / 42.9% | 47.4% / 47.1% | 9.0% / 8.4% | 0.2% / 0.0% |
+| TPC-DS q5 | 1 to 4 | 304 to 315 ms | 96.5 to 96.7% / 97.2 to 98.2% | 1.1 to 1.3% / 0 to 0.9% | 0.3% / 0% | 0.5 to 0.7% / 0.5 to 1.4% |
+| TPC-H q5 | first | 110 ms | 65.4% / 68.2% | | 31.0% / 30.2% | 2.2% / 1.5% |
+| TPC-H q5 | 1 to 4 | 71 to 78 ms | 94.5 to 95.5% / 95.8 to 96.9% | | 0.4% / 0% | 2.5 to 3.2% / 3.1 to 4.2% |
+
+Every run leaves under 5% of its clock uncovered, and the profile and the sample name the same dominant phase on every run: shared subplans on TPC-DS q5's first run, the engine on every warm run, and the engine then optimization on TPC-H q5's first. Within each run the two agree to within about 3 points on every part.
+
+Two limits. The sampler can see only Python frames, so "engine" is one indivisible part to it: the profile's split of engine time into operators, setup, output and FFI is not independently checked here. And these are single-node runs; a distributed profile keeps the single "elsewhere" remainder, because its phases are not recorded per worker.
+
+To reproduce, check out `3714c95e` and submit:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name ob01-coverage --shape single64 --timeout-h 2 \
+  --step "sh python benchmarks/diagnose.py coverage --scale 10 --query tpcds-q5 --repeat 5" \
+  --step "sh python benchmarks/diagnose.py coverage --scale 10 --query tpch-q5 --repeat 5"
+```
+
+## The review's second milestone on eight nodes: spill reads that do not fit, fruitless splits, and what a cancel leaves (2026-12-22)
+
+MM03, MM04 and MM09 changed `dist/`: a spilled read that does not fit the pool is charged rather than refused, a split that leaves a bucket in one piece is retried once with another salt and then read at the floor, and every terminal operation is cancellable, with the spill loops polling for it. CI runs no distributed path, so these are three `dist8` jobs on `review/m2-evidence`, the shape the M1 record above describes (8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each with the engine built in release from the commit named.
+
+| Job | Commit | Step | Result |
+|---|---|---|---|
+| `prodjob_gvt7t5c499djwqr5gsj26p61pg` | `d298a08f` | `test_denied_read_decision`, `test_diff_spill_fruitless_splits`, `test_cancel_releases_capacity`, `test_spill_leases`, `test_spilling`, `test_carbonite_skew_out_of_core` | 121 passed |
+| | | `test_distributed_spilling`, `test_distributed`, `test_flight_shuffle` | 10 passed, 109 skipped: the Ray preflight failed |
+| | | `cancel_to_idle.py`, before `f40432a6` | superseded: it timed only the cancels that ended the query |
+| `prodjob_4z8pebibvfizh7ddzjn6gpupru` | `f40432a6` | the six single-node files above | 121 passed |
+| | | the three distributed files | **119 passed** |
+| | | `cancel_to_idle.py --distributed` | single-node rows complete; the distributed row failed |
+| `prodjob_z1f1rsc8jjabadt86bu9qtcpyl` | `5d06cee2` | the three distributed files | **119 passed** |
+| | | `cancel_to_idle.py --rows 4000000 --repeats 60 --distributed` | all seven rows complete |
+
+Two of the failures were in the tooling, and one in the engine. The first job's skips came from the session preflight added for QA06: its probe actor served Flight on loopback, which the driver cannot dial once the actor lands on another node, so every distributed module skipped as unverified (fixed in `fae9e5a2`). The second job's distributed row failed because the benchmark set a driver-side `/tmp/tmpXXXX/spill` as `memory.spill_dir`, and a Flight worker's bounded reduce assumed that root existed on its own node; it now creates it, as the single-node scratch path does (`5d06cee2`).
+
+### Cancel-to-idle
+
+Each workload ran on a thread over 4,000,000 rows, with a 256 MiB pool and the result cache off, and was cancelled at a uniformly random point of the time it stays registered as running, 60 times. A cancel that reached a running query is timed to the thread returning, whatever the query did next; one that arrived after the query had finished is counted and not timed. After every cancel the buffer pool, the engine pool, the admission slot, the query registry, the spill directory and the count of running Ray tasks were compared with their figures from before.
+
+| Workload | Registered s | Cancelled | Ran to completion past the cancel | Finished first | p50 s | p99 s | max s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| native aggregate | 0.116 | 14 | 43 | 3 | 0.021 | 0.070 | 0.071 |
+| native sort | 0.177 | 4 | 54 | 2 | 0.062 | 0.154 | 0.154 |
+| spilled aggregate | 0.049 | 0 | 58 | 2 | 0.031 | 0.048 | 0.048 |
+| spilled sort | 0.859 | 57 | 1 | 2 | 0.055 | 0.353 | 0.359 |
+| python batch function | 0.191 | 50 | 3 | 7 | 0.006 | 0.063 | 0.067 |
+| file write | 0.380 | 2 | 56 | 2 | 0.195 | 0.351 | 0.352 |
+| distributed aggregate (4 workers) | 0.313 | 0 | 51 | 9 | 0.136 | 0.271 | 0.275 |
+
+Nothing was left held after any of the 420 cancels: every figure returned to its value from before, the running Ray task count included. That is the half of MM09's acceptance this run can show.
+
+The other half is weaker than the table's p99s suggest. Where a cancel stops the work, at the spilled sort's runs and between a Python function's batches, it does. Elsewhere most queries ran to their end after the cancel reached them: 54 of 60 native sorts, 56 of 60 file writes, and every distributed aggregate the cancel reached. Their cancel-to-idle is the time the query had left, so it is bounded by the query's length rather than by a poll, and at 4M rows that length is under half a second. A long distributed query does not stop when cancelled; it finishes. Propagating the cancel into the driver's wait on its Ray tasks and into the engine's longer native kernels, as MM09's proposal names, is not done.
+
+To reproduce, check out `5d06cee2` and submit:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name m2b-spill-cancel --shape dist8 \
+  --env LD_LIBRARY_PATH=/home/ray/anaconda3/lib --timeout-h 2 \
+  --step "pytest tests/integration/test_distributed_spilling.py tests/integration/test_distributed.py tests/integration/test_flight_shuffle.py -q -rf" \
+  --step "sh python benchmarks/cluster/anyscale/../../carbonite/cancel_to_idle.py --rows 4000000 --repeats 60 --distributed"
+```
+
 ## Pivot, `drop_nulls`, `max_by`, row ids and `md5`: five operator gaps narrowed at sf1 (2026-12-21)
 
 One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1, Polars 1.40.0.
@@ -880,86 +959,6 @@ Job `prodjob_hyuq1ycx9s6kggmr9m4dt1whq3`, `gpu4small` (A10G), code `0d214b9b`, r
 The pool descended once and never failed again at the limit it found (I2, I3). The reserved reading is exactly the 1 GiB the worker held, read from `torch.cuda` at the first failure before the cache was released. No size was attempted twice, so `classify_oom` called a genuine CUDA out-of-memory "too large" rather than fragmentation. An earlier attempt, `prodjob_8y76i4db7vywu19vpmmf5npqnf`, never reached the device: the script started Ray with a bare `ray.init`, which ships no code, and the task could not import `batcher`.
 
 Not run: a `gpu_shadow_verify=True` run. None of these changes is under `core/gpu_plan/`, and this kit installs no cuDF.
-## A board drawn from run records, every number linked to the run that produced it (2026-12-18)
-## Where a Q5 profile's wall clock goes, checked against a stack sample (OB01, 2026-12-22)
-
-Review action OB01 asks that a Q5 profile identify its dominant phase, agree with an independent sampled trace, and leave under 5% of the wall clock unaccounted on serialized controls. `explain(analyze=True)` now names the engine's setup, executor time and output assembly, the FFI crossing, and each control-plane phase, and reports the rest as `uncovered` (`ed9bb470`, `24d2ed79`, `3714c95e`). `benchmarks/diagnose.py coverage` profiles a query while a side thread samples the main thread's stack every millisecond. The sampler attributes each sample to the nearest enclosing phase function, or to the engine call itself, or to nothing, and weighs it by the time since the last sample.
-
-Three `single64` jobs ran on one m6id.16xlarge (Intel Xeon Platinum 8375C, 45 of 64 cores available to the job). Each profiled TPC-DS q5 and TPC-H q5 at sf10, one unprofiled warm-up then five profiled runs, serially:
-
-| Job | Commit | What it showed |
-|---|---|---|
-| `prodjob_uakl55l1w137lgmt9u9jw97lu8` | `6071d7f8` | Warm runs under 5% uncovered; the first profiled run of TPC-DS q5 left 48% uncovered |
-| `prodjob_6qkv2iwy1bh23n93crkaazpi35` | `24d2ed79` | Common-subplan reuse timed as a phase, but its nested runs' phases counted inside it, so the phases summed to about twice the clock |
-| `prodjob_tqwus68idk4gbkyuv11t2vl7l4` | `3714c95e` | The numbers below |
-
-The second job also exposed a flaw in the sampler rather than the profile. The sampler counted samples, and its thread needs the GIL to wake, which a Python-bound main thread yields only every 5 ms against every millisecond while the engine runs with the GIL released. Counted, TPC-H q5's first-run optimization read 9% of samples against 33% of its clock. Weighing each sample by the elapsed time removed the bias.
-
-The third job, profile share against sampled share, for the parts that carry the clock:
-
-| Query | Run | Wall | Engine | Shared subplans | Optimizing | Uncovered / unphased |
-|---|---|---:|---|---|---|---|
-| TPC-DS q5 | first | 783 ms | 42.8% / 42.9% | 47.4% / 47.1% | 9.0% / 8.4% | 0.2% / 0.0% |
-| TPC-DS q5 | 1 to 4 | 304 to 315 ms | 96.5 to 96.7% / 97.2 to 98.2% | 1.1 to 1.3% / 0 to 0.9% | 0.3% / 0% | 0.5 to 0.7% / 0.5 to 1.4% |
-| TPC-H q5 | first | 110 ms | 65.4% / 68.2% | | 31.0% / 30.2% | 2.2% / 1.5% |
-| TPC-H q5 | 1 to 4 | 71 to 78 ms | 94.5 to 95.5% / 95.8 to 96.9% | | 0.4% / 0% | 2.5 to 3.2% / 3.1 to 4.2% |
-
-Every run leaves under 5% of its clock uncovered, and the profile and the sample name the same dominant phase on every run: shared subplans on TPC-DS q5's first run, the engine on every warm run, and the engine then optimization on TPC-H q5's first. Within each run the two agree to within about 3 points on every part.
-
-Two limits. The sampler can see only Python frames, so "engine" is one indivisible part to it: the profile's split of engine time into operators, setup, output and FFI is not independently checked here. And these are single-node runs; a distributed profile keeps the single "elsewhere" remainder, because its phases are not recorded per worker.
-
-To reproduce, check out `3714c95e` and submit:
-
-```bash
-python benchmarks/cluster/anyscale/submit.py --name ob01-coverage --shape single64 --timeout-h 2 \
-  --step "sh python benchmarks/diagnose.py coverage --scale 10 --query tpcds-q5 --repeat 5" \
-  --step "sh python benchmarks/diagnose.py coverage --scale 10 --query tpch-q5 --repeat 5"
-```
-
-## The review's second milestone on eight nodes: spill reads that do not fit, fruitless splits, and what a cancel leaves (2026-12-22)
-
-MM03, MM04 and MM09 changed `dist/`: a spilled read that does not fit the pool is charged rather than refused, a split that leaves a bucket in one piece is retried once with another salt and then read at the floor, and every terminal operation is cancellable, with the spill loops polling for it. CI runs no distributed path, so these are three `dist8` jobs on `review/m2-evidence`, the shape the M1 record above describes (8 x m5d.4xlarge workers, an m6i.2xlarge head that schedules nothing, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each with the engine built in release from the commit named.
-
-| Job | Commit | Step | Result |
-|---|---|---|---|
-| `prodjob_gvt7t5c499djwqr5gsj26p61pg` | `d298a08f` | `test_denied_read_decision`, `test_diff_spill_fruitless_splits`, `test_cancel_releases_capacity`, `test_spill_leases`, `test_spilling`, `test_carbonite_skew_out_of_core` | 121 passed |
-| | | `test_distributed_spilling`, `test_distributed`, `test_flight_shuffle` | 10 passed, 109 skipped: the Ray preflight failed |
-| | | `cancel_to_idle.py`, before `f40432a6` | superseded: it timed only the cancels that ended the query |
-| `prodjob_4z8pebibvfizh7ddzjn6gpupru` | `f40432a6` | the six single-node files above | 121 passed |
-| | | the three distributed files | **119 passed** |
-| | | `cancel_to_idle.py --distributed` | single-node rows complete; the distributed row failed |
-| `prodjob_z1f1rsc8jjabadt86bu9qtcpyl` | `5d06cee2` | the three distributed files | **119 passed** |
-| | | `cancel_to_idle.py --rows 4000000 --repeats 60 --distributed` | all seven rows complete |
-
-Two of the failures were in the tooling, and one in the engine. The first job's skips came from the session preflight added for QA06: its probe actor served Flight on loopback, which the driver cannot dial once the actor lands on another node, so every distributed module skipped as unverified (fixed in `fae9e5a2`). The second job's distributed row failed because the benchmark set a driver-side `/tmp/tmpXXXX/spill` as `memory.spill_dir`, and a Flight worker's bounded reduce assumed that root existed on its own node; it now creates it, as the single-node scratch path does (`5d06cee2`).
-
-### Cancel-to-idle
-
-Each workload ran on a thread over 4,000,000 rows, with a 256 MiB pool and the result cache off, and was cancelled at a uniformly random point of the time it stays registered as running, 60 times. A cancel that reached a running query is timed to the thread returning, whatever the query did next; one that arrived after the query had finished is counted and not timed. After every cancel the buffer pool, the engine pool, the admission slot, the query registry, the spill directory and the count of running Ray tasks were compared with their figures from before.
-
-| Workload | Registered s | Cancelled | Ran to completion past the cancel | Finished first | p50 s | p99 s | max s |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| native aggregate | 0.116 | 14 | 43 | 3 | 0.021 | 0.070 | 0.071 |
-| native sort | 0.177 | 4 | 54 | 2 | 0.062 | 0.154 | 0.154 |
-| spilled aggregate | 0.049 | 0 | 58 | 2 | 0.031 | 0.048 | 0.048 |
-| spilled sort | 0.859 | 57 | 1 | 2 | 0.055 | 0.353 | 0.359 |
-| python batch function | 0.191 | 50 | 3 | 7 | 0.006 | 0.063 | 0.067 |
-| file write | 0.380 | 2 | 56 | 2 | 0.195 | 0.351 | 0.352 |
-| distributed aggregate (4 workers) | 0.313 | 0 | 51 | 9 | 0.136 | 0.271 | 0.275 |
-
-Nothing was left held after any of the 420 cancels: every figure returned to its value from before, the running Ray task count included. That is the half of MM09's acceptance this run can show.
-
-The other half is weaker than the table's p99s suggest. Where a cancel stops the work, at the spilled sort's runs and between a Python function's batches, it does. Elsewhere most queries ran to their end after the cancel reached them: 54 of 60 native sorts, 56 of 60 file writes, and every distributed aggregate the cancel reached. Their cancel-to-idle is the time the query had left, so it is bounded by the query's length rather than by a poll, and at 4M rows that length is under half a second. A long distributed query does not stop when cancelled; it finishes. Propagating the cancel into the driver's wait on its Ray tasks and into the engine's longer native kernels, as MM09's proposal names, is not done.
-
-To reproduce, check out `5d06cee2` and submit:
-
-```bash
-python benchmarks/cluster/anyscale/submit.py --name m2b-spill-cancel --shape dist8 \
-  --env LD_LIBRARY_PATH=/home/ray/anaconda3/lib --timeout-h 2 \
-  --step "pytest tests/integration/test_distributed_spilling.py tests/integration/test_distributed.py tests/integration/test_flight_shuffle.py -q -rf" \
-  --step "sh python benchmarks/cluster/anyscale/../../carbonite/cancel_to_idle.py --rows 4000000 --repeats 60 --distributed"
-```
-
 ## A board drawn from run records, every number linked to the run that produced it (2026-12-18)
 
 One Anyscale job, `prodjob_hl75j4tfechhjlaeskg2q3ebxu` on `single64` (one m6id.16xlarge), ran commit `7673c194` with nothing uncommitted, against DuckDB 2.0.1 and Polars 1.40.0. It is the first board here that `benchmarks/manifest.py` drew instead of one typed by hand. Every cell links the run record it was computed from, in `results/manifests/2026-12-18-7673c194/`. Each record holds the full commit, the SHA-256 of every local input file with its rows, row groups and codec, the plan Batcher chose for each SQL case, every registered case of the suite, and every case's samples, checks and errors. A ratio is the geomean of Batcher's time over the comparator's, below 1.0 a win, and its denominator counts every case the run selected, failed ones included.
