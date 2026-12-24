@@ -41,6 +41,7 @@ from .scheduling import (
     set_job_ships_batcher,
     task_options,
 )
+from .task_cost import as_remote
 
 
 def engine_config_json(num_cpus: float | None = None, memory_bytes: int | None = None) -> str:
@@ -614,7 +615,6 @@ def _wrap_tasks(ray, resources: dict) -> None:
     grants off the GCS. See that constant for the measurement."""
     global _wrapped_resources
     import importlib
-    import inspect
 
     task_fault = fault_options()
     actor_fault = actor_fault_options()
@@ -639,8 +639,8 @@ def _wrap_tasks(ray, resources: dict) -> None:
                     _originals[key] = original
                 wrapper = built.get(key)
                 if wrapper is None:
-                    fault = actor_fault if inspect.isclass(original) else task_fault
-                    wrapper = ray.remote(**resources, **fault)(original)
+                    fault = actor_fault if isinstance(original, type) else task_fault
+                    wrapper = as_remote(original, ray, {**resources, **fault})
                     built[key] = wrapper
                 setattr(module, fn_name, wrapper)
         _WRAPPERS[signature] = built  # newest position, whether rebuilt or reused

@@ -1,0 +1,130 @@
+"""A disk-shuffle task reports what its whole process spent, once."""
+
+from __future__ import annotations
+
+import json
+import types
+
+import pytest
+
+from _fake_ray import install_fake_ray
+from batcher.dist.executors.ray_runtime import execute_metered, record_worker_metrics
+from batcher.dist.executors.ray_runtime.task_cost import MeasuredTask, _measured, task_costs
+
+pytestmark = pytest.mark.unit
+
+
+class _Ray:
+    """`ray.remote` for a two-value task: calling it runs it and returns a thunk per value."""
+
+    def remote(self, **options):
+        assert options["num_returns"] == 2
+
+        def wrap(fn):
+            def submit(*args):
+                try:
+                    values = fn(*args)
+                except ValueError as exc:
+                    return [_raiser(exc), _raiser(exc)]
+                return [lambda: values[0], lambda: values[1]]
+
+            task = types.SimpleNamespace(remote=submit)
+            task.options = lambda **_: task
+            return task
+
+        return wrap
+
+
+def _raiser(exc):
+    def raise_it():
+        raise exc
+
+    return raise_it
+
+
+@pytest.fixture
+def ready(monkeypatch):
+    install_fake_ray(monkeypatch)
+    import ray
+
+    monkeypatch.setattr(ray, "wait", lambda refs, num_returns=1, timeout=None: (refs, []))
+
+
+def _burn() -> int:
+    return sum(i * i for i in range(300_000))
+
+
+def _cpu(documents) -> int:
+    return sum(d["query"]["cpu_ns"] for d in documents)
+
+
+def test_every_task_of_a_query_reports_and_its_result_is_unchanged(ready):
+    task = MeasuredTask(_burn, _Ray(), {})
+    out: list[dict] = []
+    with task_costs(out):
+        refs = [task.remote(), task.options(num_cpus=2).remote()]
+    assert [ref() for ref in refs] == [_burn()] * 2
+    assert len(out) == 2
+    assert all(d["ops"] == [] and d["query"]["cpu_ns"] > 1_000_000 for d in out)
+
+
+def test_a_failed_task_costs_only_its_own_report(ready):
+    def fails():
+        raise ValueError("no")
+
+    out: list[dict] = []
+    with task_costs(out):
+        bad, good = (MeasuredTask(fn, _Ray(), {}).remote() for fn in (fails, _burn))
+    assert good() == _burn()
+    assert len(out) == 1
+    with pytest.raises(ValueError, match="no"):
+        bad()
+
+
+def test_nothing_is_kept_outside_a_query_and_a_nested_stage_reports_to_its_own(ready):
+    task = MeasuredTask(_burn, _Ray(), {})
+    assert task.remote()() == _burn()
+    outer: list[dict] = []
+    inner: list[dict] = []
+    with task_costs(outer):
+        task.remote()
+        with task_costs(inner):
+            task.remote()
+        with task_costs(None):  # a stage called without a list still belongs to the query
+            task.remote()
+    assert (len(outer), len(inner)) == (2, 1)
+
+
+def _aggregate_subplan() -> str:
+    import pyarrow as pa
+
+    from batcher.config import active_config
+
+    batches = pa.table({"k": [i % 7 for i in range(200_000)]}).to_batches()
+    key = {"alias": "k", "expr": {"e": "col", "name": "k"}}
+    plan = {
+        "op": "aggregate",
+        "input": {"op": "scan", "source_id": 0},
+        "group_keys": [key],
+        "aggregates": [{"alias": "n", "func": "count_star"}],
+    }
+    return execute_metered(json.dumps(plan), [batches], active_config().engine_config_json())[1]
+
+
+def test_a_document_made_inside_a_task_does_not_count_its_cpu_again():
+    document, cost = _measured(_aggregate_subplan)()
+    made = json.loads(document)
+    assert made["query"]["cpu_ns"] > 0, "the learning loop still reads the sub-plan's own CPU"
+    out = [json.loads(cost)]
+    record_worker_metrics(None, [document], out)
+    assert len(out) == 2
+    assert out[1]["ops"] == made["ops"]
+    assert _cpu(out) == json.loads(cost)["query"]["cpu_ns"] >= made["query"]["cpu_ns"]
+
+
+def test_a_document_made_outside_a_task_keeps_its_cpu():
+    """The control: a Flight worker's documents, and an actor's, have no task to report them."""
+    document = _aggregate_subplan()
+    out: list[dict] = []
+    record_worker_metrics(None, [document], out)
+    assert _cpu(out) == json.loads(document)["query"]["cpu_ns"] > 0

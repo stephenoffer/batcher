@@ -35,6 +35,11 @@ from typing import Any
 import pyarrow as pa
 
 from batcher._internal.native import engine
+from batcher.dist.executors.ray_runtime.task_cost import (
+    mark_in_task,
+    outside_task_cost,
+    query_metrics_out,
+)
 
 __all__ = [
     "MetricsBuffer",
@@ -152,6 +157,7 @@ def _stamped_with_this_worker(metrics_json: str) -> str:
             op["hw_fingerprint"] = here
             op["cpu_throttled_ratio"] = throttled
             op["cpu_thermal_events"] = thermal
+        mark_in_task(doc)
         return json.dumps(doc)
     except (ValueError, TypeError, AttributeError):
         return metrics_json
@@ -192,7 +198,7 @@ def record_worker_metrics(
             core.record_exec_metrics(hub, metrics_json, morsel_rows)
         if metrics_out is not None:
             with contextlib.suppress(ValueError, TypeError):
-                metrics_out.append(json.loads(metrics_json))
+                metrics_out.append(outside_task_cost(json.loads(metrics_json)))
 
 
 class MetricsBuffer:
@@ -352,7 +358,10 @@ def drain_worker_metrics(
             `hub`.
         settled: A failed stage's tasks have all finished or been cancelled.
     """
-    if not failed and hub is None and metrics_out is None:
+    # A stage nested in another (a union's branch, a join below an aggregate) is not always
+    # handed the list, and what its workers spent is the query's all the same.
+    documents_out = query_metrics_out() if metrics_out is None else metrics_out
+    if not failed and hub is None and documents_out is None:
         return
     import ray
 
@@ -390,7 +399,7 @@ def drain_worker_metrics(
             if channel and not failed and metrics_out is not None:
                 metrics_out.append({"shuffle_channel": channel})
     try:
-        record_worker_metrics(hub, documents, metrics_out)
+        record_worker_metrics(hub, documents, documents_out)
     except Exception as exc:  # the caller's `finally` still has a fleet to release
         from batcher._internal.logging import note_suppressed
 

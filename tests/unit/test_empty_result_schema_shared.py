@@ -43,9 +43,9 @@ def test_placeholder_is_the_documented_fallback_only():
 
 @pytest.mark.unit
 def test_adaptive_staging_agrees_with_the_relational_executor():
-    # `staging._table` is the copy that diverged; assert it now matches the shared helper
+    # `stage._table` is the copy that diverged; assert it now matches the shared helper
     # rather than re-deriving null-typed columns.
-    from batcher.api.adaptive.staging import _table
+    from batcher.api.adaptive.stage import _table
 
     plan = _no_match_plan()
     assert _table([], plan).schema == empty_result_schema(plan, plan.available_columns())

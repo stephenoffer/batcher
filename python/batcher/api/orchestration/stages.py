@@ -259,6 +259,7 @@ def _run_staged(plan: LogicalPlan, sources: list[Source], ctx: ExecutionContext)
         # depends on what the hub has learned — so the query would run or raise according
         # to how many times it had been run before.
         force_structural=True,
+        profile=ctx.profile,
     ).table
 
 

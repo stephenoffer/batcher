@@ -63,6 +63,7 @@ class DistributedExecutor:
             # GPU-aware envelope straight from the plan's `map_batches` resource tags,
             # adapted by any GPU utilization measured on a previous run.
             envelope = _map_scheduling_envelope(plan, ctx.num_workers, ctx.hub)
+            documents: list[dict] | None = None if ctx.profile is None else []
             try:
                 table = dist.execute_distributed(
                     plan,
@@ -71,12 +72,16 @@ class DistributedExecutor:
                     transport=ctx.transport,
                     envelope=envelope,
                     hub=ctx.hub,
+                    metrics_out=documents,
                 )
             except TypeError as exc:
                 clearer = unpicklable_udf_error(plan, exc)
                 if clearer is None:
                     raise
                 raise clearer from None
+            if ctx.profile is not None:
+                for document in documents or ():
+                    ctx.profile.record_usage(document.get("query"))
             collect_source_metadata(ctx.hub, sources, plan)
             record_udf_cardinality(ctx.hub, plan, table.num_rows)
             return table

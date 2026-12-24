@@ -348,13 +348,13 @@ def _is_udf_pipeline(plan: object) -> bool:
 def _has_something_to_report(collector: ProfileCollector, plan: object) -> bool:
     """Whether this run measured anything worth assembling a profile from.
 
-    Two shapes qualify and they are measured by different things. A relational query is
+    Three shapes qualify and they are measured by different things. A relational query is
     measured by the engine and joined against the lowered IR, so `optimized_ir` is the tell.
     A UDF pipeline has no lowered IR at all and is measured by the orchestrator into the
     `StageRecorder` instead — checking only the former is what made the batch-inference
-    shape report nothing.
+    shape report nothing. A staged query has an IR per stage, none of its own, and its usage.
     """
-    return collector.optimized_ir is not None or _is_udf_pipeline(plan)
+    return bool(collector.optimized_ir or collector.usage.wall_ms) or _is_udf_pipeline(plan)
 
 
 def _assemble(

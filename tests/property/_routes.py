@@ -292,7 +292,7 @@ def _seed_optimizer() -> Iterator[None]:
 def _seed_adaptive() -> Iterator[None]:
     """An adaptive stage that produced no rows types every column null.
 
-    This is the defect `api/adaptive/staging.py::_table` records fixing: an empty stage was
+    This is the defect `api/adaptive/stage.py::_table` records fixing: an empty stage was
     built as ``pa.table({c: [] ...})``, so the adaptive route returned null-typed columns
     where the one-shot route returned ``int64``.
     """

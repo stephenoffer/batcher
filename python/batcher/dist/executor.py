@@ -62,6 +62,7 @@ from batcher.dist.executors.ray_runtime import (
     topology_scope,
     worker_node_memory_bytes,
 )
+from batcher.dist.executors.ray_runtime.task_cost import task_costs
 from batcher.dist.executors.ray_runtime.trace import FanoutTrace, report_device_shortfall
 from batcher.dist.fleet.plan_id import with_query_shuffle_scope
 
@@ -389,7 +390,7 @@ def execute_distributed(
         # so snapshot the topology once for the whole placement/transport/shuffle phase
         # instead of paying a fresh `ray.nodes()` RPC at each of its ~5 read sites — the
         # O(nodes)-per-read amplification that bites at thousands of nodes.
-        with topology_scope():
+        with topology_scope(), task_costs(metrics_out):
             transport = resolve_transport(transport, workers)
             return _dispatch(
                 plan,

@@ -35,9 +35,8 @@ in any document. Those calls are metered now, and each shuffle worker also repor
 CPU its metered calls did not cover while a stage was open on it
 (`dist/executors/ray_runtime/stage_cpu.py`).
 
-Disk-shuffle and plain Ray task routes still report only the sub-plans they meter. The sampled
-figure also covers Ray itself, task start-up and anything else on the nodes, so some shortfall
-here is expected.
+The sampled figure also covers Ray itself, task start-up and anything else on the nodes, so some
+shortfall here is expected. `cpu_attribution.py` beside this one separates the two, by process.
 
 Run (needs a Ray cluster and a shared source; see `SOURCE`):
     python benchmarks/cluster/cpu_metrics_fidelity.py

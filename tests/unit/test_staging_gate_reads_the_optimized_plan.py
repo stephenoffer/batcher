@@ -59,11 +59,12 @@ def test_eager_aggregation_is_what_flips_the_staging_answer():
 
 
 class _Ctx:
-    """The two fields the routing helper reads off an `ExecutionContext`."""
+    """The fields the routing helper reads off an `ExecutionContext`."""
 
     hub = None
     num_workers = None
     transport = "auto"
+    profile = None
 
 
 def test_the_rewritten_plan_is_routed_to_the_staged_executor(monkeypatch):

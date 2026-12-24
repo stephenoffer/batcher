@@ -310,35 +310,7 @@ def _collect(
             _shortcut(plan, "streaming_limit", answer.num_rows, started)
             return answer
 
-    if adaptive:
-        from batcher import core
-        from batcher.api.adaptive import execute_adaptive, record_adaptive_route
-
-        # Adaptive re-optimization now works distributed too: each breaker stage
-        # fans out across workers and its measured cardinality re-plans the rest.
-        from batcher.kyber import plan_cache
-
-        _t0 = time.perf_counter()
-        _misses = plan_cache.misses()
-        table = execute_adaptive(
-            plan,
-            sources,
-            core.default_hub(),
-            distributed=distributed,
-            num_workers=num_workers,
-            transport=transport,
-        ).table
-        # Feed the staged arm of the route bandit. This is the *only* place either arm is
-        # measured, and it has to be the whole query rather than a per-stage total, because
-        # what the two routes differ in is precisely the work that is not inside a stage:
-        # the per-stage materialize, re-plan, and the fusion and parallel width the pipeline
-        # gives up by being cut at every breaker.
-        record_adaptive_route(
-            core.default_hub(), plan, True, (time.perf_counter() - _t0) * 1000.0, _misses
-        )
-        return table
-
-    if spill and not distributed:
+    if spill and not distributed and not adaptive:
         from batcher import core, kyber
         from batcher.api.orchestration import auto_num_partitions
         from batcher.api.orchestration.run import record_cardinality_outcome
@@ -435,6 +407,7 @@ def _collect(
         source_stats=source_stats,
         profile=event_log_collector(),
     )
+    from batcher.api.adaptive import execute_adaptive, record_adaptive_route
     from batcher.kyber import plan_cache
 
     t0 = time.perf_counter()
@@ -446,7 +419,21 @@ def _collect(
         # it, so their events used to reach the bus with an empty id and be dropped by
         # `observe.store` (which discards any event naming no live query, by design).
         with events.query_scope(query_id):
-            table = executors.select(plan, distributed=distributed).execute(plan, sources, ctx)
+            if adaptive:
+                # Each breaker stage's measured cardinality re-plans the rest, and distributed
+                # each one fans out across the workers.
+                table = execute_adaptive(
+                    plan,
+                    sources,
+                    ctx.hub,
+                    distributed=distributed,
+                    num_workers=num_workers,
+                    transport=transport,
+                    profile=ctx.profile,
+                ).table
+            else:
+                executor = executors.select(plan, distributed=distributed)
+                table = executor.execute(plan, sources, ctx)
     except BaseException as exc:
         # A failed query must close out on the bus too, or its progress bar spins forever
         # and the dashboard shows it as still running. Re-raised unchanged — reporting the
@@ -464,11 +451,14 @@ def _collect(
         plan=plan,
         sources=sources,
     )
-    from batcher.api.adaptive import record_adaptive_route
     from batcher.api.terminal.gpu_backend import record_cpu_crossover  # adaptive-crossover sample
 
-    record_cpu_crossover(plan, sources, ctx.hub, total_ms)  # gated to a GPU cluster; else no-op
-    record_adaptive_route(ctx.hub, plan, False, total_ms, misses)  # the route bandit's one-shot arm
+    if not adaptive:
+        record_cpu_crossover(plan, sources, ctx.hub, total_ms)  # gated to a GPU cluster
+    # Both arms of the route bandit are measured here, over the whole query rather than per
+    # stage: what the routes differ in is the work outside any stage (materializing, re-planning,
+    # and the fusion and parallel width a pipeline loses by being cut at every breaker).
+    record_adaptive_route(ctx.hub, plan, bool(adaptive), total_ms, misses)
     return table
 
 

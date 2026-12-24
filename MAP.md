@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1666 Python modules across 239 packages and 362 Rust files across 14 crates.
+Covering 1668 Python modules across 239 packages and 362 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -170,7 +170,7 @@ The public, fluent, lazy, expression-first API surface.
 |---|---|---|
 | `_join_helpers.py` | 322 | Module-level helpers for `Dataset`: argument coercion and join wiring. |
 | `_varargs.py` | 69 | Sequence flattening for the `Dataset` verbs' varargs positions. |
-| `executors.py` | 710 | Execution strategies and their registry (the conductor's wiring). |
+| `executors.py` | 715 | Execution strategies and their registry (the conductor's wiring). |
 | `functions.py` | 821 | Top-level expression constructors re-exported for the public API. |
 | `group_apply.py` | 285 | Per-group Python callbacks: the machinery behind `GroupBy.map_groups`. |
 | `groupby.py` | 1204 | `GroupBy` — an in-progress grouped aggregation produced by `Dataset.group_by`. |
@@ -188,7 +188,8 @@ Adaptive (intra-query) execution: stage-boundary re-optimization — package fa�
 |---|---|---|
 | `gating.py` | 657 | Whether to run adaptively, and how far to trust an estimate (control plane, `api`). |
 | `plan_surgery.py` | 88 | Plan-tree traversal and rewriting for the adaptive loop (control plane, `api`). |
-| `staging.py` | 617 | The adaptive stage loop: execute one breaker, re-optimize the rest (control plane, `api`). |
+| `stage.py` | 92 | Run one stage of the adaptive loop and add what it cost to the query (control plane, `api`). |
+| `staging.py` | 556 | The adaptive stage loop: execute one breaker, re-optimize the rest (control plane, `api`). |
 
 ### `batcher/api/catalog/` — 5 · conductor
 
@@ -357,7 +358,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `phases.py` | 112 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
 | `sizing.py` | 401 | What the conductor needs to know about a plan's size before it runs it. |
-| `stages.py` | 606 | The three ways the conductor can execute an admitted plan, plus the source read. |
+| `stages.py` | 607 | The three ways the conductor can execute an admitted plan, plus the source read. |
 | `topn_seeding.py` | 148 | Run a top-N from a bound: remembered from the last run, or proved by the source's footers. |
 
 ### `batcher/api/orchestration/run/` — 5 · conductor
@@ -445,7 +446,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1639 | Terminal/materialization operations for `Dataset`. |
+| `core.py` | 1629 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 132 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
 | `event_log.py` | 829 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
@@ -987,7 +988,7 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3389 | The distributed executor — the dispatcher. |
+| `executor.py` | 3390 | The distributed executor — the dispatcher. |
 | `flight_aggregate.py` | 902 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
 | `flight_broadcast.py` | 678 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
 | `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
@@ -1065,7 +1066,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `fleet_health.py` | 340 | Live device health across the fleet — every accelerator node, never cached. |
 | `hardware_probe.py` | 602 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
 | `lifecycle.py` | 724 | Ray lifecycle + single-node fallback for the distributed executor. |
-| `metering.py` | 397 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
+| `metering.py` | 406 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
 | `node_markers.py` | 95 | Which custom resource names a cluster's node *classes*. |
 | `readiness.py` | 546 | Bounded waits for a Ray cluster that is not ready yet. |
 | `reduce.py` | 494 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
@@ -1073,6 +1074,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `scaling.py` | 796 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 819 | The metadata-driven scheduling envelope and placement-group machinery. |
 | `stage_cpu.py` | 145 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
+| `task_cost.py` | 160 | What a Ray task's process spent, reported beside whatever the task returns. |
 | `trace.py` | 198 | Why this query got the fan-out it got. |
 
 ### `batcher/dist/executors/ray_runtime/fabric/` — 4 · backend
@@ -1200,7 +1202,7 @@ Out-of-core streaming for the binary/ordering breakers: sort, join, window.
 
 | module | lines | what it is |
 |---|---|---|
-| `join.py` | 480 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
+| `join.py` | 487 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
 | `sort.py` | 380 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
 | `window.py` | 187 | Out-of-core window: grace-partition by the PARTITION BY keys so each bucket holds |
 

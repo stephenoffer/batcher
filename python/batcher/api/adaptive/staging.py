@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import logging
 
 import pyarrow as pa
@@ -26,8 +27,10 @@ from batcher.api.adaptive.plan_surgery import (
     lowest_breaker,
     replace,
 )
+from batcher.api.adaptive.stage import _as_table, _run_stage
 from batcher.io.source import InMemorySource, Source
-from batcher.plan.logical import LogicalPlan, Scan, empty_result_schema
+from batcher.plan.logical import LogicalPlan, Scan
+from batcher.plan.profile import ProfileCollector
 from batcher.plan.schema import SchemaRef
 from batcher.plan.source_stats import derivation_key
 
@@ -93,6 +96,7 @@ def execute_adaptive(
     num_workers: int | None = None,
     transport: str = "auto",
     force_structural: bool = False,
+    profile: ProfileCollector | None = None,
 ) -> AdaptiveResult:
     """Run a plan with stage-boundary re-optimization.
 
@@ -126,16 +130,19 @@ def execute_adaptive(
     """
     from batcher.config import active_config
 
+    run = functools.partial(
+        _execute_adaptive,
+        plan,
+        sources,
+        hub,
+        distributed=distributed,
+        num_workers=num_workers,
+        transport=transport,
+        force_structural=force_structural,
+        profile=profile,
+    )
     if not (distributed and active_config().distributed.persistent_fleet):
-        return _execute_adaptive(
-            plan,
-            sources,
-            hub,
-            distributed=distributed,
-            num_workers=num_workers,
-            transport=transport,
-            force_structural=force_structural,
-        )
+        return run()
 
     from batcher._internal.logging import get_logger
 
@@ -147,15 +154,7 @@ def execute_adaptive(
     last: BaseException | None = None
     for attempt in range(max_attempts):
         try:
-            return _execute_adaptive(
-                plan,
-                sources,
-                hub,
-                distributed=distributed,
-                num_workers=num_workers,
-                transport=transport,
-                force_structural=force_structural,
-            )
+            return run()
         except _worker_loss_errors() as exc:
             # The fleet lost a worker holding a cross-stage intermediate. The failed
             # attempt already freed the dead fleet (its `finally`); retry on a fresh one.
@@ -215,6 +214,7 @@ def _execute_adaptive(
     transport: str = "auto",
     force_structural: bool = False,
     _fault_inject_stage=None,
+    profile: ProfileCollector | None = None,
 ) -> AdaptiveResult:
     """The adaptive stage loop (one attempt). `_fault_inject_stage` is a test hook
     invoked with the live fleet after each intermediate stage, to exercise cross-stage
@@ -230,6 +230,7 @@ def _execute_adaptive(
             num_workers=num_workers,
             transport=transport,
             _fault_inject_stage=_fault_inject_stage,
+            profile=profile,
         )
     finally:
         _STAGED_RUN_DEPTH.reset(token)
@@ -245,6 +246,7 @@ def _staged_loop(
     transport: str = "auto",
     force_structural: bool = False,
     _fault_inject_stage=None,
+    profile: ProfileCollector | None = None,
 ) -> AdaptiveResult:
     """The loop itself, with `_STAGED_RUN_DEPTH` already raised by `_execute_adaptive`.
 
@@ -259,6 +261,14 @@ def _staged_loop(
     """
     from batcher import kyber
 
+    run_stage = functools.partial(
+        _run_stage,
+        hub=hub,
+        distributed=distributed,
+        num_workers=num_workers,
+        transport=transport,
+        profile=profile,
+    )
     srcs = list(sources)
     # Re-optimize each stage starting from the *optimized* logical structure, not the
     # raw plan. A stage is a subtree rooted at a pipeline breaker; in the raw plan a
@@ -368,9 +378,7 @@ def _staged_loop(
                 final=final,
                 est_rows=round(est_rows),
             )
-            result, decs = _run_stage(
-                target, srcs, hub, distributed, num_workers, transport, materialize=final
-            )
+            result, decs = run_stage(target, srcs, materialize=final)
             log_kv(
                 _log,
                 logging.DEBUG,
@@ -416,9 +424,7 @@ def _staged_loop(
             ):
                 break
 
-        result, decs = _run_stage(
-            plan, srcs, hub, distributed, num_workers, transport, materialize=True
-        )
+        result, decs = run_stage(plan, srcs, materialize=True)
         decisions.extend(decs)
         return AdaptiveResult(_as_table(result, plan), decisions, stages + 1)
     finally:
@@ -456,62 +462,6 @@ def _release(what: str, release, *args) -> None:
         note_suppressed("api", what, exc)
 
 
-def _run_stage(
-    node: LogicalPlan,
-    sources: list[Source],
-    hub,
-    distributed: bool = False,
-    num_workers: int | None = None,
-    transport: str = "auto",
-    *,
-    materialize: bool = True,
-) -> tuple[pa.Table | Source, list]:
-    """Optimize + execute one stage, returning its result and join decisions.
-
-    Each stage runs through the shared `run_relational` orchestrator — the same
-    Kyber → Carbonite → Core contract loop the one-shot executors use — so an
-    adaptive stage gets the full rule set, resource admission, spill, and the
-    metadata feedback loop. Its inputs are already materialized sources with exact
-    `row_count`, so the optimizer's estimator reads *measured* sizes for its
-    build-side/broadcast/join-order choices, not guesses. With ``materialize=False``
-    a distributed stage may return a `MaterializedSource` (result kept on disk).
-
-    A stage carrying `map_batches` is opaque to Kyber, so it bypasses `run_relational` — but
-    it still honours `distributed`: the `DistributedExecutor` fans the UDF/inference chain out
-    across the workers (`dist.executors.map`), exactly as the one-shot path does. Running it
-    through the single-node UDF orchestrator regardless — which is what this did — pinned every
-    distributed `map_batches` pipeline (the batch-inference hot path, and Ray Data's home turf)
-    to the **driver alone**, using one node of the cluster while the other fifteen sat idle.
-    """
-    from batcher import core
-
-    ctx = core.ExecutionContext(
-        columns=node.available_columns(),
-        hub=hub,
-        num_workers=num_workers,
-        transport=transport,
-    )
-
-    if core.has_map_batches(node):
-        if distributed:
-            from batcher.api import executors
-
-            return executors.select(node, distributed=True).execute(node, sources, ctx), []
-        batches = core.execute_with_udfs(node, sources)
-        return _table(batches, node), []
-
-    from batcher.api.orchestration import run_relational
-
-    return run_relational(node, sources, ctx, distributed=distributed, materialize=materialize)
-
-
-def _as_table(result: pa.Table | Source, node: LogicalPlan) -> pa.Table:
-    """The stage result as a table — reading a `MaterializedSource` back if needed."""
-    if isinstance(result, pa.Table):
-        return result
-    return _table(list(result.iter_batches()), node)
-
-
 def _stage_source(
     result: pa.Table | Source, derivation: str | None = None
 ) -> tuple[Source, SchemaRef]:
@@ -543,17 +493,6 @@ def _stage_source(
             SchemaRef.from_arrow(result.schema),
         )
     return result, SchemaRef.from_arrow(result.schema())
-
-
-def _table(batches, node) -> pa.Table:
-    if batches:
-        return pa.Table.from_batches(batches, schema=batches[0].schema)
-    # An empty stage result still has to carry the types a matching run would produce.
-    # This used to be `pa.table({c: [] for c in ...})`, which types every column `null`
-    # — so an adaptive re-plan that staged zero rows handed the next stage a schema the
-    # non-adaptive path would have typed `int64`. Share the one neutral spelling.
-    names = node.available_columns()
-    return pa.Table.from_batches([], schema=empty_result_schema(node, names))
 
 
 def _stage_filter(fused: set[int], worth):
