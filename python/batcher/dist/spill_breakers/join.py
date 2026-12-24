@@ -241,35 +241,42 @@ def iter_join_paths_spilling(
     `reduce_join_paths_spilling` is the list form, for the callers that genuinely need one.
     """
     nat = engine()
+    import tempfile
+
     from batcher.dist.shuffle_io import read_ipc
 
-    n = _fd_safe(n_buckets)
-    left_sub, left_data_schema = _spill_paths_to_subbuckets(
-        nat, left_paths, left_keys, n, work_dir, "rl"
-    )
-    right_sub, right_data_schema = _spill_paths_to_subbuckets(
-        nat, right_paths, right_keys, n, work_dir, "rr"
-    )
-    left_schema = left_data_schema or left_schema
-    right_schema = right_data_schema or right_schema
-    for i in range(n):
-        if left_sub[i] is None and right_sub[i] is None:
-            continue
-        # A missing side becomes a 0-row, schema-bearing input so an outer join still
-        # null-extends the present side (matching the non-spilling reducer's behavior).
-        #
-        # One pair at a time, and measurably so: joining several concurrently in a thread pool
-        # was tried and is 35% *slower* (TPC-H sf100 q3, three runs each: 23.0s serial against
-        # 31.7s at eight-way, and utilization fell from 39% to 32%). `execute_plan` already
-        # spreads a pair across this worker's whole core grant, so Python-level concurrency
-        # only oversubscribes them — the same thread-thrash `engine_config_json` sizes
-        # `parallelism` to avoid.
-        left_b = read_ipc(left_sub[i]) if left_sub[i] else _maybe_empty(left_schema)
-        right_b = read_ipc(right_sub[i]) if right_sub[i] else _maybe_empty(right_schema)
-        with reserve_resident(sum(b.nbytes for b in (*left_b, *right_b))):
-            out = nat.execute_plan(join_ir, [left_b, right_b], engine_config)
-        del left_b, right_b  # the inputs go when their reservation does
-        yield from _hand_out(out)
+    # A directory of its own: the disk shuffle hands every reducer the same `work_dir`, and two
+    # spilling at once (or a reducer and its speculative copy) would overwrite each other.
+    with tempfile.TemporaryDirectory(
+        prefix="subjoin_", dir=work_dir, ignore_cleanup_errors=True
+    ) as own_dir:
+        n = _fd_safe(n_buckets)
+        left_sub, left_data_schema = _spill_paths_to_subbuckets(
+            nat, left_paths, left_keys, n, own_dir, "rl"
+        )
+        right_sub, right_data_schema = _spill_paths_to_subbuckets(
+            nat, right_paths, right_keys, n, own_dir, "rr"
+        )
+        left_schema = left_data_schema or left_schema
+        right_schema = right_data_schema or right_schema
+        for i in range(n):
+            if left_sub[i] is None and right_sub[i] is None:
+                continue
+            # A missing side becomes a 0-row, schema-bearing input so an outer join still
+            # null-extends the present side (matching the non-spilling reducer's behavior).
+            #
+            # One pair at a time, and measurably so: joining several concurrently in a thread pool
+            # was tried and is 35% *slower* (TPC-H sf100 q3, three runs each: 23.0s serial against
+            # 31.7s at eight-way, and utilization fell from 39% to 32%). `execute_plan` already
+            # spreads a pair across this worker's whole core grant, so Python-level concurrency
+            # only oversubscribes them — the same thread-thrash `engine_config_json` sizes
+            # `parallelism` to avoid.
+            left_b = read_ipc(left_sub[i]) if left_sub[i] else _maybe_empty(left_schema)
+            right_b = read_ipc(right_sub[i]) if right_sub[i] else _maybe_empty(right_schema)
+            with reserve_resident(sum(b.nbytes for b in (*left_b, *right_b))):
+                out = nat.execute_plan(join_ir, [left_b, right_b], engine_config)
+            del left_b, right_b  # the inputs go when their reservation does
+            yield from _hand_out(out)
 
 
 def reduce_join_paths_spilling(*args, **kwargs) -> list[pa.RecordBatch]:
