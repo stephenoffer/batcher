@@ -235,6 +235,36 @@ A query leaves out worker start-up and the driver. Start-up is large on the disk
 
 To reproduce, write the source as below and run `python benchmarks/cluster/cpu_attribution.py` on `dist4`, or with `--device` and `--pip cudf-cu13==26.8.1` on `gpu4`.
 
+## A dense `DISTINCT`'s bitmaps sized to each worker's own keys: `op-distinct-high-card` 59.6 -> 8.4 ms, under DuckDB, and TPC-H q18 23.6 -> 16.4 ms (2026-12-24)
+
+One 64-core Anyscale node, the `single64` shape. Job `dense-distinct-ab` (`prodjob_3hhivkg7bdhyxet4854dtw2wpr`) alternated two engines built from `0545fefc`, one with the change to `bc_runtime::agg::distinct_dense` and one without, and every answer passed the harness's check against DuckDB. It ran three fresh processes per arm, each timing `op-distinct-high-card` (`SELECT DISTINCT l_orderkey FROM lineitem`, sf1) 40 times back to back, then two rounds per arm of twelve distinct, set-operation and grouping cases and TPC-H sf1.
+
+Medians, in milliseconds:
+
+| Case (sf1) | Before | After | DuckDB |
+|---|---:|---:|---:|
+| `op-distinct-high-card`, runs 0-19 of a fresh process (60 per arm) | 52.8 | **8.1** | |
+| `op-distinct-high-card`, runs 20-39 of a fresh process (60 per arm) | 16.3 | **6.6** | |
+| `op-distinct-high-card`, harness | 59.63 | **8.39** | 11.54 |
+| `op-union-distinct` | 15.15 | **9.55** | 17.80 |
+| `op-intersect` | 22.98 | **19.32** | 29.64 |
+| `op-distinct-limit` | 3.15 | **2.38** | 1.86 |
+| TPC-H q18 | 23.59 | **16.44** | 23.88 |
+
+**Why a fresh process was slow.** Before this change, every `DISTINCT` over one dense `Int64` column gave each worker a presence bitmap over the whole key range, 750 KB for sf1's `l_orderkey`, and OR-reduced them pairwise across cores. A fresh allocation is zero pages the kernel maps on first touch. On a clustered key each worker wrote only its own stretch of its bitmap, so the reduce's parallel OR took the faults for the rest, with every core writing the same bitmap behind one page-table lock. Three probes on `0545fefc` measured it:
+
+- `warmup-probe` (`prodjob_ld1cj32y5wr1ebkfejhugsssr5`): the plan and the engine config were byte-identical across 40 runs of a fresh process, so nothing the control plane sent changed.
+- `warmup-probe2` (`prodjob_7fd686vyw35r2gbnqwvv4hl8sk`): the cgroup throttled no period, and the runs over 40 ms spent 1.8-3.5 s of kernel CPU each, against 23-500 ms in the runs under 20 ms. They lasted 17 to 25 runs whether the runs were back to back or 1.2 s apart.
+- `sysprof-distinct` (`prodjob_zelln5vfew16ihysuwuahtbjll`): over the first second after a fresh process's first run, 40.5% of samples were `native_queued_spin_lock_slowpath` under `__pte_offset_map_lock`, reached from page faults (`do_anonymous_page`, `wp_page_copy`) inside the reduce's `zip` over the bitmaps.
+
+The slow mode faded only as the allocator came to hand back memory the process had already touched, which is why the harness's samples for this case, taken after its own warm-up, split into two modes.
+
+**The change.** Each worker's bitmap covers the words its own parts' keys fall in, read from per-part bounds that pass 1 now keeps. The bitmaps then merge in one pass, in which each stripe of the result is written by one task. On a clustered key a worker's bitmap is its own stretch, which it writes itself, and on an unclustered one it is as wide as before. The output is the same set of values, ascending. A new test, `dense_distinct_merges_pieces_over_their_own_ranges`, places pieces that start mid-word, overlap, leave gaps and include an empty part, at pool widths 1 to 64. It fails when the pieces' word offset is computed from the unaligned minimum.
+
+**Checked.** The 26 differential files on distinct, dedup, set operations and the execution-mode and operator matrices: 3,986 passed on each engine, none failed. `bc-interp` and `bc-runtime`'s tests, clippy and fmt passed in the job.
+
+**What did not move.** TPC-H sf1's geomean, after over before, was 0.975; no query other than q18 moved past what its two rounds overlap. `op-except` runs at about 15-20 ms or about 30-35 ms on both engines, so its medians (28.88 before, 30.87 after) compare mixtures of the two modes rather than the change. It is the next case to look at.
+
 ## Whether the CPU figures can be believed: overlap, the learning loop, and workers (2026-12-23)
 
 An audit of the measurements the adaptive code reads. "Before" is `bd0e1517`; "after" is the hardware-measurement change on top of it. `benchmarks/internals/measurement_trust.py` is new and exits non-zero when a check fails. `single64` is a 64-CPU Xeon 8375C whose cgroup grants 45 cores (`cpu.max` `45000000 1000000`), which is why the engine reports 45.
