@@ -278,6 +278,14 @@ The slow mode faded only as the allocator came to hand back memory the process h
 
 **What did not move.** TPC-H sf1's geomean, after over before, was 0.975; no query other than q18 moved past what its two rounds overlap. `op-except` runs at about 15-20 ms or about 30-35 ms on both engines, so its medians (28.88 before, 30.87 after) compare mixtures of the two modes rather than the change. It is the next case to look at.
 
+## A query over in-memory tables no longer asks the chunked executor, which cannot run it: TPC-H sf1 4.7% faster (2026-12-24)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `127e78a0`. Job `ab-chunkgate` (`prodjob_qndr7in1p8m9h5kc4kk11hqup5`) alternated new, base, base, new, new, base, best of the three runs per arm, every answer checked against DuckDB.
+
+`run_chunked` (`python/batcher/api/orchestration/chunked.py`) handed every query whose input cleared 1 MiB to `execute_chunked`. Without control-plane chunks, that executor can stream only a Parquet source read row group by row group. So a query over in-memory tables always came back `None`, after the staged routes had analyzed its plan, deep copies of the IR included. The phase profile of warm TPC-H sf1 queries in memory (`diag-phases-sf1b`, `prodjob_n8adyndgcnlpcl6xde4pwkcuax`, medians of 50 runs) put `core.execute.chunked` at 1.04 ms of q21's 27.6, and at 0.27 to 0.54 ms of q4, q5, q12 and q14. It now asks only when the plan scans a Parquet source.
+
+Base time over new: TPC-H sf1 in memory 1.047, sf10 in memory 1.015. At sf1, q2, q3, q5, q7, q9, q12, q15, q18, q20 and q21 ran 6 to 13% faster, and q14 4% slower. The three base runs lost 4, 4 and 2 queries to DuckDB, and the three new runs lost 1, 3 and 1. q6 lost in every run of both arms. q21 lost in all three base runs and in one new run, at 1.07x.
+
 ## Whether the CPU figures can be believed: overlap, the learning loop, and workers (2026-12-23)
 
 An audit of the measurements the adaptive code reads. "Before" is `bd0e1517`; "after" is the hardware-measurement change on top of it. `benchmarks/internals/measurement_trust.py` is new and exits non-zero when a check fails. `single64` is a 64-CPU Xeon 8375C whose cgroup grants 45 cores (`cpu.max` `45000000 1000000`), which is why the engine reports 45.

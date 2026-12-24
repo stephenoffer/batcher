@@ -74,8 +74,9 @@ CHUNKED_MIN_INPUT_BYTES = 8 << 30
 #: the old bar, and spent 17 ms reading resident plus 30 ms executing for 54 ms in all; read
 #: by the engine's workers it took 16 ms, against DuckDB's 25. One-file reads of 1,000 to
 #: 1,000,000 rows measured the same or faster on the unit path (2.7 vs 2.7 ms, 3.6 vs 4.1 ms,
-#: 8.5 vs 12.4 ms grouped). The floor stays at 1 MiB only so that a query over in-memory
-#: sources -- which never take this path -- does not pay the eligibility checks to find out.
+#: 8.5 vs 12.4 ms grouped). The floor stays at 1 MiB so that a query over a small input does not
+#: pay the eligibility checks to find out; a query over in-memory sources alone, which can never
+#: take this path, does not ask at all (`_reads_parquet`).
 UNITS_MIN_INPUT_BYTES = 1 << 20
 
 
@@ -134,7 +135,7 @@ def run_chunked(
     _MEMORY_REFUSED.set(False)
 
     python_chunks = spill or chunk_worthy(input_bytes)
-    if not (python_chunks or units_worthy(input_bytes)):
+    if not (python_chunks or (units_worthy(input_bytes) and _reads_parquet(sources, opt))):
         return None
 
     phases.begin("core.execute.chunked")
@@ -438,6 +439,21 @@ def _filter_terms(predicate: dict | None) -> list[str] | None:
 def _shared(sources: list[Source], opt: PhysicalPlan, i: int) -> bool:
     """Whether another binding the plan scans reads the same source object as binding `i`."""
     return any(j != i and sources[j] is sources[i] for j in opt.scanned_source_ids())
+
+
+def _reads_parquet(sources: list[Source], opt: PhysicalPlan) -> bool:
+    """Whether the plan scans a source the engine can read row group by row group (`_unit_read`).
+
+    Without control-plane chunks that read is the only one `execute_chunked` can stream, and every
+    route it tries ends there, so a plan over in-memory sources alone always comes back `None`.
+    Asking first spares such a plan the staged routes' analysis, deep copies of its IR included:
+    1.04 ms of a warm TPC-H sf1 q21 in memory, 27.6 ms in all.
+    """
+    from batcher.io.formats.structured.parquet.source import ParquetSource
+
+    return any(
+        type(sources[i]) is ParquetSource for i in opt.scanned_source_ids() if i < len(sources)
+    )
 
 
 def _unit_read(source: Source, projection: list[str] | None, predicate: dict | None):
