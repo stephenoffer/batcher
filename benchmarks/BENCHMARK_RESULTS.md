@@ -277,6 +277,31 @@ python benchmarks/cluster/anyscale/submit.py --name fidelity --shape dist4 \
   --step "sh python benchmarks/cluster/cpu_metrics_fidelity.py"
 ```
 
+## A sortedness check that samples in parallel, and an output merge on the query's own pool: `op-value-counts` under DuckDB, `op-having` 15 -> 12 ms (2026-12-23)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1. Three jobs alternated, on that node, two engines built from main `da5f98fa`, one with the change and one without, and every answer passed the harness's check against DuckDB. `pool-ab` (`prodjob_lhq68f9deq1g772561p14egiar`) and `pool-ab2-guard` (`prodjob_t84xsy3x5czxm7mvvk5zxddlw1`) ran 27 operator cases twice per arm at sf1; the first ran TPC-H sf1 once per arm and the second three times. `bimodal-probe` (`prodjob_dp6nn2yk1iv4jn6iukepqvths5`) ran six processes per arm, each timing three cases 30 times back to back. The first job ran the change without the integer-type check described below; the other two ran it with the check.
+
+Medians of every sample, in milliseconds:
+
+| Case (sf1) | Job | Before | After | DuckDB |
+|---|---|---:|---:|---:|
+| `op-having` | `bimodal-probe`, 180 runs per arm | 14.65 | **11.79** | |
+| `op-having` | `pool-ab2-guard` | 15.1 | **11.8** | 7.5 |
+| `op-value-counts` | `bimodal-probe`, 180 runs per arm | 17.87 | **15.25** | |
+| `op-value-counts` | `pool-ab2-guard` | 18.1 | **14.8** | 17.3 |
+| `op-filter-project` | `pool-ab`, `pool-ab2-guard` | 8.1, 7.5 | **7.4, 6.8** | 4.3, 4.0 |
+| `op-groupby-multi-int` | `pool-ab`, `pool-ab2-guard` | 46.3, 43.6 | **42.5, 41.3** | 49.0, 49.2 |
+
+**The sortedness check.** Before an aggregate partitions its input, `agg_par::key_disjoint_runs` asks whether the key arrives ordered, by reading the bounds of a sample of morsel pairs. It read them one after another, each pair a pass over 256 KiB of key that is not in cache. Probe builds of the earlier main `bd0e1517` with timing markers, which were never committed, measured it: in `phase-probe` (`prodjob_t3z79c3ylngmu4pe7twi6tbdas`) 90 samples took 2,994 µs of the 12.7 ms the engine spent on `op-having`, all of it before declining, since `lineitem`'s `l_suppkey` is not ordered. Read in parallel, as they are now, they took 393 µs in `phase-probe2` (`prodjob_s462pxgf8us7qb3ws9bcgujkjt`). A key that is not `Int64` declines before any sample is sent out, because the first sample always reads morsel 0 and every morsel carries the relation's schema.
+
+**The output merge.** `coalesce_small_batches` runs after the executor returns, outside every pool, so its `par_iter` reached rayon's global pool: a second set of threads beside the engine's, sized by rayon. A merge large enough to fan out now runs on the engine's cached pool at the width the query ran on. `bc-py` passes that width from `prepare_exec` and from the chunked executors.
+
+**Checked.** In `pool-ab`, the full differential suite, 719 files, ran on both engines: the same 52 tests failed on each, on division, decimal rounding, geodesy and string edge cases this change does not reach. In `pool-ab2-guard`, the 89 aggregate, group-by, distinct and execution-matrix files ran on both: the same two failed on each, `test_nan_folds_which_is_a_deliberate_difference_from_duckdb` and one conditional pre-aggregation case. `bc-interp` and `bc-runtime`'s tests, clippy and fmt passed in both jobs.
+
+**What did not move.** TPC-H sf1's geomean, after over before, was 1.002 in `pool-ab` and 1.017 in `pool-ab2-guard`; without q18 the second is 1.007. q18 runs at about 16 ms or about 33 ms on both engines, and one of its three after-rounds sat between the two. The other operator cases read within run-to-run noise in both jobs.
+
+**`op-distinct-high-card` warms up over about 30 runs, on both engines.** `pool-ab2-guard` put this case's after-median at 25.8 ms against 10.1 ms before. `bimodal-probe` shows that is not the change. Run back to back, `DISTINCT l_orderkey` starts at 50-100 ms and settles near 12 ms by the thirtieth run, in every process on both engines, and the two engines' medians over 180 runs each are 34.45 ms before and 35.47 ms after. The route is the same in every run, streaming. What moves is the distinct's own CPU: 3,047 ms on the first run of a process and 233 ms on the thirtieth, for 72.7 and 8.8 ms of operator time. The harness's five samples after its warm-up land wherever that curve has reached, which is why this case's samples split into two modes.
+
 
 ## D2 on eight nodes: the shuffle window learns from its receivers, and a driver's contention cut stops narrowing every worker (2026-12-23)
 

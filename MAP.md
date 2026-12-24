@@ -3287,14 +3287,14 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `bloom.rs` | 231 | Bloom-filter FFI for the distributed runtime join reduction. |
 | `chunked/dictionary.rs` | 78 | The driving scan's group-key-only string columns, handed on dictionary-encoded. |
 | `chunked/late.rs` | 441 | Late materialization for the Parquet driving scan: the plan's own `Filter`, and the runtime join filters the executor places on the scan, as… |
-| `chunked/mod.rs` | 783 | The FFI entry point for streaming one source into the engine chunk by chunk. |
+| `chunked/mod.rs` | 791 | The FFI entry point for streaming one source into the engine chunk by chunk. |
 | `chunked/ranges.rs` | 38 | Skip the row groups a runtime join filter's key range cannot reach. |
 | `chunked/resident.rs` | 152 | The plan's other Parquet scans, read by the engine before it runs instead of by the control plane. |
 | `errors.rs` | 146 | Classified engine exceptions at the PyO3 boundary. |
 | `flight.rs` | 764 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 349 | What the engine's own process knows about its hardware and its allocator. |
 | `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
-| `lib.rs` | 775 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
+| `lib.rs` | 788 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize/mod.rs` | 669 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
 | `normalize/nested.rs` | 230 | Repairs to how a *sliced* nested column crosses the boundary: a sparse union's children on the way in, a list's offsets on the way out. |
 | `pool.rs` | 182 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
@@ -3314,9 +3314,9 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 
 | file | lines | what it is |
 |---|---|---|
-| `agg_par/mod.rs` | 463 | The high-cardinality parallel aggregate: partition first, aggregate once. |
+| `agg_par/mod.rs` | 475 | The high-cardinality parallel aggregate: partition first, aggregate once. |
 | `agg_par/shape.rs` | 392 | How a sample of an aggregate's morsels chooses the aggregate's shape, and sizes it. |
-| `coalesce.rs` | 172 | Merge a result's small batches before it leaves the engine. |
+| `coalesce.rs` | 189 | Merge a result's small batches before it leaves the engine. |
 | `dist.rs` | 715 | Distributed-execution primitives. |
 | `distinct_on_spill.rs` | 142 | Bounded-memory `DISTINCT ON` via grace partitioning. |
 | `error.rs` | 178 | The crate's error type: plan-interpretation failures, plus the expression and runtime errors it wraps from the crates below it. |

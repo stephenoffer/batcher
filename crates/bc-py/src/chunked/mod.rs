@@ -140,7 +140,11 @@ fn chunked_call(
         return Err(err);
     }
     let (out, metrics) = out.map_err(errors::interp_to_pyerr)?;
-    let out = bc_interp::coalesce_small_batches(rebase_nested_offsets(narrow_output(out, &narrow)));
+    let out = bc_interp::coalesce_small_batches(
+        rebase_nested_offsets(narrow_output(out, &narrow)),
+        workers,
+    )
+    .map_err(errors::interp_to_pyerr)?;
     Ok((out.into_iter().map(PyArrowType).collect(), metrics))
 }
 
@@ -653,7 +657,11 @@ pub(crate) fn execute_plan_parquet(
     });
     let (out, metrics) = out.map_err(errors::interp_to_pyerr)?;
     let metrics = metrics.with_query(query_watch);
-    let out = bc_interp::coalesce_small_batches(rebase_nested_offsets(narrow_output(out, &narrow)));
+    let out = bc_interp::coalesce_small_batches(
+        rebase_nested_offsets(narrow_output(out, &narrow)),
+        workers,
+    )
+    .map_err(errors::interp_to_pyerr)?;
     Ok((
         out.into_iter().map(PyArrowType).collect(),
         metrics.to_json(),
