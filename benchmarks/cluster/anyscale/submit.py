@@ -193,7 +193,15 @@ def main() -> None:
     if args.dry_run:
         print(cfg_path.read_text())
         return
-    subprocess.run(["anyscale", "job", "submit", "-f", str(cfg_path)], check=True)
+    # `anyscale job submit` has uploaded the staged copy by the time it returns, so it is garbage
+    # afterwards, whether or not the submit succeeded. Kept, it is a copy of the worktree per job
+    # in the system temp directory: 298 of them held 10 GB on one machine, enough to fill its
+    # disk and fail spilling tests with ENOSPC.
+    try:
+        subprocess.run(["anyscale", "job", "submit", "-f", str(cfg_path)], check=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        cfg_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
