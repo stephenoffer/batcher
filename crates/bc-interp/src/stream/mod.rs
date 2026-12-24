@@ -354,6 +354,8 @@ fn build_node<'a>(plan: &'a RelOp, ctx: Ctx<'a>) -> Result<Morsels<'a>, InterpEr
         // SIMD, so a scalar Cranelift loop has nothing to win on these predicates, and the real
         // cost on this path is in the joins and aggregates rather than the scalar expressions.
         // `par.rs` still compiles, which is where the fused-pipeline shapes make it pay.
+        // Compiling only an `AND` of cheap comparisons, shared by every shard, also lost: TPC-H
+        // q6 slower (`ab-jit` in `benchmarks/BENCHMARK_RESULTS.md`).
         RelOp::Filter { input, predicate } => pipeline::filter_stream(input, predicate, id, ctx),
 
         RelOp::Project { input, exprs } => {

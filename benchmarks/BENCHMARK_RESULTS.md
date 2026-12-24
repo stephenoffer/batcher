@@ -380,6 +380,11 @@ Job `ab-confirm` (`prodjob_sxm4zgs2ncp6ys3qg5jmmm14bh`) then ran the committed c
 
 q5 at sf100 did not move here, so its gain in `ab-gate` is not one to count on. The seven TPC-DS queries the cap changes moved within their spread between runs of one arm.
 
+### Measured, not landed: the streaming filter's JIT for a conjunction of cheap comparisons
+
+In memory, TPC-H q6 at sf10 spends about 35% of its time in `take_native`, the gathers the streaming filter's short circuit makes between conjuncts, and 17% in `int_range`. That was measured with `perf` over 300 warm runs (`diag-q6mem`, `prodjob_anikyze16xgk9c28x2ffran7ek`). The streaming filter never uses the JIT, which does compile q6's predicate into one vectorized pass. So the trial compiled a filter's predicate when it was an `AND` of at least two units no costlier than a comparison, once per query and shared by every shard.
+
+It lost. Job `ab-jit` (`prodjob_riz1rjqubhj6pat8a276dwrgpu`) ran it against `59fbc94a`, new, base, base, new, with every answer matching DuckDB. Base time over new: TPC-H sf1 in memory 0.988, sf10 in memory 0.982, sf10 Parquet 0.995, sf100 1.011; TPC-DS sf10 1.002. q6 at sf10 in memory ran 24.6 and 24.0 ms against 20.4 and 20.3 (DuckDB 13.0-13.2), and at sf1 11.8 and 9.0 against 9.4 and 8.3. One fused pass over every column costs more than the range kernel and the gathers it replaces. The patch is not in the tree.
 
 ## D2 on eight nodes: the shuffle window learns from its receivers, and a driver's contention cut stops narrowing every worker (2026-12-23)
 
