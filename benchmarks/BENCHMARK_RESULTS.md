@@ -1,6 +1,29 @@
 # Batcher CPU benchmark results
 
-## The review's second milestone on eight nodes, continued: a map stage that hung, a preflight that skipped, and cancels that reach the workers (2026-12-23, latest)
+## D2 on eight nodes: the shuffle window learns from its receivers, and a driver's contention cut stops narrowing every worker (2026-12-23, latest)
+
+Eight m5d.4xlarge workers (16 vCPU, 64 GB) under an m6i.2xlarge head that schedules nothing, the `dist8` shape. The commit is `88ebbdfe`: D2 (`b2eeba54`), its merge with main `bd0e1517` (`ec3c1cac`), and the width fix below. The job also uploaded the untracked `benchmarks/cluster/adaptive/` scripts, which the package does not import.
+
+| Job | Commit | Result |
+|---|---|---|
+| `prodjob_yfzys5y9aui9b2fe2wt3qh4esj` | `88ebbdfe` | `test_shuffle_window_learns_only_from_evidence.py`, `test_parallelism_pin.py`, `test_shuffle_window_from_channels.py` and `test_failed_stage_feedback.py`: 43 passed. `tests/differential -k distributed`: 652 passed, 4 skipped, in 82 s. The `map_then_distinct` hang the F5 run recorded did not recur. |
+
+### A contention cut measured on the driver narrowed every worker (`88ebbdfe`)
+
+Carbonite divides the engine's fan-out by the oversubscription it measures on the host it runs on, and an admission slot narrows it to a share of that host's cores. Both set `execution.parallelism`, and `engine_config_json` ships any non-zero value to every worker as an instruction, in place of the worker's own grant. On a cluster the host measured is the head.
+
+Job `util-dist8` (`prodjob_kg6um8wuugt5q4ynmjwqhbkjr4`, `fbe27c38`, same shape, TPC-H read from `s3://ray-benchmark-data/tpch/parquet`, one query at a time) hit it on the first query of each process, while the head was still busy starting up. Fleet CPU is the mean busy share of the eight workers' 128 vCPUs, sampled every 200 ms from `/proc/stat`:
+
+| Run | Decision logged | Wall | Fleet CPU, whole run | Fleet CPU, main phase |
+|---|---|---:|---:|---:|
+| sf100 q1, first | fan-out reduced 6 -> 2, head 2.9x oversubscribed | 15.0 s | 8% | |
+| sf100 q1, second | none | 1.5 s | 64% | |
+| sf1000 q1, first | fan-out reduced 6 -> 3, head 1.5x oversubscribed | 44.2 s | 17% | ~23% |
+| sf1000 q1, second | none | 11.0 s | 78% | ~90% |
+
+`ExecutionConfig.parallelism_sensed` now records that a width was narrowed from the driver's host rather than configured, as `MemoryConfig.max_memory_bytes_sensed` does for memory, and the worker config sizes each worker from its own grant when it is set. A width the user configured is still shipped unchanged. The cluster run above did not exercise the fix: no cut fired in it, because the head was quiet. The evidence is the two cases in `tests/unit/test_parallelism_pin.py`, which drive the real producers and fail at the parent with the worker shipped 2 and 3 threads instead of its 16-core grant.
+
+## The review's second milestone on eight nodes, continued: a map stage that hung, a preflight that skipped, and cancels that reach the workers (2026-12-23)
 
 The M2 series' last distributed changes, after the rebase onto main: a stage of plain Ray tasks runs inside the warm fleet's reservation only when the cluster has no room outside it, and holds a lease on the fleet while it does (`abb02c87`, `af676eb6`); a cancelled map, UDF, write or shuffle stage stops waiting, cancels what has not started and drains what has (`d6e6ac26`, `76350043`); a cancel reaches the engine work already running inside each Flight worker (`b4caeca4`); and a Ray that Batcher did not start gets the package from the first remote it is sent (`a5b7ed42`). CI runs no distributed path, so these are `dist8` jobs, the shape the sections below describe (8 x m5d.4xlarge workers, an m6i.2xlarge head, `anyscale/ray:2.58.0-py311`, `LD_LIBRARY_PATH=/home/ray/anaconda3/lib`), each building the engine in release from the commit it ran. Commits are named by their shas on main; every job but the last ran the same changes before the last rebase onto it.
 
