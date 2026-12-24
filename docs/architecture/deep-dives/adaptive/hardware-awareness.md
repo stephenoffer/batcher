@@ -75,7 +75,7 @@ print(sorted(bt.accelerators()))  # ['backend', 'devices', 'power', 'site']
 Four loops carry hardware behavior from one run into the next, all keyed by the fingerprint:
 
 - **Cost coefficients.** `calibration` fits the per-row coefficients from measured operator times, shrunk toward the shipped defaults in proportion to how little evidence there is.
-- **CPU utilization.** Each operator family's measured utilization overrides its static per-task CPU share, so a CPU-bound family asks for a whole core and an IO-bound one packs several per core.
+- **CPU utilization.** Each operator family's measured utilization overrides its static per-task CPU share, so a CPU-bound family asks for a whole core and an IO-bound one packs several per core. On the streaming executor, where operators interleave, the figure is the whole execution's CPU over its wall clock and threads. A streaming run under 10 ms teaches nothing, and neither does a run that another execution in the same process overlapped.
 - **Read throughput.** Each source's measured read rate becomes a multiplier on its byte cost, relative to the plan's median source. It can change a ranking between sources and never re-scales IO against CPU.
 - **The spill device.** Spilled bytes over operator wall time is a lower bound on the device's throughput, so a high reading can prove a structurally pessimistic storage class wrong and bring its factor down. A low reading proves nothing and changes nothing. The corrected factor never falls below the local-flash floor.
 

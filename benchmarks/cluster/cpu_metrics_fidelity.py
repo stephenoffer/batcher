@@ -29,16 +29,15 @@ shows that route working exactly as written: both drains fire (`record_worker_me
 `drain_worker_metrics`, 64 documents each), every document carries a `query` block, and
 their summed `cpu_ns` reaches `QUERY_END` unchanged -- 51.2 ms in, 51.2 ms out.
 
-The documents themselves are what is small. 128 of them total **0.099 seconds** of worker
-CPU, 0.35-5.23 ms apiece, for a run that burned some 300 CPU-seconds across the fleet. So
-the gap is upstream of the metrics layer: the great majority of the work runs in tasks that
-never produce a metered `ExecMetrics` document, or produce one that accounts for a sliver of
-what the task spent. Localising that further means reading the distributed executor, which
-is mid-rewrite, or instrumenting the Rust engine.
+The documents themselves were what was small: 128 of them totalled 0.099 seconds of worker CPU.
+The map side called engine entry points that produced no `query` block, so its CPU was never
+in any document. Those calls are metered now, and each shuffle worker also reports the process
+CPU its metered calls did not cover while a stage was open on it
+(`dist/executors/ray_runtime/stage_cpu.py`).
 
-The consequence is not a cosmetic gap. It is that Batcher's own metrics cannot answer "how
-much of this cluster did that query use", which is the first question anyone sizing a cluster
-asks, and they answer it *confidently and wrongly* rather than declining.
+Disk-shuffle and plain Ray task routes still report only the sub-plans they meter. The sampled
+figure also covers Ray itself, task start-up and anything else on the nodes, so some shortfall
+here is expected.
 
 Run (needs a Ray cluster and a shared source; see `SOURCE`):
     python benchmarks/cluster/cpu_metrics_fidelity.py

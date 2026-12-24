@@ -414,6 +414,10 @@ class PressureMonitor:
             footprint = probe.cgroup_current_bytes() or probe.process_rss_bytes()
             if footprint is not None:
                 candidates.append(footprint / total)
+            # A container filled by this worker's siblings kills it just the same.
+            outer = probe.outer_cgroup_used_fraction()
+            if outer > 0:
+                candidates.append(outer)
         if candidates:
             return max(candidates)
         # No pool and no process footprint reading — fall back to the machine fraction.

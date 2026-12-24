@@ -1546,7 +1546,12 @@ def _global_window_reason(window: Window) -> str:
 
 
 def _global_row_number_topn(
-    above: list[LogicalPlan], window: Window, sources: list[Source], workers: int, transport: str
+    above: list[LogicalPlan],
+    window: Window,
+    sources: list[Source],
+    workers: int,
+    transport: str,
+    metrics_out: list | None = None,
 ) -> pa.Table | None:
     """`row_number() OVER (ORDER BY ...) <= k` with no `PARTITION BY`, as a mergeable top-N.
 
@@ -1571,7 +1576,7 @@ def _global_row_number_topn(
     if transport == "flight":
         from batcher.dist.flight_sort import execute_topn_flight
 
-        return execute_topn_flight(above, sort, sources, workers)
+        return execute_topn_flight(above, sort, sources, workers, metrics_out)
     from batcher.dist.executors.sort import _distributed_topn
 
     return _distributed_topn(above, sort, sources, workers)
@@ -2334,7 +2339,7 @@ def _dispatch(
 
                 # Small `ORDER BY ... LIMIT k` → mergeable top-N (no shuffle); else full sort.
                 if sort.limit is not None and sort.limit <= _TOPN_MAX_ROWS:
-                    return execute_topn_flight(above, sort, sources, workers)
+                    return execute_topn_flight(above, sort, sources, workers, metrics_out)
                 # `materialize=False` leaves each range bucket on the worker that sorted
                 # it and hands back a `FlightMaterializedSource` over the handles in range
                 # order. A sort is row-preserving, so collecting it is the whole relation
@@ -2411,7 +2416,9 @@ def _dispatch(
                 # mergeable top-N outright; a rank/dense_rank bound is unfused so the
                 # ordered-bucket route below computes the global rank and the filter
                 # re-applies the bound over it.
-                topn = _global_row_number_topn(above, window, sources, workers, transport)
+                topn = _global_row_number_topn(
+                    above, window, sources, workers, transport, metrics_out
+                )
                 if topn is not None:
                     return topn
                 window, bound = _unfuse_rank_limit(window)

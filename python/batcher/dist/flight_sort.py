@@ -45,7 +45,7 @@ from batcher.dist.executors.ray_runtime import (
     map_barrier,
     map_partitions,
     shuffle_partitions,
-    topn_partition,
+    topn_partitions,
 )
 from batcher.dist.executors.ray_runtime.metering import drain_worker_metrics
 from batcher.dist.fleet import acquire_fleet, borrows_session_fleet, release_fleet
@@ -100,6 +100,7 @@ def execute_topn_flight(
     sort: Sort,
     sources: list[Source],
     workers: int,
+    metrics_out: list | None = None,
 ) -> pa.Table:
     """A distributed **top-N** (`ORDER BY ... LIMIT k`) with NO shuffle — mergeable.
 
@@ -132,6 +133,7 @@ def execute_topn_flight(
     merge_ir = _sort_ir(sort, task_scan_ir())
 
     actors, pg, fleet_addrs, workers, owns = acquire_fleet(workers, _shuffle_credits(), cfg_json)
+    failed = False
     try:
         # Partition to the fleet's ACTUAL worker count. `acquire_fleet` may hand back a
         # reused session fleet whose size differs from the requested `workers` (it reassigns
@@ -159,23 +161,16 @@ def execute_topn_flight(
             preserve_order=True,
             worker_addrs=fleet_addrs,
         )
-        refs = [actors[i].local_topn.remote(local_ir, parts[i]) for i in range(workers)]
-
         merged: list = []
-        dead: set[int] = set()
-        for i in range(workers):
-            # In worker order, not arrival order. The fold has to be bounded, but it must
-            # not become *arrival*-ordered: `LIMIT k` over rows that tie at the k-th place
-            # may return any of them, and which ones it returns would then vary run to run
-            # on the same data. Worker order is fixed by the partitioning, so this returns
-            # exactly what the one-shot merge did. Waiting on worker `i` still overlaps the
-            # merge with every later worker's scan, so the serial tail is one merge rather
-            # than `workers` of them.
-            arrived = topn_partition(refs, i, actors, local_ir, parts, dead)
-            refs[i] = None  # drop the ref so the worker's copy can be freed
+        for arrived in topn_partitions(actors, local_ir, parts, current_plan_id()):
             if arrived:
                 merged = list(nat.execute_plan(merge_ir, [merged + arrived], cfg_json))
+    except BaseException:
+        failed = True
+        raise
     finally:
+        # Nothing here is metered per operator, so there is only what it cost to collect.
+        drain_worker_metrics(actors, None, metrics_out, failed=failed)
         release_fleet(actors, pg, owns)
 
     if merged:
@@ -333,7 +328,7 @@ def execute_sort_flight(
             grids, dead = map_barrier(
                 n_sources,
                 lambda host, src: actors[host].sample_quantiles.remote(
-                    map_ir, key_name, probs, parts[src]
+                    map_ir, key_name, probs, parts[src], plan_id=current_plan_id()
                 ),
                 dead=dead,
                 workers=workers,

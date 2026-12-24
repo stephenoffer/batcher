@@ -38,7 +38,7 @@ from .policies import (
     skew_join_salt,
     speculation_policy,
     task_event_options,
-    topn_partition,
+    topn_partitions,
 )
 from .readiness import await_autoscale, resolve_transport
 from .reduce import gather_in_windows, gather_with_backups, run_bucket_reduce
@@ -117,7 +117,7 @@ __all__ = [
     "speculation_policy",
     "task_event_options",
     "task_options",
-    "topn_partition",
+    "topn_partitions",
     "topology_scope",
     "worker_node_memory_bytes",
 ]

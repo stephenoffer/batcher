@@ -46,7 +46,7 @@ class _Method:
     def __init__(self, actor: _FakeActor) -> None:
         self.actor = actor
 
-    def remote(self, _local_ir, _part):
+    def remote(self, _local_ir, _part, plan_id=None):
         self.actor.calls += 1
         return _Ref(self.actor.payload)
 
@@ -74,7 +74,7 @@ def topn(monkeypatch):
     fake.get = _get
     monkeypatch.setitem(sys.modules, "ray", fake)
 
-    from batcher.dist.executors.ray_runtime import topn_partition
+    from batcher.dist.executors.ray_runtime.policies._topn import topn_partition
 
     return topn_partition
 
@@ -179,7 +179,7 @@ def test_the_recomputed_partition_reads_its_own_split(topn):
             actor = self
 
             class _M:
-                def remote(self, local_ir, part):
+                def remote(self, local_ir, part, plan_id=None):
                     seen.append(part)
                     actor.calls += 1
                     return _Ref(actor.payload)

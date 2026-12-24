@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Iterator, Mapping, Sequence
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 
@@ -79,7 +80,8 @@ def record_exec_metrics(
     ops = _ops_of(doc)
     if not ops:
         return
-    _record_op_feedback(sink, ops, batch_size, planned)
+    query = doc.get("query")
+    _record_op_feedback(sink, ops, batch_size, planned, query if isinstance(query, dict) else {})
 
 
 def _ops_of(doc: dict) -> list[dict]:
@@ -133,6 +135,7 @@ def _record_op_feedback(
     ops: list[dict],
     batch_size: int,
     planned: Sequence[PhysicalOp] = (),
+    query: Mapping[str, Any] = MappingProxyType({}),
 ) -> None:
     """Build and record one `OperatorFeedback` per already-parsed `ExecMetrics` op.
 
@@ -142,7 +145,14 @@ def _record_op_feedback(
     is what closes Kyber's cardinality-correction loop. It is omitted by the distributed
     workers, whose `op_id`s address their own sub-plan and cannot be correlated with the
     driver's tree — they still feed the per-`kind` cost calibration.
+
+    `query` is the document's whole-execution block, which `_cpu_utilization` needs and which
+    says whether another execution was running in this process at the time.
     """
+    if query.get("shared"):
+        # The OS counters are process-wide, so an overlapping execution's CPU, memory and I/O
+        # are in every one of these. Rows, times and byte counts are the operator's own.
+        ops = [{k: v for k, v in op.items() if k not in _PROCESS_WIDE} for op in ops]
     # The machine these measurements describe. A worker stamps its *own* fingerprint into the
     # document before shipping it, so a heterogeneous cluster's rows stay attributed to the
     # node that produced them; falling back to this process's fingerprint is right for every
@@ -163,13 +173,20 @@ def _record_op_feedback(
             continue
         try:
             _record_one(
-                sink, op, batch_size, planned, local_fingerprint, local_throttled, local_thermal
+                sink,
+                op,
+                batch_size,
+                planned,
+                local_fingerprint,
+                local_throttled,
+                local_thermal,
+                _cpu_utilization(op, query),
             )
         except Exception:  # measurement must never break a query
             _log.warning("skipped an unreadable operator metrics entry", exc_info=True)
 
 
-def _num(op: dict, key: str, default: float = 0.0) -> float:
+def _num(op: Mapping[str, Any], key: str, default: float = 0.0) -> float:
     """One numeric field of a metrics entry, with `null` read as `default`.
 
     Every counter in the document is optional twice over: an older engine omits the key, and
@@ -196,6 +213,47 @@ def _num(op: dict, key: str, default: float = 0.0) -> float:
 _PLAIN_NUMBERS = (int, float)
 
 
+#: The metrics an operator reads off the operating system, which counts the whole process.
+_PROCESS_WIDE = frozenset(
+    {
+        "cpu_ns",
+        "peak_rss_bytes",
+        "minor_faults",
+        "major_faults",
+        "vol_ctx_switches",
+        "invol_ctx_switches",
+        "io_read_bytes",
+        "io_write_bytes",
+    }
+)
+
+
+def _cpu_utilization(op: dict, query: Mapping[str, Any]) -> float:
+    """The share of its cores `op` kept busy, or `0.0` when nothing measured it.
+
+    On the materializing executor an operator runs alone, so the CPU the process burned
+    meanwhile is its own. On the streaming executor (marked by a `wall_span_ns`) operators
+    interleave and the engine reports *busy time* in `cpu_ns` instead. For a breaker that is
+    the driving thread's wall clock, whatever the pool did under it: a sort recorded exactly
+    ``1 / threads`` however many cores it used. What was measured there is the whole
+    execution, and it is also the figure wanted, since a task's CPU share covers the whole
+    pipeline it runs. An execution another one overlapped has no measurement of its own.
+    """
+    threads = int(_num(op, "threads", 1.0))
+    if _num(op, "wall_span_ns") <= 0:
+        return cpu_utilization(_num(op, "cpu_ns"), _num(op, "elapsed_ns"), threads)
+    if query.get("shared") or _num(query, "wall_ns") < _MIN_UTILIZATION_WALL_NS:
+        return 0.0
+    return cpu_utilization(_num(query, "cpu_ns"), _num(query, "wall_ns"), threads)
+
+
+#: Shortest streaming execution whose utilization is learned from. Below it the pool's wake-up
+#: and the serial set-up are most of the wall clock, so a cheap interactive query would teach
+#: the cluster that its operators leave their cores idle: on 45 cores one aggregate read 0.25
+#: over 1.5 ms, 0.70 over 9.7 ms and 0.78 over 28 ms (`benchmarks/BENCHMARK_RESULTS.md`).
+_MIN_UTILIZATION_WALL_NS = 10_000_000
+
+
 def _record_one(
     sink: FeedbackSink,
     op: dict,
@@ -204,6 +262,7 @@ def _record_one(
     local_fingerprint: str,
     local_throttled: float,
     local_thermal: int,
+    utilization: float = 0.0,
 ) -> None:
     """Transcribe one metrics entry into an `OperatorFeedback` and record it."""
     rows_in = _num(op, "rows_in")
@@ -224,12 +283,7 @@ def _record_one(
             algorithm="spill" if op.get("spilled") else "",
             spill_bytes=int(_num(op, "spill_bytes")),
             peak_rss_bytes=int(_num(op, "peak_rss_bytes")),
-            cpu_utilization=cpu_utilization(
-                _num(op, "cpu_ns"),
-                _num(op, "elapsed_ns"),
-                int(_num(op, "threads", 1.0)),
-                _num(op, "wall_span_ns"),
-            ),
+            cpu_utilization=utilization,
             threads=int(_num(op, "threads")),
             n_input=int(rows_in),
             n_build=int(_num(op, "rows_build")),
@@ -337,7 +391,8 @@ def execute_local_chunked(
     driving: int,
     chunks: Iterator[list[pa.RecordBatch]],
     memory_budget: int,
-) -> list[pa.RecordBatch]:
+    feedback: FeedbackSink | None = None,
+) -> tuple[list[pa.RecordBatch], list[dict], dict]:
     """Execute `plan` in-process with `sources[driving]` pulled from `chunks`.
 
     `sources[driving]` holds only a zero-row batch carrying the driving relation's schema. The
@@ -346,8 +401,9 @@ def execute_local_chunked(
     `MemoryBudgetExceededError` when what the path holds (aggregate state, or the collected rows
     of a plan with no aggregate) outgrows `memory_budget` bytes.
 
-    Per-operator metrics are not collected on this path: its operators run once per chunk, and
-    a count taken from one chunk would teach Kyber a fraction of the real cardinality.
+    One meter spans every chunk, so the operator counts are the query's and not one chunk's; they
+    are recorded into `feedback` as the resident executor records its own. Returns
+    ``(batches, ops, usage)`` as `execute_local_metered` does.
     """
     cfg = active_config()
     engine_cfg = cfg.engine_config_json_with(
@@ -357,7 +413,7 @@ def execute_local_chunked(
     )
     native = engine()
     _ensure_native_tracing(native)
-    return native.execute_plan_chunked(
+    out, metrics_json = native.execute_plan_chunked_metered(
         plan.to_json(),
         sources,
         driving,
@@ -366,6 +422,10 @@ def execute_local_chunked(
         current_query_id() or None,
         memory_budget,
     )
+    ops, usage = _parse_metrics(metrics_json)
+    if feedback is not None and ops:
+        _record_op_feedback(feedback, ops, cfg.execution.morsel_rows, plan.ops, usage)
+    return out, ops, usage
 
 
 def execute_local_parquet(
@@ -382,8 +442,7 @@ def execute_local_parquet(
     Each worker decodes its own row groups and pushes them straight through its pipeline
     (`bc_interp::stream::chunked::execute_units`), so decoding overlaps computing and the driving
     relation is never resident. `sources[driving]` is the zero-row schema carrier; the budget is
-    `execute_local_chunked`'s. Unlike that path every driving row passes through the operators
-    once, so their measured counts are real and are recorded into `feedback` as the resident
+    `execute_local_chunked`'s. The measured counts are recorded into `feedback` as the resident
     executor records its own. Returns ``(batches, ops, usage)`` as `execute_local_metered` does.
 
     `resident_reads` names other sources the engine reads itself, whole, before it runs: for
@@ -415,7 +474,7 @@ def execute_local_parquet(
     )
     ops, usage = _parse_metrics(metrics_json)
     if feedback is not None and ops:
-        _record_op_feedback(feedback, ops, cfg.execution.morsel_rows, plan.ops)
+        _record_op_feedback(feedback, ops, cfg.execution.morsel_rows, plan.ops, usage)
     return out, ops, usage
 
 
@@ -482,5 +541,5 @@ def execute_local_metered(
         # is the FFI crossing in both directions (`QueryUsage.ffi_ms`).
         usage["call_ns"] = call_ns
     if feedback is not None and ops:
-        _record_op_feedback(feedback, ops, cfg.execution.morsel_rows, plan.ops)
+        _record_op_feedback(feedback, ops, cfg.execution.morsel_rows, plan.ops, usage)
     return out, ops, usage

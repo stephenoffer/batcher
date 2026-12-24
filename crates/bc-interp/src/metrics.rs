@@ -13,6 +13,7 @@
 //! optimized plan the same way (`kyber.annotate.annotate_ops` over `plan.walk()`),
 //! so an `op_id` measured here lines up with the operator the planner annotated.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -223,9 +224,132 @@ pub struct QueryMetrics {
     /// Ground truth for how much physical memory the query forced resident, which the
     /// Arrow-size estimates cannot see (scratch, fragmentation, off-pool buffers).
     pub peak_rss_bytes: u64,
+    /// Whether another engine execution ran in this process during this one.
+    ///
+    /// The OS reports process-wide totals, so the figures here are this execution's own only
+    /// while it ran alone. When this is set, `cpu_ns` is an even split of the CPU burned while
+    /// they overlapped, which sums correctly but is not a measurement of this query, and the
+    /// memory, fault and I/O counters are the whole process's. The learning loop skips both.
+    pub shared: bool,
     /// Faults, preemption, and real block-device I/O for the execution as a whole.
     #[serde(flatten)]
     pub hw: HwCounters,
+}
+
+/// The process's CPU time, divided among the engine executions running at each moment.
+///
+/// `getrusage` only reports the whole process. While one execution runs, the delta is its own;
+/// while `n` overlap, nothing says which of them burned it, and handing each the full delta
+/// reported four concurrent queries as using almost twice the CPU the process did. So each
+/// instant's CPU is split evenly among the executions running then. A lone execution still
+/// gets its exact delta, and overlapping ones always add up to what was really used.
+struct CpuLedger {
+    running: u32,
+    /// How many of those will report their CPU in a [`QueryMetrics`].
+    metered: u32,
+    /// Executions ever started, wrapping: how one tells that another came and went inside it.
+    started: u32,
+    /// Process CPU at the last entry, exit or reading.
+    seen_ns: u64,
+    /// CPU one execution would hold had it been running since the ledger began.
+    share_ns: u64,
+    /// CPU credited to metered executions, finished or still running.
+    metered_ns: u64,
+}
+
+static CPU_LEDGER: Mutex<CpuLedger> = Mutex::new(CpuLedger {
+    running: 0,
+    metered: 0,
+    started: 0,
+    seen_ns: 0,
+    share_ns: 0,
+    metered_ns: 0,
+});
+
+impl CpuLedger {
+    /// Credit the CPU burned since the last event to whoever was running through it.
+    fn advance(&mut self, cpu_ns: u64) {
+        if self.running > 0 {
+            let each = cpu_ns.saturating_sub(self.seen_ns) / u64::from(self.running);
+            self.share_ns += each;
+            self.metered_ns += each * u64::from(self.metered);
+        }
+        self.seen_ns = self.seen_ns.max(cpu_ns);
+    }
+
+    /// The ledger, brought up to this instant. A poisoned lock still holds plain counters.
+    fn now() -> MutexGuard<'static, Self> {
+        let mut ledger = CPU_LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+        ledger.advance(rusage::cpu_ns());
+        ledger
+    }
+}
+
+/// The process's CPU so far that no [`QueryMetrics`] reports or will report, in nanoseconds.
+///
+/// A Flight worker adds this to its documents to account for the whole process. It is read
+/// here rather than worked out from the documents, because they arrive when an execution ends:
+/// one still running would have its CPU counted now and reported again later. `0` off unix.
+#[must_use]
+pub fn unmetered_cpu_ns() -> u64 {
+    let ledger = CpuLedger::now();
+    ledger.seen_ns.saturating_sub(ledger.metered_ns)
+}
+
+/// Marks one engine execution as running, for as long as it is held.
+///
+/// Held by every FFI entry point that computes, metered or not: an unmetered execution burns
+/// CPU inside a metered one's window just the same.
+#[must_use = "the execution counts as running only while this is held"]
+pub struct ActiveExecution {
+    started: u32,
+    joined: bool,
+    share_ns: u64,
+    metered: bool,
+    reported_ns: u64,
+}
+
+impl ActiveExecution {
+    /// Count one more execution as running, whose CPU no [`QueryMetrics`] will report.
+    pub fn enter() -> Self {
+        Self::start(false)
+    }
+
+    fn start(metered: bool) -> Self {
+        let mut ledger = CpuLedger::now();
+        ledger.metered += u32::from(metered);
+        let joined = ledger.running > 0;
+        ledger.running += 1;
+        ledger.started = ledger.started.wrapping_add(1);
+        Self {
+            started: ledger.started,
+            joined,
+            share_ns: ledger.share_ns,
+            metered,
+            reported_ns: 0,
+        }
+    }
+
+    /// This execution's CPU, and whether another overlapped it. What it returns is reported.
+    fn report(mut self) -> (u64, bool) {
+        let ledger = CpuLedger::now();
+        self.reported_ns = ledger.share_ns - self.share_ns;
+        let shared = self.joined || ledger.started != self.started;
+        drop(ledger);
+        (self.reported_ns, shared)
+    }
+}
+
+impl Drop for ActiveExecution {
+    fn drop(&mut self) {
+        let mut ledger = CpuLedger::now();
+        ledger.running -= 1;
+        if self.metered {
+            // One that failed reports nothing, so its CPU goes back to the unmetered.
+            ledger.metered -= 1;
+            ledger.metered_ns -= ledger.share_ns - self.share_ns - self.reported_ns;
+        }
+    }
 }
 
 /// A whole-execution measurement in progress. Start it before the executor runs.
@@ -233,7 +357,7 @@ pub struct QueryMetrics {
 /// Public where [`Stopwatch`] is not, because this one is meant to be driven from outside
 /// the crate: `bc-py` wraps the executor call with it, which is the one place that sees every
 /// tier and every hand-off between them.
-pub struct QueryStopwatch(Stopwatch);
+pub struct QueryStopwatch(Stopwatch, ActiveExecution);
 
 impl Default for QueryStopwatch {
     fn default() -> Self {
@@ -245,18 +369,21 @@ impl QueryStopwatch {
     /// Capture the wall clock and every OS counter now.
     #[must_use]
     pub fn start() -> Self {
-        Self(Stopwatch::start())
+        let active = ActiveExecution::start(true);
+        Self(Stopwatch::start(), active)
     }
 
     /// The deltas since [`start`](Self::start).
     #[must_use]
     pub fn finish(self) -> QueryMetrics {
         let wall_ns = self.0.elapsed_ns();
-        let (cpu_ns, peak_rss_bytes, hw) = self.0.measure();
+        let (_, peak_rss_bytes, hw) = self.0.measure();
+        let (cpu_ns, shared) = self.1.report();
         QueryMetrics {
             wall_ns,
             cpu_ns,
             peak_rss_bytes,
+            shared,
             hw,
             ..QueryMetrics::default()
         }
@@ -434,6 +561,18 @@ mod tests {
         if cfg!(unix) {
             assert!(q.cpu_ns > 0, "a busy span must register CPU time on unix");
         }
+    }
+
+    /// Overlap is seen from both sides, and by an execution whose neighbour already finished.
+    ///
+    /// Other tests in this binary start stopwatches of their own, so only the positive cases
+    /// are asserted here; `tests/execution_overlap.rs` has a process to itself for the rest.
+    #[test]
+    fn overlapping_executions_both_report_shared() {
+        let first = QueryStopwatch::start();
+        let second = QueryStopwatch::start();
+        assert!(second.finish().shared, "it started inside another");
+        assert!(first.finish().shared, "another ran inside it");
     }
 
     /// An unattached document reports the whole-execution block as all zeros, which the

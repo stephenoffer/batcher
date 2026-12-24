@@ -69,7 +69,7 @@ mem = bt.Config().memory
 print(mem.soft_limit, mem.hard_limit)  # 0.85 0.9
 ```
 
-The classified fraction is the **maximum** of the control-plane pool's `used / limit`, the engine pool's, and `process_footprint / total`, where the footprint prefers the cgroup's `memory.current` over RSS. A pyarrow buffer or a UDF's tensors are real memory the pool never hears about, and the footprint floor is what stops the monitor reporting NORMAL while the kernel OOM-kills you.
+The classified fraction is the **maximum** of the control-plane pool's `used / limit`, the engine pool's, and `process_footprint / total`, where the footprint prefers the cgroup's `memory.current`, less its reclaimable page cache, over RSS. Shared memory such as Ray's object store counts as used, because the kernel can't drop it. When limits are set at several cgroup levels, the charge is read from the level with the tightest one. The fraction also takes in every outer level with a limit, so a container that other processes have filled counts as pressure too. A pyarrow buffer or a UDF's tensors are real memory the pool never hears about, and the footprint floor is what stops the monitor reporting NORMAL while the kernel OOM-kills you.
 
 :::{dropdown} The Rust levels and the Python monitor
 The Rust pool reports `Pressure { Nominal, Elevated, Critical }`. `Critical` is `used >= limit`; `Elevated` is `used >= limit * soft_bps / 10_000`, with `DEFAULT_SOFT_BPS` of 8000 on an unconfigured pool. On every query `execute_plan` moves that line to `min(memory.soft_limit, memory.hard_limit)`, so the pool's `Elevated` begins at the same byte as the monitor's `SPILL`. The level reaches the control plane as the `pressure` field of `engine_pool_stats()`; nothing in the data plane acts on it.

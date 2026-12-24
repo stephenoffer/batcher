@@ -105,7 +105,9 @@ class KernelMemoryState:
             put to sleep in direct reclaim instead of failing.
         current_bytes: The cgroup's total charge (`memory.current`), cache included.
         anon_bytes: Anonymous memory — the part reclaim cannot give back without swap.
-        file_bytes: Page cache charged here, which the kernel drops before killing anything.
+        file_bytes: Page cache charged here, which the kernel drops before killing anything,
+            except the `shmem_bytes` it also counts.
+        shmem_bytes: Tmpfs and shared memory (Ray's object store), which cannot be dropped.
         slab_bytes: Kernel slab charged here (reclaimable and unreclaimable together).
         swap_current_bytes: Bytes of this cgroup's memory currently swapped out.
         swap_limit_bytes: The cgroup's swap cap (`memory.swap.max`).
@@ -121,6 +123,7 @@ class KernelMemoryState:
     current_bytes: int | None = None
     anon_bytes: int | None = None
     file_bytes: int | None = None
+    shmem_bytes: int | None = None
     slab_bytes: int | None = None
     swap_current_bytes: int | None = None
     swap_limit_bytes: int | None = None
@@ -134,14 +137,15 @@ class KernelMemoryState:
     def unreclaimable_bytes(self) -> int | None:
         """Charge the kernel cannot recover without swapping or killing something.
 
-        `memory.current` minus the page cache. This is the figure the OOM killer effectively
-        acts on, and it is routinely half of `memory.current` on a box that has merely read
-        files — which is why sizing against the raw charge reports a machine as nearly dead
-        when it is idle.
+        `memory.current` minus the droppable page cache. This is the figure the OOM killer
+        effectively acts on, and it is routinely half of `memory.current` on a box that has
+        merely read files — which is why sizing against the raw charge reports a machine as
+        nearly dead when it is idle.
         """
         if self.current_bytes is None:
             return None
-        return max(0, self.current_bytes - (self.file_bytes or 0))
+        cache = max(0, (self.file_bytes or 0) - (self.shmem_bytes or 0))
+        return max(0, self.current_bytes - cache)
 
     @property
     def effective_limit_bytes(self) -> int | None:
@@ -272,6 +276,7 @@ def _read_kernel_state() -> KernelMemoryState:
         current_bytes=_leafmost_bytes("memory.current"),
         anon_bytes=stat.get("anon"),
         file_bytes=stat.get("file"),
+        shmem_bytes=stat.get("shmem"),
         slab_bytes=stat.get("slab"),
         swap_current_bytes=_leafmost_bytes("memory.swap.current"),
         swap_limit_bytes=_tightest("memory.swap.max"),

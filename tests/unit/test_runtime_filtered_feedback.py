@@ -72,9 +72,9 @@ def test_the_engine_lists_the_operators_between_the_filter_and_its_join(monkeypa
     captured: list[list[dict]] = []
     real = executor._record_op_feedback
 
-    def spy(sink, ops, batch_size, planned=()):
+    def spy(sink, ops, *rest):
         captured.append([dict(op) for op in ops])
-        return real(sink, ops, batch_size, planned)
+        return real(sink, ops, *rest)
 
     monkeypatch.setattr(executor, "_record_op_feedback", spy)
     n = 200_000

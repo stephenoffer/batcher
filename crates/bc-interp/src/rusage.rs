@@ -91,6 +91,11 @@ pub(crate) fn sample() -> ResourceSample {
     out
 }
 
+/// Process CPU time (user + system, all threads) in nanoseconds; `0` off unix.
+pub(crate) fn cpu_ns() -> u64 {
+    rusage_sample().cpu_ns
+}
+
 #[cfg(unix)]
 fn rusage_sample() -> ResourceSample {
     use std::mem::MaybeUninit;

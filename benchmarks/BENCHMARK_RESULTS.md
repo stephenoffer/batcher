@@ -1,6 +1,48 @@
 # Batcher CPU benchmark results
 
-## D2 on eight nodes: the shuffle window learns from its receivers, and a driver's contention cut stops narrowing every worker (2026-12-23, latest)
+## Whether the CPU figures can be believed: overlap, the learning loop, and workers (2026-12-23, latest)
+
+An audit of the measurements the adaptive code reads. "Before" is `bd0e1517`; "after" is the hardware-measurement change on top of it. `benchmarks/internals/measurement_trust.py` is new and exits non-zero when a check fails. `single64` is a 64-CPU Xeon 8375C whose cgroup grants 45 cores (`cpu.max` `45000000 1000000`), which is why the engine reports 45.
+
+| Check | Shape | Before | After |
+|---|---|---|---|
+| One query: reported / used by the process | `single64` | 5.98 / 6.00 CPU-s | 5.87 / 5.90 CPU-s |
+| Four queries at once: reported / used | `single64` | 53.64 / 20.71 CPU-s | 21.90 / 21.92 CPU-s |
+| Distributed group-by: reported / sampled on the nodes | `dist4` | 0.000 / 47.3 CPU-s | 21.85 / 45.1 CPU-s |
+
+Jobs: before `prodjob_v2f1zqjv8lr4axi5bbgpxgnjnb` and `prodjob_l3gqhp1rbpars8s3v5mst2ud9g`, after `prodjob_u1w43fqt18mtxvaai5sluhwq31` and `prodjob_wns6rrintxb9expacqjq6npxbd`. Each figure is one run.
+
+A later revision of the change moved the split between metered and unmetered CPU into the engine, because two queries on one Flight worker had been counted twice where they overlapped. The "after" checks were repeated on it: four queries at once reported 21.79 of 21.80 CPU-seconds (`prodjob_peer7zqdnf1hrzm5mjy331rw7z`), and the distributed group-by 21.53 of a sampled 41.3 (`prodjob_hpcvfygw4g4i737k8s3akk8yy6`). The first job also held 4 GiB of tmpfs to see how the kernel accounts for it: `file` and `shmem` in `memory.stat` each rose by 4.00 GiB, so the memory probe now counts shared memory as used. The timings below were taken on the first revision.
+
+A query streamed in chunks reported no usage at all, because its stages ran without the query's profile and one of the two chunk routes was never metered. TPC-H q4 at sf100 on `single64` is one of those. After the fix, four runs of it reported 27.11, 26.15, 23.72 and 25.94 CPU-seconds where the process used 28.08, 26.20, 23.76 and 25.98, and `cores_busy` read 37.5 to 38.4 of the 45 cores (`prodjob_3962rgnl7f9c5fqj8phkbdcw61`). Before it, the same script reported 0.00 CPU-seconds in all four (`prodjob_3yd5vgmin3v697ygqq41ncawhz`).
+
+The extra accounting did not slow TPC-H. Both builds alternated on one `single64` node over sf10 Parquet on local NVMe, four rounds of five repeats each: the geometric mean of the per-query median ratios (after / before) is 0.999, from 0.965 on q20 to 1.014 on q4, and no query's samples separate (`prodjob_pufimstp5ndjvpggqakldr3w44`). `small_query_latency.py` in the same job had all four "105 columns @ 1M rows" readings slower after the change (1.16 to 1.23 ms against 1.11 to 1.14), so it was repeated for twelve alternating rounds: the medians were 1.171 against 1.159 ms with overlapping ranges, and the other six sizes moved between -6.1% and +6.6%, also overlapping (`prodjob_r5zy5hdpabl1m2ww7nfw1fhbnc`). No slowdown is resolved, and one of a percent or so on the smallest queries would not be.
+
+A streaming execution shorter than 10 ms is not learned from, because start-up is most of its wall clock. The same filter and group-by over in-memory rows, median of ten runs on `single64` (`prodjob_7q8hysk87khw7kx171i42f3svh`), shows how far off the short ones read:
+
+| Rows | Wall ms | CPU / (wall x 45 threads) |
+|---:|---:|---:|
+| 1,000,000 | 1.50 | 0.249 |
+| 3,000,000 | 2.33 | 0.388 |
+| 10,000,000 | 4.27 | 0.553 |
+| 30,000,000 | 9.70 | 0.696 |
+| 100,000,000 | 28.25 | 0.777 |
+
+The distributed figure is still about half the sampled one. The sample covers everything on the nodes, Ray included, and nothing here separates that from engine work that goes unreported. Disk-shuffle and plain Ray task routes report only the sub-plans they meter.
+
+The same script asks whether a run of busy queries makes Batcher cut its own fan-out through the load average. It did not in either build: 75 s of back-to-back group-bys held 28 cores busy, `reduced_core_budget()` stayed `None`, and the load per host core peaked at 0.44. That covers one query at a time on a quiet node and nothing else.
+
+To reproduce:
+
+```bash
+python benchmarks/cluster/anyscale/submit.py --name trust --shape single64 \
+  --step "sh python benchmarks/internals/measurement_trust.py"
+python benchmarks/cluster/anyscale/submit.py --name fidelity --shape dist4 \
+  --step "sh python -c \"import batcher as bt; from batcher import col; bt.range(200_000_000).select(a=col('value'), b=(col('value') % 977).cast('float64')).write.parquet('/mnt/cluster_storage/batcher_util_probe')\"" \
+  --step "sh python benchmarks/cluster/cpu_metrics_fidelity.py"
+```
+
+## D2 on eight nodes: the shuffle window learns from its receivers, and a driver's contention cut stops narrowing every worker (2026-12-23)
 
 Eight m5d.4xlarge workers (16 vCPU, 64 GB) under an m6i.2xlarge head that schedules nothing, the `dist8` shape. The commit is `88ebbdfe`: D2 (`b2eeba54`), its merge with main `bd0e1517` (`ec3c1cac`), and the width fix below. The job also uploaded the untracked `benchmarks/cluster/adaptive/` scripts, which the package does not import.
 

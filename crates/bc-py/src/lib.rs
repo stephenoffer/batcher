@@ -86,6 +86,7 @@ fn execute_plan(
         budget,
         materialize_fits,
     } = prepare_exec(plan_json, sources, engine_config, query_id)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let out = py
         .detach(|| {
             if streaming {
@@ -446,6 +447,7 @@ fn execute_plan_aggregated(
     } = prepare_exec(plan_json, sources, engine_config, query_id)?;
     let group_keys = parse_group_keys(group_keys_json)?;
     let aggregates = parse_aggregates(aggregates_json)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let out = py.detach(|| {
         let rows = bc_interp::execute_parallel_with(&plan, &sources, &opts)?;
         // Narrow exactly where `execute_plan` would have, so the aggregate sees the same

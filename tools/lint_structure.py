@@ -39,13 +39,13 @@ DIR_MAX_DEPTH = 5  # directory levels under a package/src root
 # fragment one cohesive family registry. Keyed by posix path relative to the repo root.
 DIR_ALLOW: dict[str, str] = {
     "python/batcher/dist/executors/ray_runtime": (
-        "15 modules against a cap of 12: one per scheduling concern the distributed executor "
+        "16 modules against a cap of 12: one per scheduling concern the distributed executor "
         "separates — topology/scaling, placement capacity, reducer fan-out, placement groups, "
-        "readiness, lifecycle, fault policies, bucket reduce. The extra modules exist "
-        "because `scaling` was exactly at the 500-line limit, so the two caps pull opposite "
-        "ways here; merging any pair back puts a module over the line limit, and nesting a "
-        "package inside this one buys no navigability for modules nothing outside imports "
-        "directly (every caller goes through the package facade)"
+        "readiness, lifecycle, fault policies, bucket reduce, worker CPU accounting. The "
+        "extra modules exist because `scaling` was exactly at the 500-line limit, so the two "
+        "caps pull opposite ways here; merging any pair back puts a module over the line limit, "
+        "and nesting a package inside this one buys no navigability for modules nothing outside "
+        "imports directly (every caller goes through the package facade)"
     ),
     "python/batcher/ml/metrics": (
         "the model-metrics family package, 13 modules against a cap of 12: one module per "

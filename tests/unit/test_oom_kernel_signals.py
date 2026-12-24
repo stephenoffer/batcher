@@ -79,6 +79,14 @@ def test_unreclaimable_charge_excludes_page_cache(monkeypatch, tmp_path):
     assert state.headroom_bytes == 15 * _GIB
 
 
+def test_unreclaimable_charge_includes_shared_memory():
+    """The kernel counts tmpfs as page cache, but cannot drop it."""
+    state = kernel.KernelMemoryState(
+        current_bytes=20 * _GIB, file_bytes=15 * _GIB, shmem_bytes=9 * _GIB
+    )
+    assert state.unreclaimable_bytes == 14 * _GIB
+
+
 def test_an_oom_kill_is_reported_as_history_not_a_forecast(monkeypatch, tmp_path):
     """A non-zero `oom_kill` is proof this container has already died at this size."""
     _fake_cgroup(

@@ -24,6 +24,7 @@ import os
 import time
 
 from batcher._internal.hardware import cgroup_v2_dirs, machine_memory_bytes, read_cgroup_bytes
+from batcher._internal.hardware.cgroup import read_cgroup_stat
 from batcher._internal.hardware.sysfs import read_live_text
 from batcher.config import active_config
 
@@ -36,6 +37,7 @@ __all__ = [
     "cgroup_current_bytes",
     "cgroup_limit_bytes",
     "effective_limit_bytes",
+    "outer_cgroup_used_fraction",
     "proc_meminfo_available",
     "process_file_backed_bytes",
     "process_rss_bytes",
@@ -81,6 +83,16 @@ CGROUP_LIMIT_TTL_SECONDS = 1.0
 # Single-slot TTL cache for the cgroup cap: `(monotonic_deadline, value)`.
 _limit_cache: tuple[float, int | None] | None = None
 
+# Single-slot TTL cache for the limited cgroup levels, on the cap's window:
+# `(monotonic_deadline, respect_high, levels)`. See `_limited_levels`.
+_levels_cache: tuple[float, bool, tuple[tuple[str, int], ...]] | None = None
+
+# Single-slot TTL cache for the other levels' usage: `(monotonic_deadline, usage)`.
+_outer_cache: tuple[float, tuple[tuple[int, int], ...]] | None = None
+
+# Where cgroup v2 is mounted; the level charged when no level carries a limit.
+_V2_ROOT = "/sys/fs/cgroup"
+
 
 def reset_memory_sampling() -> None:
     """Drop every memoized memory reading, so the next sample re-reads the OS.
@@ -93,12 +105,15 @@ def reset_memory_sampling() -> None:
     supposed to refresh never moved.
     """
     global _available_cache, _file_cache_cache, _total_cache, _limit_cache
+    global _levels_cache, _outer_cache
     from batcher.carbonite.memory.kernel import reset_kernel_sampling
 
     _available_cache = None
     _file_cache_cache = None
     _total_cache = None
     _limit_cache = None
+    _levels_cache = None
+    _outer_cache = None
     # `total_memory_bytes` now delegates to the neutral probe, which memoizes the whole
     # ceiling — so clearing only this module's caches would leave it pinned.
     machine_memory_bytes.cache_clear()
@@ -146,8 +161,82 @@ def _read_cgroup_limit_bytes() -> int | None:
     return read_cgroup_bytes("/sys/fs/cgroup/memory/memory.limit_in_bytes")  # cgroup v1
 
 
+def _limited_levels() -> tuple[tuple[str, int], ...]:
+    """Every cgroup v2 level that caps this process, as `(directory, limit)`, tightest first.
+
+    A limit and the usage held against it have to come from the *same* cgroup. The limit was
+    the tightest anywhere in the ancestry while the usage was always the mount root's, and
+    those are different cgroups wherever the process sits below the root: a Ray worker capped
+    in `/sys/fs/cgroup/workers` was charged for everything else in the container, and one
+    under a systemd slice was charged nothing, because the host's root publishes no
+    `memory.current`, so its cap was dropped and admission went by the host's free memory.
+
+    The level's limit is `memory.max`, or `memory.high` where that is lower and the config
+    respects it, matching `effective_limit_bytes`. Cached on `CGROUP_LIMIT_TTL_SECONDS`.
+    """
+    global _levels_cache
+    respect_high = active_config().memory.respect_cgroup_high
+    now = time.monotonic()
+    cached = _levels_cache
+    if cached is not None and now < cached[0] and cached[1] == respect_high:
+        return cached[2]
+    names = ("memory.max", "memory.high") if respect_high else ("memory.max",)
+    levels = []
+    for base in cgroup_v2_dirs():
+        caps = [v for n in names if (v := read_cgroup_bytes(os.path.join(base, n))) is not None]
+        if caps:
+            levels.append((base, min(caps)))
+    # Of two equal limits the outer one (the shorter path) wins: it is charged at least as much.
+    value = tuple(sorted(levels, key=lambda level: (level[1], len(level[0]))))
+    _levels_cache = (now + CGROUP_LIMIT_TTL_SECONDS, respect_high, value)
+    return value
+
+
+def _charged_dir() -> str:
+    """The cgroup v2 directory whose usage is held against the binding limit."""
+    levels = _limited_levels()
+    return levels[0][0] if levels else _V2_ROOT
+
+
+def _outer_usage() -> tuple[tuple[int, int], ...]:
+    """`(limit, unreclaimable usage)` of every limited level *other* than the tightest.
+
+    The tightest limit is not always the one that is nearly full: a worker slice with most of
+    its own cap free can sit in a container its siblings have filled, and the kernel kills at
+    whichever is reached first. Re-sampled on `SAMPLE_TTL_SECONDS`, for the reason
+    `_cgroup_file_cache_bytes` is.
+    """
+    global _outer_cache
+    now = time.monotonic()
+    if _outer_cache is not None and now < _outer_cache[0]:
+        return _outer_cache[1]
+    usage = []
+    for base, limit in _limited_levels()[1:]:
+        total = read_cgroup_bytes(os.path.join(base, "memory.current"))
+        if total is not None:
+            cache = _reclaimable_cache(read_cgroup_stat(base, "memory.stat"))
+            usage.append((limit, max(0, total - cache)))
+    _outer_cache = (now + SAMPLE_TTL_SECONDS, tuple(usage))
+    return _outer_cache[1]
+
+
+def outer_cgroup_used_fraction() -> float:
+    """How full the fullest limited cgroup above the binding one is, `0.0` without one."""
+    return max((used / limit for limit, used in _outer_usage() if limit > 0), default=0.0)
+
+
+def _reclaimable_cache(stat: dict[str, int], cache: str = "file", shmem: str = "shmem") -> int:
+    """The page cache in a `memory.stat` that the kernel can drop, without shared memory.
+
+    The kernel files tmpfs and shared mappings under page cache too, and they are not cache:
+    nothing on disk backs them, so they stay until freed or swapped. Ray's object store is one,
+    so counting it as reclaimable offered a query memory the store was already holding.
+    """
+    return max(0, stat.get(cache, 0) - stat.get(shmem, 0))
+
+
 def _cgroup_file_cache_bytes() -> int:
-    """Page cache charged to this cgroup — `file` (v2) or `total_cache` (v1); 0 if unknown.
+    """Droppable page cache charged to this cgroup, 0 if unknown (see `_reclaimable_cache`).
 
     Re-sampled on `SAMPLE_TTL_SECONDS`, the same window `available_bytes` uses, because
     reading it means opening and line-scanning `memory.stat` (~50 fields) and the two
@@ -170,28 +259,20 @@ def _cgroup_file_cache_bytes() -> int:
 
 def _read_cgroup_file_cache_bytes() -> int:
     """The uncached `memory.stat` read behind `_cgroup_file_cache_bytes`."""
-    for path, key in (
-        ("/sys/fs/cgroup/memory.stat", "file"),
-        ("/sys/fs/cgroup/memory/memory.stat", "total_cache"),
-    ):
-        text = read_live_text(path)
-        if text is None:
-            # Not this cgroup version, or not in a cgroup at all. Both paths being absent
-            # is the normal case off Linux, so trying the next one is the answer rather
-            # than a reportable failure.
-            continue
-        for line in text.splitlines():
-            field, _, raw = line.partition(" ")
-            if field == key:
-                try:
-                    return max(0, int(raw))
-                except ValueError:
-                    return 0
-    return 0
+    # Not this cgroup version, or not in a cgroup at all, reads as an empty mapping. Both being
+    # empty is the normal case off Linux.
+    v2 = read_cgroup_stat(_charged_dir(), "memory.stat")
+    if v2:
+        return _reclaimable_cache(v2)
+    v1 = read_cgroup_stat("/sys/fs/cgroup/memory", "memory.stat")
+    return _reclaimable_cache(v1, "total_cache", "total_shmem")
 
 
 def cgroup_current_bytes() -> int | None:
-    """The cgroup's *unreclaimable* memory, or `None` when not in a cgroup.
+    """The binding cgroup's *unreclaimable* memory, or `None` when not in a cgroup.
+
+    Read from the level whose limit binds (`_limited_levels`), so it is comparable with
+    `effective_limit_bytes`; from the mount root where nothing is limited.
 
     `memory.current` is routinely mistaken for the OOM number, and is not: it counts
     anonymous memory **plus every clean file page the kernel happens to be caching**. Cache is
@@ -201,10 +282,11 @@ def cgroup_current_bytes() -> int | None:
     monitor at ELEVATED, which halves every morsel (`_MORSEL_PRESSURE_FACTORS`) — a 7%
     throughput loss for the whole run, invisible to every correctness test.
 
-    Subtracting `file` costs the guard nothing, because the two are disjoint: what it exists
+    Subtracting the cache costs the guard nothing, because the two are disjoint: what it exists
     to see (the Flight shuffle store, off-pool pyarrow buffers) is **anonymous** and stays
     counted; what is subtracted is cache that was never the engine's. The remainder
-    (anon + slab + sock) is what the kernel cannot get back — the figure the OOM-killer acts on.
+    (anon + shmem + slab + sock) is what the kernel cannot get back — the figure the OOM-killer
+    acts on.
     """
     total = _cgroup_total_bytes()
     if total is None:
@@ -230,7 +312,10 @@ def _cgroup_total_bytes() -> int | None:
     if _total_cache is not None and now < _total_cache[0]:
         return _total_cache[1]
     value: int | None = None
-    for path in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+    for path in (
+        os.path.join(_charged_dir(), "memory.current"),
+        "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+    ):
         value = read_cgroup_bytes(path)
         if value is not None:
             break
@@ -262,7 +347,8 @@ def cap_to_cgroup_headroom(host_available: int) -> int:
     current = cgroup_current_bytes()
     if current is None:
         return host_available
-    return min(host_available, max(0, limit - current))
+    rooms = [max(0, cap - used) for cap, used in ((limit, current), *_outer_usage())]
+    return min(host_available, *rooms)
 
 
 def effective_limit_bytes() -> int | None:

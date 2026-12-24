@@ -173,8 +173,8 @@ def execute_chunked(
         input_bytes_of: Maps a source id to its projected input bytes; picks the driving one.
         python_chunks: Whether a source the engine cannot read itself may be streamed from the
             control plane in chunks. Without it only the engine's own row-group read is tried.
-        feedback: Where the engine's row-group read records its per-operator metrics.
-        profile: The query's profile, which the row-group read hands those metrics to as well.
+        feedback: Where the engine records its per-operator metrics.
+        profile: The query's profile, which is handed those metrics and what the run cost.
 
     Returns:
         The result batches, or `None` when no source can stream itself, the engine cannot run
@@ -182,6 +182,7 @@ def execute_chunked(
     """
     from batcher.dist.spill.scratch import iter_spill_chunks, spill_chunk_bytes
 
+    run_stage = _stage_runner(python_chunks, profile)
     # Always the largest source, never the one that would need no join swapped: the choice has
     # to be the same for a query and every subquery the control plane evaluates first, because
     # TPC-H q15 compares a grouped `sum` for *equality* with a `max` of the same sums, and two
@@ -197,12 +198,7 @@ def execute_chunked(
             sources,
             opt,
             input_bytes_of,
-            lambda srcs, stage: execute_chunked(
-                srcs,
-                stage,
-                lambda i: projected_input_bytes(srcs, stage.source_projections, [i]),
-                python_chunks=python_chunks,
-            ),
+            run_stage,
         )
         if staged is not None:
             return staged
@@ -212,12 +208,7 @@ def execute_chunked(
         sources,
         opt,
         input_bytes_of,
-        lambda srcs, stage: execute_chunked(
-            srcs,
-            stage,
-            lambda i: projected_input_bytes(srcs, stage.source_projections, [i]),
-            python_chunks=python_chunks,
-        ),
+        run_stage,
         _held_limit(),
     )
     if built is not None:
@@ -228,12 +219,7 @@ def execute_chunked(
         sources,
         opt,
         input_bytes_of,
-        lambda srcs, stage: execute_chunked(
-            srcs,
-            stage,
-            lambda i: projected_input_bytes(srcs, stage.source_projections, [i]),
-            python_chunks=python_chunks,
-        ),
+        run_stage,
         _held_limit(),
     )
     if held is not None:
@@ -276,12 +262,15 @@ def execute_chunked(
                 feedback,
                 {i: read for i, (_, read) in native.items()},
             )
-            if profile is not None:
-                profile.metric_ops = ops
-                profile.record_usage(usage)
-            return out
-        chunks = iter_spill_chunks(sources[driving], projection, predicate, spill_chunk_bytes())
-        return core.execute_local_chunked(opt, resident, driving, chunks, _held_budget())
+        else:
+            chunks = iter_spill_chunks(sources[driving], projection, predicate, spill_chunk_bytes())
+            out, ops, usage = core.execute_local_chunked(
+                opt, resident, driving, chunks, _held_budget(), feedback
+            )
+        if profile is not None:
+            profile.metric_ops = ops
+            profile.record_usage(usage)
+        return out
     except Exception as exc:
         if type(exc).__name__ != "MemoryBudgetExceededError":
             raise
@@ -289,7 +278,7 @@ def execute_chunked(
         # The build sides outgrew the envelope: try the plan in passes that each hold a slice
         # of its largest build (`chunked_sideways.run_partitioned_build`) before handing it to
         # the out-of-core route, which spills every join. Never from inside a pass.
-        return _partitioned(sources, opt, input_bytes_of, python_chunks, str(exc))
+        return _partitioned(sources, opt, input_bytes_of, run_stage, str(exc))
 
 
 #: Relational operators a staged build side may hold. Row-wise only, so its output is a subset
@@ -482,7 +471,30 @@ _PARTITIONING: ContextVar[bool] = ContextVar("batcher_partitioning", default=Fal
 _BUDGET_MESSAGE = re.compile(r"\((\d+) bytes\) exceeds the memory budget \((\d+) bytes\)")
 
 
-def _partitioned(sources, opt, input_bytes_of, python_chunks: bool, message: str):
+def _stage_runner(python_chunks: bool, profile):
+    """Runs one stage of a staged plan on the chunked path, adding what it cost to `profile`.
+
+    Only the cost. A stage's operators are numbered against the stage's own plan, so its counts
+    would land on whichever of the query's operators share those ids.
+    """
+
+    def run(srcs: list[Source], stage: PhysicalPlan) -> list[pa.RecordBatch] | None:
+        own = None if profile is None else type(profile)()
+        out = execute_chunked(
+            srcs,
+            stage,
+            lambda i: projected_input_bytes(srcs, stage.source_projections, [i]),
+            python_chunks=python_chunks,
+            profile=own,
+        )
+        if own is not None:
+            profile.usage = profile.usage.merged(own.usage)
+        return out
+
+    return run
+
+
+def _partitioned(sources, opt, input_bytes_of, run_stage, message: str):
     """`run_partitioned_build` for a build-side budget refusal, or `None`."""
     found = _BUDGET_MESSAGE.search(message)
     if found is None or "join build sides" not in message or _PARTITIONING.get():
@@ -493,12 +505,7 @@ def _partitioned(sources, opt, input_bytes_of, python_chunks: bool, message: str
             sources,
             opt,
             input_bytes_of,
-            lambda srcs, stage: execute_chunked(
-                srcs,
-                stage,
-                lambda i: projected_input_bytes(srcs, stage.source_projections, [i]),
-                python_chunks=python_chunks,
-            ),
+            run_stage,
             int(found.group(1)),
             int(found.group(2)),
         )

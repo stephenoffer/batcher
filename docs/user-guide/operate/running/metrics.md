@@ -76,6 +76,11 @@ platform reports every counter, and the engine's streaming executor interleaves 
 operators, so per-operator hardware figures are zero there by design. The `cpu`, `memory`,
 and `io` roll-ups are measured across the whole execution and hold on every tier.
 
+The operating system counts a process, not a query. When queries overlap in one process, the
+CPU burned while they overlap is split evenly between them, so their totals add up to what the
+process used. The memory, fault, and I/O counters aren't split: each overlapping query reports
+the whole process's.
+
 ## What the job produced
 
 `rows` and `bytes` count what a job read. `writes` counts what it committed, which for an

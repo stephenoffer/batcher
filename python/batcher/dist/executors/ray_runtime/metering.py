@@ -214,15 +214,24 @@ class MetricsBuffer:
     only where a query carries on past a failed stage under the same id: inside a distributed
     `iter_batches` stream or write, whose one id spans a worker-loss retry and any `collect`
     run in the loop. A plain `collect` takes a fresh id for every attempt.
+
+    What a dropped document *cost* is kept, and handed over at the drain as one document with
+    no operators. The engine counts that CPU as reported (`bc_interp::unmetered_cpu_ns`), so
+    nothing else would add it to the query's total.
     """
 
     #: Poisoned plan ids remembered per actor. A plan id is minted per query, so only the
     #: most recent failures can still have work in flight.
     _POISONED_KEPT = 64
 
+    #: Plans whose dropped cost is held at once. A query that is over never drains its own.
+    _DROPPED_KEPT = 64
+
     def __init__(self, maxlen: int) -> None:
         self._documents: deque[tuple[int | None, str]] = deque(maxlen=maxlen)
         self._poisoned: deque[int] = deque(maxlen=self._POISONED_KEPT)
+        # Plan id -> CPU and wall nanoseconds of the documents dropped since its last drain.
+        self._dropped: dict[int | None, tuple[int, int]] = {}
         self._lock = threading.Lock()
 
     def sink(self, plan: int | None) -> Callable[[str], None]:
@@ -236,11 +245,31 @@ class MetricsBuffer:
         """
 
         def report(document: str) -> None:
+            if not document:
+                return
             with self._lock:
-                if document and plan not in self._poisoned:
-                    self._documents.append((plan, document))
+                if plan in self._poisoned:
+                    self._drop(plan, document)
+                    return
+                if len(self._documents) == self._documents.maxlen:
+                    self._drop(*self._documents.popleft())
+                self._documents.append((plan, document))
 
         return report
+
+    def _drop(self, plan: int | None, document: str) -> None:
+        """Keep only what a document says its execution cost. Call with the lock held."""
+        try:
+            query = json.loads(document).get("query") or {}
+            cost = int(query.get("cpu_ns") or 0), int(query.get("wall_ns") or 0)
+        except (ValueError, TypeError, AttributeError):
+            return
+        if cost[0] <= 0:
+            return
+        cpu, wall = self._dropped.pop(plan, (0, 0))
+        if len(self._dropped) >= self._DROPPED_KEPT:
+            del self._dropped[next(iter(self._dropped))]
+        self._dropped[plan] = cpu + cost[0], wall + cost[1]
 
     def drain(self, plan: int | None = None, poison: bool = False) -> list[str]:
         """Hand over a query's documents reported since its last drain, oldest first.
@@ -253,20 +282,27 @@ class MetricsBuffer:
             poison: The query's stage failed: also drop whatever it reports from now on.
 
         Returns:
-            The documents; empty when no metered call of the query has reported.
+            The documents, then one holding the cost of any that were dropped; empty when no
+            metered call of the query has reported.
         """
         with self._lock:
             if poison and plan is not None and plan not in self._poisoned:
                 self._poisoned.append(plan)
+            marks = list(self._dropped) if plan is None else [plan]
+            costs = [self._dropped.pop(mark) for mark in marks if mark in self._dropped]
+            dropped = [
+                json.dumps({"ops": [], "query": {"cpu_ns": cpu, "wall_ns": wall}})
+                for cpu, wall in costs
+            ]
             if plan is None:
                 out = [document for _plan, document in self._documents]
                 self._documents.clear()
-                return out
+                return out + dropped
             out = [document for mark, document in self._documents if mark == plan]
             kept = [(mark, document) for mark, document in self._documents if mark != plan]
             self._documents.clear()
             self._documents.extend(kept)
-            return out
+            return out + dropped
 
 
 def drain_worker_metrics(

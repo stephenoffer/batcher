@@ -30,6 +30,7 @@ fn fold_detached(
 ) -> PyResult<PyArrowType<RecordBatch>> {
     let group_keys = parse_group_keys(group_keys_json)?;
     let aggregates = parse_aggregates(aggregates_json)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let out = py.detach(|| {
         let batches = unwrap_batches(batches)?;
         Ok::<_, PyErr>(fold(&group_keys, &aggregates, &batches).map_err(|e| e.to_string()))

@@ -330,10 +330,17 @@ fn allocator_rss() -> u64 {
     rss as u64
 }
 
+/// This process's CPU that no metered execution reports (`bc_interp::unmetered_cpu_ns`).
+#[pyfunction]
+fn unmetered_cpu_ns() -> u64 {
+    bc_interp::unmetered_cpu_ns()
+}
+
 /// Register the hardware and allocator introspection surface on the extension module.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(engine_hardware, m)?)?;
     m.add_function(wrap_pyfunction!(engine_pinning_order, m)?)?;
+    m.add_function(wrap_pyfunction!(unmetered_cpu_ns, m)?)?;
     m.add_function(wrap_pyfunction!(engine_numa_map, m)?)?;
     m.add_function(wrap_pyfunction!(allocator_stats, m)?)?;
     m.add_function(wrap_pyfunction!(allocator_collect, m)?)?;

@@ -475,7 +475,11 @@ impl Run<'_> {
         let jit = std::sync::OnceLock::new();
         let mut partials: Vec<agg::Partial> = Vec::new();
         let mut state_bytes = 0usize;
+        let mut rows_in = 0u64;
+        // The producer's time is the source's, not the aggregate's, so it is left out.
+        let mut busy = std::time::Duration::ZERO;
         loop {
+            let t = std::time::Instant::now();
             self.opts.check_cancelled()?;
             self.opts.check_memory()?;
             let views = self.shard_views(srcs);
@@ -484,17 +488,17 @@ impl Run<'_> {
                     .par_iter()
                     .map(|view| {
                         let ctx = Ctx::new(view, &cache, meter, self.budget);
-                        Ok(fold_partials(
+                        fold_partials(
                             masked_stream(input, ctx, group_keys.is_empty())?,
                             group_keys,
                             aggregates,
                             &jit,
-                        )?
-                        .0)
+                        )
                     })
                     .collect::<Result<Vec<_>, InterpError>>()
             })?;
-            let folded: Vec<agg::Partial> = folded.into_iter().flatten().collect();
+            rows_in += folded.iter().map(|(_, rows)| rows).sum::<u64>();
+            let folded: Vec<agg::Partial> = folded.into_iter().flat_map(|(p, _)| p).collect();
             if !folded.is_empty() {
                 // One partial per chunk: the shards' states merged while they are small, so what
                 // is held across chunks is bounded by the groups, not by chunks times workers.
@@ -508,6 +512,7 @@ impl Run<'_> {
                 self.over_budget(state_bytes, "the chunked aggregate does not spill")?;
                 partials.push(merged);
             }
+            busy += t.elapsed();
             match next_chunk().transpose()? {
                 Some(chunk) => srcs[self.driving] = chunk,
                 None => break,
@@ -521,8 +526,13 @@ impl Run<'_> {
             empty[self.driving] = self.carrier.clone();
             return crate::execute(node, &empty);
         }
-        self.pool
-            .install(|| combine_and_finalize(&partials, group_keys, aggregates))
+        let t = std::time::Instant::now();
+        let out = self
+            .pool
+            .install(|| combine_and_finalize(&partials, group_keys, aggregates))?;
+        let ns = (busy + t.elapsed()).as_nanos() as u64;
+        drive::note_aggregate(meter, node, rows_in, state_bytes, &out, &jit, ns);
+        Ok(out)
     }
 
     /// Run every chunk through the spine and keep its rows, in chunk and shard order.
@@ -630,19 +640,8 @@ impl Run<'_> {
         let out = self
             .pool
             .install(|| combine_and_finalize(&partials, group_keys, aggregates))?;
-        if let Some(m) = meter {
-            if let Some(compiled) = folded.jit.get() {
-                m.note_backend(m.id(node), compiled.backend_tag());
-            }
-            m.breaker(
-                m.id(node),
-                folded.rows_in,
-                0,
-                state as u64,
-                &out,
-                t.elapsed().as_nanos() as u64,
-            );
-        }
+        let ns = t.elapsed().as_nanos() as u64;
+        drive::note_aggregate(meter, node, folded.rows_in, state, &out, &folded.jit, ns);
         Ok(out)
     }
 
@@ -777,7 +776,7 @@ mod tests {
     use bc_ir::{AggFunc, AggregateItem, JoinOutputCol, JoinSide, JoinType, ProjectionItem, RelOp};
 
     use super::orient::{orient_counted, original_ids};
-    use super::{chunkable, execute_chunked, execute_units, post_ids};
+    use super::{chunkable, execute_chunked, execute_chunked_metered, execute_units, post_ids};
     use crate::error::InterpError;
     use crate::par::ExecOptions;
 
@@ -1400,5 +1399,41 @@ mod tests {
         assert_eq!(none, 0);
         let identity = original_ids(&original, &same, 0);
         assert_eq!(identity, (0..identity.len() as u32).collect::<Vec<_>>());
+    }
+
+    /// The aggregate the chunks drive is metered once, over all of them. It was missing, so the
+    /// query's group count never reached the learning loop on this path.
+    #[test]
+    fn the_aggregate_over_the_chunks_is_metered_across_all_of_them() {
+        let node = RelOp::Aggregate {
+            input: Box::new(RelOp::Scan { source_id: 0 }),
+            group_keys: vec![ProjectionItem {
+                alias: "k".into(),
+                expr: Expr::Col { name: "k".into() },
+            }],
+            aggregates: vec![agg_item(AggFunc::Sum, Some("v"), "s")],
+        };
+        let sources = vec![vec![fact(0, 0)]];
+        let mut chunks = (0..4).map(|i| Ok(vec![fact(i * 1000, (i + 1) * 1000)]));
+        let (out, metrics) = execute_chunked_metered(
+            &node,
+            &sources,
+            0,
+            &mut || chunks.next(),
+            4,
+            0,
+            &ExecOptions::default(),
+        )
+        .unwrap();
+        let rows: usize = out.iter().map(RecordBatch::num_rows).sum();
+        let agg = metrics
+            .ops
+            .iter()
+            .find(|o| o.kind == "aggregate")
+            .expect("the aggregate is metered");
+        assert_eq!((agg.op_id, agg.rows_in), (0, 4000));
+        // 97 keys and the null group.
+        assert_eq!((agg.rows_out, rows), (98, 98));
+        assert!(agg.elapsed_ns > 0 && agg.peak_bytes > 0);
     }
 }

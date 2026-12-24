@@ -36,6 +36,7 @@ from batcher.kyber.cost.fabric import measured_fabric_gbps
 if TYPE_CHECKING:
     from batcher.config import Config
     from batcher.config.config import ShuffleTlsConfig
+    from batcher.dist.executors.ray_runtime.stage_cpu import StageCpu
 
 __all__ = [
     "_FlightWorker",
@@ -193,7 +194,15 @@ def _use_plan(plan_id: int | None) -> None:
     """
     if plan_id is not None:
         set_current_plan_id(plan_id)
+        _stage_cpu().open(plan_id)
     _cancel_key.set(None if plan_id is None else _plan_cancel_key(plan_id))
+
+
+def _stage_cpu() -> StageCpu:
+    """This worker's CPU accounting, imported late: `ray_runtime` imports this module."""
+    from batcher.dist.executors.ray_runtime.stage_cpu import stage_cpu
+
+    return stage_cpu()
 
 
 def _plan_cancel_key(plan_id: int) -> str:
@@ -224,7 +233,8 @@ def _call_cancel_key() -> str | None:
 
 
 def _forget_plan(plan_id: int) -> None:
-    """Close `plan_id`'s cancel registration, once the query that owned it is over."""
+    """Close `plan_id`'s registrations, once the query that owned them is over."""
+    _stage_cpu().end(plan_id)
     with _PLAN_KEYS_LOCK:
         if plan_id in _PLAN_KEYS:
             _PLAN_KEYS.discard(plan_id)
@@ -578,9 +588,15 @@ try:
                     later (`MetricsBuffer`).
 
             Returns:
-                The documents, oldest first. Empty when this worker ran no metered sub-plan.
+                The documents, oldest first, then one with no operators holding the CPU the
+                stage used outside them (`StageCpu`). Empty when this worker did nothing.
             """
-            return self._metrics.drain(plan, poison)
+            documents = self._metrics.drain(plan, poison)
+            if plan is not None:
+                rest = _stage_cpu().unreported(plan, documents)
+                if rest:
+                    documents.append(rest)
+            return documents
 
         @ray.method(concurrency_group="control")
         def channel_evidence(self, plan: int, poison: bool = False) -> dict | None:
@@ -1237,7 +1253,7 @@ try:
                     buckets[r] = []
             return self.session.addr
 
-        def heavy_hitters(self, sub_ir, key_name, partition, fraction):
+        def heavy_hitters(self, sub_ir, key_name, partition, fraction, plan_id=None):
             """This split's heavy-hitter values of `key_name`, with its row count.
 
             The join-skew detection pre-pass: each worker runs Misra-Gries over its **own**
@@ -1247,7 +1263,7 @@ try:
             (`skew.sample_heavy_hitters`), and salting is result-preserving either way, so a
             miss costs a hot reducer and an extra key a little fan-out, never a row.
             """
-            _use_plan(None)
+            _use_plan(plan_id)
             from batcher.dist.executors.partition_io import iter_partition_descriptor
             from batcher.dist.skew import sample_heavy_hitters
 
@@ -1679,7 +1695,7 @@ try:
             self.session.publish(ticket, out)
             return (self.session.addr, ticket, sum(b.num_rows for b in out), out[0].schema)
 
-        def local_topn(self, plan_ir, partition, merge_ir=None):
+        def local_topn(self, plan_ir, partition, merge_ir=None, plan_id=None):
             """Run `plan_ir` (the map prefix + sort + limit) on this worker's own split and
             return its local top-N rows — no shuffle. For a top-N (`ORDER BY ... LIMIT k`)
             the global answer is the top-N of the union of per-worker top-Ns, so each
@@ -1693,6 +1709,7 @@ try:
             rows at 1B scale just to pick 100: ~25 GB, an OOM-killed actor, and 130 s for a
             100-row answer.
             """
+            _use_plan(plan_id)
             nat = engine()
             from batcher.dist.executors.partition_io import (
                 iter_partition_descriptor,
@@ -1708,13 +1725,14 @@ try:
                 nat, plan_ir, merge_ir, iter_partition_descriptor(partition), self._engine_config
             )
 
-        def sample_quantiles(self, map_ir, key_name, probs, partition):
+        def sample_quantiles(self, map_ir, key_name, probs, partition, plan_id=None):
             """Sample this split's leading-key distribution as a small quantile grid.
 
             Each worker samples its *own* split — the input is never read on the
             driver. The grid (a few floats) plus the row count go back; the driver
             merges them into range boundaries. Stateless w.r.t. the shuffle session.
             """
+            _use_plan(plan_id)
             nat = engine()
             from batcher.dist.executors.partition_io import (
                 read_partition_descriptor,

@@ -48,7 +48,9 @@ pub use bc_expr::sniff_mime;
 pub use bc_runtime::agg::spill::SpillCodec;
 pub use coalesce::coalesce_small_batches;
 pub use error::{InterpError, SetOpConflict};
-pub use metrics::{ExecMetrics, OpMetric, QueryMetrics, QueryStopwatch};
+pub use metrics::{
+    unmetered_cpu_ns, ActiveExecution, ExecMetrics, OpMetric, QueryMetrics, QueryStopwatch,
+};
 pub use par::{
     auto_width, execute_parallel, execute_parallel_with, execute_parallel_with_metrics,
     install_on_pool, spawn_on_every_pool_thread, ExecOptions,

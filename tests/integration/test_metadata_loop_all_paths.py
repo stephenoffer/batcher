@@ -12,6 +12,7 @@ above, and the three spill routes returned early, recording almost nothing.
 
 from __future__ import annotations
 
+import numpy as np
 import pyarrow as pa
 import pytest
 
@@ -122,15 +123,18 @@ def test_native_path_reports_a_measured_cpu_utilization_not_a_constant():
     pool's `threads` is exactly ``1 / threads`` — the truthful answer, and measured. Asserting
     that *no* operator may show it therefore fails on every query containing an aggregate
     while still not distinguishing the constant from a measurement; the two conditions below
-    do distinguish it. Measured here: aggregate 1/25, filter 0.154, scan 0.00006.
+    do distinguish it.
+
+    A streaming execution under 10 ms is deliberately left unmeasured, because start-up is most
+    of it: this aggregate read 0.25 at 1M rows (1.5 ms) and 0.78 at 100M on 45 cores. So the
+    sort is here to run long enough to be measured on a fast machine (38 ms on that one).
     """
     hub = core.default_hub()
     before = _op_stats_count(hub)
-    n = 1_000_000
-    t = pa.table({"cuk": [i % 17 for i in range(n)], "cuv": list(range(n))})
-    # A filter as well as the aggregate, so the query spans operators whose utilizations
-    # must *differ* — which is the property the fabricated constant cannot have.
-    bt.from_arrow(t).filter(col("cuv") > 10).group_by("cuk").agg(s=col("cuv").sum()).collect()
+    values = np.arange(10_000_000)
+    kept = bt.from_arrow(pa.table({"cuk": values % 17, "cuv": values})).filter(col("cuv") > 10)
+    kept.group_by("cuk").agg(s=col("cuv").sum()).collect()
+    kept.sort("cuk").collect()
     rows = [r for rs in hub.op_stats_by_kind().values() for r in rs]
     assert len(rows) > before, "this query's operator feedback was recorded"
     utils = [r.get("cpu_utilization") for r in rows]

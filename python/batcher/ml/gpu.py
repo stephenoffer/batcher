@@ -1338,9 +1338,9 @@ class SustainedUtilization:
             return None
         samples = self._window_end[1] - self._window_start[1]
         if samples <= 0:
-            # The whole stage finished inside one sampling interval, so there is no window to
-            # average. A single reading is still better than nothing for the packing decision.
-            return self._peak
+            # The whole run finished inside one sampling interval, so it measured nothing. The
+            # peak is no substitute: with no sample in this window it came from another run.
+            return None
         return max(0.0, min(1.0, (self._window_end[0] - self._window_start[0]) / samples))
 
     def drain(self) -> float | None:

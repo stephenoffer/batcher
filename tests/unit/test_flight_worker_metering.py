@@ -219,3 +219,28 @@ def test_the_buffer_keeps_the_newest_documents():
     for kind in ("sort", "window", "distinct"):
         buffer.sink(1)(_doc(kind))
     assert buffer.drain(1) == [_doc("window"), _doc("distinct")]
+
+
+def test_a_dropped_document_still_costs_its_query_what_it_cost():
+    """The engine counts metered CPU as reported, so dropping the document would lose it."""
+
+    def spent(cpu: int) -> str:
+        return json.dumps({"ops": [{"kind": "sort"}], "query": {"cpu_ns": cpu, "wall_ns": 1}})
+
+    def total(documents: list[str]) -> int:
+        return sum(json.loads(d)["query"]["cpu_ns"] for d in documents)
+
+    buffer = MetricsBuffer(2)
+    for _ in range(100):
+        buffer.sink(1)(spent(10))
+    buffer.sink(2)(spent(7))  # evicts one of query 1's, and costs it nothing
+    first = buffer.drain(1)
+    assert total(first) == 1000
+    assert json.loads(first[-1])["ops"] == [], "a dropped operator must not be learned from"
+    assert total(buffer.drain(2)) == 7
+    assert buffer.drain(1) == []
+
+    late = buffer.sink(1)
+    buffer.drain(1, poison=True)
+    late(spent(10))
+    assert total(buffer.drain(1)) == 10

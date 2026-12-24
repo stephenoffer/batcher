@@ -163,7 +163,7 @@ def execute_global_window_flight(
             grids, dead = map_barrier(
                 workers,
                 lambda host, src: actors[host].sample_quantiles.remote(
-                    map_ir, key_name, probs, parts[src]
+                    map_ir, key_name, probs, parts[src], plan_id=current_plan_id()
                 ),
                 dead=dead,
             )

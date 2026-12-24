@@ -27,16 +27,50 @@ one partition's batches and never accumulates the fleet's worth.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from ._faults import is_worker_loss, recovery_policy
 
-__all__ = ["topn_partition"]
+__all__ = ["topn_partition", "topn_partitions"]
+
+
+def topn_partitions(actors: list, local_ir: str, parts: list, plan_id: int) -> Iterator[list]:
+    """Run one local top-N per partition, yielding each one's batches in partition order.
+
+    In partition order, not arrival order. The caller's fold has to be bounded, but it must
+    not become *arrival*-ordered: `LIMIT k` over rows that tie at the k-th place may return any
+    of them, and which ones it returns would then vary run to run on the same data. Waiting on
+    one worker still overlaps the caller's merge with every later worker's scan, so the serial
+    tail is one merge rather than one per worker.
+
+    Args:
+        actors: The fleet, one worker per partition.
+        local_ir: The per-worker plan (map prefix + local top-N heap).
+        parts: Partition descriptors over the durable source.
+        plan_id: The query's plan id, which each worker accounts its CPU under.
+
+    Yields:
+        Each partition's non-empty batches.
+    """
+    refs = [
+        actors[i].local_topn.remote(local_ir, part, plan_id=plan_id) for i, part in enumerate(parts)
+    ]
+    dead: set[int] = set()
+    for i in range(len(refs)):
+        arrived = topn_partition(refs, i, actors, local_ir, parts, dead, plan_id)
+        refs[i] = None  # drop the ref so the worker's copy can be freed
+        yield arrived
 
 
 def topn_partition(
-    refs: list[Any], index: int, actors: list, local_ir: str, parts: list, dead: set[int]
+    refs: list[Any],
+    index: int,
+    actors: list,
+    local_ir: str,
+    parts: list,
+    dead: set[int],
+    plan_id: int | None = None,
 ) -> list:
     """One top-N partition's non-empty batches, recomputed on a survivor if its worker died.
 
@@ -48,6 +82,7 @@ def topn_partition(
         parts: Partition descriptors over the durable source, indexed like `refs`.
         dead: Workers already known lost. Mutated as further losses are found, so one fold
             does not retry a worker a previous partition already buried.
+        plan_id: The query's plan id, which a recompute is accounted under.
 
     Returns:
         The partition's batches with empty ones dropped, ready to fold.
@@ -68,7 +103,7 @@ def topn_partition(
         if not is_worker_loss(exc):
             raise
         dead.add(index)
-        return _recompute_elsewhere(index, exc, actors, local_ir, parts, dead)
+        return _recompute_elsewhere(index, exc, actors, local_ir, parts, dead, plan_id)
 
 
 def _nonempty(batches: Iterable) -> list:
@@ -76,7 +111,13 @@ def _nonempty(batches: Iterable) -> list:
 
 
 def _recompute_elsewhere(
-    index: int, original: BaseException, actors: list, local_ir: str, parts: list, dead: set[int]
+    index: int,
+    original: BaseException,
+    actors: list,
+    local_ir: str,
+    parts: list,
+    dead: set[int],
+    plan_id: int | None,
 ) -> list:
     """Re-run partition `index` on surviving workers until one answers or none is left."""
     import ray
@@ -89,7 +130,7 @@ def _recompute_elsewhere(
             if target in dead:
                 continue
             try:
-                ref = actors[target].local_topn.remote(local_ir, parts[index])
+                ref = actors[target].local_topn.remote(local_ir, parts[index], plan_id=plan_id)
                 return _nonempty(ray.get(ref))
             except Exception as exc:
                 # A deterministic failure fails identically on every host, so surfacing it

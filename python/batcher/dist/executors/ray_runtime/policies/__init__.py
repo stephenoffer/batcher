@@ -34,7 +34,7 @@ from ._faults import (
     task_event_options,
     transient_exception_allowlist,
 )
-from ._topn import topn_partition
+from ._topn import topn_partitions
 
 # The leading `_`-prefixed names are private to the package but re-exported deliberately:
 # the error-classification helpers decide whether a failure is retried or surfaced, and the
@@ -62,6 +62,6 @@ __all__ = [
     "skew_join_salt",
     "speculation_policy",
     "task_event_options",
-    "topn_partition",
+    "topn_partitions",
     "transient_exception_allowlist",
 ]

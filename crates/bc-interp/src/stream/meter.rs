@@ -53,6 +53,10 @@ struct Counters {
     /// by an operator that actually compiles something; the default is `"interp"`, which is
     /// what every operator on this tier that does not JIT genuinely runs on.
     backend: AtomicU8,
+    /// Whether part of this operator ran on the materializing executor and spilled there, and
+    /// how much it wrote. Nothing on this tier spills by itself.
+    spilled: AtomicBool,
+    spill_bytes: AtomicU64,
 }
 
 /// The backend tags, indexed by the code stored in [`Counters::backend`]. Index 0 is the
@@ -78,6 +82,8 @@ impl Default for Counters {
             span_start_ns: AtomicU64::new(u64::MAX),
             span_end_ns: AtomicU64::new(0),
             backend: AtomicU8::new(0),
+            spilled: AtomicBool::new(false),
+            spill_bytes: AtomicU64::new(0),
         }
     }
 }
@@ -291,6 +297,9 @@ impl Meter {
 
     /// Fold one sub-plan metric into the counter at `id`. A metric whose kind disagrees with the
     /// node at that id is dropped rather than filed under the wrong operator.
+    ///
+    /// Its OS counters stay behind: sub-plans can run beside each other here, and a process-wide
+    /// delta taken around one of them covers the others too.
     fn add(&self, id: u32, op: &OpMetric) {
         let id = id as usize;
         let (Some(c), Some(kind)) = (self.counters.get(id), self.kinds.get(id)) else {
@@ -305,6 +314,13 @@ impl Meter {
         c.elapsed_ns.fetch_add(op.elapsed_ns, Ordering::Relaxed);
         c.peak_bytes.fetch_max(op.peak_bytes, Ordering::Relaxed);
         c.result_bytes.fetch_max(op.result_bytes, Ordering::Relaxed);
+        c.spill_bytes.fetch_add(op.spill_bytes, Ordering::Relaxed);
+        if op.spilled {
+            c.spilled.store(true, Ordering::Relaxed);
+        }
+        if backend_code(op.backend) != 0 {
+            c.backend.store(backend_code(op.backend), Ordering::Relaxed);
+        }
     }
 
     /// [`Self::finish`], with each metric's `op_id` translated through `original` (indexed by
@@ -378,8 +394,8 @@ impl Meter {
                 threads: self.threads,
                 peak_bytes: c.peak_bytes.load(Ordering::Relaxed),
                 result_bytes: c.result_bytes.load(Ordering::Relaxed),
-                spilled: false,
-                spill_bytes: 0,
+                spilled: c.spilled.load(Ordering::Relaxed),
+                spill_bytes: c.spill_bytes.load(Ordering::Relaxed),
                 peak_rss_bytes: 0,
                 backend: BACKENDS[c.backend.load(Ordering::Relaxed) as usize % BACKENDS.len()],
                 // Unmeasured, for the same reason `cpu_ns` is: the OS counters are
@@ -491,6 +507,31 @@ mod tests {
             ops.iter().all(|o| o.kind != "project"),
             "the project never ran here"
         );
+    }
+
+    /// A build side that spilled on the materializing executor is reported as spilled, with its
+    /// volume and backend: it is the only record that the query went to disk at all.
+    #[test]
+    fn an_absorbed_subtree_keeps_its_spill_and_backend() {
+        let plan = filtered();
+        let sources = vec![vec![batch()]];
+        let (_out, mut metrics) =
+            execute_parallel_with_metrics(&plan, &sources, &ExecOptions::default()).unwrap();
+        for op in metrics.ops.iter_mut().filter(|o| o.kind == "filter") {
+            op.spilled = true;
+            op.spill_bytes = 4096;
+            op.backend = "jit";
+        }
+        let meter = Meter::new(&plan, 1);
+        meter.absorb(&plan, &metrics);
+        let ops = meter.finish().ops;
+        let of = |kind: &str| ops.iter().find(|o| o.kind == kind).expect("metered");
+        let filter = of("filter");
+        assert_eq!(
+            (filter.spilled, filter.spill_bytes, filter.backend),
+            (true, 4096, "jit")
+        );
+        assert_eq!((of("scan").spilled, of("scan").spill_bytes), (false, 0));
     }
 
     /// Metrics whose numbering does not line up with the meter's are dropped, never misfiled.

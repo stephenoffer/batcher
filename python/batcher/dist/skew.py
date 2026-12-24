@@ -473,11 +473,15 @@ def detect_hot_keys_flight(actors, left, right, fraction: float) -> tuple[list[s
     """
     import ray
 
+    from batcher.dist.flight_worker import current_plan_id
+
     hot: set[str] = set()
     peak = 0.0
     for sub_ir, key_name, parts in (left, right):
         refs = [
-            actors[i % len(actors)].heavy_hitters.remote(sub_ir, key_name, parts[i], fraction)
+            actors[i % len(actors)].heavy_hitters.remote(
+                sub_ir, key_name, parts[i], fraction, plan_id=current_plan_id()
+            )
             for i in range(len(parts))
         ]
         counts: dict[str, int] = {}

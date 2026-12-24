@@ -76,6 +76,7 @@ pub(crate) fn partition_batches(
 ) -> PyResult<Vec<Vec<PyArrowType<RecordBatch>>>> {
     let batches = unwrap_batches(batches)?;
     validate_partition_args(&batches, &key_indices, num_partitions)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let parts = bc_interp::dist::partition_batches(&batches, &key_indices, num_partitions)
         .map_err(to_pyerr)?;
     Ok(wrap_buckets(parts))
@@ -99,6 +100,7 @@ pub(crate) fn partition_batches_salted(
 ) -> PyResult<Vec<Vec<PyArrowType<RecordBatch>>>> {
     let batches = unwrap_batches(batches)?;
     validate_partition_args(&batches, &key_indices, num_partitions)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let parts =
         bc_interp::dist::partition_batches_salted(&batches, &key_indices, num_partitions, salt)
             .map_err(to_pyerr)?;
@@ -121,6 +123,7 @@ pub(crate) fn range_partition_batches(
 ) -> PyResult<Vec<Vec<PyArrowType<RecordBatch>>>> {
     let batches = unwrap_batches(batches)?;
     validate_partition_args(&batches, std::slice::from_ref(&key_index), n_buckets)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let parts = bc_interp::dist::range_partition_batches(
         &batches,
         key_index,
@@ -149,6 +152,7 @@ pub(crate) fn range_partition_batches_str(
 ) -> PyResult<Vec<Vec<PyArrowType<RecordBatch>>>> {
     let batches = unwrap_batches(batches)?;
     validate_partition_args(&batches, std::slice::from_ref(&key_index), n_buckets)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let parts = bc_interp::dist::range_partition_batches_str(
         &batches,
         key_index,
@@ -196,6 +200,7 @@ pub(crate) fn range_partition_batches_binary(
 ) -> PyResult<Vec<Vec<PyArrowType<RecordBatch>>>> {
     let batches = unwrap_batches(batches)?;
     validate_partition_args(&batches, std::slice::from_ref(&key_index), n_buckets)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let parts = bc_interp::dist::range_partition_batches_bytes(
         &batches,
         key_index,
@@ -243,6 +248,7 @@ pub(crate) fn salted_partition_batches(
     let hot: std::collections::HashSet<String> = hot_keys.into_iter().collect();
     let batches = unwrap_batches(batches)?;
     validate_partition_args(&batches, &key_indices, num_partitions)?;
+    let _active = bc_interp::ActiveExecution::enter();
     let parts = bc_interp::dist::salted_partition_batches(
         &batches,
         &key_indices,
@@ -297,6 +303,7 @@ pub(crate) fn gather_combine(
     let sources = parse_sources(sources)?;
     let pool = client.pool.clone();
 
+    let _active = bc_interp::ActiveExecution::enter();
     let out: Result<(Option<RecordBatch>, Vec<(usize, String)>), GatherErr> = py.detach(|| {
         shared_runtime().block_on(async {
             let mut running: Option<RecordBatch> = None;
@@ -354,6 +361,7 @@ pub(crate) fn gather_concat(
     let sources = parse_sources(sources)?;
     let pool = client.pool.clone();
 
+    let _active = bc_interp::ActiveExecution::enter();
     let out: Result<(Vec<RecordBatch>, Vec<(usize, String)>), GatherErr> = py.detach(|| {
         shared_runtime().block_on(async {
             let mut rows: Vec<RecordBatch> = Vec::new();
@@ -402,6 +410,7 @@ pub(crate) fn combine_finalize_spilling(
     let dir = spill_dir
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
+    let _active = bc_interp::ActiveExecution::enter();
     let out = py
         .detach(|| {
             bc_interp::dist::combine_finalize_spilling(
@@ -498,6 +507,7 @@ pub(crate) fn gather_to_files(
     let pool = client.pool.clone();
     let dir = PathBuf::from(dir);
 
+    let _active = bc_interp::ActiveExecution::enter();
     let out: Result<(Vec<String>, Vec<(usize, String)>), GatherErr> = py.detach(|| {
         shared_runtime().block_on(async {
             let mut paths: Vec<String> = Vec::new();

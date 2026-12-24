@@ -112,6 +112,7 @@ fn chunked_call(
     // A Python exception raised by the chunk iterator (a strict-schema `SchemaError`, say) is
     // kept here and re-raised as itself: the engine only sees that the producer failed, and the
     // caller must get the same exception the resident read would have raised.
+    let query_watch = bc_interp::QueryStopwatch::start();
     let raised: std::sync::Mutex<Option<PyErr>> = std::sync::Mutex::new(None);
     let out = py.detach(|| {
         let mut next = || {
@@ -129,7 +130,7 @@ fn chunked_call(
             bc_interp::execute_chunked_metered(
                 &plan, &sources, driving, &mut next, workers, budget, &opts,
             )
-            .map(|(out, metrics)| (out, Some(metrics.to_json())))
+            .map(|(out, metrics)| (out, Some(metrics.with_query(query_watch).to_json())))
         } else {
             bc_interp::execute_chunked(&plan, &sources, driving, &mut next, workers, budget, &opts)
                 .map(|out| (out, None))
@@ -721,6 +722,7 @@ pub(crate) fn partial_aggregate_parquet(
             (file, rg)
         })
         .collect();
+    let query_watch = bc_interp::QueryStopwatch::start();
     let out = py.detach(|| {
         // Footer row counts (cached by the reader), for the fold's size hints.
         let counts: std::collections::HashMap<(usize, usize), usize> =
@@ -766,7 +768,7 @@ pub(crate) fn partial_aggregate_parquet(
     let (batch, metrics) = out.map_err(errors::interp_to_pyerr)?;
     Ok((
         PyArrowType(crate::normalize::rebase_batch(batch)),
-        metrics.to_json(),
+        metrics.with_query(query_watch).to_json(),
     ))
 }
 

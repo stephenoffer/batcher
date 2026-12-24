@@ -151,3 +151,18 @@ def test_draining_an_unused_actor_reports_nothing(monkeypatch) -> None:
         assert monitor.drain() is None
     finally:
         monitor.close()
+
+
+def test_a_run_too_short_to_sample_does_not_report_an_earlier_runs_peak(monkeypatch) -> None:
+    """A warm actor's next run can finish between two samples, and then it measured nothing."""
+    monitor = _monitor(monkeypatch, [0.9])
+    try:
+        _drain(monitor, 0.1)
+        assert monitor.drain() == pytest.approx(0.9, abs=0.05)
+        monitor.close()  # no sample can land in the next window
+        monitor.begin_call()
+        monitor.close()
+        monitor.end_call()
+        assert monitor.drain() is None
+    finally:
+        monitor.close()

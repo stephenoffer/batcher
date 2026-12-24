@@ -138,9 +138,9 @@ def _listed(monkeypatch, fact: bt.Dataset, dim: bt.Dataset) -> tuple[int, set[st
     captured: list[list[dict]] = []
     real = executor._record_op_feedback
 
-    def spy(sink, ops, batch_size, planned=()):
+    def spy(sink, ops, *rest):
         captured.append([dict(op) for op in ops])
-        return real(sink, ops, batch_size, planned)
+        return real(sink, ops, *rest)
 
     monkeypatch.setattr(executor, "_record_op_feedback", spy)
     got = fact.filter(col("v") < 900).join(dim, on="k").agg(n=col("v").count()).collect()
