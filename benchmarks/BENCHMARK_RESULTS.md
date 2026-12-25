@@ -2,7 +2,7 @@
 
 ## Repeated shuffles, a route that picks wrong, and clusters that grow (2026-12-25, latest)
 
-Base is `1c8d6d06`. The changed build is the uncommitted tree of `perf/locality-autoscale` on top of it. The full test suites have not run on the final tree.
+Base is `1c8d6d06`. The changed build is `perf/locality-autoscale` merged with `f58ec92f`, except where a job is named as an earlier build of it. On the merged tree the distributed suites passed on `dist4` (553 tests), and so did the Rust suites of `bc-arrow`, `bc-runtime`, `bc-transport`, `bc-io` and `bc-interp`. The unit, differential and I/O suites passed 51,578 tests; the 170 that failed or errored had all failed before this work.
 
 ### Repeated shuffles of 200M rows (`dist4`)
 
@@ -15,18 +15,24 @@ Base is `1c8d6d06`. The changed build is the uncommitted tree of `perf/locality-
 | Join of two large tables | 2.1 / 1.5 / 2.0 / 1.5 | 2.0 / 2.0 / 1.4 / 1.5 |
 | That join, then one on the same key (runs 2 and 3) | 7.9 / 7.5 | 7.6 / 7.5 |
 
+The merged build, with the larger memory allowance below, was timed against that one on two clusters each (`prodjob_ijsxrbw3dkkg2nwev79gibf19w` and `prodjob_dyj6vq2m32rcvw8qcqhynntd2y` against `prodjob_qnym64aancgx151utn5k1rzxan` and `prodjob_73ucw3ftl43gcc3siuw8nximsn`). Repeat runs took 2.5 to 2.8 s against 2.7 to 3.0 s for the group-by, and 4.3 to 4.9 s against 4.7 to 5.0 s on the string key. A fifth cluster gave 3.0 to 3.2 s and 5.1 to 5.3 s for the same merged build, so clusters differ by more than the change does.
+
 The joins did not change. Lining up the bucket counts was expected to help the last row and could not here: a fleet of four already got power-of-two counts, and this query does not take the shuffle at all.
 
 ### The aligned route against the shuffle (`dist4`)
 
-The same tables, with `distributed.aligned_execution` on and off (`prodjob_8luwmqi5xf2zc7ufj1wpatnby6`), three runs, seconds.
+The same tables, with `distributed.aligned_execution` on and off, three runs, seconds. Before is `prodjob_8luwmqi5xf2zc7ufj1wpatnby6`, after is `prodjob_ztpvjmjnmi3zmz425jkpx6yng6`.
 
-| | On (the default) | Off |
-|---|---|---|
-| Fact joined to a dimension, then to its own counts | 21.1 / 7.7 / 7.4 | 15.7 / 13.0 / 12.8 |
-| Fact joined to its own counts | 6.6 / 6.1 / 6.2 | 2.4 / 2.3 / 2.3 |
+| | On (the default), before | On, after | Off, before | Off, after |
+|---|---|---|---|---|
+| Fact joined to a dimension, then to its own counts | 21.1 / 7.7 / 7.4 | 21.3 / 7.8 / 7.9 | 15.7 / 13.0 / 12.8 | 9.7 / 8.8 / 8.6 |
+| Fact joined to its own counts | 6.6 / 6.1 / 6.2 | 5.7 / 2.4 / 2.3 | 2.4 / 2.3 / 2.3 | 2.4 / 2.4 / 2.5 |
 
-The default is the wrong choice for the second query, by about 2.6 times. The aligned route weighs what each worker reads and not what it sends back: here every unit returns nearly as many partial groups as there are groups, and one driver gathers and merges them.
+Two changes made the difference.
+
+The aligned route was the wrong choice for the second query. It weighed what each worker reads and not what it sends back: every unit returned nearly as many partial groups as there are groups, and one driver gathered and merged them. A run now stops once those groups pass what a shuffle would move per node, and later runs of the plan in that process go straight to the shuffle. The first run still pays for finding out.
+
+Off, the joins whose output stays on the workers staged every bucket to disk. In the traced run (`prodjob_2ftp9ssm91y12xrlbyrvnpxvck`) a bucket held 660 MB to 1.2 GB against an allowance of 290 to 611 MB, on nodes with memory free. The allowance was the query's estimate times sixteen, capped by the driver's free memory over the size of the fleet, and then divided among the four calls a worker overlaps.
 
 ### A cluster that grows for a long query
 
