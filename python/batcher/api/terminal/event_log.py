@@ -36,7 +36,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import time
 from collections import deque
 from collections.abc import Iterator, Sequence
@@ -47,6 +46,8 @@ from typing import Any
 from batcher._internal.concurrency.serial import SerialWorker
 from batcher._internal.logging import note_suppressed
 from batcher._internal.paths import private_dir, write_private
+from batcher.api.terminal.reports.scope import enclosing_report, in_report_scope
+from batcher.api.terminal.reports.stages import publish_stages
 from batcher.plan.profile import ProfileCollector
 from batcher.plan.types import logical_bytes
 
@@ -79,6 +80,8 @@ def event_log_collector() -> ProfileCollector | None:
     turned off would show queries appearing and finishing but no per-operator detail —
     the profile would never have been measured.
     """
+    if (enclosing := enclosing_report()) is not None:
+        return enclosing[1]
     from batcher._internal import events
     from batcher.config import active_config
 
@@ -131,6 +134,8 @@ def start_query_report(label: str, signature: str = "") -> str:
     Returns:
         The query id, to hand back to `write_event_log`, or `""` if nothing is listening.
     """
+    if (enclosing := enclosing_report()) is not None:
+        return enclosing[0]
     from batcher._internal import events
     from batcher.api.terminal.lineage import openlineage_enabled
 
@@ -214,6 +219,8 @@ def write_event_log(
     `observability.event_log` to `False` through `bt.set_config` / `bt.config_context`, or
     export `BATCHER_OBSERVABILITY_EVENT_LOG=0`.
     """
+    if in_report_scope():  # whoever opened the scope reports, once its own work is done
+        return
     if collector is None or not _has_something_to_report(collector, plan):
         _publish_end(query_id, total_ms=total_ms, rows=rows, profile=None)
         return
@@ -289,7 +296,7 @@ def _emit(
     document = profile.to_dict()
     if query_label:
         document["query_label"] = query_label  # the `query_label` column of `query_history()`
-    _publish_stages(profile, query_id)
+    publish_stages(profile, query_id)
     _publish_end(
         query_id,
         total_ms=total_ms,
@@ -414,6 +421,8 @@ def report_failure(query_id: str | None, *, total_ms: float, exc: BaseException)
         total_ms: Wall time from execution start to the failure.
         exc: The exception that ended the query.
     """
+    if in_report_scope():  # the enclosing operation may recover, and reports it if it does not
+        return
     from batcher._internal import events
     from batcher.api.terminal.lineage import emit_run_failure
     from batcher.api.terminal.otel import emit_failure_span
@@ -501,11 +510,13 @@ def report_shortcut(
     """
     from batcher._internal import events
 
-    if not events.listening():
+    if (enclosing := enclosing_report()) is None and not events.listening():
         return
-    cost = ProfileCollector()
+    cost = ProfileCollector() if enclosing is None else enclosing[1]
     for document in documents:
         cost.record_usage(document.get("query"))
+    if enclosing is not None:
+        return
     query_id = _query_id(next(_counter))
     reason = SHORTCUT_REASONS.get(route, route)
     label = query_label(plan)
@@ -596,108 +607,6 @@ def report_stream(batches: Iterator[Any], *, label: str, signature: str = "") ->
 def _ms_since(t0: float) -> float:
     """Milliseconds elapsed since the `perf_counter` reading `t0`."""
     return (time.perf_counter() - t0) * 1000.0
-
-
-def _publish_stages(profile: object, query_id: str) -> None:
-    """Replay the measured profile onto the bus as per-operator start/end pairs.
-
-    The engine measures operators in Rust and hands the whole profile back at once, so the
-    per-stage events are emitted here, after the fact, rather than live. That is an honest
-    limit of where the measurement happens: the dashboard's timeline is exact, and it fills
-    in when the query completes rather than growing during it.
-
-    A distributed run's *worker* sub-plan is replayed too, tagged ``scope="worker"``. Its
-    operators live in a separate op-id space from the driver tree, so a sink that keys on
-    `op_id` must filter on the scope rather than assume the ids are unique — `observe.store`
-    does. Without them a distributed query reported no scan at all, because on that path the
-    scan happens on the workers and only the combine survives on the driver.
-    """
-    from batcher._internal import events
-
-    if not events.listening():
-        return
-    for op in getattr(profile, "ops", ()):
-        events.publish(
-            events.STAGE_START,
-            query_id=query_id,
-            # Normalized here as well as on the end event, so the pair naming one `op_id`
-            # cannot disagree about what that operator is called — and so a dashboard shows
-            # `map_batches` beside `scan` and `hash_join` rather than one node in a
-            # different case from all its neighbours.
-            name=_metric_kind(op.kind),
-            op_id=op.op_id,
-            est_rows=None if op.est_rows != op.est_rows else op.est_rows,  # NaN → None
-        )
-        events.publish(events.STAGE_END, query_id=query_id, **_stage_fields(op, "driver"))
-    for op in getattr(profile, "worker_ops", ()):
-        events.publish(events.STAGE_END, query_id=query_id, **_stage_fields(op, "worker"))
-    for decision in getattr(profile, "decisions", ()):
-        events.publish(events.DECISION, query_id=query_id, **decision.to_dict())
-
-
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-
-
-def _metric_kind(kind: str) -> str:
-    """One operator vocabulary for the counters, whichever tree the profile came from.
-
-    The engine names operators by their IR tag — `scan`, `hash_join`. A UDF pipeline has no
-    IR, so its profile is built off the *logical* tree and names each node by its class:
-    `Scan`, `MapBatches`. Both are correct where they are rendered, and folding them into
-    one counter map without reconciling them gives `scan` and `Scan` as separate series for
-    the same operator — which also made "rows read from sources" miss every ML pipeline,
-    because the scan it was looking for was spelled the other way.
-
-    Snake-casing the class name lands exactly on the IR tag for every relational node and
-    leaves an already-tagged name untouched, so this is a normalization rather than a second
-    vocabulary. It keeps the one distinction the logical tree adds and the IR cannot:
-    `MapRows` and `MapBatches` are the same node and 10-100x apart in cost, so they stay
-    apart as `map_rows` and `map_batches`.
-
-    Args:
-        kind: The operator name off an `OpProfile`.
-
-    Returns:
-        The snake_case name to report it under.
-    """
-    return _CAMEL_BOUNDARY.sub("_", kind).lower()
-
-
-def _stage_fields(op: Any, scope: str) -> dict[str, Any]:
-    """The whole measured record for one operator, as `STAGE_END` fields.
-
-    The engine measures far more than time and output rows — CPU across every worker thread,
-    the bytes routed to spill, real block-device I/O, page faults, which tier ran the per-row
-    work — and this event was carrying three of those fields. Everything the profile holds
-    goes on the bus, because the process-wide export cannot report a figure that never
-    reached it, and `plan.profile` is where the transcription already happened.
-    """
-    return {
-        "name": _metric_kind(op.kind),
-        "op_id": op.op_id,
-        "scope": scope,
-        # False on a path the engine did not measure — an out-of-core run, or a plan the
-        # metadata fast path answered. The timeline still wants the stage; a counter must not
-        # fold it in, or every such query would add operators with zero rows and zero time
-        # and deflate the per-kind averages a capacity dashboard reads.
-        "measured": op.measured,
-        "rows_in": op.rows_in,
-        "rows_out": op.rows_out,
-        "elapsed_ms": op.elapsed_ms,
-        "cpu_ms": op.cpu_ms,
-        "threads": op.threads,
-        "result_bytes": op.result_bytes,
-        "peak_rss_bytes": op.peak_rss_bytes,
-        "spilled": op.spilled,
-        "spill_bytes": op.spill_bytes,
-        "backend": op.backend,
-        "minor_faults": op.minor_faults,
-        "major_faults": op.major_faults,
-        "vol_ctx_switches": op.vol_ctx_switches,
-        "invol_ctx_switches": op.invol_ctx_switches,
-        "io_read_bytes": op.io_read_bytes,
-        "io_write_bytes": op.io_write_bytes,
-    }
 
 
 def _publish_end(

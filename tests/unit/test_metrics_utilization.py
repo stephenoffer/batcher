@@ -659,26 +659,26 @@ def test_the_collector_folds_streaming_progress(collector, bus):
 
 
 def test_a_logical_tree_operator_is_reported_under_its_ir_tag():
-    from batcher.api.terminal.event_log import _metric_kind
+    from batcher.api.terminal.reports.stages import metric_kind
 
     # A relational profile names operators by their IR tag; a UDF profile has no IR and
     # names them by class. Folded together unreconciled, `scan` and `Scan` are two series
     # for one operator — and "rows read from sources" misses every ML pipeline, because the
     # scan it looks for is spelled the other way.
-    assert _metric_kind("Scan") == "scan"
-    assert _metric_kind("HashJoin") == "hash_join"
-    assert _metric_kind("scan") == "scan"
-    assert _metric_kind("hash_join") == "hash_join"
+    assert metric_kind("Scan") == "scan"
+    assert metric_kind("HashJoin") == "hash_join"
+    assert metric_kind("scan") == "scan"
+    assert metric_kind("hash_join") == "hash_join"
 
 
 def test_a_per_row_adapter_stays_apart_from_a_vectorized_one():
-    from batcher.api.terminal.event_log import _metric_kind
+    from batcher.api.terminal.reports.stages import metric_kind
 
     # The one distinction the logical tree adds that the IR cannot: both are the same node
     # and 10-100x apart in cost, so normalizing must not merge them.
-    assert _metric_kind("MapRows") != _metric_kind("MapBatches")
-    assert _metric_kind("MapRows") == "map_rows"
-    assert _metric_kind("MapBatches") == "map_batches"
+    assert metric_kind("MapRows") != metric_kind("MapBatches")
+    assert metric_kind("MapRows") == "map_rows"
+    assert metric_kind("MapBatches") == "map_batches"
 
 
 def test_a_streaming_query_cannot_grow_its_own_field_set_forever():

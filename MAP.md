@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1674 Python modules across 239 packages and 362 Rust files across 14 crates.
+Covering 1678 Python modules across 240 packages and 362 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -446,9 +446,9 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1654 | Terminal/materialization operations for `Dataset`. |
+| `core.py` | 1664 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 137 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
-| `event_log.py` | 830 | Per-query event log — one JSON document per query (Spark's event-log analog). |
+| `event_log.py` | 739 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
 | `map_stream.py` | 209 | Windowed streaming helpers for `map_batches` (UDF) pipelines. |
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
@@ -480,6 +480,16 @@ Metadata-first terminal resolution — the façade over the answer modules.
 | `aggregate.py` | 357 | Metadata-first resolution of a *keyless aggregate* terminal. |
 | `enrich.py` | 129 | Teach the source statistics the facets a source can compute but has not been asked for. |
 | `pushed_count.py` | 71 | `ds.count()` answered by the source's own ``COUNT(*)`` instead of by reading it. |
+
+### `batcher/api/terminal/reports/` — 5 · conductor
+
+What a terminal operation reports about itself, beside the event log that carries it.
+
+| module | lines | what it is |
+|---|---|---|
+| `scope.py` | 41 | The report an operation has open, so the queries it runs join it instead of reporting too. |
+| `stages.py` | 110 | A measured profile's operators as bus events, one start and one end each. |
+| `writes.py` | 114 | One report per write: what running the plan and storing its result cost. |
 
 ### `batcher/api/terminal/requirements/` — 5 · conductor
 

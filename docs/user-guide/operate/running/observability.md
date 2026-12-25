@@ -432,13 +432,15 @@ Every surface on this page reports from the process that ran the query, which on
 - **Learned statistics follow the `metadata` backend.** The `sqlite` backend's default file is `$BATCHER_HOME/metadata.db`, or `~/.batcher/metadata.db`, on the node that opened it, so each node learns alone. Only `object_storage` and `redis`, or `layered` in front of either, pointed at a location every driver reaches, share what one driver learned with the next. See {doc}`/configuration/options`.
 - **Learning recorded inside a Ray worker stays in that worker.** A distributed `map_batches` stage runs in Ray workers, and the UDF sizing it learns there, such as a function's measured per-row cost and whether it runs in threads or processes, is written to the worker's own metadata store. The worker builds that store from its own process's config, because the driver's `config_context` doesn't cross the process boundary and the driver ships the engine's execution settings, not the `metadata` section. Unless the workers' own environment selects a shared backend through the `BATCHER_METADATA_*` variables, that is the default `in_process` store, so the learning never reaches the driver and is lost when the worker process exits.
 
+A write is reported as one query, covering both running the plan and storing its result.
+
 A distributed query's CPU figure is what Batcher's tasks, actors, and shuffle workers used. It leaves out the following:
 
 - **The driver.** Planning and scheduling run in your own process, where Batcher can't tell its CPU from the rest of your program's.
 - **Worker start-up.** The time a Ray worker process takes to start and to import Batcher isn't counted, so a query that starts many workers costs the cluster more than it reports.
 - **Failed work.** A task that fails and is retried reports only the attempt that succeeded.
 - **Sharing one actor pool between concurrent queries.** Actors keep one account each. When two queries use the same warm pool at once, the first to finish is charged for both.
-- **Distributed writes and continuous streaming queries.** Their workers' CPU isn't collected.
+- **Continuous streaming queries.** Their workers' CPU isn't collected.
 
 ## See also
 

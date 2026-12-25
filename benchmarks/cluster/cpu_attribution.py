@@ -5,7 +5,8 @@ tell engine work that went unreported from Ray's own cost. This reads every proc
 on every node through the query and adds the time up by process title, which Ray sets to the task
 or actor a worker is running. What the workers spent is what the query should report.
 
-It runs a group-by, a sort, a join and a stateful UDF over both shuffle transports. It fails when
+It runs a group-by, a sort, a join and a stateful UDF over both shuffle transports, then writes
+each result from the workers. It fails when
 a query reports less than `_MIN_REPORTED` or more than `_MAX_REPORTED` of what the worker
 processes used, or when two routes disagree about the answer. `--device` runs the device tier in
 place of the disk shuffle, on a cluster with GPUs.
@@ -126,18 +127,26 @@ class _Run(NamedTuple):
     answer: tuple
 
 
+def _run_query(query, how: dict) -> tuple:
+    """Run `query`, and return its row count and one column's total."""
+    if (path := how.get("write")) is not None:
+        rows = query.write.parquet(path, distributed=True).total_rows
+        return rows, None
+    result = query.collect(**how)
+    return result.num_rows, sum(result.column(result.num_columns - 1).to_pylist())
+
+
 def _measure(query, how: dict, clocks: list, finished: list[dict]) -> _Run:
     """Run `query` once with every node's clock on."""
     finished.clear()
     ray.get([c.start.remote((os.uname().nodename, os.getpid())) for c in clocks])
     started = time.monotonic()
-    result = query.collect(**how)
+    answer = _run_query(query, how)
     wall = time.monotonic() - started
     spent: collections.Counter = collections.Counter()
     for part in ray.get([c.stop.remote() for c in clocks]):
         spent.update(part)
     reported = sum((f.get("usage") or {}).get("cpu_ms", 0.0) for f in finished) / 1e3
-    answer = result.num_rows, sum(result.column(result.num_columns - 1).to_pylist())
     return _Run(wall, reported, spent, answer)
 
 
@@ -190,11 +199,12 @@ def main() -> int:
         del queries["actors"]  # a UDF never runs on the device tier
     else:
         routes["disk"] = {"distributed": True, "transport": "disk"}
+        routes["write"] = {"write": f"{SOURCE}_written"}
     bad = 0
     answers: dict[str, tuple] = {}
     for route, how in routes.items():
         for name, query in queries.items():
-            query.collect(**how)  # workers up, source cached
+            _run_query(query, how)  # workers up, source cached
             rounds = [_measure(query, how, clocks, finished) for _ in range(_ROUNDS)]
             # A task's account opens after its process has imported Batcher, so a round that
             # started many workers is judged on that import. Every round is printed.
@@ -214,7 +224,9 @@ def main() -> int:
                 # The rows and one column's total, so a transport that loses rows cannot look
                 # cheap.
                 rows, total = answers.setdefault(name, run.answer)
-                if run.answer[0] != rows or not math.isclose(run.answer[1], total, rel_tol=1e-9):
+                if run.answer[0] != rows or not (
+                    run.answer[1] is None or math.isclose(run.answer[1], total, rel_tol=1e-9)
+                ):
                     bad += 1
                     print(f"FAIL {route} {name} answered {run.answer}, flight {(rows, total)}")
             for title, cpu in judged.spent.most_common(12):
