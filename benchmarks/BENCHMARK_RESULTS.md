@@ -278,6 +278,21 @@ The slow mode faded only as the allocator came to hand back memory the process h
 
 **What did not move.** TPC-H sf1's geomean, after over before, was 0.975; no query other than q18 moved past what its two rounds overlap. `op-except` runs at about 15-20 ms or about 30-35 ms on both engines, so its medians (28.88 before, 30.87 after) compare mixtures of the two modes rather than the change. It is the next case to look at.
 
+## A worker builds its view from its own pieces and frees it itself: TPC-H sf10 in memory 8.3% faster (2026-12-24)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `5024e542`. Job `ab-views` (`prodjob_f3g4bk6m9iktexesixl6fnv6pn`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+Step timings in the sharded run of `stream/parallel.rs` (temporary marks, `diag-ps`, `prodjob_gjkttuyg4ecyrilnc5piajludb`) found two costs that belong to no query's work. `Shard::of` started each worker's view as a clone of every source's batch list, the driving relation included, and then replaced the driving relation with the worker's pieces. At sf10 in memory that cloned `lineitem`'s 490 row-group batches 45 times, with every worker bumping the same reference counts at once: 1.1 ms of q6, and 0.6 to 1.2 ms of each sharded run in q1, q7, q15 and q20. After the fold, the views, the cut pieces and the partials were then freed on one thread: 0.7 ms in q6, and 3.1 ms in q15, whose key leaves 2,732 partials. A view now clones only the sources no driver replaces and takes the worker's pieces by value, each worker frees its own view when its pipeline ends, and the aggregate's partials are freed across the pool. The Parquet suites read through the chunked executor, which builds no such views.
+
+Base time over new: TPC-H sf1 in memory 1.033, sf10 in memory 1.083, sf10 Parquet 1.006, sf100 1.005, TPC-DS sf10 0.998. At sf10 in memory q5 ran 39.6 and 44.9 ms against 47.6 and 46.8, q10 67.5 and 71.7 against 94.6 and 77.4, q19 24.9 and 22.9 against 29.4 and 26.7, and q20 35.1 and 36.1 against 45.5 and 42.6, now under DuckDB's 37.9 and 38.8. TPC-DS q36 and q46 read slower on the best of two, each from one fast base run; their medians were 94.6 to 98.9 and 108.8 to 111.1 ms in both arms. The new runs lost q6, q15 and q7 to DuckDB at sf10 in memory (1.19x, 1.08x and 1.03x, best of each), and q6 and q4 at sf1.
+
+### Measured: the in-memory losers spend less CPU than DuckDB and keep fewer cores busy
+
+Warm runs at sf10 in memory with the process's CPU time read around them (`diag-throttle2`, `prodjob_hchaccgh13z6ughh17c4jgce7z`, medians of 30): q6 took 15.4 ms and 417 ms of CPU against DuckDB's 13.1 and 467, q15 28.3 and 563 against 26.6 and 632, q20 43.3 and 745 against 38.4 and 906. q7 is the exception, at 1,400 ms of CPU against 1,066. The cgroup's `cpu.stat` recorded no throttling (its `cpu.max` is 60 cores over a one-second period). So these queries lose on how many cores stay busy, 17 to 27 on average against DuckDB's 23 to 35, rather than on work per row.
+
+Two causes measured so far. Per-worker fold spans (`diag-pw`, `prodjob_8pb34u6wple5pccnjav1xdf5ru`) split in two in every in-memory aggregate: about 40% of the 45 workers finish their equal shard about 35% sooner than the rest (q6 at sf10: 6.4 ms against 9.1 to 9.6), which matches 45 threads on 32 physical cores, where 13 cores carry two. The fold waits for the slow ones. And a pool left idle for 200 us or more takes about a millisecond to put all 45 threads to work: a 45-task `par_iter` of 300 us tasks took a median of 1.3 to 1.45 ms after idling, against 0.32 ms hot (`diag-wake`, a throwaway `rayon` benchmark on the same shape).
+
+
 ## Each worker cuts its own shard: TPC-H sf10 in memory 3.5% faster (2026-12-24)
 
 One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `d0aacce9`. Job `ab-pshard` (`prodjob_a1leqqesipe48pmz9hjpudxttr`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.

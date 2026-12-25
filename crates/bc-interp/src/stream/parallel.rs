@@ -712,9 +712,20 @@ fn run_with_cache(
             sh
         })
         .collect();
-    let shard_sources: Vec<Shard> = (0..shard_workers)
+    // Worker `k`'s pieces of every driver, moved out of the cut rather than cloned from it.
+    let mut pieces: Vec<Vec<Vec<RecordBatch>>> = (0..shard_workers)
+        .map(|_| Vec::with_capacity(per_source.len()))
+        .collect();
+    for shards in per_source {
+        for (k, mine) in shards.into_iter().enumerate() {
+            pieces[k].push(mine);
+        }
+    }
+    // Each worker takes its view by value below and frees it on its own thread when its pipeline
+    // ends, instead of all of them being freed on this one after the last worker finishes.
+    let shard_sources: Vec<Shard> = pieces
         .into_par_iter()
-        .map(|k| Shard::of(k, sources, mats, &driving, &per_source))
+        .map(|mine| Shard::of(sources, mats, &driving, mine))
         .collect();
 
     // (3)+(4) One streaming pipeline per shard; combine at the root.
@@ -736,7 +747,7 @@ fn run_with_cache(
             // shard to see a row) rather than once per core.
             let jit: std::sync::OnceLock<ops::AggJit> = std::sync::OnceLock::new();
             let folded: Vec<(Vec<agg::Partial>, u64)> = shard_sources
-                .par_iter()
+                .into_par_iter()
                 .map(|sh| {
                     let ctx = sh.ctx(cache, meter, budget, mats);
                     fold_partials(
@@ -793,6 +804,10 @@ fn run_with_cache(
                     t.elapsed().as_nanos() as u64,
                 );
             }
+            // Freed across the pool: a key that does not reduce leaves a partial per morsel
+            // (2,732 of them at TPC-H sf10 q15), and freeing those on this thread took 2.1 ms
+            // after the answer was already in hand.
+            partials.into_par_iter().for_each(drop);
             Ok(out)
         }
         // A dedup over a shard is a *partial* dedup, so each worker runs the pipeline below the
@@ -838,7 +853,7 @@ fn run_with_cache(
                 // sixteen morsels of wasted hashing rather than a second pass over the source.
                 type Probe = (Option<RecordBatch>, Vec<RecordBatch>, bool);
                 let probes: Vec<Probe> = shard_sources
-                    .par_iter()
+                    .into_par_iter()
                     .map(|sh| {
                         let ctx = sh.ctx(cache, meter, budget, mats);
                         let mut acc = bc_runtime::agg::DistinctPrefix::new(*k);
@@ -920,7 +935,7 @@ fn run_with_cache(
             }
 
             let parts: Vec<Vec<RecordBatch>> = shard_sources
-                .par_iter()
+                .into_par_iter()
                 .map(|sh| {
                     let ctx = sh.ctx(cache, meter, budget, mats);
                     with_cancellation(build_with(input, ctx)?, cancel, budget)
@@ -960,7 +975,7 @@ fn run_with_cache(
         }
         _ => {
             let parts: Vec<Vec<RecordBatch>> = shard_sources
-                .par_iter()
+                .into_par_iter()
                 .map(|sh| {
                     let ctx = sh.ctx(cache, meter, budget, mats);
                     with_cancellation(build_with(plan, ctx)?, cancel, budget)
@@ -1152,26 +1167,35 @@ struct Shard {
 }
 
 impl Shard {
-    /// Worker `k`'s view, given each driver's shards in `per_driver` (same order as `driving`).
+    /// A worker's view, given its share of each driver in `mine` (same order as `driving`).
+    ///
+    /// Only the sources no driver replaces are cloned. Cloning all of `sources` first and then
+    /// overwriting the driven ones copied the largest relation's batch list once per worker for
+    /// nothing, with every worker bumping the same refcounts at once: 490 batches of `lineitem`,
+    /// 45 times over, was 1.1 ms of TPC-H sf10 q6's 15.
     fn of(
-        k: usize,
         sources: &[Vec<RecordBatch>],
         mats: Option<&MatCache>,
         driving: &[Driving],
-        per_driver: &[Vec<Vec<RecordBatch>>],
+        mine: Vec<Vec<RecordBatch>>,
     ) -> Self {
-        let mut view = sources.to_vec();
+        let mut driven: Vec<Option<Vec<RecordBatch>>> = sources.iter().map(|_| None).collect();
         let mut overlay: Option<MatCache> = None;
-        for (slot, d) in per_driver.iter().zip(driving) {
+        for (share, d) in mine.into_iter().zip(driving) {
             match *d {
-                Driving::Source(id) => view[id] = slot[k].clone(),
+                Driving::Source(id) => driven[id] = Some(share),
                 Driving::Leaf(key) => {
                     overlay
                         .get_or_insert_with(|| mats.cloned().unwrap_or_default())
-                        .insert(key, std::sync::Arc::new(slot[k].clone()));
+                        .insert(key, std::sync::Arc::new(share));
                 }
             }
         }
+        let view = sources
+            .iter()
+            .zip(driven)
+            .map(|(all, share)| share.unwrap_or_else(|| all.clone()))
+            .collect();
         Self {
             sources: view,
             mats: overlay,
