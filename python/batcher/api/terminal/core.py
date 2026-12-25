@@ -24,6 +24,8 @@ from batcher.api.terminal.metadata_answer import (
     metadata_empty_table,
     metadata_is_empty,
 )
+from batcher.api.terminal.reports import reported_write
+from batcher.api.terminal.reports.scope import in_report_scope
 from batcher.api.terminal.routing import resolve_distributed as _resolve_distributed
 from batcher.config import active_config
 from batcher.io.base._layout import FileLayout
@@ -411,7 +413,8 @@ def _collect(
     # what it was going to read. A no-op unless `observability.openlineage` names a receiver.
     from batcher.api.terminal.lineage import emit_run_start
 
-    emit_run_start(query_id, plan, sources)
+    if not in_report_scope():  # a write has already opened the run
+        emit_run_start(query_id, plan, sources)
 
     ctx = core.ExecutionContext(
         columns=columns,
@@ -1080,6 +1083,7 @@ def _write_distributed_breaker(
     """
     from batcher import core
     from batcher.api.orchestration import run_relational
+    from batcher.api.terminal.event_log import event_log_collector
     from batcher.dist import resolve_worker_fanout
     from batcher.dist.executors.plan_analysis import requires_staging
     from batcher.dist.executors.write import _distributed_write, _distributed_write_partitioned
@@ -1111,7 +1115,12 @@ def _write_distributed_breaker(
         return _commit(sink, manifest, path, fmt, table.schema, auto_compact=auto_compact)
 
     out_schema = _schema(plan, sources, columns)
-    ctx = core.ExecutionContext(columns=columns, hub=core.default_hub(), num_workers=num_workers)
+    ctx = core.ExecutionContext(
+        columns=columns,
+        hub=core.default_hub(),
+        num_workers=num_workers,
+        profile=event_log_collector(),
+    )
     with query_shuffle_scope():
         result, _ = run_relational(plan, sources, ctx, distributed=True, materialize=False)
         if isinstance(result, pa.Table):
@@ -1149,6 +1158,7 @@ def _write_distributed_breaker(
 
 
 @with_auto_config
+@reported_write
 def _write(
     plan: LogicalPlan,
     sources: list[Source],

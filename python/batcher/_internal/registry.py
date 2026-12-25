@@ -17,6 +17,7 @@ rather than a bare "not found".
 from __future__ import annotations
 
 import enum
+import threading
 from collections.abc import Callable, Hashable, Iterator
 from typing import Generic, Literal, TypeVar
 
@@ -59,6 +60,8 @@ class Registry(Generic[T]):
         self._items: dict[str, T] = {}
         self._on_miss = on_miss
         self._completed = on_miss is None
+        self._completing = False
+        self._lock = threading.RLock()
 
     def complete(self) -> None:
         """Run the deferred-registration hook, at most once.
@@ -71,14 +74,20 @@ class Registry(Generic[T]):
         them" trigger, called from every lookup that could otherwise answer from an
         incomplete registry.
 
-        Idempotent, and self-disarming *before* the hook runs, so a hook that registers
-        through this same registry cannot recurse.
+        Runs once. A lookup from another thread waits for it, because the registry is
+        partly filled until it returns; a lookup from inside the hook does not recurse.
         """
-        hook = self._on_miss
-        if self._completed or hook is None:
+        if self._completed or self._on_miss is None:
             return
-        self._completed = True
-        hook()
+        with self._lock:
+            if self._completed or self._completing:
+                return
+            self._completing = True
+            try:
+                self._on_miss()
+            finally:
+                self._completing = False
+                self._completed = True
 
     def register(self, name: str) -> Callable[[T], T]:
         """Decorator that registers `obj` under `name` and returns it unchanged."""

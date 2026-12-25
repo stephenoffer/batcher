@@ -18,6 +18,7 @@ ray = pytest.importorskip("ray", reason="distributed path requires ray")
 pytestmark = pytest.mark.integration
 
 _ROUNDS = 3
+_ON_DISK = {"distributed": True, "num_workers": 2, "transport": "disk"}
 
 
 @pytest.fixture(scope="module")
@@ -27,6 +28,10 @@ def source(tmp_path_factory):
     for part in range(4):
         rows.write.parquet(str(root / f"part-{part}.parquet"))
     return bt.read.parquet(str(root / "*.parquet"))
+
+
+def _scan(ds):
+    return ds.filter(col("v") > 10)
 
 
 def _aggregate(ds):
@@ -154,15 +159,29 @@ def _worker_cpu_ms():
     ],
 )
 def test_a_query_reports_the_cpu_its_workers_used(source, started, shape):
+    query = shape(source)
+    _check(lambda: query.collect(**_ON_DISK).num_rows, started, pooled=shape is _model)
+
+
+@pytest.mark.parametrize("shape", [_scan, _aggregate, _model, _union_of_aggregates])
+def test_a_write_reports_the_cpu_its_workers_used(source, started, shape, tmp_path):
+    query, target = shape(source), str(tmp_path / "out")
+
+    def write() -> int:
+        return query.write.parquet(target, distributed=True, num_workers=2).total_rows
+
+    _check(write, started, pooled=shape is _model)
+
+
+def _check(run, started, *, pooled: bool) -> None:
+    """Hold what `run` reports to what the worker processes used."""
     if not ray.is_initialized():
         ray.init(ignore_reinit_error=True, log_to_driver=False)
     if sum(bool(node["Alive"]) for node in ray.nodes()) > 1:
         pytest.skip("reads worker processes on this machine, and the cluster spans several")
-    query = shape(source)
-    how = {"distributed": True, "num_workers": 2, "transport": "disk"}
-    expected = query.collect(**how).num_rows
+    expected = run()
     for _ in range(_ROUNDS):
-        before, after, reported = _one_run(query, how, expected)
+        before, after, reported = _one_run(run, expected)
         used = sum(cpu - before.get(pid, 0.0) for pid, cpu in after.items())
         assert used > 100, "no worker process was found to compare with"
         # The driver's own merge is in the report and not in `used`.
@@ -170,7 +189,7 @@ def test_a_query_reports_the_cpu_its_workers_used(source, started, shape):
         # A pipeline starts every actor afresh: those are held to what they used once started.
         fresh = {pid: cpu for pid, cpu in started().items() if pid in after and pid not in before}
         assert reported > 0.9 * sum(after[pid] - cpu for pid, cpu in fresh.items())
-        assert fresh or shape is not _model, "no actor noted its start-up to compare with"
+        assert fresh or not pooled, "no actor noted its start-up to compare with"
         # The rest were there before, but one that has yet to run a task spends CPU importing
         # Batcher in its first, which no task reports. So only one round has to be free of that.
         warm = sum(after[pid] - cpu for pid, cpu in before.items() if pid in after)
@@ -179,8 +198,8 @@ def test_a_query_reports_the_cpu_its_workers_used(source, started, shape):
     pytest.fail(f"reported {reported:.0f} ms of the {warm:.0f} ms its running workers used")
 
 
-def _one_run(query, how: dict, expected: int) -> tuple[dict, dict, float]:
-    """Each worker's CPU before and after one run of `query`, and the CPU the run reported."""
+def _one_run(run, expected: int) -> tuple[dict, dict, float]:
+    """Each worker's CPU before and after one `run`, and the CPU it reported."""
     flush_event_log()  # or the previous run's end event can arrive after the subscription
     usages: list[dict] = []
     unsubscribe = events.subscribe(
@@ -188,7 +207,7 @@ def _one_run(query, how: dict, expected: int) -> tuple[dict, dict, float]:
     )
     try:
         with _worker_cpu_ms() as (before, after):
-            assert query.collect(**how).num_rows == expected
+            assert run() == expected
     finally:
         unsubscribe()
     assert len(usages) == 1

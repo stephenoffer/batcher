@@ -189,20 +189,26 @@ About 28% less, in the same time. It is still three times the buckets. A local t
 
 `benchmarks/cluster/cpu_attribution.py` reads every process's CPU clock on every node while a query runs and adds it up by the Ray task or actor the process was running. A query should report what its workers used. Three rounds each on `dist4` (four 16-CPU workers) over 200M rows; the figure is the round that started the fewest new workers:
 
-| Query | Shuffle | Before: reported / used | After: reported / used by its workers |
+| Query | Route | Before: reported / used | After: reported / used by its workers |
 |---|---|---|---|
-| group-by | Flight | 20.73 / 20.88 CPU-s | 18.87 / 18.93 CPU-s |
-| sort | Flight | 4.08 / 4.21 | 4.11 / 4.12 |
-| join | Flight | 2.39 / 2.60 | 11.60 / 12.50 |
-| class UDF, then group-by | Flight | not run | 3.55 / 3.60 |
-| group-by | disk | 0.01 / 19.79 | 16.68 / 16.84 |
-| sort | disk | 2.09 / 19.19 | 3.78 / 3.95 |
-| join | disk | 2.35 / 2.57 | 11.13 / 11.86 |
-| class UDF, then group-by | disk | not run | 3.61 / 3.63 |
+| group-by | Flight | 20.73 / 20.88 CPU-s | 18.78 / 18.80 CPU-s |
+| sort | Flight | 4.08 / 4.21 | 4.13 / 4.14 |
+| join | Flight | 2.39 / 2.60 | 11.42 / 11.80 |
+| class UDF, then group-by | Flight | not run | 3.71 / 3.75 |
+| group-by | disk | 0.01 / 19.79 | 20.39 / 20.50 |
+| sort | disk | 2.09 / 19.19 | 3.86 / 4.02 |
+| join | disk | 2.35 / 2.57 | 10.83 / 11.55 |
+| class UDF, then group-by | disk | not run | 3.70 / 3.73 |
+| group-by | written to Parquet | nothing reported | 19.19 / 19.32 |
+| sort | written to Parquet | nothing reported | 4.77 / 4.87 |
+| join | written to Parquet | nothing reported | 11.25 / 11.72 |
+| class UDF, then group-by | written to Parquet | nothing reported | 3.68 / 3.75 |
 
-Before is `ee95856e` (`prodjob_ay4f6jzfjdy27pbpkzgi39elcs`), after is `cf098ee1` (`prodjob_x1f5bf6ax37y47kz52wjisaeus`). Compare the ratios, not the columns: "before" is an earlier version of the script, with one round, the driver included in "used", and a different join. What moved is the disk shuffle, whose tasks reported only the sub-plans they metered.
+Before is `ee95856e` (`prodjob_ay4f6jzfjdy27pbpkzgi39elcs`), after is `6ef7cc50` (`prodjob_h9p11xkkz4ywcnumrqd1a77txg`). Compare the ratios, not the columns: "before" is an earlier version of the script, with one round, the driver included in "used", and a different join. What moved is the disk shuffle, whose tasks reported only the sub-plans they metered.
 
-A query leaves out worker start-up and the driver. Start-up is large on the disk shuffle: every round of the disk join spent about 71 CPU-seconds starting workers for 12 of work. On one 64-CPU node with a Ray that never retires idle workers, it spent 0.3 (`prodjob_j9s4eji59tep637ed5nf4kdmpe`), so the workers are being retired and started again. No query's figure shows that cost.
+Each row is the round that reported the largest share, because a round that starts workers is short of what they spent importing Batcher. The written join shows it: two of its three rounds reported 81%. In an earlier run of it (`prodjob_v339hic9jbet6yt4f5wvcz2xc6`) the gap was 2.5 CPU-seconds, of which new workers with no task yet spent 1.8 and one task's process 0.7 before its account opened.
+
+A query leaves out worker start-up and the driver. Start-up is large on the disk shuffle: every round of the disk join spent about 72 CPU-seconds starting workers for 12 of work. Recording when each worker process started and died (`prodjob_51sm61tx7zwrnbw4a5r35k7hxd`) shows Ray stopping about 65 idle workers two seconds into each run, all but three per node, and as many alive again by the start of the next. The new ones that were followed ended the run without having had a task. Both are the raylet's decisions, set where the cluster is started, so Batcher leaves them alone. On one 64-CPU node with a Ray told never to retire idle workers, the same join spent 0.3 (`prodjob_j9s4eji59tep637ed5nf4kdmpe`).
 
 **On GPUs the same script fails its 90% mark on three of six queries, and none is unreported task work.** On `gpu4` (four A10Gs, `prodjob_2zvynsbleire1f9xr8lwkv95fw`, `5a1a2469` with uncommitted benchmark changes) the Flight join read 85% with 19 CPU-seconds of worker start-up beside it, the device group-by 0.23 of 0.27, and the device join 0.30 of 1.31. The device figures were checked by logging each task's own CPU clock at entry and exit over five runs (`prodjob_7an1ka7b8bgezty56rrdzid9dz`): the warm joins' tasks used 0.304 to 0.308 and the query reported 0.305 to 0.309, and the first group-by's used 39.81 against 39.83. The rest is spent outside the tasks, by idle Ray processes and in clean-up after a task returns (0.2 to 0.3 seconds, now and then). Device queries this short are not worth holding to a percentage.
 
