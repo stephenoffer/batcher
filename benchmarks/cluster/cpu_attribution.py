@@ -6,10 +6,10 @@ on every node through the query and adds the time up by process title, which Ray
 or actor a worker is running. What the workers spent is what the query should report.
 
 It runs a group-by, a sort, a join and a stateful UDF over both shuffle transports, then writes
-each result from the workers. It fails when
-a query reports less than `_MIN_REPORTED` or more than `_MAX_REPORTED` of what the worker
-processes used, or when two routes disagree about the answer. `--device` runs the device tier in
-place of the disk shuffle, on a cluster with GPUs.
+each result from the workers. A query fails when any round reports more than `_MAX_REPORTED` of
+what the worker processes used, when no round reports `_MIN_REPORTED` of it, or when two routes
+disagree about the answer. `--device` runs the device tier in place of the disk shuffle, on a
+cluster with GPUs.
 
 The driver is shown but not compared. A distributed query reports its workers: the driver's process
 is the user's own program, so its CPU cannot be put down to one query.
@@ -126,13 +126,26 @@ class _Run(NamedTuple):
     spent: collections.Counter
     answer: tuple
 
+    def used(self) -> float:
+        """CPU-seconds spent in Batcher's own worker processes."""
+        return sum(cpu for title, cpu in self.spent.items() if _is_ours(title))
 
-def _run_query(query, how: dict) -> tuple:
-    """Run `query`, and return its row count and one column's total."""
+    def share(self) -> float:
+        """How much of that the query reported."""
+        return self.reported / used if (used := self.used()) else 0.0
+
+
+def _run_query(query, how: dict):
+    """Run `query`: its rows as a table, or the manifest when `how` says where to write them."""
     if (path := how.get("write")) is not None:
-        rows = query.write.parquet(path, distributed=True).total_rows
-        return rows, None
-    result = query.collect(**how)
+        return query.write.parquet(path, distributed=True)
+    return query.collect(**how)
+
+
+def _answer(result) -> tuple:
+    """The row count and one column's total, which a write leaves as None."""
+    if not hasattr(result, "column"):
+        return result.total_rows, None
     return result.num_rows, sum(result.column(result.num_columns - 1).to_pylist())
 
 
@@ -141,13 +154,13 @@ def _measure(query, how: dict, clocks: list, finished: list[dict]) -> _Run:
     finished.clear()
     ray.get([c.start.remote((os.uname().nodename, os.getpid())) for c in clocks])
     started = time.monotonic()
-    answer = _run_query(query, how)
+    result = _run_query(query, how)
     wall = time.monotonic() - started
     spent: collections.Counter = collections.Counter()
     for part in ray.get([c.stop.remote() for c in clocks]):
         spent.update(part)
     reported = sum((f.get("usage") or {}).get("cpu_ms", 0.0) for f in finished) / 1e3
-    return _Run(wall, reported, spent, answer)
+    return _Run(wall, reported, spent, _answer(result))
 
 
 def main() -> int:
@@ -206,18 +219,18 @@ def main() -> int:
         for name, query in queries.items():
             _run_query(query, how)  # workers up, source cached
             rounds = [_measure(query, how, clocks, finished) for _ in range(_ROUNDS)]
-            # A task's account opens after its process has imported Batcher, so a round that
-            # started many workers is judged on that import. Every round is printed.
-            judged = min(rounds, key=lambda r: r.spent[_STARTING])
+            # A task's account opens after its process has imported Batcher, so a round with
+            # new workers reports less than they used. One round has to be free of that, and
+            # none may report more than was used.
+            judged = max(rounds, key=_Run.share)
             for run in rounds:
-                ours = sum(cpu for title, cpu in run.spent.items() if _is_ours(title))
-                share = run.reported / ours if ours else 0.0
-                ok = _MIN_REPORTED <= share <= _MAX_REPORTED
-                bad += run is judged and not ok
-                verdict = ("ok" if ok else "FAIL") if run is judged else "-"
+                share = run.share()
+                ok = share <= _MAX_REPORTED and (run is not judged or share >= _MIN_REPORTED)
+                bad += not ok
+                verdict = "FAIL" if not ok else "ok" if run is judged else "-"
                 print(
                     f"{verdict:4} {route:6} {name:8} wall {run.wall:6.2f}s  reported"
-                    f" {run.reported:7.2f} of {ours:7.2f} CPU-s in its workers"
+                    f" {run.reported:7.2f} of {run.used():7.2f} CPU-s in its workers"
                     f" ({share:.0%}); starting workers {run.spent[_STARTING]:.2f},"
                     f" all processes {sum(run.spent.values()):.2f}"
                 )
