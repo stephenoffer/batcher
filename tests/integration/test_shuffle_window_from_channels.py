@@ -23,7 +23,6 @@ import batcher as bt
 from batcher import Config, config_context
 from batcher.carbonite import policies
 from batcher.carbonite.policies import load_shuffle_window
-from batcher.core import default_hub
 from batcher.kyber.signature import plan_signature
 
 pytest.importorskip("ray", reason="distributed path requires ray")
@@ -65,17 +64,21 @@ def _pinned() -> Config:
     )
 
 
-def _spy(monkeypatch) -> list[list[dict]]:
-    """Every set of channel records the conductor learned from, still learning from each."""
-    seen: list[list[dict]] = []
-    real = getattr(policies, "record_shuffle_evidence", None)
+def _spy(monkeypatch) -> list[tuple[list[dict], str, int | None]]:
+    """What the conductor learned from: the channel records, the signature, the window it kept.
+
+    The window is read back where it was recorded. It is filed under the machine class the run
+    was planned for, and that is the driver's own until the cluster answers, then the workers'.
+    """
+    seen: list[tuple[list[dict], str, int | None]] = []
+    real = policies.record_shuffle_evidence
 
     def spy(hub, signature, channels, config=None):
         channels = list(channels)
-        seen.append(channels)
         real(hub, signature, channels, config)
+        seen.append((channels, signature, load_shuffle_window(hub, signature)))
 
-    monkeypatch.setattr(policies, "record_shuffle_evidence", spy, raising=False)
+    monkeypatch.setattr(policies, "record_shuffle_evidence", spy)
     return seen
 
 
@@ -85,10 +88,11 @@ def test_an_unprofiled_shuffle_learns_the_window_its_receivers_reported(monkeypa
     with config_context(_pinned()):
         got = query.collect(distributed=True, num_workers=4, transport="flight")
     assert got.num_rows == 200_000
-    assert seen and seen[0], "no receiver reported its channel to the conductor"
-    channels = seen[0]
+    assert seen and seen[0][0], "no receiver reported its channel to the conductor"
+    channels = seen[0][0]
     assert all(c["rounds"] > 0 for c in channels)
     # Every round of a channel pinned at its ceiling holds: the trace is resolved.
     assert sum(c["holds"] for c in channels) == sum(c["rounds"] for c in channels)
-    learned = load_shuffle_window(default_hub(), plan_signature(query._plan))
+    signature, learned = seen[0][1:]
+    assert signature == plan_signature(query._plan)
     assert learned == 1, "the window every receiver held at was not learned"

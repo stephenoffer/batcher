@@ -627,6 +627,13 @@ impl PoolCache {
         );
         Ok(pool)
     }
+
+    /// Queue `f` once on every worker thread of every pool held, without waiting for it.
+    fn spawn_on_every_thread(&self, f: fn()) {
+        for cached in self.pools.values() {
+            cached.pool.spawn_broadcast(move |_| f());
+        }
+    }
 }
 
 /// Run `f` on the engine's own cached pool of `width` threads -- the pool a query of that width
@@ -660,16 +667,10 @@ pub fn install_on_pool<R: Send>(
 /// on someone else's work. Pools only: rayon's global pool is not touched, since asking it
 /// for anything would start it.
 pub fn spawn_on_every_pool_thread(f: fn()) {
-    let pools: Vec<Arc<rayon::ThreadPool>> = pool_cache()
+    pool_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .pools
-        .values()
-        .map(|cached| Arc::clone(&cached.pool))
-        .collect();
-    for pool in pools {
-        pool.spawn_broadcast(move |_| f());
-    }
+        .spawn_on_every_thread(f);
 }
 
 fn pool_cache() -> &'static Mutex<PoolCache> {
@@ -4755,13 +4756,15 @@ mod tests {
                 .get_or_insert_with(HashSet::new)
                 .insert(std::thread::current().id());
         }
-        // A width no other test asks for, so this pool's threads are known and countable.
-        let pool = pool_for(7).unwrap();
+        // A cache of its own: in the shared one, tests running beside this one can evict the
+        // pool before the call below reaches it.
+        let mut cache = PoolCache::default();
+        let pool = cache.get_or_build(7, 32).unwrap();
         let ids: HashSet<_> = pool
             .broadcast(|_| std::thread::current().id())
             .into_iter()
             .collect();
-        spawn_on_every_pool_thread(note);
+        cache.spawn_on_every_thread(note);
         // Queued, not awaited: wait (bounded) until every one of the pool's threads has run it.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !SEEN

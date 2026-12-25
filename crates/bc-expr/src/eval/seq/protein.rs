@@ -181,7 +181,7 @@ pub(super) fn gravy(s: &StringArray) -> ArrayRef {
                     None => (sum, n),
                 }
             });
-            (n > 0).then(|| sum / n as f64)
+            (n > 0).then_some(sum / n as f64)
         })
         .collect();
     Arc::new(Float64Array::from(values))

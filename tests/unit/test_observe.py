@@ -354,7 +354,8 @@ class _Stream(io.StringIO):
     ],
 )
 def test_detect_reads_the_published_color_conventions(env, depth, monkeypatch):
-    for key in ("COLORTERM", "TERM", "NO_COLOR", "FORCE_COLOR", "CLICOLOR_FORCE"):
+    names = ("COLORTERM", "TERM", "TERM_PROGRAM", "NO_COLOR", "FORCE_COLOR", "CLICOLOR_FORCE")
+    for key in names:
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)

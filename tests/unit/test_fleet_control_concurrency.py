@@ -34,6 +34,7 @@ _CONTROL = {
     "partition_count": "the bucket-leak oracle",
     "published_bucket_bytes": "the map barrier's skew read, between map and reduce",
     "is_draining": "the spot-preemption drain check at a stage boundary",
+    "channel_evidence": "the per-stage credit-window evidence the next run's grant learns from",
     "drain_metrics": "the per-stage measurement pull the cost model learns from",
     "set_grant": "re-granting a warm fleet before the next query borrows it",
     "set_shm_peers": "`fleet._fleet` telling each worker whether a peer shares its node",

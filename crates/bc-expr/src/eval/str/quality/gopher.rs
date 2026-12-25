@@ -44,7 +44,7 @@ pub(crate) fn mean_word_length(s: &StringArray) -> ArrayRef {
         let (total, n) = words(t).fold((0usize, 0usize), |(sum, n), w| {
             (sum + w.chars().count(), n + 1)
         });
-        (n > 0).then(|| total as f64 / n as f64)
+        (n > 0).then_some(total as f64 / n as f64)
     })
 }
 
@@ -77,7 +77,7 @@ pub(crate) fn alpha_word_ratio(s: &StringArray) -> ArrayRef {
         let (alpha, n) = words(t).fold((0usize, 0usize), |(a, n), w| {
             (a + usize::from(w.chars().any(char::is_alphabetic)), n + 1)
         });
-        (n > 0).then(|| alpha as f64 / n as f64)
+        (n > 0).then_some(alpha as f64 / n as f64)
     })
 }
 
@@ -130,7 +130,7 @@ where
             .fold((0usize, 0usize), |(h, n), l| {
                 (h + usize::from(pred(l)), n + 1)
             });
-        (n > 0).then(|| hit as f64 / n as f64)
+        (n > 0).then_some(hit as f64 / n as f64)
     })
 }
 
@@ -169,7 +169,7 @@ fn duplicate_char_ratio<'a, I: Iterator<Item = &'a str>>(units: I) -> Option<f64
             dup += len;
         }
     }
-    (total > 0).then(|| dup as f64 / total as f64)
+    (total > 0).then_some(dup as f64 / total as f64)
 }
 
 /// `duplicate_line_ratio()` → the fraction of characters in repeated lines (→ Float64).

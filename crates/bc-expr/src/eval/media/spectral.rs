@@ -130,7 +130,7 @@ pub(super) fn descriptor<O: OffsetSizeTrait>(
                 counted += 1;
             }
         });
-        (counted > 0).then(|| total / counted as f64)
+        (counted > 0).then_some(total / counted as f64)
     });
     let mut b = Float64Builder::with_capacity(rows.len());
     for row in rows {
