@@ -278,6 +278,15 @@ The slow mode faded only as the allocator came to hand back memory the process h
 
 **What did not move.** TPC-H sf1's geomean, after over before, was 0.975; no query other than q18 moved past what its two rounds overlap. `op-except` runs at about 15-20 ms or about 30-35 ms on both engines, so its medians (28.88 before, 30.87 after) compare mixtures of the two modes rather than the change. It is the next case to look at.
 
+## A fold round that cannot halve is skipped, and the combine's bucket ids are not zeroed first: TPC-H sf100 2.2% faster, q15 at sf10 in memory level with DuckDB (2026-12-24)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `365931be`. Job `ab-fold` (`prodjob_fi1rd8i7a8ggn8mi3ytli5c7ce`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+Step timings in q15 at sf10 in memory (`diag-pb`, `prodjob_l3wml94yatlf7cr3btd2qtmj9m`) found two costs. Every one of the 45 shards folded its first 32 morsel partials, ~17,000 rows over 100,000 suppliers, and kept 92% of them: 1.5 to 2 ms per shard, after which the fold stops because the key does not reduce. And the combine's first step, bucketing 2.19M partial rows by key, took 2.4 ms, most of it a `vec![0u64; n]` zeroed on one thread before a parallel pass overwrote every word. A shard now skips that first fold when its first morsel holds at least 256 live rows and projects that a round would not halve (`round_would_reduce` in `stream/folds.rs`, the same coupon-collector projection `shard_would_reduce` uses), and the bucket ids are written straight into uninitialized memory by the worker that computes each partial's span (`flatten_per_partial` in `agg/group/hash.rs`).
+
+Base time over new: TPC-H sf1 in memory 0.994, sf10 in memory 1.009, sf10 Parquet 1.016, sf100 1.022, TPC-DS sf10 1.005. q15 at sf10 in memory ran 22.2 and 22.5 ms against 24.3 and 24.8, beside DuckDB's 22.2 and 24.6. q13 at sf100 ran 1,253 and 1,259 ms against 1,548 and 1,559 (DuckDB 1,659 and 1,679), and 141 and 143 against 153 and 154 at sf10 Parquet. The sf1 figure is q15 again, from one fast base run (4.8 ms against 5.7 to 6.0 in the other three); a shard there holds fewer than 32 morsels, so the skipped fold never ran in either arm. The new runs lost one query to DuckDB at sf10 in memory and at sf1, q6 both times (1.19x and 1.48x), three at sf10 Parquet (q1, q6, q20) and nine at sf100.
+
+
 ## A worker builds its view from its own pieces and frees it itself: TPC-H sf10 in memory 8.3% faster (2026-12-24)
 
 One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `5024e542`. Job `ab-views` (`prodjob_f3g4bk6m9iktexesixl6fnv6pn`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.

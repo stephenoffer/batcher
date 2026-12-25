@@ -3361,7 +3361,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/chunked/top_n.rs` | 182 | A top-N over the driving scan, materialized late: sort the narrow columns, fetch the winners. |
 | `stream/chunked/units.rs` | 91 | The driving relation as a sequence of units read on demand by the workers that scan it. |
 | `stream/fanout.rs` | 76 | Slicing the input of a row-*multiplying* pipeline operator, so its output stays morsel-scale. |
-| `stream/folds.rs` | 754 | The mergeable folds a streaming breaker reduces its input with. |
+| `stream/folds.rs` | 780 | The mergeable folds a streaming breaker reduces its input with. |
 | `stream/meter.rs` | 445 | Per-operator metrics for the streaming executor. |
 | `stream/mod.rs` | 795 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
 | `stream/order.rs` | 103 | Whether anything above a stream stage can observe the *order* of its output rows. |
@@ -3393,7 +3393,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/group/assign.rs` | 1766 | Assign each row of a batch a dense group id — the per-morsel hot path of every hash aggregate, `DISTINCT`, and partitioned window. |
 | `agg/group/codes.rs` | 70 | Group a dictionary-typed key on its codes, and report its groups by value. |
 | `agg/group/combine.rs` | 700 | Parallel hash-radix `combine` regroup for a high-cardinality aggregate. |
-| `agg/group/hash.rs` | 461 | Hashing a set of group-key columns to the `u64` the radix combine buckets on. |
+| `agg/group/hash.rs` | 492 | Hashing a set of group-key columns to the `u64` the radix combine buckets on. |
 | `agg/group/mod.rs` | 37 | Group-key assignment and the parallel `combine` regroup. |
 | `agg/group/runs.rs` | 372 | Group assignment for a key whose equal values arrive in runs — sorted, or clustered in no order. |
 | `agg/group/short_key.rs` | 199 | Short byte-string keys (≤ 7 bytes) as one `u64` each, and the small table that groups them. |

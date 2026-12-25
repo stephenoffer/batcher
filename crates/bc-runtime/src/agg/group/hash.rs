@@ -117,25 +117,58 @@ where
         .saturating_mul(threads)
         .min(RANGE_PARTITIONS_MAX);
     let width = span.div_ceil(buckets) as u64;
-    let mut out = vec![0u64; total_rows];
-    let mut rest = out.as_mut_slice();
-    let mut slices = Vec::with_capacity(arrays.len());
-    for a in &arrays {
-        let (head, tail) = rest.split_at_mut(a.len());
-        slices.push(head);
-        rest = tail;
-    }
+    let lens: Vec<usize> = arrays.iter().map(|a| a.len()).collect();
+    debug_assert_eq!(lens.iter().sum::<usize>(), total_rows);
     // The same wrapping offset `int_group_ids` indexes its map with: every value lies in
     // `[lo, hi]`, so `v - lo` is in `[0, span)` modulo 2^64 for signed and unsigned keys alike.
-    slices
-        .into_par_iter()
-        .zip(arrays.par_iter())
-        .for_each(|(dst, a)| {
-            for (d, v) in dst.iter_mut().zip(a.values().iter()) {
-                *d = (v.as_usize().wrapping_sub(lo_i as usize) as u64) / width;
-            }
-        });
+    let out = flatten_per_partial(&lens, |i| {
+        arrays[i]
+            .values()
+            .iter()
+            .map(move |v| (v.as_usize().wrapping_sub(lo_i as usize) as u64) / width)
+    });
     Some((out, buckets))
+}
+
+/// One `u64` per row of every partial, in partial order: partial `i`'s `lens[i]` values are
+/// `values(i)`, written into its own span of the output by whichever worker takes it.
+///
+/// The output is never zeroed first. A `vec![0; n]` here was a memset of the whole flattened
+/// key column on one thread, before a parallel pass overwrote every word of it: 17.5 MB for
+/// TPC-H sf10 q15's 2.19M partial rows, most of the 2.4 ms its combine spent bucketing.
+///
+/// # Panics
+/// If a partial yields fewer values than `lens` gives it. That is checked before the vector is
+/// given its length, so an unwritten slot is never exposed.
+fn flatten_per_partial<I>(lens: &[usize], values: impl Fn(usize) -> I + Sync) -> Vec<u64>
+where
+    I: Iterator<Item = u64>,
+{
+    let total: usize = lens.iter().sum();
+    let mut out: Vec<u64> = Vec::with_capacity(total);
+    let mut rest = &mut out.spare_capacity_mut()[..total];
+    let mut spans = Vec::with_capacity(lens.len());
+    for &n in lens {
+        let (head, tail) = rest.split_at_mut(n);
+        spans.push(head);
+        rest = tail;
+    }
+    spans.into_par_iter().enumerate().for_each(|(i, span)| {
+        let mut written = 0;
+        for (slot, v) in span.iter_mut().zip(values(i)) {
+            slot.write(v);
+            written += 1;
+        }
+        assert_eq!(
+            written,
+            span.len(),
+            "a partial yielded fewer values than it has rows"
+        );
+    });
+    // SAFETY: the spans tile `0..total` exactly (their lengths are `lens`, which sum to
+    // `total`), and the loop above wrote every slot of every span or panicked first.
+    unsafe { out.set_len(total) };
+    out
 }
 
 /// [`hash_keys_gated`] over the partials' key columns, flattened in partial order.
@@ -172,11 +205,9 @@ pub(super) fn hash_partial_keys(
             hash_keys_gated(&p.group_columns, rows, null_free)
         })
         .collect::<Result<_, _>>()?;
-    let mut out = Vec::with_capacity(total_rows);
-    for h in per {
-        out.extend_from_slice(&h);
-    }
-    Ok(out)
+    let lens: Vec<usize> = per.iter().map(Vec::len).collect();
+    debug_assert_eq!(lens.iter().sum::<usize>(), total_rows);
+    Ok(flatten_per_partial(&lens, |i| per[i].iter().copied()))
 }
 
 /// Per-row key hash for bucketing — a single primitive-int or byte key hashes its native
@@ -556,5 +587,23 @@ mod tests {
             let partials = partials_of(&keys, &vals, 100);
             assert!(range_buckets(&partials, 1_000, 2).is_none());
         }
+    }
+
+    /// Each partial's values land in its own span, in partial order, empty partials included —
+    /// the layout `combine_radix_parts` reads back by `(partial, row)`.
+    #[test]
+    fn flattened_values_keep_partial_order() {
+        let lens = [3, 0, 2, 4];
+        let out = flatten_per_partial(&lens, |i| (0..lens[i]).map(move |r| (i * 10 + r) as u64));
+        assert_eq!(out, vec![0, 1, 2, 20, 21, 30, 31, 32, 33]);
+        assert!(flatten_per_partial(&[], |_| std::iter::empty()).is_empty());
+    }
+
+    /// A partial that yields fewer values than its row count panics rather than leaving a slot
+    /// of the output unwritten.
+    #[test]
+    #[should_panic(expected = "fewer values than it has rows")]
+    fn a_short_partial_is_refused() {
+        flatten_per_partial(&[2, 3], |_| 0..2u64);
     }
 }

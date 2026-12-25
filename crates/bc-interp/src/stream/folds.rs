@@ -582,6 +582,8 @@ pub(crate) fn fold_partials(
                 first = Some((rows, kept_rows(&partial)));
                 if chunk_would_reduce(&partial, rows) {
                     unit = Unit::Chunk;
+                } else {
+                    non_reducing = !round_would_reduce(rows, kept_rows(&partial));
                 }
             }
             partials.push(partial);
@@ -619,6 +621,30 @@ pub(crate) fn fold_partials(
         return Ok((partials, rows_in));
     }
     Ok((vec![agg::combine(&partials, &funcs)?], rows_in))
+}
+
+/// Live rows a first morsel must hold before [`round_would_reduce`] trusts what it kept.
+///
+/// Below this a morsel says little about the key's domain: five rows in five groups fit a
+/// hundred-group key as well as a unique one, and skipping the fold on a key that does reduce
+/// lets a shard's state grow with its input.
+const ROUND_SAMPLE_MIN_ROWS: usize = 256;
+
+/// Whether a fold of [`AGG_FOLD_EVERY`] partials like the first would keep under half of their
+/// rows: the question that fold otherwise answers only by paying for it.
+///
+/// The measurement stays authoritative wherever this is unsure. A small first morsel, or one
+/// that already reduces, says yes, and the fold then measures as it always did. Only a sample
+/// large enough to project from, projecting that the round would not halve, skips the fold, and
+/// that is the verdict the fold itself reaches after a merge of thirty-two partials: TPC-H sf10
+/// q15 folded 32 morsels of ~600 rows over 100,000 suppliers, kept 92% of them, and paid
+/// 1.5-2 ms per shard to learn it.
+fn round_would_reduce(rows: usize, kept: usize) -> bool {
+    rows < ROUND_SAMPLE_MIN_ROWS
+        || shard_would_reduce(
+            Some((rows, kept)),
+            rows.saturating_mul(AGG_FOLD_EVERY) as u64,
+        )
 }
 
 /// Whether merging a shard's partials is worth a pass: whether a key whose first morsel kept
@@ -1235,6 +1261,55 @@ mod fold_unit_tests {
         assert!(
             chunk_would_reduce(&mid, rows),
             "but a chunk of them reduces"
+        );
+    }
+
+    /// A round that projects no halving is not folded just to measure that, and one that does
+    /// reduce still is. Asserted on the partials the fold hands back, because the merge it skips
+    /// is invisible in the result: forty morsels of a unique key come back as forty partials,
+    /// where folding the first thirty-two returned nine.
+    #[test]
+    fn a_round_that_cannot_halve_is_not_folded() {
+        let fold = |morsels: usize, rows: usize, groups: usize| -> usize {
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("k", DataType::Int64, false),
+                Field::new("v", DataType::Int64, false),
+            ]));
+            let batches: Vec<RecordBatch> = (0..morsels)
+                .map(|m| {
+                    let at = m * rows..(m + 1) * rows;
+                    let k = Int64Array::from_iter_values(at.clone().map(|i| (i % groups) as i64));
+                    let v = Int64Array::from_iter_values(at.map(|i| i as i64));
+                    RecordBatch::try_new(schema.clone(), vec![Arc::new(k), Arc::new(v)]).unwrap()
+                })
+                .collect();
+            let input: MaskedMorsels<'_> = Box::new(batches.into_iter().map(|b| Ok((b, None))));
+            let RelOp::Aggregate {
+                group_keys,
+                aggregates,
+                ..
+            } = group_by_k_sum_v()
+            else {
+                unreachable!("an aggregate")
+            };
+            let jit = std::sync::OnceLock::new();
+            let (partials, rows_in) = fold_partials(input, &group_keys, &aggregates, &jit).unwrap();
+            assert_eq!(rows_in, (morsels * rows) as u64);
+            partials.len()
+        };
+        assert_eq!(fold(40, 1_000, usize::MAX), 40, "a unique key: no fold");
+        assert_eq!(fold(40, 1_000, 10), 1, "ten groups: folded, then merged");
+        assert!(
+            !round_would_reduce(600, 598),
+            "q15's shape projects no halving"
+        );
+        assert!(
+            round_would_reduce(600, 400),
+            "a few hundred groups halve over a round"
+        );
+        assert!(
+            round_would_reduce(5, 5),
+            "five rows say nothing of the domain"
         );
     }
 }
