@@ -208,6 +208,40 @@ def test_the_fan_out_reproduces_the_single_node_answer(
     )
 
 
+def _host_groupby(descriptor, key, reductions):
+    """What the group-by kernel's shard task does, on Arrow instead of a device."""
+    from batcher.dist.executors.partition_io import read_partition_descriptor
+
+    batches = read_partition_descriptor(descriptor)
+    if not batches:
+        return None
+    grouped = pa.Table.from_batches(batches).group_by(key)
+    # A sum and a mean of one column share a partial, so ask for each pair once.
+    out = grouped.aggregate(sorted(set(reductions.values())))
+    columns = {key: out[key]}
+    for alias, (name, func) in reductions.items():
+        columns[alias] = out[f"{name}_{func}"]
+    return pa.table(columns)
+
+
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("sharded", [False, True])
+def test_the_single_key_group_by_fans_out(sharded, cluster, source_dir, monkeypatch):
+    """The path for a fleet with torch and no cuDF, which a moved import had disabled."""
+    import batcher.dist.executors.ray_runtime as ray_runtime
+    import batcher.dist.gpu.groupby as groupby
+
+    monkeypatch.setattr(groupby, "_gpu_partial_task", _host_groupby)
+    monkeypatch.setattr(groupby, "gpu_task_options", lambda: {"num_gpus": 0, "max_retries": 0})
+    monkeypatch.setattr(ray_runtime, "cluster_topology", lambda: {"gpus": 2})
+    ds = bt.read.parquet(source_dir)
+    aggs = {"s": ("v", "sum"), "n": ("v", "count"), "m": ("v", "mean")}
+    got = groupby.distributed_gpu_aggregate(ds._sources[0], "g", aggs, sharded=sharded)
+    assert got is not None, "the fan-out declined a splittable source"
+    expected = ds.group_by("g").agg(s=col("v").sum(), n=col("v").count(), m=col("v").mean())
+    assert _rows(got, ordered=False) == _rows(expected.collect(), ordered=False)
+
+
 def test_a_splittable_source_can_be_described_to_a_worker(cluster, source_dir):
     """The specific thing that broke: a source that *is* splittable must describe itself.
 

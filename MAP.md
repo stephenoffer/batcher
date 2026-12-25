@@ -1156,7 +1156,7 @@ Multi-GPU *scheduling* for the translated GPU backend.
 | `cudf_probe.py` | 405 | Whether this cluster's GPU workers already have cuDF, and what to do when they do not. |
 | `device_read.py` | 401 | Read a shard onto the device, instead of onto the host and then across the bus. |
 | `dispatch.py` | 356 | Get a single-device GPU run's *input* to the device without staging it on the driver. |
-| `groupby.py` | 243 | The single-key group-by fan-out that predates the plan translator. |
+| `groupby.py` | 247 | The single-key group-by fan-out that predates the plan translator. |
 | `join.py` | 372 | Run a translated join across every GPU, by splitting the probe side and broadcasting the build. |
 | `resources.py` | 514 | What a GPU task asks Ray for — the fractional half of the relational fan-out. |
 | `shards.py` | 517 | What to do with a shard the device could not hold: make it smaller, not somebody else's. |

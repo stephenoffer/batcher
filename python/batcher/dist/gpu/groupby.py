@@ -171,8 +171,12 @@ def distributed_gpu_aggregate(
     # `_scan_splits` is reached through `_sources` rather than the package, because the package
     # no longer re-exports it and its `__init__` is not this module's to edit.
     from batcher.dist.executors.partition_io._sources import _scan_splits
-    from batcher.dist.executors.ray_runtime import _ensure_ray, cluster_topology
-    from batcher.dist.executors.ray_runtime.scaling import release_autoscale, request_autoscale
+    from batcher.dist.executors.ray_runtime import (
+        _ensure_ray,
+        cluster_topology,
+        release_autoscale,
+        request_autoscale,
+    )
 
     try:
         import ray
