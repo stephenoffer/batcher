@@ -41,9 +41,10 @@ use rayon::prelude::*;
 
 use bc_runtime::agg;
 
+use super::chunked::units::LazyScan;
 use super::{
     build_with, combine_and_finalize, fold_partials, limit_stream, node_key, strip_empties,
-    BuildCache, Ctx, MatCache, Meter,
+    BuildCache, Ctx, MatCache, Meter, UnitSource,
 };
 use crate::ops;
 use crate::{ExecMetrics, InterpError};
@@ -749,8 +750,10 @@ fn run_with_cache(
             let folded: Vec<(Vec<agg::Partial>, u64)> = shard_sources
                 .into_par_iter()
                 .map(|sh| {
-                    let ctx = sh.ctx(cache, meter, budget, mats);
-                    fold_partials(
+                    let scan = sh.scan();
+                    let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
+                    // Bound before it is returned: the stream borrows `scan`, which must outlive it.
+                    let folded = fold_partials(
                         with_cancellation(
                             super::pipeline::masked_stream(input, ctx, group_keys.is_empty())?,
                             cancel,
@@ -759,7 +762,8 @@ fn run_with_cache(
                         group_keys,
                         aggregates,
                         &jit,
-                    )
+                    );
+                    folded
                 })
                 .collect::<Result<Vec<_>, InterpError>>()?;
 
@@ -855,7 +859,8 @@ fn run_with_cache(
                 let probes: Vec<Probe> = shard_sources
                     .into_par_iter()
                     .map(|sh| {
-                        let ctx = sh.ctx(cache, meter, budget, mats);
+                        let scan = sh.scan();
+                        let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
                         let mut acc = bc_runtime::agg::DistinctPrefix::new(*k);
                         let mut held: Vec<RecordBatch> = Vec::new();
                         let mut gave_up = false;
@@ -937,9 +942,12 @@ fn run_with_cache(
             let parts: Vec<Vec<RecordBatch>> = shard_sources
                 .into_par_iter()
                 .map(|sh| {
-                    let ctx = sh.ctx(cache, meter, budget, mats);
-                    with_cancellation(build_with(input, ctx)?, cancel, budget)
-                        .collect::<Result<Vec<_>, _>>()
+                    let scan = sh.scan();
+                    let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
+                    // Bound before it is returned: the stream borrows `scan`, which must outlive it.
+                    let rows = with_cancellation(build_with(input, ctx)?, cancel, budget)
+                        .collect::<Result<Vec<_>, _>>();
+                    rows
                 })
                 .collect::<Result<Vec<_>, InterpError>>()?;
             let batches: Vec<RecordBatch> = parts.into_iter().flatten().collect();
@@ -977,9 +985,12 @@ fn run_with_cache(
             let parts: Vec<Vec<RecordBatch>> = shard_sources
                 .into_par_iter()
                 .map(|sh| {
-                    let ctx = sh.ctx(cache, meter, budget, mats);
-                    with_cancellation(build_with(plan, ctx)?, cancel, budget)
-                        .collect::<Result<Vec<_>, _>>()
+                    let scan = sh.scan();
+                    let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
+                    // Bound before it is returned: the stream borrows `scan`, which must outlive it.
+                    let rows = with_cancellation(build_with(plan, ctx)?, cancel, budget)
+                        .collect::<Result<Vec<_>, _>>();
+                    rows
                 })
                 .collect::<Result<Vec<_>, InterpError>>()?;
             // Shards are contiguous, in-order row ranges, so concatenating them in shard order
@@ -1158,27 +1169,45 @@ impl Driving {
     }
 }
 
-/// One worker's view of the plan's inputs: every source, with the driving ones replaced by this
-/// worker's shard, and -- when a materialized leaf drives -- the [`MatCache`] with that leaf's
-/// entry replaced the same way. `None` when no leaf drives, so the shared cache is used as is.
+/// One worker's view of the plan's inputs.
+///
+/// With one scanned driver and other sources beside it, the worker reads the shared `sources`
+/// and its own pieces of the driver through a lazy scan ([`Pieces`]), so the other sources are
+/// not copied per worker. Every other shape keeps a view of its own: every source, with the
+/// driving ones replaced by this worker's shard, and -- when a leaf drives -- the [`MatCache`]
+/// with that leaf's entry replaced the same way. With nothing beside the driver that view copies
+/// nothing either, and it is the cheaper of the two there: with the lazy scan's per-unit reads,
+/// the single-table H2O group-bys measured about 2% slower and TPC-H sf10 q6 1-3%.
 struct Shard {
-    sources: Vec<Vec<RecordBatch>>,
+    /// The worker's own copy of the sources, or `None` when it reads the shared ones.
+    sources: Option<Vec<Vec<RecordBatch>>>,
     mats: Option<MatCache>,
+    /// The one driving source's id and this worker's pieces of it, read lazily.
+    pieces: Option<(usize, Pieces)>,
 }
 
 impl Shard {
     /// A worker's view, given its share of each driver in `mine` (same order as `driving`).
     ///
-    /// Only the sources no driver replaces are cloned. Cloning all of `sources` first and then
-    /// overwriting the driven ones copied the largest relation's batch list once per worker for
-    /// nothing, with every worker bumping the same refcounts at once: 490 batches of `lineitem`,
-    /// 45 times over, was 1.1 ms of TPC-H sf10 q6's 15.
+    /// A copied view clones only the sources no driver replaces. Cloning all of `sources` and
+    /// then overwriting the driven ones copied the largest relation's batch list once per worker
+    /// for nothing, with every worker bumping the same refcounts at once: 490 batches of
+    /// `lineitem`, 45 times over, was 1.1 ms of TPC-H sf10 q6's 15. A plan with joins still
+    /// paid that for its other sources, ~160 batches a worker in q7, which is what the lazy
+    /// scan of a single driver removes.
     fn of(
         sources: &[Vec<RecordBatch>],
         mats: Option<&MatCache>,
         driving: &[Driving],
         mine: Vec<Vec<RecordBatch>>,
     ) -> Self {
+        if let ([Driving::Source(id)], true) = (driving, sources.len() > 1) {
+            return Self {
+                sources: None,
+                mats: None,
+                pieces: Some((*id, Pieces(mine.into_iter().next().unwrap_or_default()))),
+            };
+        }
         let mut driven: Vec<Option<Vec<RecordBatch>>> = sources.iter().map(|_| None).collect();
         let mut overlay: Option<MatCache> = None;
         for (share, d) in mine.into_iter().zip(driving) {
@@ -1197,20 +1226,68 @@ impl Shard {
             .map(|(all, share)| share.unwrap_or_else(|| all.clone()))
             .collect();
         Self {
-            sources: view,
+            sources: Some(view),
             mats: overlay,
+            pieces: None,
         }
     }
 
-    /// The streaming context this worker runs its pipeline in.
+    /// The lazy scan over this worker's pieces, when it reads the shared sources.
+    fn scan(&self) -> Option<LazyScan<'_>> {
+        self.pieces.as_ref().map(|(id, pieces)| LazyScan {
+            source_id: *id,
+            src: pieces,
+            units: 0..pieces.0.len(),
+        })
+    }
+
+    /// The streaming context this worker runs its pipeline in, `scan` being [`Shard::scan`].
+    #[allow(clippy::too_many_arguments)]
     fn ctx<'a>(
         &'a self,
+        sources: &'a [Vec<RecordBatch>],
         cache: &'a BuildCache,
         meter: Option<&'a Meter>,
         budget: usize,
         mats: Option<&'a MatCache>,
+        scan: Option<&'a LazyScan<'a>>,
     ) -> Ctx<'a> {
-        Ctx::new(&self.sources, cache, meter, budget).with_mats(self.mats.as_ref().or(mats))
+        let ctx = Ctx::new(
+            self.sources.as_deref().unwrap_or(sources),
+            cache,
+            meter,
+            budget,
+        )
+        .with_mats(self.mats.as_ref().or(mats));
+        match scan {
+            Some(scan) => ctx.with_lazy(scan),
+            None => ctx,
+        }
+    }
+}
+
+/// One worker's pieces of an in-memory driving relation, read one batch per unit.
+///
+/// The pipeline reads its driving scan from these instead of from `sources`, which every worker
+/// then shares as it is. The pieces are the worker's own slices, so reading one clones a batch
+/// no other worker touches.
+struct Pieces(Vec<RecordBatch>);
+
+impl UnitSource for Pieces {
+    fn units(&self) -> usize {
+        self.0.len()
+    }
+
+    fn rows(&self) -> Option<usize> {
+        Some(self.0.iter().map(RecordBatch::num_rows).sum())
+    }
+
+    fn read(&self, unit: usize) -> Result<Vec<RecordBatch>, InterpError> {
+        Ok(vec![self.0[unit].clone()])
+    }
+
+    fn drops_refuted_rows(&self) -> bool {
+        false
     }
 }
 
@@ -2684,5 +2761,80 @@ mod tests {
             );
             assert_eq!(rows(&oracle), rows(&got));
         }
+    }
+
+    /// A sharded worker reads its pieces of an in-memory relation lazily, and that scan still
+    /// reports the relation's own rows: a lazy scan is marked runtime-filtered only when its
+    /// source drops rows while reading, and in-memory pieces never do. A marked count is kept
+    /// out of the cardinality corrections, so marking this one would withhold a true count from
+    /// the learning loop. The `Project` and `Filter` between the placed filter and its join are
+    /// marked, which is the control showing a filter was placed at all.
+    #[test]
+    fn a_sharded_in_memory_scan_is_not_reported_as_runtime_filtered() {
+        use arrow::array::{ArrayRef, BooleanArray, Int64Array, RecordBatch};
+        use bc_expr::Expr;
+        use bc_ir::{
+            AggFunc, AggregateItem, JoinOutputCol, JoinSide, JoinStrategy, JoinType, ProjectionItem,
+        };
+
+        let n = 8 * bc_arrow::DEFAULT_MORSEL_ROWS as i64;
+        let col = |c: &str| Expr::Col { name: c.into() };
+        let fact: Vec<(&str, ArrayRef)> = vec![
+            ("fk", Arc::new(Int64Array::from_iter_values(0..n))),
+            (
+                "keep",
+                Arc::new(BooleanArray::from_iter((0..n).map(|i| Some(i % 3 != 0)))),
+            ),
+        ];
+        let dim: Vec<(&str, ArrayRef)> = vec![(
+            "dk",
+            Arc::new(Int64Array::from_iter_values((0..n).step_by(97))),
+        )];
+        let sources = vec![
+            vec![RecordBatch::try_from_iter(fact).expect("fact")],
+            vec![RecordBatch::try_from_iter(dim).expect("dim")],
+        ];
+        let probe = RelOp::Project {
+            input: Box::new(RelOp::Filter {
+                input: Box::new(RelOp::Scan { source_id: 0 }),
+                predicate: col("keep"),
+            }),
+            exprs: vec![ProjectionItem {
+                alias: "fk".into(),
+                expr: col("fk"),
+            }],
+        };
+        let plan = RelOp::Aggregate {
+            input: Box::new(RelOp::HashJoin {
+                left: Box::new(probe),
+                right: Box::new(RelOp::Scan { source_id: 1 }),
+                left_keys: vec!["fk".into()],
+                right_keys: vec!["dk".into()],
+                join_type: JoinType::Inner,
+                output: vec![JoinOutputCol {
+                    side: JoinSide::Left,
+                    name: "fk".into(),
+                    alias: "fk".into(),
+                }],
+                strategy: JoinStrategy::Hash,
+            }),
+            group_keys: Vec::new(),
+            aggregates: vec![AggregateItem {
+                alias: "n".into(),
+                func: AggFunc::CountStar,
+                input: None,
+                input2: None,
+                order_by: Vec::new(),
+                param: None,
+                interpolation: None,
+            }],
+        };
+        let (got, metrics) =
+            super::super::execute_streaming_parallel_metered(&plan, &sources, 4, 0, None)
+                .expect("streaming parallel");
+        let oracle = crate::execute(&plan, &sources).expect("oracle");
+        assert_eq!(got, oracle);
+        // Pre-order: aggregate 0, join 1, project 2, filter 3, scan 4, build scan 5.
+        assert_eq!(metrics.runtime_filtered, vec![2, 3]);
     }
 }

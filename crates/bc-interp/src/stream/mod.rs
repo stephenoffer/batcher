@@ -317,7 +317,9 @@ fn build_node<'a>(plan: &'a RelOp, ctx: Ctx<'a>) -> Result<Morsels<'a>, InterpEr
                 .filters_for(node_key(plan))
                 .map(runtime_filter::scan_keys)
                 .unwrap_or_default();
-            if let (false, Some(m)) = (keys.is_empty(), ctx.meter) {
+            if let (false, Some(m), true) =
+                (keys.is_empty(), ctx.meter, lazy.src.drops_refuted_rows())
+            {
                 m.mark_runtime_filtered(plan);
             }
             Ok(Box::new(

@@ -64,6 +64,22 @@ Off, the joins whose output stays on the workers staged every bucket to disk. In
 
 A cluster of two nodes grew to five for a long query (49.7 s) and stayed at two for a short one. A query's fan-out was sized from the nodes that were up, so a cluster that started small stayed small however much was read.
 
+## A worker reads the tables beside its driver shared instead of copied: TPC-H sf1 2.0% and sf10 in memory 1.6% faster (2026-12-25)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `9a9c35da`. Job `ab-ls` (`prodjob_8e4uap9udxbf4efu1rpyde5iwq`) ran three arms in the order new with the next entry's change, new, base, base, new, new with the next entry's change, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+`365931be` stopped each worker's view from copying the driving relation, but a plan with joins still copied every other source's batch list into every worker's view, about 160 batches a worker in q7. With one scanned driver and other sources beside it, a worker now reads the shared `sources` and its own pieces of the driver through the lazy scan the chunked executor already reads Parquet with (`Pieces`, an in-memory `UnitSource`, in `stream/parallel.rs`). A plan with nothing beside its driver keeps its own view, which copies nothing there; an earlier job that read every plan lazily (`ab-lk`, `prodjob_ar682gyrpcr3vmaphldzpeg5is`) measured the single-table H2O group-bys about 2% slower that way and TPC-H sf10 q6 1 to 3%. An in-memory unit source never drops rows while it reads, so its scan is not marked runtime-filtered (`UnitSource::drops_refuted_rows`) and its count still reaches the learning loop as the relation's; `a_sharded_in_memory_scan_is_not_reported_as_runtime_filtered` fails if it is.
+
+Base time over new: TPC-H sf1 in memory 1.020, sf10 in memory 1.016, sf10 Parquet 0.995, sf100 0.991, TPC-DS sf10 0.996, H2O group-by 0.997. At sf10 in memory q20 ran 32.5 against 35.9 ms and q3 44.6 against 48.0. The sf100 figure is q14 and q20, whose one run per step lands in one of two clusters whatever the arm: q20 ran 812 to 839 ms or 953 to 962 ms in every arm of this job and of `ab-lk`, and q14 726 to 744 ms in all but one base run of 634.
+
+### Measured, not landed: four shards per worker for an aggregate over a multiset
+
+`ab-lk` also cut an order-insensitive root aggregate's driving relation into four shards per worker, each folding into its own partials and all of them combined in shard order, on top of the lazy scan. It lost everywhere: TPC-H sf1 0.994, sf10 in memory 0.982, sf10 Parquet 1.002, sf100 0.989, TPC-DS 0.994, H2O group-by 0.933. q6 at sf10 in memory did not move (16.2 against 15.7 ms), though its fold's workers finish their equal shards anywhere from 6.4 to 9.6 ms (`diag-pw`, `prodjob_8pb34u6wple5pccnjav1xdf5ru`); why a finer cut does not recover that spread was not established. This repeats `ab-overshard`, recorded further down, now that a shard's view no longer copies the sources.
+
+### Measured, not landed: transparent huge pages for the engine's allocator
+
+Building a large join side faults its fresh pages in under the kernel's page-table lock (`native_queued_spin_lock_slowpath` and `clear_page_erms` beside the copies in a per-thread profile of q7, `diag-pthreads3`). `MIMALLOC_ALLOW_LARGE_OS_PAGES=1`, on a box whose transparent huge pages are in `madvise` mode, was neutral to slightly worse (`ab-thp`, `prodjob_pj18bpqx5v847lt7cuzdlelhh9`): base time over new TPC-H sf1 0.997, sf10 in memory 0.991, sf10 Parquet 0.994, sf100 1.005. Its TPC-DS steps were refused by the harness's busy-box guard in both arms.
+
 ## Out-of-core sorts, set operations without a shared disk, and scratch on one (2026-12-24)
 
 Base is `da5f98fa`. The changed build is the uncommitted tree of `perf/cross-node` on `ee95856e`, so what main gained between the two is in the difference as well. The tree has since moved to `d579aa87`, and the test suites named at the end ran there.
