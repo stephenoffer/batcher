@@ -2860,7 +2860,7 @@ fn exec_fused(
     let n = stages.len();
     let results: Vec<(RecordBatch, Vec<u64>)> = base_morsels
         .par_iter()
-        .map(|b| run_chain(&stages, b, opts))
+        .map(|b| run_chain(&stages, b, opts, None))
         .collect::<Result<Vec<_>, InterpError>>()?;
 
     // Single-threaded reduce after the join (keeps the `&mut ExecMetrics` race-free):
@@ -3145,10 +3145,17 @@ fn try_fused_join_aggregate(
 /// mask's population, so the metrics are unchanged. Where the outer filter cannot be
 /// evaluated against the ungathered rows, the carried mask is applied first and the stage
 /// runs exactly as before.
+///
+/// With `read`, the chain returns only the columns it names ([`ops::narrow`]), and a filter
+/// that ends the chain gathers only those ([`ops::gather_read`]): a column only a predicate
+/// reads is not copied for the rows it keeps. TPC-H q13's `o_comment NOT LIKE ...` keeps 98.9%
+/// of `orders`, and copying `o_comment` for them, then partitioning it for the aggregate that
+/// never reads it, put `memmove` at 30% of the query's CPU in memory at sf10.
 fn run_chain(
     stages: &[FusedStage],
     b: &RecordBatch,
     opts: &ExecOptions,
+    read: Option<&[&str]>,
 ) -> Result<(RecordBatch, Vec<u64>), InterpError> {
     opts.check_cancelled()?;
     let mut cur = b.clone();
@@ -3157,6 +3164,7 @@ fn run_chain(
     let mut pending: Option<BooleanArray> = None;
     for (i, stage) in stages.iter().enumerate() {
         let next_is_filter = matches!(stages.get(i + 1), Some(FusedStage::Filter { .. }));
+        let gather_only = read.filter(|_| i + 1 == stages.len());
         let FusedStage::Filter {
             predicate,
             jit,
@@ -3193,17 +3201,30 @@ fn run_chain(
                 pending = Some(mask);
             }
             Some(mask) => {
-                cur = filter_record_batch(&cur, &mask)?;
+                cur = match gather_only {
+                    Some(read) => ops::gather_read(&cur, &mask, read)?,
+                    None => filter_record_batch(&cur, &mask)?,
+                };
                 stage_rows.push(cur.num_rows() as u64);
             }
             None => {
-                cur = stage.apply(&cur)?;
+                cur = match gather_only {
+                    Some(read) => {
+                        let mask = ops::filter_mask_jit(&cur, predicate, jit, order.as_ref())?;
+                        ops::gather_read(&cur, &mask, read)?
+                    }
+                    None => stage.apply(&cur)?,
+                };
                 stage_rows.push(cur.num_rows() as u64);
             }
         }
     }
     if let Some(live) = pending {
         cur = filter_record_batch(&cur, &live)?;
+    }
+    // A chain ending in a projection narrows after it, so every batch has the one schema.
+    if let (Some(read), Some(FusedStage::Project { .. })) = (read, stages.last()) {
+        cur = ops::narrow(&cur, read)?;
     }
     Ok((cur, stage_rows))
 }
@@ -3300,8 +3321,11 @@ fn exec_agg_fused(
         }
         stages.push(stage);
     }
-    let agg_sample = sample.as_ref().expect("non-empty base has a sample");
-    let agg_jit = ops::compile_agg(group_keys, aggregates, agg_sample);
+    // The chain hands the aggregate only the columns it reads (`run_chain`), so it is compiled
+    // against the sample narrowed the same way.
+    let read = ops::read_columns(group_keys, aggregates);
+    let agg_sample = ops::narrow(sample.as_ref().expect("non-empty base has a sample"), &read)?;
+    let agg_jit = ops::compile_agg(group_keys, aggregates, &agg_sample);
 
     // Per morsel: run the chain, then fold the result straight into a partial. Track the
     // row count after each stage so the fused ops keep exact selectivity metrics.
@@ -3317,7 +3341,7 @@ fn exec_agg_fused(
     let sample_n = agg_par::sample_size(threads, base_morsels.len());
     let mut sample_chained: Vec<(RecordBatch, Vec<u64>)> = base_morsels[..sample_n]
         .par_iter()
-        .map(|b| run_chain(&stages, b, opts))
+        .map(|b| run_chain(&stages, b, opts, Some(&read)))
         .collect::<Result<Vec<_>, InterpError>>()?;
     let sample_partials: Vec<agg::Partial> = sample_chained
         .par_iter()
@@ -3373,7 +3397,7 @@ fn exec_agg_fused(
             }
             let rest: Vec<(RecordBatch, Vec<u64>)> = base_morsels[sample_n..]
                 .par_iter()
-                .map(|b| run_chain(&stages, b, opts))
+                .map(|b| run_chain(&stages, b, opts, Some(&read)))
                 .collect::<Result<Vec<_>, InterpError>>()?;
             for (b, rows) in rest {
                 add_rows(&rows, &mut totals);
@@ -3424,7 +3448,7 @@ fn exec_agg_fused(
             let rest: Vec<(agg::Partial, Vec<u64>)> = base_morsels[sample_n..]
                 .par_iter()
                 .map(|b| {
-                    let (cur, stage_rows) = run_chain(&stages, b, opts)?;
+                    let (cur, stage_rows) = run_chain(&stages, b, opts, Some(&read))?;
                     let partial = ops::eval_partial_jit(&cur, group_keys, aggregates, &agg_jit)?;
                     Ok((partial, stage_rows))
                 })
@@ -5016,6 +5040,112 @@ mod tests {
                 partitions,
                 "unique key: {partitions}, aggregate backend {backend:?}"
             );
+        }
+    }
+
+    /// A fused aggregate over a filter gathers only the columns the aggregate reads. The
+    /// predicate reads a 48-byte string `s` and keeps every row but one; the aggregate reads `k`
+    /// and `v`, 16 bytes a row. Partitioned (a unique key), the gathered relation is recorded as
+    /// the aggregate's input bytes, twice the relation (`agg_par::partition_footprint`): with
+    /// `s` carried that is over 130 bytes a row, without it 32. Every shape answers as the
+    /// sequential oracle does, the reducing one and a chain ending in a projection of `s` too.
+    #[test]
+    fn a_fused_aggregate_gathers_only_the_columns_it_reads() {
+        use bc_expr::{BinaryOp, Expr, Literal};
+        use bc_ir::{AggFunc, AggregateItem, ProjectionItem};
+
+        let col = |c: &str| ProjectionItem {
+            expr: Expr::Col { name: c.into() },
+            alias: c.into(),
+        };
+        let filtered = RelOp::Filter {
+            input: Box::new(RelOp::Scan { source_id: 0 }),
+            predicate: Expr::Binary {
+                op: BinaryOp::Ne,
+                left: Box::new(Expr::Col { name: "s".into() }),
+                right: Box::new(Expr::Lit {
+                    value: Literal::Str("x".repeat(48)),
+                }),
+            },
+        };
+        let projected = RelOp::Project {
+            input: Box::new(filtered.clone()),
+            exprs: vec![col("k"), col("v"), col("s")],
+        };
+        let n = 1_000_000i64;
+        let morsels = |key: fn(i64) -> i64| -> Vec<RecordBatch> {
+            (0..n)
+                .step_by(16_384)
+                .map(|s| {
+                    let e = (s + 16_384).min(n);
+                    let text: Vec<String> = (s..e)
+                        .map(|i| {
+                            if i == 7 {
+                                "x".repeat(48)
+                            } else {
+                                format!("{i:048}")
+                            }
+                        })
+                        .collect();
+                    RecordBatch::try_from_iter(vec![
+                        (
+                            "k",
+                            Arc::new(Int64Array::from((s..e).map(key).collect::<Vec<_>>()))
+                                as ArrayRef,
+                        ),
+                        (
+                            "v",
+                            Arc::new(Int64Array::from((s..e).collect::<Vec<_>>())) as ArrayRef,
+                        ),
+                        ("s", Arc::new(StringArray::from(text)) as ArrayRef),
+                    ])
+                    .unwrap()
+                })
+                .collect()
+        };
+        let opts = ExecOptions {
+            parallelism: 8,
+            fuse_linear: true,
+            ..ExecOptions::default()
+        };
+        let unique: fn(i64) -> i64 = |i| i;
+        let ten_thousand: fn(i64) -> i64 = |i| (i * 7_919) % 10_000;
+        for (input, key, partitions) in [
+            (filtered.clone(), unique, true),
+            (filtered, ten_thousand, false),
+            (projected, unique, true),
+        ] {
+            let plan = RelOp::Aggregate {
+                input: Box::new(input),
+                group_keys: vec![col("k")],
+                aggregates: vec![AggregateItem {
+                    func: AggFunc::Sum,
+                    input: Some(Expr::Col { name: "v".into() }),
+                    input2: None,
+                    order_by: Vec::new(),
+                    alias: "t".into(),
+                    param: None,
+                    interpolation: None,
+                }],
+            };
+            let sources = vec![morsels(key)];
+            let oracle = execute(&plan, &sources).unwrap();
+            let (out, metrics) = execute_parallel_with_metrics(&plan, &sources, &opts).unwrap();
+            assert_eq!(rows(&oracle), rows(&out));
+            let agg = metrics.ops.iter().find(|o| o.kind == "aggregate").unwrap();
+            assert_eq!(
+                agg.backend == "par-agg-partitioned",
+                partitions,
+                "{}",
+                agg.backend
+            );
+            if partitions {
+                let gathered = agg.peak_bytes - agg.result_bytes;
+                assert!(
+                    gathered <= 2 * 2 * 16 * n as u64,
+                    "gathered {gathered} bytes"
+                );
+            }
         }
     }
 

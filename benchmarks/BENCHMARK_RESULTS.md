@@ -278,6 +278,28 @@ The slow mode faded only as the allocator came to hand back memory the process h
 
 **What did not move.** TPC-H sf1's geomean, after over before, was 0.975; no query other than q18 moved past what its two rounds overlap. `op-except` runs at about 15-20 ms or about 30-35 ms on both engines, so its medians (28.88 before, 30.87 after) compare mixtures of the two modes rather than the change. It is the next case to look at.
 
+## A fused aggregate gathers only the columns it reads: TPC-H q13 at sf10 in memory 122 -> 66 ms, ahead of DuckDB's 110 (2026-12-24)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1. Job `ab-narrow` (`prodjob_7gb5myv41yal8c761qu4r1i56z`) ran new, base, base, new over `b964708e`, rebuilding the engine between arms (both arms also carried the conjunct-gathering trial below, which was then dropped), best of two runs per arm, every answer checked against DuckDB.
+
+q13's `o_comment NOT LIKE '%special%requests%'` keeps 98.9% of `orders`, and its aggregate by `o_custkey` runs on the materializing executor's fused path (`exec_agg_fused` in `crates/bc-interp/src/par.rs`). The filter that ends the fused chain copied every column of the rows it kept, `o_comment` included, and the aggregate's non-reducing shape then partitioned that copy, though it reads only `o_custkey` and `o_orderkey`. A `perf` timeline over 20 warm runs at sf10 in memory (`diag-tl10`, `prodjob_p62hqupr82nc6pcvef1qh1bige`) put `memmove` at 30% of q13's CPU. The chain's last filter now evaluates its mask over the whole batch and gathers only the columns the aggregate reads (`ops::gather_read`, the streaming fold's own helper, moved from `stream/folds.rs` to `ops` so both executors share it).
+
+| Query | Base | New | DuckDB |
+|---|---:|---:|---:|
+| q13, sf10 in memory | 122.4 / 124.0 ms | **66.1 / 70.7** ms | 109.6 to 114.3 ms |
+| q13, sf1 in memory | 22.7 / 23.5 ms | **14.2 / 16.5** ms | 27.1 / 27.5 ms |
+
+Base time over new: TPC-H sf1 in memory 1.032, sf10 in memory 1.024, sf10 Parquet 1.006, sf100 1.004, TPC-DS sf10 0.992. Reading Parquet, q13 takes another route and did not move. TPC-DS q36 read 77.8 ms in one base run against 90.3 and 93.3 in the new arm. Its medians were 92.0 to 98.4 ms in every arm, and an A/B of an unrelated change in the same job layout (`ab-gather`) put the same 90-93 ms in its first TPC-DS step.
+
+### Measured, not landed: gathering a conjunct's columns only when it comes up
+
+The streaming filter's short circuit gathers the columns of every remaining conjunct when it compacts, so after q6's date range keeps a seventh of `lineitem`, `l_quantity` was gathered beside `l_discount` though only the ~4% the discount range keeps are compared on it. Gathering only the next conjunct's columns, and a later conjunct's when it comes up, was neutral (job `ab-gather`, `prodjob_7fnprd7tkeuh6r5p2ly8dd973k`, base `b964708e`). Base time over new: TPC-H sf1 1.030, sf10 in memory 1.002, sf10 Parquet 0.995, sf100 0.986, TPC-DS 0.993. q6 at sf10 in memory ran 17.4 against 18.2 ms, and at sf1 5.2 against 4.8. The patch is not in the tree.
+
+### Measured, not landed: a few groups' float sums in lanes
+
+The same job timed a scatter-add over q1-shaped group ids (four groups in runs of one to seven rows, eight `Float64` sums): 1.44 ns a row per sum into one slot per group, 1.01 into two lanes, 0.87 into four, the lanes reassociating the additions (largest relative difference 1.2e-13). Lanes picked by row position break `agg::masked`'s contract, though: a masked partial must equal the partial of the gathered rows exactly, and a kept row sits at a different position in the two batches. A form that keeps the contract needs lanes by each group's own row count, carried across blocks. It was not built.
+
+
 ## A query over in-memory tables no longer asks the chunked executor, which cannot run it: TPC-H sf1 4.7% faster (2026-12-24)
 
 One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `127e78a0`. Job `ab-chunkgate` (`prodjob_qndr7in1p8m9h5kc4kk11hqup5`) alternated new, base, base, new, new, base, best of the three runs per arm, every answer checked against DuckDB.
