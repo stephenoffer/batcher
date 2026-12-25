@@ -162,7 +162,9 @@ pub(super) fn stitch_chain(
         return Vec::new();
     }
     let links: Vec<(u32, u32)> = links.into_iter().collect();
-    if links.len() < PARALLEL_STITCH_MIN_LINKS || rayon::current_num_threads() < 2 {
+    let parallel = rayon::current_num_threads() >= 2
+        && (links.len() >= PARALLEL_STITCH_MIN_LINKS || right_rows >= PARALLEL_STITCH_MIN_ROWS);
+    if !parallel {
         let mut next = vec![u32::MAX; right_rows];
         for (row, nxt) in links {
             next[row as usize] = nxt;
@@ -175,6 +177,15 @@ pub(super) fn stitch_chain(
 /// Links below which the serial loop wins — the bucketing pass and the rayon fan-out cost
 /// more than they save while `next` still fits cache.
 const PARALLEL_STITCH_MIN_LINKS: usize = 1 << 18;
+
+/// Rows from which `next` is filled across the pool however few links it carries.
+///
+/// The serial loop pays for the array as well as the links: it writes `u32::MAX` into every slot
+/// before the first link lands. A large build whose key repeats on only a few rows has few links
+/// and a large array, and on TPC-H sf10 q7's 1.46M-row `orders` build the hash table's
+/// construction spent 2.4 ms of its 7.9 outside the parallel partition and table steps, on one
+/// thread, while a per-thread profile showed the rest of the pool idle.
+const PARALLEL_STITCH_MIN_ROWS: usize = 1 << 18;
 
 /// Links per bucketing chunk. Large enough to amortize the per-chunk bucket vectors, small
 /// enough that the pool stays fed.
@@ -286,6 +297,18 @@ mod tests {
             // And the entry point agrees with itself either side of its own threshold.
             assert_eq!(stitch_chain(links, rows, false), serial);
         }
+        // Few links over many rows: parallel because of the array, not the links.
+        let rows = PARALLEL_STITCH_MIN_ROWS + 7919;
+        let links: Vec<(u32, u32)> = (0..rows)
+            .step_by(997)
+            .map(|row| (row as u32, (rows - row) as u32))
+            .collect();
+        assert!(links.len() < PARALLEL_STITCH_MIN_LINKS);
+        let mut serial = vec![u32::MAX; rows];
+        for &(row, nxt) in &links {
+            serial[row as usize] = nxt;
+        }
+        assert_eq!(stitch_chain(links, rows, false), serial);
     }
 
     /// A unique build allocates nothing at all — the probe never reads `next`.

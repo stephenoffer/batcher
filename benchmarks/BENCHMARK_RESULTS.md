@@ -64,6 +64,13 @@ Off, the joins whose output stays on the workers staged every bucket to disk. In
 
 A cluster of two nodes grew to five for a long query (49.7 s) and stayed at two for a short one. A query's fan-out was sized from the nodes that were up, so a cluster that started small stayed small however much was read.
 
+## A large build with few repeated keys fills its chain across the pool: TPC-H q7 at sf10 in memory 7% faster (2026-12-25)
+
+Same job and machine as the next entry down (`ab-ls`, `prodjob_8e4uap9udxbf4efu1rpyde5iwq`), measured on top of that entry's change: its first and last arms against its second and fifth. A per-thread profile of q7 at sf10 in memory (`diag-pthreads3`, `prodjob_vks9j9htqdpbb2vwe1djmpf1g4`, 1 ms buckets) showed one thread in `JoinTable::build` for several milliseconds with the rest of the pool idle, building the 1.46M-row `orders` side, and a step trace had put 2.4 ms of that build's 7.9 outside its parallel partition and table steps (`diag-pb`, `prodjob_l3wml94yatlf7cr3btd2qtmj9m`). Its key repeats on a few rows, so it has a chain, but fewer than 262,144 links, and `stitch_chain` took its serial path on the link count alone. That path writes `u32::MAX` into every one of the build's slots before the first link: a 5.8 MB fill on one thread. It now takes the parallel path from 262,144 rows as well (`PARALLEL_STITCH_MIN_ROWS` in `crates/bc-runtime/src/join/build.rs`); the array is the same either way.
+
+Without the change over with it: TPC-H sf1 0.996, sf10 in memory 1.002, sf10 Parquet 1.000, sf100 1.008, TPC-DS 0.998, H2O group-by 1.016. q7 at sf10 in memory ran 44.5 and 47.7 ms against 48.0 and 50.2 (medians 46.5 and 47.9 against 49.4 and 52.7), beside DuckDB's 47.0 and 43.5. With both entries' changes the two new runs lost two queries to DuckDB at sf10 in memory (q6 1.22x, q7 1.02x on the best of each) and two at sf1 (q6 1.42x, q21 1.02x).
+
+
 ## A worker reads the tables beside its driver shared instead of copied: TPC-H sf1 2.0% and sf10 in memory 1.6% faster (2026-12-25)
 
 One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `9a9c35da`. Job `ab-ls` (`prodjob_8e4uap9udxbf4efu1rpyde5iwq`) ran three arms in the order new with the next entry's change, new, base, base, new, new with the next entry's change, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
