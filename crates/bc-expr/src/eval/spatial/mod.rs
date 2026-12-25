@@ -70,9 +70,9 @@ pub fn eval_spatial(
 
     let rows = batch.num_rows();
     let mut out = Float64Builder::with_capacity(rows);
-    // A row's arguments, reused across rows so the loop allocates nothing. Ten is the
-    // widest arity in the family (a pose and a point).
-    let mut a = [0.0f64; 10];
+    // A row's arguments, reused across rows so the loop allocates nothing. Fourteen is
+    // the widest arity in the family (two boxes).
+    let mut a = [0.0f64; 14];
     let n = floats.len();
     // Nullability is a property of the *column*, so ask once rather than once per value.
     // The hot shape here is a pose and a point with no nulls anywhere, and that shape was
@@ -415,8 +415,10 @@ mod tests {
             Se3InverseTransformX,
             Se3InverseTransformY,
             Se3InverseTransformZ,
+            Box3dIou,
+            Box3dIouBev,
         ];
-        assert_eq!(all.len(), 53, "a variant was added without a case here");
+        assert_eq!(all.len(), 55, "a variant was added without a case here");
         let b = one_row();
         for func in all {
             // 0.5 everywhere: a valid non-zero quaternion, a valid point and a valid `t`.

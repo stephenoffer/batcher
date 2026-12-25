@@ -42,6 +42,7 @@ mod imported;
 mod normalize;
 mod pool;
 mod process;
+mod robotics;
 mod route;
 mod shuffle;
 mod sketches;
@@ -722,6 +723,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(default_credits, m)?)?;
     m.add_function(wrap_pyfunction!(read_parquet, m)?)?;
     m.add_function(wrap_pyfunction!(read_avro, m)?)?;
+    robotics::register(m)?;
     m.add_function(wrap_pyfunction!(read_parquet_filtered, m)?)?;
     m.add_function(wrap_pyfunction!(read_parquet_many, m)?)?;
     m.add_function(wrap_pyfunction!(parquet_footer_stats, m)?)?;

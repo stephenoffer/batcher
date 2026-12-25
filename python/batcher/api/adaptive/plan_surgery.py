@@ -14,6 +14,7 @@ from collections.abc import Collection
 
 from batcher.plan.logical import (
     Aggregate,
+    AsofJoin,
     Distinct,
     Join,
     Limit,
@@ -52,7 +53,11 @@ BREAKERS = (Aggregate, Sort, Distinct, Window, Limit, Join, Union)
 #: `c_acctbal > (SELECT avg(c_acctbal) ...)` under its `NOT EXISTS` raised "did not stage"
 #: with `distributed=True`. Cut there, the range join is its own stage and the anti join and
 #: aggregate above it read its result.
-STRUCTURAL_BREAKERS = (*BREAKERS, RowId, RangeJoin)
+#:
+#: An as-of join is the third. The dispatcher co-partitions two sources per join, so aligning
+#: three sensor streams, `a.join_asof(b).join_asof(c)`, had no route: `requires_staging` asked
+#: for a cut and this list offered none.
+STRUCTURAL_BREAKERS = (*BREAKERS, RowId, RangeJoin, AsofJoin)
 
 
 def joins(node: LogicalPlan) -> list[Join]:

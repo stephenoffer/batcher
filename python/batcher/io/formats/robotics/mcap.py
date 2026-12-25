@@ -15,10 +15,14 @@ That shape is why this reader is not just another blob source:
   message, and a time-sliced or topic-filtered read *seeks* rather than scans. This reader
   pushes both down (`_pushdown.message_filters`), which is the difference between reading
   five seconds of a two-hour drive and reading the drive.
-* **Messages stay encoded.** The `data` column is the raw payload (`large_binary`, since a
-  LiDAR sweep or camera frame is megabytes and a batch of them overflows 32-bit offsets).
+* **Messages stay encoded unless asked.** The `data` column is the raw payload (`large_binary`,
+  since a LiDAR sweep or camera frame is megabytes and a batch of them overflows 32-bit offsets).
   Decoding is a downstream concern, so a query that only needs `/gps` never pays to
-  deserialize `/camera`.
+  deserialize `/camera`. With `decode=True` a read of one ROS message type returns a typed
+  `message` struct in its place (`_ros.py`).
+
+An indexed file is read chunk by chunk in the engine (`_chunks.py`). One without a usable
+index, such as a recording cut short, goes through the container library's message loop.
 
 The ordinary multi-sensor workflow follows directly: filter to the topics of interest,
 then `join_asof` them on `log_time` to align sensors sampled at different rates — the
@@ -32,13 +36,16 @@ from typing import IO, Any, ClassVar
 
 import pyarrow as pa
 
+from batcher._internal.errors import BackendError, SchemaError
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.optional import require
 from batcher.io.base import FileSource
 from batcher.io.base._readahead import ordered_readahead
 from batcher.io.base.source import _ITER_READAHEAD_BYTES, _ITER_READAHEAD_FILES
 from batcher.io.formats.base import SOURCES
+from batcher.io.formats.robotics._chunks import chunked_batches, plan_chunks
 from batcher.io.formats.robotics._pushdown import message_filters
+from batcher.io.formats.robotics._ros import MessageDecoder, message_decoder
 from batcher.plan.source_stats import SourceStatistics
 from batcher.plan.stats import ColumnStat, Provenance
 
@@ -83,7 +90,8 @@ class MCAPSource(FileSource):
     Produces ``{topic, log_time, publish_time, sequence, schema_name, message_encoding,
     data}``. `topics` restricts the read at the source — the reader seeks the channel
     index instead of scanning — and a pushed ``topic``/``log_time`` predicate does the
-    same automatically.
+    same automatically. `decode` replaces ``data`` with a typed ``message`` struct, for a
+    read whose topics all carry one ROS message type.
     """
 
     suffix = ".mcap"
@@ -92,31 +100,38 @@ class MCAPSource(FileSource):
     # index, so they are worth pushing to the reader rather than filtering after.
     supports_predicate: ClassVar[bool] = True
 
-    __slots__ = ("_topics",)
+    __slots__ = ("_decode", "_topics")
 
     def __init__(
         self,
         path: str,
         *,
         topics: list[str] | None = None,
+        decode: bool = False,
         schema_mode: str = "strict",
         files: list[str] | None = None,
         on_error: str = "raise",
     ) -> None:
         super().__init__(path, schema_mode=schema_mode, files=files, on_error=on_error)
         self._topics = list(topics) if topics is not None else None
+        self._decode = decode
 
     def _reader_kwargs(self) -> dict[str, object]:
-        """`topics` changes which rows a split produces, so a worker must rebuild it."""
-        base = super()._reader_kwargs()
-        return {**base, "topics": list(self._topics)} if self._topics is not None else base
+        """`topics` and `decode` change what a split produces, so a worker must rebuild them."""
+        kwargs = super()._reader_kwargs()
+        if self._topics is not None:
+            kwargs = {**kwargs, "topics": list(self._topics)}
+        return {**kwargs, "decode": True} if self._decode else kwargs
 
-    def _read_schema(self, fh: IO[Any]) -> pa.Schema:  # noqa: ARG002 (fixed schema)
-        return MCAP_SCHEMA
+    def _read_schema(self, fh: IO[Any]) -> pa.Schema:
+        if not self._decode:
+            return MCAP_SCHEMA
+        path = str(getattr(fh, "name", self._path))
+        return _decoded_schema(message_decoder(self._summary_of(fh), self._topics, path))
 
     def schema(self) -> pa.Schema:
-        """The message schema, which is fixed and needs no file access."""
-        return MCAP_SCHEMA
+        """The message schema, fixed unless `decode` takes it from the first file's definition."""
+        return super().schema() if self._decode else MCAP_SCHEMA
 
     def identity(self) -> str:
         """The stats key, made distinct per `topics` restriction.
@@ -211,7 +226,27 @@ class MCAPSource(FileSource):
     ) -> Iterator[pa.RecordBatch]:
         with self._fs.open(path) as fh:
             reader = _require_mcap()(fh)
-            yield from self._batches_from(reader, projection, topics, start, end)
+            summary = reader.get_summary()
+            wanted = list(projection) if projection is not None else self.schema().names
+            raw = ["data" if name == "message" else name for name in wanted]
+            plan = plan_chunks(summary, topics, start, end)
+            if plan is not None:
+                batches = chunked_batches(fh, plan, raw)
+            else:
+                batches = self._batches_from(reader, raw, topics, start, end)
+            if raw == wanted:
+                yield from batches
+                return
+            decoder = message_decoder(summary, self._topics, path)
+            field = self.schema().field("message")
+            if decoder.type != field.type:
+                raise SchemaError(
+                    f"{path} defines its messages differently from the first file read: "
+                    f"{decoder.type} against {field.type}"
+                )
+            at = raw.index("data")
+            for batch in batches:
+                yield batch.set_column(at, field, decoder.decode(batch.column(at)))
 
     def _batches_from(
         self,
@@ -265,14 +300,19 @@ class MCAPSource(FileSource):
         A drive log is millions of messages carrying megabyte payloads, so this batches
         exactly as the streaming route does rather than building one batch of the file.
         """
+        if self._decode:
+            raise BackendError("decode=True needs an MCAP file it can open by path")
         reader = _require_mcap()(fh)
         return list(self._batches_from(reader, projection, self._topics, None, None))
 
     # ---- cheap metadata, all from the summary index ------------------------
     def _summary(self, path: str) -> Any:
-        make_reader = _require_mcap()
         with self._fs.open(path) as fh:
-            return make_reader(fh).get_summary()
+            return self._summary_of(fh)
+
+    @staticmethod
+    def _summary_of(fh: IO[Any]) -> Any:
+        return _require_mcap()(fh).get_summary()
 
     def _file_row_count(self, path: str) -> int | None:
         """The message count from the summary — no message is read.
@@ -353,6 +393,11 @@ class MCAPSource(FileSource):
             if summary is not None:
                 found.update(channel.topic for channel in summary.channels.values())
         return sorted(found)
+
+
+def _decoded_schema(decoder: MessageDecoder) -> pa.Schema:
+    """`MCAP_SCHEMA` with the encoded payload replaced by the decoded message."""
+    return MCAP_SCHEMA.set(MCAP_SCHEMA.get_field_index("data"), pa.field("message", decoder.type))
 
 
 def _timestamp(nanos: int) -> Any:

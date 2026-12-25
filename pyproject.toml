@@ -393,7 +393,7 @@ layers = [
     # adapter, which is built on `api`'s `Session`.
     "integrations",
     "dbapi",
-    "api : ml : graph : _sql : migrate",
+    "api : ml : graph : robotics : _sql : migrate",
     "dist",
     "kyber | carbonite | core | governance",
     "interop",
@@ -482,6 +482,7 @@ forbidden_modules = [
     "batcher.api",
     "batcher.ml",
     "batcher.graph",
+    "batcher.robotics",
 ]
 
 # `observe` holds the observability *sinks* (terminal reporter, activity store, web UI). Every
@@ -502,6 +503,7 @@ forbidden_modules = [
     "batcher.api",
     "batcher.ml",
     "batcher.graph",
+    "batcher.robotics",
     "batcher.io",
 ]
 

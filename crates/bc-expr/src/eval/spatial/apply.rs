@@ -5,7 +5,7 @@
 //! calls into `bc_spatial`. That makes the argument-order convention — quaternions
 //! scalar-last, poses translation-first — checkable in one place.
 
-use bc_spatial::{Euler, EulerSeq, Pose, Quat, Vec3};
+use bc_spatial::{Box3d, Euler, EulerSeq, Pose, Quat, Vec3};
 
 use crate::SpatialFunc;
 
@@ -17,17 +17,17 @@ use crate::SpatialFunc;
 /// arguments once, in the order the vocabulary documents them.
 pub(super) fn apply(func: SpatialFunc, a: &[f64]) -> Option<f64> {
     use SpatialFunc::{
-        QuatAngle, QuatAngularDistance, QuatFromEulerSeqW, QuatFromEulerSeqX, QuatFromEulerSeqY,
-        QuatFromEulerSeqZ, QuatFromEulerW, QuatFromEulerX, QuatFromEulerY, QuatFromEulerZ,
-        QuatFromRotmatNearestW, QuatFromRotmatNearestX, QuatFromRotmatNearestY,
-        QuatFromRotmatNearestZ, QuatFromRotmatW, QuatFromRotmatX, QuatFromRotmatY, QuatFromRotmatZ,
-        QuatInverseRotateX, QuatInverseRotateY, QuatInverseRotateZ, QuatInverseW, QuatInverseX,
-        QuatInverseY, QuatInverseZ, QuatMultiplyW, QuatMultiplyX, QuatMultiplyY, QuatMultiplyZ,
-        QuatNorm, QuatNormalizeW, QuatNormalizeX, QuatNormalizeY, QuatNormalizeZ, QuatRotateX,
-        QuatRotateY, QuatRotateZ, QuatSlerpW, QuatSlerpX, QuatSlerpY, QuatSlerpZ,
-        QuatToEulerSeqFirst, QuatToEulerSeqSecond, QuatToEulerSeqThird, QuatToPitch, QuatToRoll,
-        QuatToYaw, Se3InverseTransformX, Se3InverseTransformY, Se3InverseTransformZ, Se3TransformX,
-        Se3TransformY, Se3TransformZ,
+        Box3dIou, Box3dIouBev, QuatAngle, QuatAngularDistance, QuatFromEulerSeqW,
+        QuatFromEulerSeqX, QuatFromEulerSeqY, QuatFromEulerSeqZ, QuatFromEulerW, QuatFromEulerX,
+        QuatFromEulerY, QuatFromEulerZ, QuatFromRotmatNearestW, QuatFromRotmatNearestX,
+        QuatFromRotmatNearestY, QuatFromRotmatNearestZ, QuatFromRotmatW, QuatFromRotmatX,
+        QuatFromRotmatY, QuatFromRotmatZ, QuatInverseRotateX, QuatInverseRotateY,
+        QuatInverseRotateZ, QuatInverseW, QuatInverseX, QuatInverseY, QuatInverseZ, QuatMultiplyW,
+        QuatMultiplyX, QuatMultiplyY, QuatMultiplyZ, QuatNorm, QuatNormalizeW, QuatNormalizeX,
+        QuatNormalizeY, QuatNormalizeZ, QuatRotateX, QuatRotateY, QuatRotateZ, QuatSlerpW,
+        QuatSlerpX, QuatSlerpY, QuatSlerpZ, QuatToEulerSeqFirst, QuatToEulerSeqSecond,
+        QuatToEulerSeqThird, QuatToPitch, QuatToRoll, QuatToYaw, Se3InverseTransformX,
+        Se3InverseTransformY, Se3InverseTransformZ, Se3TransformX, Se3TransformY, Se3TransformZ,
     };
     match func {
         // --- roll, pitch, yaw -----------------------------------------------
@@ -157,6 +157,10 @@ pub(super) fn apply(func: SpatialFunc, a: &[f64]) -> Option<f64> {
         Se3InverseTransformX | Se3InverseTransformY | Se3InverseTransformZ => {
             component(pose(a).inverse_transform(vec3(a, 7))?, func)
         }
+
+        // --- two boxes ----------------------------------------------------------
+        Box3dIou => upright_box(a, 0).iou(&upright_box(a, 7)),
+        Box3dIouBev => upright_box(a, 0).iou_bev(&upright_box(a, 7)),
     }
 }
 
@@ -168,6 +172,17 @@ fn quat(a: &[f64], off: usize) -> Quat {
 /// The vector at `a[off..off + 3]`.
 fn vec3(a: &[f64], off: usize) -> Vec3 {
     Vec3::new(a[off], a[off + 1], a[off + 2])
+}
+
+/// The box at `a[off..off + 7]`: center, then length, width, height, then yaw.
+fn upright_box(a: &[f64], off: usize) -> Box3d {
+    Box3d {
+        center: vec3(a, off),
+        length: a[off + 3],
+        width: a[off + 4],
+        height: a[off + 5],
+        yaw: a[off + 6],
+    }
 }
 
 /// The pose at `a[0..7]` — translation first, then rotation.

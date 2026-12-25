@@ -1,6 +1,6 @@
 # Domain analytics
 
-This section covers the three analyses that need a vocabulary the relational verbs don't have: geometry on the Earth's surface, rigid-body motion between a robot's coordinate frames, and connectivity over an edge table.
+This section covers the analyses that need a vocabulary the relational verbs don't have: geometry on the Earth's surface, rigid-body motion between a robot's coordinate frames, and connectivity over an edge table.
 
 None of them is a separate engine. A spatial predicate, a frame transform, and a PageRank iteration are expressions and joins over ordinary Arrow columns, so they optimize, spill, and distribute exactly as a `group_by` does.
 
@@ -38,7 +38,8 @@ print(top["node"], round(top["pagerank"][0], 4))
 | Guide | Covers |
 | --- | --- |
 | {doc}`geospatial` | Geometry, spatial joins, projections, and grid keys |
-| {doc}`robotics` | Coordinate frames, poses, sensor alignment, and point clouds |
+| {doc}`robotics` | Coordinate frames, poses, box overlap, camera projection, and point clouds |
+| {doc}`robot-learning` | MCAP and LeRobot data, sensor alignment, action chunks, and trajectory scores |
 | {doc}`graphs` | PageRank, components, communities, and graph-ML features |
 
 ## See also
@@ -53,5 +54,6 @@ print(top["node"], round(top["pagerank"][0], 4))
 
 geospatial
 robotics
+robot-learning
 graphs
 ```

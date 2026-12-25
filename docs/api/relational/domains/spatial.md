@@ -162,6 +162,22 @@ Euler angles in any of the 12 axis orders, intrinsic or extrinsic, named SciPy's
    quat_to_euler_seq_third
 ```
 
+## Boxes and cameras
+
+An upright box is `(x, y, z, length, width, height, yaw)`, with `z` at its middle and length along its heading. {py:func}`box_3d_iou <batcher.box_3d_iou>` and {py:func}`box_3d_iou_bev <batcher.box_3d_iou_bev>` score how much two overlap, and {py:func}`box_3d_contains <batcher.box_3d_contains>` tests a point. {py:func}`camera_project <batcher.camera_project>` and {py:func}`camera_unproject <batcher.camera_unproject>` move between a camera's optical frame and its pixels.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   box_3d_contains
+   box_3d_iou
+   box_3d_iou_bev
+   camera_project
+   camera_unproject
+```
+
 ## Checking and repairing a rotation
 
 {py:func}`quat_from_rotmat_x <batcher.quat_from_rotmat_x>` refuses a matrix more than `1e-4` from being a rotation. {py:func}`rotmat_orthogonality_error <batcher.rotmat_orthogonality_error>` and {py:func}`rotmat_determinant <batcher.rotmat_determinant>` report the two quantities it checks, and {py:func}`quat_from_rotmat_nearest <batcher.quat_from_rotmat_nearest>` returns the nearest rotation to a matrix that has drifted past it. {py:func}`quat_canonicalize <batcher.quat_canonicalize>` gives each rotation one sign, so grouping or joining on quaternion components treats `q` and `-q` as the one rotation they are.

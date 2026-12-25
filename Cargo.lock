@@ -646,7 +646,9 @@ dependencies = [
  "arrow-avro",
  "bc-arrow",
  "bytes",
+ "crc32fast",
  "futures",
+ "lz4_flex",
  "memmap2",
  "object_store",
  "parquet",
@@ -656,6 +658,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "url",
+ "zstd",
 ]
 
 [[package]]

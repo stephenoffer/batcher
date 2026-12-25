@@ -24,6 +24,7 @@ diagnosing a query that misbehaves.
 | `read-and-write-data` | Choosing a reader or writer, wiring object storage, or debugging a format, schema, path, or credential problem at the IO boundary. |
 | `manage-a-lakehouse-table` | Delta/Iceberg/Hudi lifecycle: upserts via `MERGE INTO`, slowly-changing dimensions, CDC, backfills, time travel, compaction. |
 | `write-a-streaming-pipeline` | The source is unbounded, or the query uses a trigger, checkpoint, or watermark and must run continuously. |
+| `build-a-robotics-pipeline` | Robot and vehicle logs to training data: MCAP and LeRobot, sensor alignment, coordinate frames, action chunks, box overlap, trajectory error. |
 | `build-an-ml-pipeline` | Batch inference, embeddings and vector search, multimodal decode, preprocessors, or feeding a training loop. |
 | `validate-data-quality` | Asserting quality contracts with `ds.dq`, choosing between fail/drop/quarantine, or profiling columns before writing checks. |
 | `apply-governance-and-security` | A pipeline must restrict who reads which rows or columns, protect PII, produce an audit trail, or trace a sensitive column. |

@@ -6,7 +6,7 @@
   <p class="bt-hero-eyebrow">Any data &middot; Any workload &middot; Batch &amp; streaming</p>
   <p class="bt-hero-tagline">One engine for every kind of data, from SQL to models.</p>
   <p class="bt-hero-sub">
-    Tables, text, images, audio, video. SQL, DataFrames, and expressions. Batch jobs and
+    Tables, text, images, audio, video, robot logs. SQL, DataFrames, and expressions. Batch jobs and
     live streams, analytics and inference. Batcher runs all of it on one engine, from a
     laptop to a cluster, and tunes itself as the query runs.
   </p>
@@ -92,6 +92,12 @@ Batch inference, embeddings, and GPUs through `.ml`.
 :link: /getting-started/tutorials/paths/platform-engineer
 :link-type: doc
 Configuration and environment defaults, memory limits, object storage.
+:::
+
+:::{grid-item-card} {octicon}`dependabot;1.1em` Robotics engineer
+:link: /getting-started/tutorials/paths/robotics-engineer
+:link-type: doc
+Robot logs, sensor alignment, coordinate frames, and action chunks to train on.
 :::
 ::::
 
@@ -324,7 +330,7 @@ The site branches by what you are doing.
 | {doc}`ML and inference </ml/index>` | Preparing data for models, batch inference, retrieval and generation, evaluation, and training loaders |
 | {doc}`Integrations </integrations/index>` | Kafka, Snowflake, BigQuery, Delta, Iceberg, Hudi, MongoDB, Elasticsearch, Ray, PyTorch, Hugging Face |
 | {doc}`Cookbook </cookbook/index>` | 147 runnable pages, from a one-method recipe to a complete pipeline, each executed on every test run |
-| {doc}`Example library </examples/index>` | 534 standalone scripts, indexed by what each one shows, run in CI |
+| {doc}`Example library </examples/index>` | 536 standalone scripts, indexed by what each one shows, run in CI |
 | {doc}`API reference </api/index>` | Every public name three ways: a one-page lookup table, the area guides, and the full signature listing |
 | {doc}`Configuration </configuration/index>` | Profiles, options, environment variables, accelerators, and fault tolerance |
 | {doc}`Benchmarks </benchmarks/index>` | The full grid against DuckDB, Polars, Spark, and Daft, with hardware and reproduction commands |

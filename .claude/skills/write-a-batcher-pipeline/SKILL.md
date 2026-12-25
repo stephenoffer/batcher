@@ -36,6 +36,8 @@ in either direction.
 - **`debug-a-batcher-query`** — a query that raises, hangs, OOMs, or returns wrong rows.
 - **`optimize-a-slow-query`** — a correct query that is too slow.
 - **`run-a-distributed-job`** — taking a working pipeline onto a Ray cluster.
+- **`build-a-robotics-pipeline`** — robot and vehicle logs, sensor alignment, poses, action
+  chunks, 3D boxes.
 - **`build-an-ml-pipeline`** — `ds.ml` inference, embeddings, multimodal, data loaders,
   preprocessors.
 

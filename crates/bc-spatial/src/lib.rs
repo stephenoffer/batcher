@@ -48,12 +48,14 @@
 //! `None` for it — which the expression layer surfaces as a null, the same as any other
 //! undefined result.
 
+pub mod boxes;
 pub mod euler_seq;
 pub mod quat;
 pub mod repair;
 pub mod rigid;
 pub mod vec3;
 
+pub use boxes::Box3d;
 pub use euler_seq::EulerSeq;
 pub use quat::{Euler, Quat};
 pub use rigid::Pose;

@@ -109,8 +109,8 @@ cannot find a home for new code there, **stop and ask — do not invent one.**
 
 ```
 python/batcher/     Control plane — never touches a tuple in the hot path
-  ml/ graph/ _sql/  front-ends ON the public API (ML/inference/loaders; graph
-               analytics over an edge table; SQL parser)
+  ml/ graph/ robotics/ _sql/  front-ends ON the public API (ML/inference/loaders; graph
+               analytics over an edge table; robot logs; SQL parser)
   api/         conductor: the ONLY layer importing the subsystems
   dist/        distributed *scheduling* (Ray tasks, Flight shuffle, spill)
   kyber/       optimizer (plan → plan)   carbonite/  resources, spill, credits
@@ -168,7 +168,7 @@ is not a substitute.
 **Using the engine:** `write-a-batcher-pipeline` (the default for relational authoring;
 it routes to the rest) ·
 `debug-a-batcher-query` (wrong/hanging/OOM) · `optimize-a-slow-query` (correct but slow) ·
-`run-a-distributed-job` · `build-an-ml-pipeline` · `write-a-streaming-pipeline` ·
+`run-a-distributed-job` · `build-an-ml-pipeline` · `build-a-robotics-pipeline` · `write-a-streaming-pipeline` ·
 `read-and-write-data` · `manage-a-lakehouse-table` · `validate-data-quality` ·
 `apply-governance-and-security`
 

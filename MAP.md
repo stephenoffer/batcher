@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1678 Python modules across 240 packages and 362 Rust files across 14 crates.
+Covering 1687 Python modules across 241 packages and 368 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -159,7 +159,7 @@ Batcher — a native, JIT-compiling, adaptive data engine.
 
 | module | lines | what it is |
 |---|---|---|
-| `_exports.py` | 1463 | The routing tables behind Batcher's lazy re-export façades — GENERATED, do not edit. |
+| `_exports.py` | 1473 | The routing tables behind Batcher's lazy re-export façades — GENERATED, do not edit. |
 | `_lazy.py` | 136 | PEP 562 lazy re-export façades, shared by every package that is one. |
 
 ### `batcher/api/` — 5 · conductor
@@ -187,7 +187,7 @@ Adaptive (intra-query) execution: stage-boundary re-optimization — package fa�
 | module | lines | what it is |
 |---|---|---|
 | `gating.py` | 657 | Whether to run adaptively, and how far to trust an estimate (control plane, `api`). |
-| `plan_surgery.py` | 100 | Plan-tree traversal and rewriting for the adaptive loop (control plane, `api`). |
+| `plan_surgery.py` | 105 | Plan-tree traversal and rewriting for the adaptive loop (control plane, `api`). |
 | `stage.py` | 92 | Run one stage of the adaptive loop and add what it cost to the query (control plane, `api`). |
 | `staging.py` | 561 | The adaptive stage loop: execute one breaker, re-optimize the rest (control plane, `api`). |
 
@@ -324,7 +324,7 @@ The unified read/write namespace — `bt.read` (readers) and `ds.write` (sinks).
 |---|---|---|
 | `_discovery.py` | 244 | Discoverability machinery shared by the `bt.read` and `ds.write` namespaces. |
 | `_write_opts.py` | 344 | The save-mode and keyword vocabulary `ds.write` accepts, normalized in one place. |
-| `reader.py` | 2439 | The `bt.read` namespace — typed, per-format dataset readers. |
+| `reader.py` | 2484 | The `bt.read` namespace — typed, per-format dataset readers. |
 | `writer.py` | 2952 | The `ds.write` namespace — typed, per-format dataset sinks. |
 
 ### `batcher/api/merge/` — 5 · conductor
@@ -2113,8 +2113,10 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 
 | module | lines | what it is |
 |---|---|---|
+| `_chunks.py` | 217 | Read an indexed MCAP file chunk by chunk, decoding each chunk in the engine. |
 | `_pushdown.py` | 141 | Translate a pushed predicate into the message-index filters a robot log supports. |
-| `mcap.py` | 372 | MCAP — the container robotics and ADAS logs are recorded in. |
+| `_ros.py` | 86 | Turn recorded ROS payloads into a typed `message` column. |
+| `mcap.py` | 417 | MCAP — the container robotics and ADAS logs are recorded in. |
 | `mdf.py` | 244 | ASAM MDF4 (``.mf4``) — the measurement format vehicle data is logged in. |
 
 ### `batcher/io/formats/saas/` — 2 · neutral IO
@@ -2599,7 +2601,7 @@ The scalar expression algebra.
 | `audio.py` | 900 | The `.audio` expression namespace — lazy, batch-level audio decode. |
 | `constructors.py` | 603 | Module-level expression constructors (the user-facing entry points). |
 | `core.py` | 7247 | The scalar expression base class and its core IR nodes. |
-| `fn_names.py` | 376 | The scalar-function vocabulary — the documented home for `fn` discriminators. |
+| `fn_names.py` | 378 | The scalar-function vocabulary — the documented home for `fn` discriminators. |
 | `func_nodes.py` | 570 | IR node classes built by the accessor namespaces (`.str`/`.dt`/`.list`/…). |
 | `image.py` | 1589 | The `.image` expression namespace — lazy, batch-level image decode. |
 | `node_base.py` | 421 | Declarative base for the scalar `Expr` IR nodes — kills the `to_ir()` boilerplate. |
@@ -2779,6 +2781,8 @@ The rigid-body function family: rotations, poses and coordinate frames.
 | module | lines | what it is |
 |---|---|---|
 | `_build.py` | 88 | The one builder every rigid-body function is written in terms of. |
+| `boxes.py` | 99 | Upright 3D boxes: how much two overlap, and which points fall inside one. |
+| `camera.py` | 103 | The pinhole camera: from a 3D point to the pixel it lands on, and back. |
 | `frames.py` | 509 | Whole rotations and whole poses, as a set of named columns at once. |
 | `pose.py` | 315 | Applying a whole pose — a rotation and a translation — to a point. |
 | `quaternion.py` | 653 | Reading a rotation, and building one from the other two spellings a log uses. |
@@ -3269,6 +3273,17 @@ The `sem.<name>` transforms registry templates call for what the template DSL ca
 | `relational.py` | 242 | Transforms over relational spellings: joins, writes, sessions, constructors, aggregates. |
 | `writes.py` | 130 | Save-mode intent for a ported write: carry the source engine's mode, or refuse the rewrite. |
 
+### `batcher/robotics/` — ?
+
+Robot and vehicle logs: align sensors, cut training windows, score trajectories.
+
+| module | lines | what it is |
+|---|---|---|
+| `lerobot.py` | 187 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
+| `sync.py` | 202 | Putting sensors that sample at different rates onto one clock. |
+| `trajectory.py` | 228 | Scoring a trajectory: how far an estimate is from the truth, and how far it travelled. |
+| `windows.py` | 160 | Training windows over a demonstration: action chunks and observation history. |
+
 ## Rust data plane — `crates/`
 
 Crates in dependency order (dependents first). The `depends on` line is read from each `Cargo.toml`, so it is the real DAG, not a remembered one. Rust line counts exclude the trailing `#[cfg(test)]` module, matching `lint-structure`.
@@ -3292,10 +3307,11 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `flight.rs` | 764 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 349 | What the engine's own process knows about its hardware and its allocator. |
 | `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
-| `lib.rs` | 775 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
+| `lib.rs` | 777 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize.rs` | 787 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
 | `pool.rs` | 182 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
 | `process.rs` | 112 | Process-wide singletons the FFI layer shares across calls. |
+| `robotics/mod.rs` | 91 | Robot-log FFI: MCAP chunks to Arrow, and ROS payloads to typed columns. |
 | `route.rs` | 175 | Which executor a plan runs on, and the two different affordability tests behind that. |
 | `shuffle/gather.rs` | 478 | The reducer's gather: how a worker pulls its bucket from every mapper. |
 | `shuffle/mod.rs` | 563 | Shuffle FFI: partitioners and the concurrent reducer gather. |
@@ -3560,7 +3576,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/seq/quality.rs` | 117 | FASTQ quality-string decoding — Phred scores, mean quality, and expected errors. |
 | `eval/seq/thermo.rs` | 118 | Duplex melting temperature — the nearest-neighbour thermodynamic model. |
 | `eval/seq/translate.rs` | 91 | Codon translation — DNA/RNA to protein, NCBI genetic code table 1 (the standard code). |
-| `eval/spatial/apply.rs` | 189 | One row of a rigid-body function: numbers in, one number out. |
+| `eval/spatial/apply.rs` | 204 | One row of a rigid-body function: numbers in, one number out. |
 | `eval/spatial/mod.rs` | 162 | Evaluation of the `Expr::Spatial` variant — the array-level half of rigid-body support. |
 | `eval/str/ascii/mod.rs` | 112 | Whole-column string kernels for the case where every byte a column holds is ASCII. |
 | `eval/str/case.rs` | 272 | Case conversion for `StrFunc::ToCase`, and the SQuAD normalization every text metric runs first. |
@@ -3596,7 +3612,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/temporal/shift.rs` | 112 | Per-row calendar shifts: `BinaryOp::AddMonths` and `BinaryOp::AddDays`. |
 | `eval/temporal/text.rs` | 280 | Text ↔ instant: `strftime` renders one, `strptime` reads one back. |
 | `eval/temporal/timezone.rs` | 327 | Time zones: `convert_timezone`, `replace_timezone`, and the local-time helpers the calendar kernels use on a tz-aware column. |
-| `lib.rs` | 2946 | `bc-expr` — scalar expression IR and its evaluation. |
+| `lib.rs` | 2958 | `bc-expr` — scalar expression IR and its evaluation. |
 | `select.rs` | 430 | Short-circuiting evaluation of a conjunctive filter predicate into a keep mask. |
 | `subset.rs` | 186 | Evaluating an expression over a *subset* of a batch's rows, and putting the answer back where it came from. |
 | `supertype.rs` | 207 | The common-supertype lattice over Arrow types — one answer for every tier. |
@@ -3683,12 +3699,16 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `bloom.rs` | 167 | Bloom-filter pruning: skip a row group whose bloom proves an equality cannot match. |
 | `footer_stats.rs` | 566 | Aggregate Parquet footer statistics across many files, natively. |
 | `late.rs` | 588 | Late materialization: decode a row group's predicate columns first, evaluate the caller's own filter on them, and decode every other column only for the rows… |
-| `lib.rs` | 800 | Native Rust format readers (Parquet over object storage; Avro OCF to Arrow). |
+| `lib.rs` | 783 | Native Rust format readers (Parquet over object storage; Avro OCF to Arrow). |
 | `mapped.rs` | 213 | Serve a local Parquet file's column chunks straight out of a shared memory map. |
 | `page_index.rs` | 302 | Page-level pruning: turn a pushed predicate into a `RowSelection` over one row group. |
 | `predicate.rs` | 377 | Row-group pruning from a pushed predicate's zone maps (footer statistics). |
 | `projection.rs` | 109 | Build a Parquet [`ProjectionMask`] that selects **exactly** the requested columns, and put a decoded batch's columns back in the order they were requested. |
-| `row_filter.rs` | 536 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
+| `robotics/mcap.rs` | 270 | One MCAP chunk in, one `RecordBatch` of its messages out. |
+| `robotics/mod.rs` | 37 | Native decode of robot logs: MCAP chunks, and the ROS messages inside them. |
+| `robotics/msgdef.rs` | 236 | ROS message definitions, compiled to the column layout they decode into. |
+| `robotics/ros.rs` | 444 | A column of encoded ROS messages in, one typed column per message field out. |
+| `row_filter.rs` | 554 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
 | `row_groups.rs` | 337 | Reading a Parquet relation one row group at a time, for a caller that schedules the row groups itself. |
 | `split_read/block_cache.rs` | 334 | A process-wide cache of remote object bytes, kept in fixed-size blocks: the warm path. |
 | `split_read/mod.rs` | 405 | Split an oversized object-store read into several concurrent range GETs. |
@@ -3754,8 +3774,9 @@ Resolving a secret *reference* to secret material, on the machine that needs it.
 
 | file | lines | what it is |
 |---|---|---|
+| `boxes.rs` | 125 | Upright 3D boxes and how much two of them overlap. |
 | `euler_seq.rs` | 161 | Euler angles in any of the twelve axis sequences, intrinsic or extrinsic. |
-| `lib.rs` | 60 | `bc-spatial` — rigid-body motion in three dimensions: rotations, poses, frames. |
+| `lib.rs` | 62 | `bc-spatial` — rigid-body motion in three dimensions: rotations, poses, frames. |
 | `quat.rs` | 371 | Rotations as quaternions, and the conversions into and out of the other two spellings a log is likely to use. |
 | `repair.rs` | 123 | The rotation nearest to a matrix that has drifted from being one. |
 | `rigid.rs` | 75 | A pose — where a frame is, and which way it is facing — and the transforms between frames that poses define. |

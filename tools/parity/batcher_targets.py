@@ -46,7 +46,14 @@ OPERATORS = {
     "abs": "__abs__",
 }
 
-_SUBPACKAGES = ("batcher.config", "batcher.ml", "batcher.io", "batcher.graph", "batcher.governance")
+_SUBPACKAGES = (
+    "batcher.config",
+    "batcher.ml",
+    "batcher.io",
+    "batcher.graph",
+    "batcher.governance",
+    "batcher.robotics",
+)
 
 # Which Batcher receiver a user reaches for from each competitor surface. It is runtime data
 # (the migration-error guidance reads it), so it lives in the package.

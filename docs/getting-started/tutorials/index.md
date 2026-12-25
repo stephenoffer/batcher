@@ -36,7 +36,7 @@ The following table maps what you want to do to the tutorial that does it:
 | Feed DDP ranks | {doc}`Distributed training pipeline </getting-started/tutorials/ml/distributed-training-pipeline>` |
 | Make a feature matrix | {doc}`Feature engineering </getting-started/tutorials/ml/feature-engineering>` |
 
-{doc}`Foundations <foundations/index>` teaches the engine, {doc}`data pipelines <pipelines/index>` covers lakehouse tables, streams, and generated data, and {doc}`machine learning <ml/index>` covers inference, retrieval, training input, and features. Prefer a fixed order? The {doc}`learning paths <paths/index>` sequence everything for four roles.
+{doc}`Foundations <foundations/index>` teaches the engine, {doc}`data pipelines <pipelines/index>` covers lakehouse tables, streams, and generated data, and {doc}`machine learning <ml/index>` covers inference, retrieval, training input, and features. Prefer a fixed order? The {doc}`learning paths <paths/index>` sequence everything for five roles.
 
 Already know the API? The {doc}`cookbook </cookbook/index>` solves one problem per page.
 

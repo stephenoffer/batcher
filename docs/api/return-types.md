@@ -129,11 +129,11 @@ All 49 public members are listed below.
 
 ## bt.read
 
-All 71 public members return a `Dataset`.
+All 72 public members return a `Dataset`.
 
 ## Top-level functions (bt)
 
-501 public members continue the chain and return an `Expr`. The other 135 are listed below.
+504 public members continue the chain and return an `Expr`. The other 137 are listed below.
 
 | Category | Returns | Members |
 | --- | --- | --- |
@@ -141,7 +141,7 @@ All 71 public members return a `Dataset`.
 | AggExpr or Expr | `AggExpr \| Expr` | `approx_count_distinct`, `array_agg`, `bool_and`, `bool_or`, `count_distinct`, `kurtosis`, `max`, `product`, `std`, `sum`, `var` |
 | CaseBuilder | `CaseBuilder` | `when` |
 | collection | `dict` | `accelerators` |
-| collection | `dict[str, Expr]` | `pose_interpolate`, `quat_canonicalize`, `quat_from_euler`, `quat_from_euler_seq`, `quat_from_rotmat_nearest`, `quat_inverse`, `quat_multiply`, `quat_normalize`, `quat_slerp`, `quat_to_euler`, `quat_to_euler_seq`, `se3_compose`, `se3_inverse`, `se3_inverse_transform`, `se3_transform`, `voxel_index` |
+| collection | `dict[str, Expr]` | `camera_project`, `camera_unproject`, `pose_interpolate`, `quat_canonicalize`, `quat_from_euler`, `quat_from_euler_seq`, `quat_from_rotmat_nearest`, `quat_inverse`, `quat_multiply`, `quat_normalize`, `quat_slerp`, `quat_to_euler`, `quat_to_euler_seq`, `se3_compose`, `se3_inverse`, `se3_inverse_transform`, `se3_transform`, `voxel_index` |
 | collection | `dict[str, int \| float]` | `cache_stats` |
 | collection | `dict[str, str]` | `versions` |
 | collection | `list[Any]` | `streaming_listeners`, `streams` |

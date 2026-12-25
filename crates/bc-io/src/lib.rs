@@ -29,30 +29,13 @@ mod mapped;
 mod page_index;
 mod predicate;
 mod projection;
+pub mod robotics;
 pub(crate) use projection::reorder_to_projection;
 mod row_filter;
 mod row_groups;
 mod split_read;
 mod store;
 mod write;
-
-/// Below this many candidate rows a read is short enough that the row-filter probe would cost
-/// a larger share of it than the filter could save, so neither runs.
-pub(crate) const ROW_FILTER_MIN_ROWS: usize = 200_000;
-
-/// How many rows the row-filter selectivity probe reads before deciding. Enough for a stable
-/// selected-fraction, small enough that a decision *not* to filter costs ~1 ms.
-pub(crate) const ROW_FILTER_PROBE_ROWS: usize = 8_192;
-
-/// Whether row-level filter pushdown is enabled (`BATCHER_PARQUET_ROW_FILTER=0` disables).
-///
-/// An escape hatch in the shape the rest of this module already uses, and the A/B switch the
-/// feature was measured with: comparing two *builds* on a shared machine could not separate
-/// the effect from the noise, whereas one binary run both ways can.
-pub(crate) fn row_filter_enabled() -> bool {
-    static E: OnceLock<bool> = OnceLock::new();
-    *E.get_or_init(|| std::env::var("BATCHER_PARQUET_ROW_FILTER").as_deref() != Ok("0"))
-}
 
 pub use avro::read_avro_bytes;
 pub use footer_stats::{

@@ -63,7 +63,7 @@ records, and it was taken against DuckDB reading the same Arrow, not DuckDB on i
 against DuckDB's own storage the same run read 0.72. See [the benchmarks](https://stephenoffer.github.io/batcher/benchmarks/index.html)
 for every suite and how each number was gated.
 
-It also covers more than tables. Streams, lakehouse tables, video frames and model inference all
+It also covers more than tables. Streams, lakehouse tables, video frames, robot logs and model inference all
 go through the same plan, and the optimizer remembers what it measured, so a query you run every
 night gets a better plan over time.
 
@@ -153,6 +153,27 @@ large.select(aspect=bt.col("bytes").image.aspect_ratio())
 
 Width and format come from the file header, so that filter throws away small images before
 anything gets decoded.
+
+</details>
+
+<details>
+<summary>Robot logs and physical AI</summary>
+
+```python
+from batcher.robotics import action_chunks, synchronize
+
+frames = bt.from_pydict({"t": [0, 100, 200], "frame": [0, 1, 2]})
+arm = bt.from_pydict({"t": [1, 99, 202], "action": [0.0, 0.5, 1.0]})
+
+steps = synchronize(frames, {"arm": arm}, on="t").with_columns(demo=bt.lit(0))
+action_chunks(steps, 2, action="arm_action", by="demo", order_by="t")
+```
+
+`bt.read.mcap` reads ROS 1 and ROS 2 logs, typed if you ask, and `bt.read.lerobot` reads LeRobot
+datasets. Poses, coordinate frames, point clouds, box overlap and camera projection are ordinary
+expressions, so they run inside the same query as everything else.
+[The guide](https://stephenoffer.github.io/batcher/user-guide/analyze/domains/robot-learning.html)
+goes from a log to training data.
 
 </details>
 

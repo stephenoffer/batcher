@@ -280,6 +280,7 @@ python benchmarks/scenarios/training/shard_loader_throughput.py  # shard corpus 
 python benchmarks/scenarios/training/shard_write_throughput.py   # writing that corpus
 python benchmarks/scenarios/audio_decode.py       # native audio decode vs a soundfile loop
 python benchmarks/scenarios/robotics/sweep_transform.py  # LiDAR sweep -> world frame, vs NumPy
+python benchmarks/scenarios/robotics/robot_log.py  # MCAP scan/decode, sensor sync, action chunks
 ```
 
 On a 96-core node these show batcher **2.4× faster than Daft** on image decode+resize,

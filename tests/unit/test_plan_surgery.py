@@ -6,7 +6,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from batcher.api.adaptive.plan_surgery import lowest_breaker, replace
+from batcher.api.adaptive.plan_surgery import STRUCTURAL_BREAKERS, lowest_breaker, replace
 from batcher.plan.logical import Aggregate, Scan
 from batcher.plan.logical.join import AsofJoin
 from batcher.plan.visitor import walk
@@ -28,6 +28,23 @@ def test_a_breaker_beneath_an_asof_join_is_found():
     assert any(isinstance(n, AsofJoin) for n in walk(plan))
     found = lowest_breaker(plan)
     assert isinstance(found, Aggregate)
+
+
+def test_chained_asof_joins_can_be_cut_when_distribution_needs_it():
+    """Aligning three streams has no one-shot distributed route, so staging must find a cut.
+
+    `requires_staging` asked for one and the structural cut list had no `AsofJoin`, so the
+    query raised `PlanError` on every splittable source.
+    """
+    from batcher.dist import requires_staging
+
+    a, b, c = (bt.from_arrow(pa.table({"t": [1, 2], n: [1.0, 2.0]})) for n in "xyz")
+    plan = a.join_asof(b, on="t").join_asof(c, on="t")._plan
+    assert requires_staging(plan)
+    found = lowest_breaker(plan, breakers=STRUCTURAL_BREAKERS)
+    assert isinstance(found, AsofJoin)
+    assert found is not plan
+    assert lowest_breaker(plan) is None  # single-node staging still cuts only at `BREAKERS`
 
 
 def test_an_aggregate_that_absorbs_its_union_is_a_cut_point():

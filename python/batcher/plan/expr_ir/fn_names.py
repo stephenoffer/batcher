@@ -281,6 +281,8 @@ SPATIAL_FNS: Final[frozenset[str]] = frozenset(
         # Applying a full pose to a point.
         "se3_transform_x", "se3_transform_y", "se3_transform_z",
         "se3_inverse_transform_x", "se3_inverse_transform_y", "se3_inverse_transform_z",
+        # How much two upright boxes overlap.
+        "box_3d_iou", "box_3d_iou_bev",
     }
 )  # fmt: skip
 """The rigid-body vocabulary, mirroring `bc_expr::SpatialFunc`'s serde tags exactly.

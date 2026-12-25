@@ -1,6 +1,6 @@
 # Learning paths
 
-Four ordered reading lists, one per role. Pick yours and follow it top to bottom to cover exactly the parts of Batcher your work uses. The paths share a common core, shown here:
+Five ordered reading lists, one per role. Pick yours and follow it top to bottom to cover exactly the parts of Batcher your work uses. Four of them share a common core, shown here. The robotics path is a shorter one through its own guides:
 
 ![A matrix of twelve topics against the four paths. Data engineer covers Your first pipeline, reading and writing data, expressions and filtering, aggregations and window functions, joins, lakehouse tables and data quality, cloud storage, and best practices and troubleshooting. Data scientist covers core concepts, expressions and filtering, aggregations and window functions, and SQL. ML engineer covers Your first pipeline and inference, features, and GPUs. Platform engineer covers installation and configuration, cloud storage, and best practices and troubleshooting. Every path starts at Getting started and ends at an API reference.](/_static/diagrams/learning_paths_matrix.svg)
 
@@ -30,6 +30,12 @@ Batch inference, embeddings, and GPU execution.
 :link-type: doc
 Configure the engine, bound its memory, and keep it running under load.
 :::
+
+:::{grid-item-card} {octicon}`dependabot;1.1em` Robotics engineer
+:link: /getting-started/tutorials/paths/robotics-engineer
+:link-type: doc
+Robot logs to training data: sensor alignment, coordinate frames, and action chunks.
+:::
 ::::
 
 ## See also
@@ -46,4 +52,5 @@ data-engineer
 data-scientist
 ml-engineer
 platform-engineer
+robotics-engineer
 ```

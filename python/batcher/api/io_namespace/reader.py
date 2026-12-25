@@ -808,6 +808,10 @@ class Reader:
         message_encoding, data}``. Payloads stay encoded in ``data``, so a query that wants
         ``/gps`` never pays to deserialize ``/camera``.
 
+        ``decode=True`` replaces ``data`` with a typed ``message`` struct, read from the
+        ROS 1 or ROS 2 definition the log carries, so no ROS installation is needed. It
+        reads one message type at a time, so name topics that share one.
+
         The container is indexed, which this reader exploits: ``row_count`` and the
         ``log_time`` bounds come from the summary without reading a message, and a filter on
         ``topic`` or ``log_time`` is pushed into the reader as a seek. Naming `topics` up
@@ -818,7 +822,8 @@ class Reader:
 
         Args:
             path: an ``.mcap`` file, directory, or glob.
-            opts: ``topics`` (restrict the read to these topic names) and ``on_error``
+            opts: ``topics`` (restrict the read to these topic names), ``decode`` (type
+                the payloads of one ROS message type) and ``on_error``
                 (``"raise"``, or ``"skip"`` to drop an unreadable log and carry on).
 
         Returns:
@@ -834,6 +839,9 @@ class Reader:
                 >>> lidar = log.filter(col("topic") == "/lidar/top")  # doctest: +SKIP
                 >>> # Align the 100 Hz IMU onto each 10 Hz LiDAR sweep.
                 >>> aligned = lidar.join_asof(imu, on="log_time")  # doctest: +SKIP
+                >>> # Read IMU messages as typed columns.
+                >>> imu = bt.read.mcap("drive.mcap", topics=["/imu"], decode=True)  # doctest: +SKIP
+                >>> gyro = col("message").struct.field("angular_velocity")  # doctest: +SKIP
         """
         return _read(path, format="mcap", **opts)
 
@@ -871,6 +879,43 @@ class Reader:
                 >>> hard_braking = m.filter(col("value") < 5.0)  # doctest: +SKIP
         """
         return _read(path, format="mdf", **opts)
+
+    def lerobot(
+        self,
+        root: str,
+        *,
+        episodes: Sequence[int] | None = None,
+        tasks: bool = True,
+        videos: bool = True,
+        **opts: Any,
+    ) -> Dataset:
+        """Read a LeRobot dataset of robot demonstrations, versions 2 and 3.
+
+        One row per timestep, with the dataset's own features as columns, the ``task``
+        instruction, and each camera as a struct of its video file and the frame's
+        ``timestamp`` in it. No video is opened by the read.
+
+        Cut training windows from it with `batcher.robotics.action_chunks`.
+
+        Args:
+            root: The dataset's directory, local or on an object store.
+            episodes: Read only these episodes. ``None`` reads all of them.
+            tasks: Add the ``task`` column.
+            videos: Add a struct column for each video feature.
+            opts: Options of the Parquet reader, such as ``storage_options``.
+
+        Returns:
+            A lazy `Dataset`, one row per timestep.
+
+        Examples:
+            .. doctest::
+
+                >>> import batcher as bt  # doctest: +SKIP
+                >>> steps = bt.read.lerobot("s3://demos/pusht", episodes=[0])  # doctest: +SKIP
+        """
+        from batcher.robotics.lerobot import read_lerobot
+
+        return read_lerobot(root, episodes=episodes, tasks=tasks, videos=videos, **opts)
 
     def webdataset(self, path: PathLike, **opts: Any) -> Dataset:
         """Read WebDataset ``.tar`` shard(s), grouping each sample's member files into one row.
