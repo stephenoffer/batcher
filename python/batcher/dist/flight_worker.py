@@ -772,7 +772,9 @@ try:
             """
             self.session.set_shm_peers(has_peer)
 
-        def aligned_units(self, calls: list, held: dict, empties: dict) -> list:
+        def aligned_units(
+            self, calls: list, held: dict, empties: dict, plan_id: int | None = None
+        ) -> list:
             """Run key-range units in this worker: the aligned executor's work, leaseless.
 
             The body is `aligned.run.run_units_here`; see `_run_units` there for why a warm
@@ -780,6 +782,7 @@ try:
             """
             from batcher.dist.executors.aligned.run import run_units_here
 
+            _use_plan(plan_id)
             return run_units_here(calls, held, empties)
 
         @ray.method(concurrency_group="control")

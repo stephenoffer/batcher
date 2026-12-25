@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from batcher.dist.executors.ray_runtime.task_cost import as_remote
 from batcher.dist.gpu.tasks import gpu_task_options
 from batcher.plan.ir_tags import Op
 
@@ -209,7 +210,7 @@ def distributed_gpu_aggregate(
         _ensure_ray(n_gpus)
         descs = partition_descriptors(source, n_shards)
         reductions = partial_aggs(aggs)
-        task = ray.remote(**gpu_task_options())(_gpu_partial_task)
+        task = as_remote(_gpu_partial_task, ray, gpu_task_options())
         partials = ray.get([task.remote(d, key, reductions) for d in descs])
     finally:
         release_autoscale()
@@ -238,5 +239,5 @@ def dispatch_gpu_aggregate(table: pa.Table, key: str, aggs: dict) -> pa.Table:
     from batcher.dist.executors.ray_runtime import _ensure_ray
 
     _ensure_ray(1)
-    task = ray.remote(**gpu_task_options())(_gpu_aggregate_worker)
+    task = as_remote(_gpu_aggregate_worker, ray, gpu_task_options())
     return ray.get(task.remote(table, key, aggs))

@@ -7,7 +7,8 @@ or actor a worker is running. What the workers spent is what the query should re
 
 It runs a group-by, a sort and a join over both shuffle transports. It fails when a query reports
 less than `_MIN_REPORTED` or more than `_MAX_REPORTED` of what the worker processes and the
-driver used, or when the two transports disagree about the answer.
+driver used, or when two routes disagree about the answer. `--device` runs the device tier in
+place of the disk shuffle, on a cluster with GPUs.
 
 Run (needs a Ray cluster and the source described in `cpu_metrics_fidelity.py`):
     python benchmarks/cluster/cpu_attribution.py
@@ -98,6 +99,17 @@ def _is_ours(title: str) -> bool:
     return title == "driver" or (title.startswith("ray::") and "_ProcessClock" not in title)
 
 
+class _Model:
+    """A UDF with state, so it runs on a pool of actors."""
+
+    def __call__(self, batch):
+        import pyarrow.compute as pc
+
+        for _ in range(4):
+            pc.sort_indices(batch["b"])
+        return batch
+
+
 def main() -> int:
     require_release_build()
     print(machine_fingerprint())
@@ -128,16 +140,25 @@ def main() -> int:
         "join": small.union(small)
         .join(ds.select(a=col("a"), c=col("b")), on="a")
         .agg(s=col("c").sum()),
+        "actors": small.map_batches(_Model, input_columns=["a", "b"])
+        .group_by(k=col("a") % 1000)
+        .agg(s=col("b").sum()),
     }
+    routes: dict[str, dict] = {"flight": {"distributed": True, "transport": "flight"}}
+    if "--device" in sys.argv:
+        routes["device"] = {"backend": "gpu"}
+        del queries["actors"]  # a UDF never runs on the device tier
+    else:
+        routes["disk"] = {"distributed": True, "transport": "disk"}
     bad = 0
     answers: dict[str, tuple] = {}
-    for transport in ("flight", "disk"):
+    for route, how in routes.items():
         for name, query in queries.items():
-            query.collect(distributed=True, transport=transport)  # workers up, source cached
+            query.collect(**how)  # workers up, source cached
             finished.clear()
             ray.get([c.start.remote((os.uname().nodename, os.getpid())) for c in clocks])
             started = time.monotonic()
-            result = query.collect(distributed=True, transport=transport)
+            result = query.collect(**how)
             wall = time.monotonic() - started
             spent: collections.Counter = collections.Counter()
             for part in ray.get([c.stop.remote() for c in clocks]):
@@ -149,7 +170,7 @@ def main() -> int:
             ok = _MIN_REPORTED <= share <= _MAX_REPORTED
             bad += not ok
             print(
-                f"{'ok  ' if ok else 'FAIL'} {transport:6} {name:8} wall {wall:6.2f}s  reported"
+                f"{'ok  ' if ok else 'FAIL'} {route:6} {name:8} wall {wall:6.2f}s  reported"
                 f" {reported:7.2f} of {ours:7.2f} CPU-s in Batcher's processes ({share:.0%});"
                 f" all processes {sum(spent.values()):.2f}"
             )
@@ -158,7 +179,7 @@ def main() -> int:
             rows, total = answers.setdefault(name, answer)
             if answer[0] != rows or not math.isclose(answer[1], total, rel_tol=1e-9):
                 bad += 1
-                print(f"FAIL {transport} {name} answered {answer}, flight {(rows, total)}")
+                print(f"FAIL {route} {name} answered {answer}, flight {(rows, total)}")
             for title, cpu in spent.most_common(8):
                 print(f"       {cpu:8.2f}  {title}")
     return 1 if bad else 0

@@ -25,6 +25,7 @@ __all__ = [
     "Packed",
     "gather_units",
     "pack_held",
+    "pull_on_fleet",
     "pull_units",
     "read_unit",
     "result_budget",
@@ -405,3 +406,32 @@ def trace_units(units, timings, hoist_s: float, gather_s: float, unit_cpus: int)
         max(execs, default=0.0),
         gb,
     )
+
+
+def pull_on_fleet(
+    actors: list, calls: list[tuple], depth: int, held_ref: object, empties: dict
+) -> list[tuple] | None:
+    """`pull_units` over a warm shuffle fleet, reporting what its workers spent.
+
+    A unit hands back what the engine metered. The rest of its cost, reading and unpacking, is
+    counted by the worker and collected here, whether or not the units finished.
+    """
+    from batcher.dist.executors.ray_runtime.metering import drain_worker_metrics
+    from batcher.dist.executors.ray_runtime.task_cost import query_metrics_out
+    from batcher.dist.flight_worker import current_plan_id
+
+    # Counted only for a query that will collect it, since collecting is what ends the count.
+    plan_id = None if query_metrics_out() is None else current_plan_id()
+    done = False
+    try:
+        results = pull_units(
+            calls,
+            len(actors),
+            depth,
+            lambda w, units: actors[w].aligned_units.remote(units, held_ref, empties, plan_id),
+            [getattr(a, "_actor_id", i) for i, a in enumerate(actors)],
+        )
+        done = True
+        return results
+    finally:
+        drain_worker_metrics(actors, None, None, failed=not done)

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
+from batcher.dist.executors.ray_runtime.task_cost import as_remote
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -213,7 +214,7 @@ def _run_tree_shards(descriptors: list[list[dict]], spec: dict, split_leaf: int)
     from batcher.dist.gpu.tasks import gpu_task_options, gpu_tree_task
 
     dc = active_config().distributed
-    task = ray.remote(**gpu_task_options())(gpu_tree_task)
+    task = as_remote(gpu_tree_task, ray, gpu_task_options())
     report = ShardReport("gpu-tree", len(descriptors))
 
     def _launch(i: int):

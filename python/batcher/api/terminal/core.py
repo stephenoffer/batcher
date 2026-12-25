@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from typing import TextIO
 
+    from batcher.core import ExecutionContext
+
 __all__ = [
     "_collect",
     "_count",
@@ -57,7 +59,51 @@ __all__ = [
 _BACKENDS = ("cpu", "gpu", "auto")
 
 
-def _shortcut(plan: LogicalPlan, route: str, rows: int, started: float) -> None:
+def _spilled(
+    plan: LogicalPlan, sources: list[Source], num_partitions: int | None, ctx: ExecutionContext
+) -> pa.Table | None:
+    """Run `plan` out of core because the caller asked to, or `None` when its shape cannot.
+
+    Args:
+        plan: The plan as the user built it.
+        sources: Its bound sources.
+        num_partitions: The bucket count asked for, or `None` to size it from the input.
+        ctx: The execution context, whose profile receives what the run cost.
+    """
+    from batcher import core, kyber
+    from batcher.api.orchestration import auto_num_partitions
+    from batcher.api.orchestration.run import record_cardinality_outcome
+    from batcher.api.orchestration.stages import measured_spill_collect
+    from batcher.api.orchestration.topn_seeding import footer_seed
+    from batcher.plan.profile.usage import UsageStopwatch
+
+    hub = core.default_hub()
+    partitions = num_partitions or auto_num_partitions(plan, sources, hub)
+    # A top-N bound proved from the source's footers holds on every scheduling, and this route
+    # never reaches `run_relational`, where `collect()` applies it.
+    seeded = footer_seed(plan, sources, hub)
+    # Spill the optimized plan (COUNT(DISTINCT)→COUNT over DISTINCT; derived join keys).
+    opt_lp = kyber.optimize_logical(
+        seeded.plan if seeded is not None else plan, sources=sources, hub=hub
+    )
+    # `map_batches` runs in Python and does not lower to the engine IR, so the spill executor
+    # cannot run a plan carrying one and raises from inside `to_ir()`. Declining here gives it
+    # the in-memory fallback every other unspillable shape gets. `iter_batches()` is the bounded
+    # way to run one: a bounded `collect` would need the map prefix staged to disk first, as
+    # `dist.executor._stage_map_prefix` does.
+    if core.has_map_batches(opt_lp):
+        return None
+    table = measured_spill_collect(opt_lp, sources, partitions, ctx, UsageStopwatch())
+    if table is not None:
+        # This route must teach the optimizer its row count itself. The whole-input measures
+        # (`learn_column_stats`) cannot run: an out-of-core scan never holds the batches.
+        record_cardinality_outcome(hub, plan, sources, table.num_rows)
+    return table
+
+
+def _shortcut(
+    plan: LogicalPlan, route: str, rows: int, started: float, documents: Sequence[dict] = ()
+) -> None:
     """Report a query a shortcut answered without reaching the executor.
 
     Module level rather than a closure inside each terminal, because these are the fastest
@@ -70,6 +116,7 @@ def _shortcut(plan: LogicalPlan, route: str, rows: int, started: float) -> None:
         route: Which shortcut answered it; a key of `event_log.SHORTCUT_REASONS`.
         rows: Rows in the returned answer.
         started: The `perf_counter` reading from the start of the terminal op.
+        documents: `ExecMetrics` documents of what it cost, from a route that measures it.
     """
     # The `listening()` check is made *here*, before the import, and that is the whole
     # reason this function exists rather than the call sites reaching `report_shortcut`
@@ -83,7 +130,13 @@ def _shortcut(plan: LogicalPlan, route: str, rows: int, started: float) -> None:
         return
     from batcher.api.terminal.event_log import report_shortcut
 
-    report_shortcut(plan, route=route, rows=rows, total_ms=(time.perf_counter() - started) * 1000.0)
+    report_shortcut(
+        plan,
+        route=route,
+        rows=rows,
+        total_ms=(time.perf_counter() - started) * 1000.0,
+        documents=documents,
+    )
 
 
 _Terminal = TypeVar("_Terminal", bound=Callable[..., Any])
@@ -235,12 +288,17 @@ def _collect(
     if backend in ("gpu", "auto"):
         from batcher import core
         from batcher.api.terminal.gpu_backend import try_gpu_collect
+        from batcher.dist.executors.ray_runtime.stage_cpu import driver_cost
+        from batcher.dist.executors.ray_runtime.task_cost import task_costs
 
-        gpu_result = try_gpu_collect(
-            plan, sources, core.default_hub(), force=(backend == "gpu"), columns=columns
-        )
+        here: list[dict] = []
+        workers: list[dict] = []
+        with driver_cost(here), task_costs(workers):
+            gpu_result = try_gpu_collect(
+                plan, sources, core.default_hub(), force=(backend == "gpu"), columns=columns
+            )
         if gpu_result is not None:
-            _shortcut(plan, "gpu", gpu_result.num_rows, started)
+            _shortcut(plan, "gpu", gpu_result.num_rows, started, workers or here)
             return gpu_result
     # `auto` promises the same answer on either route, so a plan the distributed route
     # refuses (a shape with no distributed decomposition) is answered single-node rather
@@ -310,49 +368,6 @@ def _collect(
             _shortcut(plan, "streaming_limit", answer.num_rows, started)
             return answer
 
-    if spill and not distributed and not adaptive:
-        from batcher import core, kyber
-        from batcher.api.orchestration import auto_num_partitions
-        from batcher.api.orchestration.run import record_cardinality_outcome
-        from batcher.api.orchestration.topn_seeding import footer_seed
-        from batcher.dist.spill import spill_collect
-
-        hub = core.default_hub()
-        partitions = num_partitions or auto_num_partitions(plan, sources, hub)
-        # A top-N bound proved from the source's footers holds on every scheduling, and this
-        # route never reaches `run_relational`, where `collect()` applies it.
-        seeded = footer_seed(plan, sources, hub)
-        # Spill the optimized plan (COUNT(DISTINCT)→COUNT over DISTINCT; derived join keys).
-        opt_lp = kyber.optimize_logical(
-            seeded.plan if seeded is not None else plan, sources=sources, hub=hub
-        )
-        # `map_batches` runs in Python and deliberately does not lower to the engine IR, so
-        # the disk-shuffle spill executor cannot run a plan carrying one. It did not *decline*
-        # that plan, though — it entered the executor and raised `NotImplementedError:
-        # map_batches is executed in Python, not lowered to the engine IR` from inside
-        # `to_ir()`, an internal message about a wire contract escaping the public API. So
-        # `collect(spill=True)` was a hard failure for every batch-inference pipeline with a
-        # breaker over it (`map_batches(model).group_by(...).agg(...)` and friends), which is
-        # the workload most likely to ask for bounded memory in the first place.
-        #
-        # Asking before dispatching restores the fallback every other unspillable shape gets.
-        # It does not *give* these pipelines a bounded-memory path — that wants the map prefix
-        # staged to disk and the breaker run over it, the way `dist.executor._stage_map_prefix`
-        # does for the distributed route — and `iter_batches()` remains the bounded way to run
-        # one today.
-        spilled = (
-            None if core.has_map_batches(opt_lp) else spill_collect(opt_lp, sources, partitions)
-        )
-        if spilled is not None:
-            # This route bypasses `run_relational`, so it must close its own loops — it
-            # recorded nothing at all, which made an explicit `spill=True` the one way to run
-            # a query that taught the optimizer literally nothing. The whole-input measures
-            # (`learn_column_stats`) still cannot run: an out-of-core scan never holds the
-            # batches to measure.
-            record_cardinality_outcome(hub, plan, sources, spilled.num_rows)
-            return spilled
-        # Other plan shapes have no spilling path → fall through to in-memory.
-
     # Opt-in small-query fast path (`execution.fast_path`, off by default). Placed here
     # because every routing decision above it is now resolved: a plan that reaches this line
     # is single-node, non-adaptive, CPU, and did not take the spill or streaming-limit route,
@@ -412,6 +427,7 @@ def _collect(
 
     t0 = time.perf_counter()
     misses = plan_cache.misses()
+    spilled = False
     try:
         # Make the id ambient for the whole execution. The subsystems with the most to say
         # about a distributed query — `dist` deciding a fan-out, a placement, a transport —
@@ -432,8 +448,12 @@ def _collect(
                     profile=ctx.profile,
                 ).table
             else:
-                executor = executors.select(plan, distributed=distributed)
-                table = executor.execute(plan, sources, ctx)
+                out_of_core = spill and not distributed
+                table = _spilled(plan, sources, num_partitions, ctx) if out_of_core else None
+                spilled = table is not None
+                if table is None:  # not asked for, or a shape with no out-of-core path
+                    executor = executors.select(plan, distributed=distributed)
+                    table = executor.execute(plan, sources, ctx)
     except BaseException as exc:
         # A failed query must close out on the bus too, or its progress bar spins forever
         # and the dashboard shows it as still running. Re-raised unchanged — reporting the
@@ -451,6 +471,8 @@ def _collect(
         plan=plan,
         sources=sources,
     )
+    if spilled:  # the caller chose this route, so it is no sample of the ones below
+        return table
     from batcher.api.terminal.gpu_backend import record_cpu_crossover  # adaptive-crossover sample
 
     if not adaptive:

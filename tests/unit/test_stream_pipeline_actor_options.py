@@ -161,6 +161,7 @@ def test_a_consumers_fetch_runs_while_another_call_computes(monkeypatch):
     actor._compute, actor._shuffle_token, actor._plan = threading.Lock(), None, object()
     actor._util = type("U", (), {"begin_call": lambda s: None, "end_call": lambda s: None})()
     actor._sample_gpu_vram = lambda _sample: None
+    actor._cost = dist_map.ProcessCost()
     batch = pa.record_batch({"x": [1]})
     events: list[str] = []
     computing, release = threading.Event(), threading.Event()

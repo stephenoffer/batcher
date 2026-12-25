@@ -50,6 +50,7 @@ from batcher.dist.executors.ray_runtime import (
     placement_actor_options,
     release_placement,
 )
+from batcher.dist.executors.ray_runtime.task_cost import ProcessCost, billed, collect_actor_costs
 from batcher.io.source import Source
 from batcher.plan.ir_specs import agg_spec_json
 from batcher.plan.logical import LogicalPlan, MapBatches, preserves_source_row_count
@@ -929,7 +930,10 @@ def _run_resident_pool(
     import ray
 
     actors = _resident_pool_for(plan0, opts, size, registry, devices)
-    results = _pipeline_actor_pool(actors, partitions, _actor_inflight_depth(), launch)
+    try:
+        results = _pipeline_actor_pool(actors, partitions, _actor_inflight_depth(), launch)
+    finally:
+        collect_actor_costs(actors)
     samples = [s for s in ray.get([a.gpu_stats.remote() for a in actors]) if s is not None]
     vram = [v for v in (_drain_gpu_vram(a) for a in actors) if v is not None]
     return results, (max(samples) if samples else None), (max(vram) if vram else None)
@@ -2516,6 +2520,7 @@ def _drive_actor_pool(
                 victim = fully_idle[-1]
                 peak_util = _max_opt(peak_util, _drain_gpu_stat(victim))
                 peak_vram = _max_opt(peak_vram, _drain_gpu_vram(victim))
+                collect_actor_costs([victim])
                 actors.remove(victim)
                 slots.pop(victim, None)
                 _release_bundle(victim)
@@ -2574,6 +2579,7 @@ def _drive_actor_pool(
         for a in actors:
             peak_util = _max_opt(peak_util, _drain_gpu_stat(a))
             peak_vram = _max_opt(peak_vram, _drain_gpu_vram(a))
+        collect_actor_costs(actors)
         return results, peak_util, peak_vram
     finally:
         _release_and_kill(actors)
@@ -2588,7 +2594,7 @@ def _drain_gpu_stat(actor) -> float | None:
 
     try:
         return ray.get(actor.gpu_stats.remote())
-    except Exception as exc:  # pragma: no cover - feedback must never break execution
+    except Exception as exc:
         note_suppressed("dist", "drain a GPU utilization sample", exc)
         return None
 
@@ -2603,7 +2609,7 @@ def _drain_gpu_vram(actor) -> float | None:
         return None
     try:
         return ray.get(stat.remote())
-    except Exception as exc:  # pragma: no cover - feedback must never break execution
+    except Exception as exc:
         note_suppressed("dist", "drain a GPU VRAM sample", exc)
         return None
 
@@ -2689,10 +2695,12 @@ class _MapActor:
         cpu_workers: int | None = None,
         shuffle_token: str | None = None,
     ) -> None:
+        self._cost = ProcessCost()
         # Build the (class) UDFs locally, once — the model load happens here. The pool's
         # size is the parallelism, so each actor runs its UDF serially (workers=1) rather
         # than spawning a full-width intra-actor pool that would oversubscribe the node.
-        self._plan = _with_inference_workers(_prebuild_factories(plan0), cpu_workers)
+        with self._cost.call():
+            self._plan = _with_inference_workers(_prebuild_factories(plan0), cpu_workers)
         self._write_spec = write_spec
         # Presented by `run_split` to the upstream stage's auth-gated Flight server.
         self._shuffle_token = shuffle_token
@@ -2726,6 +2734,11 @@ class _MapActor:
 
         release_prebuilt(self._plan)
 
+    def process_cost(self) -> str:
+        """What this actor's process spent since last asked (`task_cost.collect_actor_costs`)."""
+        return self._cost.take()
+
+    @billed
     def run(self, partition: dict, idx: int = 0):
         from batcher import core
         from batcher.ml.gpu import sample_gpu_vram_fraction
@@ -2766,6 +2779,7 @@ class _MapActor:
 
         return os.environ.get("BATCHER_ADVERTISE_HOST") or ray.util.get_node_ip_address()
 
+    @billed
     def run_agg(self, partition: dict, group_keys_json: str, aggregates_json: str):
         """Map this partition through the UDF prefix and PARTIAL-aggregate it here.
 
@@ -2799,6 +2813,7 @@ class _MapActor:
             return None
         return nat.partial_aggregate(group_keys_json, aggregates_json, out)
 
+    @billed
     def run_split(self, addr: str, ticket):
         """Map one prior-stage bucket fetched in place from `(addr, ticket)`, so a
         resident inference pool is fed directly from upstream output instead of waiting
@@ -3398,5 +3413,10 @@ def _distributed_map_aggregate(above, agg, sources, workers):
         return running[0]
 
     with _agg_pool_in_use():
-        state = _gather_with_pool_recovery(_gather, _actor_launch, _task_launch, map_plan, actors)
+        try:
+            state = _gather_with_pool_recovery(
+                _gather, _actor_launch, _task_launch, map_plan, actors
+            )
+        finally:
+            collect_actor_costs(actors or ())
     return _finish_map_aggregate(above, agg, gk, aj, state)

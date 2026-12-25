@@ -446,9 +446,9 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1629 | Terminal/materialization operations for `Dataset`. |
+| `core.py` | 1651 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 132 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
-| `event_log.py` | 829 | Per-query event log — one JSON document per query (Spark's event-log analog). |
+| `event_log.py` | 830 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
 | `map_stream.py` | 209 | Windowed streaming helpers for `map_batches` (UDF) pipelines. |
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
@@ -467,7 +467,7 @@ The opt-in GPU execution backend for supported relational shapes.
 | `failure.py` | 62 | Telling a GPU backend that declined from one that is broken. |
 | `fanout.py` | 198 | Grow the cluster to the devices a plan wants, check one is free, and fan the work out. |
 | `route.py` | 384 | Decide whether a plan runs on the GPU, run it, and record what that cost. |
-| `translate.py` | 456 | Match a plan to a translated GPU execution, from the most specific shape to the general one. |
+| `translate.py` | 457 | Match a plan to a translated GPU execution, from the most specific shape to the general one. |
 | `verify.py` | 331 | Check the device result against the CPU engine — the device tier's two oracles. |
 
 ### `batcher/api/terminal/metadata_answer/` — 5 · conductor
@@ -994,7 +994,7 @@ Window-function translation for the SQL front-end.
 | `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
 | `flight_sort.py` | 573 | Distributed sort over an Arrow Flight shuffle (object store bypassed). |
 | `flight_window.py` | 383 | Keyed row shuffle over an Arrow Flight shuffle (object store bypassed). |
-| `flight_worker.py` | 2054 | The shared Arrow Flight shuffle worker actor. |
+| `flight_worker.py` | 2057 | The shared Arrow Flight shuffle worker actor. |
 | `shuffle_io.py` | 573 | Arrow IPC shuffle files — the object-store-bypassing data-plane transport. |
 | `shuffle_replication.py` | 312 | Shuffle-output replication: turn a worker loss into a re-fetch, not a recompute. |
 | `skew.py` | 499 | Learned join-skew: persist the hot join-key values measured by the detection |
@@ -1018,7 +1018,7 @@ Per-operator distributed executor implementations.
 | `distinct.py` | 196 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 898 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 219 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3402 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `map.py` | 3422 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 590 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 677 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 530 | Distributed sort over a disk Arrow-IPC shuffle. |
@@ -1039,8 +1039,8 @@ Key-range-aligned distributed execution: joins over tables laid out in key order
 | `reduce.py` | 297 | Shrink what every unit joins: hash joins, and broadcasts cut to the keys that can match. |
 | `rewrite.py` | 572 | Push each join against a broadcast input down to the broadcast input it keys on. |
 | `route.py` | 569 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
-| `run.py` | 564 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
-| `transfer.py` | 407 | Moving an aligned run's inputs and results between the driver and the fleet. |
+| `run.py` | 558 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
+| `transfer.py` | 437 | Moving an aligned run's inputs and results between the driver and the fleet. |
 | `units.py` | 339 | Cut the key domain into units from the files' footer ranges, and prove the layout holds. |
 
 ### `batcher/dist/executors/partition_io/` — 4 · backend
@@ -1073,8 +1073,8 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `reducers.py` | 331 | How finely a shuffle divides its work — on both sides of the exchange. |
 | `scaling.py` | 796 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 819 | The metadata-driven scheduling envelope and placement-group machinery. |
-| `stage_cpu.py` | 145 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
-| `task_cost.py` | 160 | What a Ray task's process spent, reported beside whatever the task returns. |
+| `stage_cpu.py` | 171 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
+| `task_cost.py` | 250 | What a Ray task's process spent, reported beside whatever the task returns. |
 | `trace.py` | 198 | Why this query got the fan-out it got. |
 
 ### `batcher/dist/executors/ray_runtime/fabric/` — 4 · backend
@@ -1146,17 +1146,17 @@ Multi-GPU *scheduling* for the translated GPU backend.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 516 | Run a translated GPU chain ending in an aggregate across every GPU in the cluster. |
+| `aggregate.py` | 519 | Run a translated GPU chain ending in an aggregate across every GPU in the cluster. |
 | `cudf_probe.py` | 405 | Whether this cluster's GPU workers already have cuDF, and what to do when they do not. |
 | `device_read.py` | 401 | Read a shard onto the device, instead of onto the host and then across the bus. |
-| `dispatch.py` | 355 | Get a single-device GPU run's *input* to the device without staging it on the driver. |
-| `groupby.py` | 242 | The single-key group-by fan-out that predates the plan translator. |
-| `join.py` | 369 | Run a translated join across every GPU, by splitting the probe side and broadcasting the build. |
+| `dispatch.py` | 356 | Get a single-device GPU run's *input* to the device without staging it on the driver. |
+| `groupby.py` | 243 | The single-key group-by fan-out that predates the plan translator. |
+| `join.py` | 370 | Run a translated join across every GPU, by splitting the probe side and broadcasting the build. |
 | `resources.py` | 514 | What a GPU task asks Ray for — the fractional half of the relational fan-out. |
 | `shards.py` | 517 | What to do with a shard the device could not hold: make it smaller, not somebody else's. |
 | `tasks.py` | 581 | The Ray-side of a GPU fan-out: what a GPU worker runs, and what it is scheduled with. |
-| `tree.py` | 259 | Fan a whole plan tree out across the cluster's GPUs: split one leaf, replicate the rest. |
-| `union.py` | 211 | Run a translated union across every GPU, by sharding each of its inputs. |
+| `tree.py` | 260 | Fan a whole plan tree out across the cluster's GPUs: split one leaf, replicate the rest. |
+| `union.py` | 214 | Run a translated union across every GPU, by sharding each of its inputs. |
 
 ### `batcher/dist/gpu/fabric/` — 4 · backend
 
@@ -1214,8 +1214,8 @@ Distributed streaming heterogeneous execution — overlapped, resource-class sta
 |---|---|---|
 | `consumers.py` | 173 | The GPU consumer pool of the streaming pipeline: how many, and which one next. |
 | `microbatch.py` | 483 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
-| `producers.py` | 297 | The CPU producer stage of the streaming CPU-to-GPU pipeline. |
-| `relay.py` | 135 | The middle stage of an N-stage streaming pipeline: fetch upstream, transform, republish. |
+| `producers.py` | 305 | The CPU producer stage of the streaming CPU-to-GPU pipeline. |
+| `relay.py` | 143 | The middle stage of an N-stage streaming pipeline: fetch upstream, transform, republish. |
 
 ### `batcher/dist/streaming/pipeline/` — 4 · backend
 
@@ -1223,7 +1223,7 @@ The distributed streaming heterogeneous inference pipeline (the GPU-feeding moat
 
 | module | lines | what it is |
 |---|---|---|
-| `driver.py` | 528 | Build the stage pools of a streaming inference pipeline and run one query through them. |
+| `driver.py` | 530 | Build the stage pools of a streaming inference pipeline and run one query through them. |
 | `recovery.py` | 160 | Keeping a streamed pipeline's stage pools alive: probe, grow, replace, replay. |
 | `schedule.py` | 639 | The overlap loop: stream partitions through N stage pools, morsel by morsel. |
 
@@ -3328,7 +3328,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/sample_sort/lowcard.rs` | 197 | Rank-routing for a **single low-cardinality string sort key**. |
 | `ops/sample_sort/mod.rs` | 772 | Single-node parallel full sort by **sample-sort**. |
 | `ops/window_stream.rs` | 687 | Bounded-memory window execution for a partition that does not fit the envelope. |
-| `par.rs` | 3791 | The multi-core executor. |
+| `par.rs` | 3792 | The multi-core executor. |
 | `rusage.rs` | 197 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
 | `stream/breaker.rs` | 663 | The breakers: operators that must see all of their input before they can emit any output. |

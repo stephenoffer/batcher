@@ -47,7 +47,7 @@ from batcher.dist.executors.aligned.rewrite import group_broadcast_joins
 from batcher.dist.executors.aligned.transfer import (
     gather_units,
     pack_held,
-    pull_units,
+    pull_on_fleet,
     read_unit,
     result_budget,
     trace_units,
@@ -280,13 +280,7 @@ def _run_units(
         if actors:
             get_logger("dist").info("aligned: units on %d warm fleet actors", len(actors))
             try:
-                return pull_units(
-                    calls,
-                    len(actors),
-                    depth,
-                    lambda w, units: actors[w].aligned_units.remote(units, held_ref, empties),
-                    [getattr(a, "_actor_id", i) for i, a in enumerate(actors)],
-                )
+                return pull_on_fleet(actors, calls, depth, held_ref, empties)
             except ray.exceptions.RayError as exc:  # a lost actor: the tasks below still run
                 get_logger("dist").info("aligned: fleet actors failed (%s); running as tasks", exc)
         # No warm fleet: plain tasks, and a fleet that is not warm enough to use is yielded

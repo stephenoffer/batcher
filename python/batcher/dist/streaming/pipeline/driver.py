@@ -34,6 +34,7 @@ from batcher._internal.mathx import clamp
 from batcher.config import active_config
 from batcher.dist.executors.map import release_inference_pools
 from batcher.dist.executors.ray_runtime import reset_scheduling_envelope
+from batcher.dist.executors.ray_runtime.task_cost import collect_actor_costs
 from batcher.dist.streaming.consumers import consumer_pool_bounds, record_consumer_feedback
 from batcher.dist.streaming.pipeline.schedule import run_streamed
 from batcher.dist.streaming.producers import ProducerActor, consumer_batch_rows
@@ -113,6 +114,7 @@ def stream_distributed_pipeline(
             alive=alive,
             ceilings=ceilings,
         )
+        collect_actor_costs(alive)
         # Every pool stage measured its own utilization; record it so the next run's `num_gpus`
         # request adapts. Recording only the last stage's, as the two-stage form did, leaves a
         # model in the middle of the chain invisible to the sizing that is supposed to feed it.

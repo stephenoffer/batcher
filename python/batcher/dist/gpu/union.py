@@ -28,6 +28,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from batcher._internal.logging import note_suppressed
+from batcher.dist.executors.ray_runtime.task_cost import as_remote
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -169,11 +170,13 @@ def _run_union_shards(
     dc = active_config().distributed
     cfg_json = engine_config_json()
     packing = share_for_bytes(shard_bytes, len(plan), gpu_count=gpu_count)
-    gpu_task = ray.remote(**gpu_task_options(num_gpus=packing.fraction))(gpu_shard_partial)
+    gpu_task = as_remote(gpu_shard_partial, ray, gpu_task_options(num_gpus=packing.fraction))
     # A slice that did not fit its packed share is retried on a whole device rather than divided
     # against the share that was just shown to be too small. Identical when nothing was packed.
-    retry_task = ray.remote(**gpu_task_options())(gpu_shard_partial) if packing.packed else gpu_task
-    cpu_task = ray.remote(max_retries=int(dc.task_max_retries))(cpu_shard_partial)
+    retry_task = (
+        as_remote(gpu_shard_partial, ray, gpu_task_options()) if packing.packed else gpu_task
+    )
+    cpu_task = as_remote(cpu_shard_partial, ray, {"max_retries": int(dc.task_max_retries)})
 
     report = ShardReport("gpu-union", len(plan), packing=packing)
 

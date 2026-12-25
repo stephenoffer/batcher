@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from batcher._internal.logging import note_suppressed
+from batcher.dist.executors.ray_runtime.task_cost import as_remote
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -340,14 +341,14 @@ def _remote(task, *args) -> pa.Table | None:
             # Nothing is free and nothing is going to be within the budget. Submitting anyway
             # would leave the task PENDING and this `ray.get` waiting on it without a deadline.
             return None
-        return ray.get(ray.remote(**gpu_task_options())(task).remote(*args))
+        return ray.get(as_remote(task, ray, gpu_task_options()).remote(*args))
     except Exception as exc:
         if mark_cudf_missing(exc):
             # The cuDF probe guessed present and was wrong. It has now recorded otherwise, so
             # a second attempt carries the pip block that installs it — once per session, on
             # the fleets that actually need it rather than on all of them.
             try:
-                return ray.get(ray.remote(**gpu_task_options())(task).remote(*args))
+                return ray.get(as_remote(task, ray, gpu_task_options()).remote(*args))
             except Exception as retry_exc:
                 note_suppressed("dist", "dispatch a GPU chain with cuDF installed", retry_exc)
                 return None

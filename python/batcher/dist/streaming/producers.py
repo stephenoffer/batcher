@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import deque
 
+from batcher.dist.executors.ray_runtime.task_cost import ProcessCost, billed
 from batcher.plan.logical import LogicalPlan
 from batcher.plan.types import one_batch
 
@@ -139,7 +140,9 @@ try:
             # one it exists to beat. The caller sizes this from the cores the pool actually
             # holds (`_producer_cpu_width`), which is the same quantity `_agg_actor_width`
             # gives a CPU map/aggregate pool and for the same reason.
-            self._plan = _with_inference_workers(_prebuild_factories(plan0), cpu_workers)
+            self._cost = ProcessCost()
+            with self._cost.call():
+                self._plan = _with_inference_workers(_prebuild_factories(plan0), cpu_workers)
             # Rows to gather into one published morsel. A morsel is one *model call* on the
             # consumer, so publishing at the engine's own morsel granularity hands the GPU
             # whatever the scan happened to emit — for a wide row (a 150 KB image) the
@@ -172,6 +175,11 @@ try:
             self._inp_rest = None
             return self.session.addr
 
+        def process_cost(self) -> str:
+            """What this producer's process spent since last asked."""
+            return self._cost.take()
+
+        @billed
         def publish_next(self, ticket) -> bool:
             """Publish the next output morsel under `ticket`; `False` when the partition
             is exhausted. Holds only one input chunk's output at a time, so producer

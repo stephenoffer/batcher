@@ -10,7 +10,9 @@ wrapped task hands that figure back as a second return value, so no task or stag
 along. An `ExecMetrics` document produced inside a task is part of the same figure; it is marked,
 and the driver leaves its CPU out of the query's total (`outside_task_cost`).
 
-Flight workers are actors serving several calls at once and are measured by `stage_cpu`.
+An actor outlives its calls, so it keeps its own account (`ProcessCost`) and the driver collects
+it when a run is done with the actor (`collect_actor_costs`). Flight workers serve several
+queries at once and are measured by `stage_cpu`.
 """
 
 from __future__ import annotations
@@ -20,13 +22,16 @@ import functools
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from typing import Any
 
 __all__ = [
     "MeasuredTask",
+    "ProcessCost",
     "as_remote",
+    "billed",
+    "collect_actor_costs",
     "mark_in_task",
     "outside_task_cost",
     "query_metrics_out",
@@ -139,6 +144,91 @@ def task_costs(metrics_out: list[dict[str, Any]] | None) -> Iterator[None]:
                 for cost in costs:
                     with contextlib.suppress(Exception):  # the task failed
                         metrics_out.append(json.loads(ray.get(cost)))
+
+
+class ProcessCost:
+    """What this actor's process has spent since it was last asked.
+
+    CPU is the whole process's, so a UDF's own threads count. Wall clock covers only the time a
+    call was running: a warm actor sits idle between queries, and that is no query's cost.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cpu = time.process_time_ns()
+        self._busy = 0
+        self._calls = 0
+        self._since = 0
+
+    @contextlib.contextmanager
+    def call(self) -> Iterator[None]:
+        """Count the enclosed work's wall clock; calls that overlap count it once."""
+        with self._lock:
+            if self._calls == 0:
+                self._since = time.monotonic_ns()
+            self._calls += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._calls -= 1
+                if self._calls == 0:
+                    self._busy += time.monotonic_ns() - self._since
+
+    def take(self) -> str:
+        """The spending so far as an `ExecMetrics` document, and start again from nothing."""
+        with self._lock:
+            cpu, now = time.process_time_ns(), time.monotonic_ns()
+            if self._calls:
+                self._busy += now - self._since
+                self._since = now
+            query = {"cpu_ns": cpu - self._cpu, "wall_ns": self._busy}
+            self._cpu, self._busy = cpu, 0
+        return json.dumps({"ops": [], "query": query})
+
+
+def billed(method: Callable) -> Callable:
+    """An actor method whose running time counts in the actor's `_cost`, a `ProcessCost`."""
+
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self._cost.call():
+            return method(self, *args, **kwargs)
+
+    return run
+
+
+#: How long a finished run waits for its actors' accounts. They are idle by then, so this only
+#: bounds what a lost one can hold up.
+_ACTOR_COST_TIMEOUT_S = 5.0
+
+
+def collect_actor_costs(actors: Iterable[Any]) -> None:
+    """Add what each actor spent since it was last asked to the current query's metrics.
+
+    Called when a run ends, however it ends. A query nobody is measuring still asks, without
+    waiting for the answer, so that its cost is not left for the pool's next query to report.
+
+    Best effort: an actor that is gone, or has no `process_cost`, adds nothing. A pool shared by
+    two queries at once bills what both spent to whichever finishes first.
+
+    Args:
+        actors: Handles of actors with a `process_cost` method.
+    """
+    metrics_out = _METRICS_OUT.get()
+    refs = []
+    for actor in actors:
+        with contextlib.suppress(Exception):
+            refs.append(actor.process_cost.remote())
+    if not refs or metrics_out is None:
+        return
+    import ray
+
+    with contextlib.suppress(Exception):
+        ready, _late = ray.wait(refs, num_returns=len(refs), timeout=_ACTOR_COST_TIMEOUT_S)
+        for ref in ready:
+            with contextlib.suppress(Exception):  # the actor died
+                metrics_out.append(json.loads(ray.get(ref)))
 
 
 def query_metrics_out() -> list[dict[str, Any]] | None:

@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from batcher._internal.logging import note_suppressed
+from batcher.dist.executors.ray_runtime.task_cost import as_remote
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -271,7 +272,7 @@ def _run_join_shards(
     opts, packing = gpu_shard_options(
         probes, probe_schema, gpu_count=gpu_count, resident_bytes=build_bytes
     )
-    task = ray.remote(**opts)(gpu_join_task)
+    task = as_remote(gpu_join_task, ray, opts)
     # The probe shards prefer the node that last read them, for the same reason the aggregate
     # fan-out's do. The build side is read whole by every node either way.
     affinity = shard_node_affinity(probes)
@@ -279,7 +280,7 @@ def _run_join_shards(
     # the thing that was just shown to be too small, and a join's retry also carries the whole
     # replicated build side, which is the part of the footprint subdividing the probe cannot
     # shrink. Identical to `task` when nothing was packed.
-    retry_task = ray.remote(**gpu_task_options())(gpu_join_task) if packing.packed else task
+    retry_task = as_remote(gpu_join_task, ray, gpu_task_options()) if packing.packed else task
 
     report = ShardReport("gpu-join", len(probes), packing=packing)
 

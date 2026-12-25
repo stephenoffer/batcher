@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import threading
 
+from batcher.dist.executors.ray_runtime.task_cost import ProcessCost, billed
 from batcher.plan.logical import LogicalPlan
 
 __all__ = ["RelayActor"]
@@ -47,7 +48,9 @@ try:
             from batcher.carbonite.transfer import ShuffleSession
             from batcher.dist.executors.map import _prebuild_factories, _sustained_utilization
 
-            self._plan = _prebuild_factories(plan0)
+            self._cost = ProcessCost()
+            with self._cost.call():
+                self._plan = _prebuild_factories(plan0)
             self._target_rows = max(0, int(target_rows))
             host = ray.util.get_node_ip_address()
             # Demanded by this relay's server and presented to the upstream one: one driver
@@ -77,6 +80,11 @@ try:
             """This relay's sustained GPU utilization, drained — the same probe `_MapActor` has."""
             return self._util.drain()
 
+        def process_cost(self) -> str:
+            """What this relay's process spent since last asked."""
+            return self._cost.take()
+
+        @billed
         def consume(self, up_addr: str, up_ticket, plan_id: int, stage_id: int, morsel: int) -> int:
             """Fetch `(up_addr, up_ticket)`, run this stage, publish the output morsels.
 

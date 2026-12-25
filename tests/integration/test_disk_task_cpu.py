@@ -1,6 +1,9 @@
-"""What a query over the disk shuffle reports as CPU is what its Ray tasks used, once."""
+"""What a query reports as CPU is what its Ray tasks and actors used, once."""
 
 from __future__ import annotations
+
+import contextlib
+import threading
 
 import psutil
 import pytest
@@ -51,22 +54,81 @@ def _udf(ds):
     return ds.map_batches(busy, input_columns=["k", "v"]).select("v")
 
 
+def _loaded_model():
+    class Model:  # a class, so it runs on a pool of actors that build it once
+        def __call__(self, batch):
+            import pyarrow.compute as pc
+
+            for _ in range(4):
+                pc.sort_indices(batch["v"])
+            return batch
+
+    return Model
+
+
+_MODEL = _loaded_model()  # one object, so the second run finds the first one's pool
+
+
+def _model(ds):
+    return ds.map_batches(_MODEL, input_columns=["k", "v"]).select("v")
+
+
+def _model_then_aggregate(ds):
+    return _aggregate(ds.map_batches(_MODEL, input_columns=["k", "v"]))
+
+
 def _union_of_aggregates(ds):
     # Each branch is a distributed run nested in the query's.
     return _aggregate(ds).union(_aggregate(ds.filter(col("k") < 200_000)))
 
 
-def _worker_cpu_ms() -> dict[int, float]:
-    spent = {}
+def _read_worker_cpu_ms(spent: dict[int, float]) -> None:
     for process in psutil.process_iter(["pid", "cmdline"]):
         if " ".join(process.info["cmdline"] or ()).startswith("ray::"):
-            times = process.cpu_times()
-            spent[process.info["pid"]] = (times.user + times.system) * 1e3
-    return spent
+            with contextlib.suppress(psutil.Error):  # it exited since it was listed
+                times = process.cpu_times()
+                spent[process.info["pid"]] = (times.user + times.system) * 1e3
 
 
-@pytest.mark.parametrize("shape", [_aggregate, _sort, _join, _window, _udf, _union_of_aggregates])
-def test_the_disk_routes_report_their_tasks_cpu(source, shape):
+@contextlib.contextmanager
+def _worker_cpu_ms():
+    """Each worker process's CPU before the block, and at last sight during it.
+
+    Polled, because a pool's actors can exit with the query that started them.
+    """
+    before: dict[int, float] = {}
+    _read_worker_cpu_ms(before)
+    after = dict(before)
+    done = threading.Event()
+
+    def poll():
+        while not done.wait(0.05):
+            _read_worker_cpu_ms(after)
+
+    thread = threading.Thread(target=poll)
+    thread.start()
+    try:
+        yield before, after
+    finally:
+        done.set()
+        thread.join()
+        _read_worker_cpu_ms(after)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        _aggregate,
+        _sort,
+        _join,
+        _window,
+        _udf,
+        _model,
+        _model_then_aggregate,
+        _union_of_aggregates,
+    ],
+)
+def test_a_query_reports_the_cpu_its_workers_used(source, shape):
     if not ray.is_initialized():
         ray.init(ignore_reinit_error=True, log_to_driver=False)
     if sum(bool(node["Alive"]) for node in ray.nodes()) > 1:
@@ -78,16 +140,17 @@ def test_the_disk_routes_report_their_tasks_cpu(source, shape):
     unsubscribe = events.subscribe(
         lambda e: usages.append(e.fields["usage"]) if e.kind == events.QUERY_END else None
     )
-    before = _worker_cpu_ms()
     try:
-        assert query.collect(**how).num_rows == expected
+        with _worker_cpu_ms() as (before, after):
+            assert query.collect(**how).num_rows == expected
     finally:
         unsubscribe()
-    after = _worker_cpu_ms()
     used = sum(cpu - before.get(pid, 0.0) for pid, cpu in after.items())
     warm = sum(after[pid] - cpu for pid, cpu in before.items() if pid in after)
     reported = sum(usage["cpu_ms"] for usage in usages)
-    assert warm > 100, "no task process was found to compare with"
+    assert used > 100, "no worker process was found to compare with"
     # A worker started during the query spent CPU importing, which no task reports; the driver's
     # own merge is in the report and not in `used`.
     assert 0.8 * warm < reported < 1.25 * used
+    # A pipeline starts every actor afresh, so there is no warm process to hold it to.
+    assert reported > 0.2 * used

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from batcher.dist.executors.ray_runtime.task_cost import as_remote
 from batcher.plan.ir_tags import RUNNING_AGGREGATES
 
 if TYPE_CHECKING:
@@ -432,7 +433,7 @@ def _dispatch_on_gpu(worker, *args) -> pa.Table | None:
         from batcher.dist.executors.ray_runtime import _ensure_ray
 
         _ensure_ray(1)
-        return ray.get(ray.remote(**gpu_task_options())(worker).remote(*args))
+        return ray.get(as_remote(worker, ray, gpu_task_options()).remote(*args))
     except Exception:
         return None
 

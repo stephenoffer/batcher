@@ -39,7 +39,7 @@ import os
 import re
 import time
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -460,7 +460,9 @@ SHORTCUT_REASONS = {
 }
 
 
-def report_shortcut(plan: object, *, route: str, rows: int, total_ms: float) -> None:
+def report_shortcut(
+    plan: object, *, route: str, rows: int, total_ms: float, documents: Sequence[dict] = ()
+) -> None:
     """Report a query that a shortcut answered without reaching the executor.
 
     Six routes through `_collect` return a finished table before the instrumentation the
@@ -492,6 +494,7 @@ def report_shortcut(plan: object, *, route: str, rows: int, total_ms: float) -> 
         route: Which shortcut answered it; a key of `SHORTCUT_REASONS`.
         rows: Rows in the returned answer.
         total_ms: Wall time from the start of the terminal op.
+        documents: `ExecMetrics` documents of what it cost, from a route that measures it.
 
     Returns:
         None.
@@ -500,6 +503,9 @@ def report_shortcut(plan: object, *, route: str, rows: int, total_ms: float) -> 
 
     if not events.listening():
         return
+    cost = ProfileCollector()
+    for document in documents:
+        cost.record_usage(document.get("query"))
     query_id = _query_id(next(_counter))
     reason = SHORTCUT_REASONS.get(route, route)
     label = query_label(plan)
@@ -515,16 +521,9 @@ def report_shortcut(plan: object, *, route: str, rows: int, total_ms: float) -> 
         # grouping matters most.
         signature=pipeline_signature(plan),
     )
-    events.publish(
-        events.QUERY_END,
-        query_id=query_id,
-        ok=True,
-        total_ms=total_ms,
-        rows=rows,
-        shortcut=route,
-        note=reason,
-        profile=None,
-    )
+    usage = cost.usage.to_dict() if documents else None
+    detail = {"shortcut": route, "note": reason}
+    _publish_end(query_id, total_ms=total_ms, rows=rows, profile=None, usage=usage, **detail)
 
 
 def report_stream(batches: Iterator[Any], *, label: str, signature: str = "") -> Iterator[Any]:
@@ -708,6 +707,7 @@ def _publish_end(
     rows: int,
     profile: dict | None,
     usage: dict | None = None,
+    **detail: str,
 ) -> None:
     """Close the query out on the bus. A no-op when the caller never announced a start.
 
@@ -727,6 +727,7 @@ def _publish_end(
         rows=rows,
         profile=profile,
         usage=usage,
+        **detail,
     )
 
 

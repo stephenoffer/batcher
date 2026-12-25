@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
+from batcher.dist.executors.ray_runtime.task_cost import as_remote
 from batcher.dist.gpu.fabric import adaptive_shard_factor
 from batcher.dist.gpu.shards import plan_shard_count, source_bytes
 
@@ -279,7 +280,7 @@ def _run_shards(descriptors: list, shard_ops: list[dict], schema=None, gpu_count
     # avoid. A shard that turns out not to fit its share falls into the subdivision ladder below,
     # so the packing can only make the run faster or make it subdivide — never make it fail.
     opts, packing = gpu_shard_options(descriptors, schema, gpu_count=gpu_count)
-    gpu_task = ray.remote(**opts)(gpu_shard_partial)
+    gpu_task = as_remote(gpu_shard_partial, ray, opts)
     # Each shard prefers the node that last read it, so the page cache and the worker's device
     # frame cache are warm for it. A hint only (`soft=True`): the answer does not depend on
     # where a shard runs, so a busy or departed node costs a miss and nothing else.
@@ -290,8 +291,10 @@ def _run_shards(descriptors: list, shard_ops: list[dict], schema=None, gpu_count
     # costs the co-tenancy for one shard's recovery and makes that recovery far more likely to
     # be the last one. Identical to `gpu_task` when nothing was packed, so an unpacked fan-out
     # builds no second handle.
-    retry_task = ray.remote(**gpu_task_options())(gpu_shard_partial) if packing.packed else gpu_task
-    cpu_task = ray.remote(max_retries=int(dc.task_max_retries))(cpu_shard_partial)
+    retry_task = (
+        as_remote(gpu_shard_partial, ray, gpu_task_options()) if packing.packed else gpu_task
+    )
+    cpu_task = as_remote(cpu_shard_partial, ray, {"max_retries": int(dc.task_max_retries)})
 
     report = ShardReport("gpu-chain", len(descriptors), packing=packing)
 

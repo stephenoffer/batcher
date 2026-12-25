@@ -15,15 +15,17 @@ documents then add up to the process's own figure.
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 
 from batcher._internal.native import engine
 
-__all__ = ["StageCpu", "stage_cpu"]
+__all__ = ["StageCpu", "driver_cost", "stage_cpu"]
 
 
 def _unmetered_cpu_ns() -> int:
@@ -138,6 +140,30 @@ class StageCpu:
 
 
 _STAGE_CPU = StageCpu()
+
+
+#: Keys for `driver_cost`, below zero so none is a shuffle plan's.
+_driver_keys = itertools.count(-1, -1)
+
+
+@contextlib.contextmanager
+def driver_cost(metrics_out: list[dict]) -> Iterator[None]:
+    """Append what this process itself spent inside the block, as an `ExecMetrics` document.
+
+    For a route that does its work here outside any metered execution, such as a device plan on
+    a machine that has the GPU. Metered executions are left out, as they are from a stage's.
+
+    Args:
+        metrics_out: Where the document goes.
+    """
+    key = next(_driver_keys)
+    _STAGE_CPU.open(key)
+    try:
+        yield
+    finally:
+        document = _STAGE_CPU.unreported(key, ())
+        if document:
+            metrics_out.append(json.loads(document))
 
 
 def stage_cpu() -> StageCpu:

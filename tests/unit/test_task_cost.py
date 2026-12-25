@@ -1,15 +1,23 @@
-"""A disk-shuffle task reports what its whole process spent, once."""
+"""A Ray task or actor reports what its whole process spent, once."""
 
 from __future__ import annotations
 
 import json
+import time
 import types
 
 import pytest
 
 from _fake_ray import install_fake_ray
 from batcher.dist.executors.ray_runtime import execute_metered, record_worker_metrics
-from batcher.dist.executors.ray_runtime.task_cost import MeasuredTask, _measured, task_costs
+from batcher.dist.executors.ray_runtime.task_cost import (
+    MeasuredTask,
+    ProcessCost,
+    _measured,
+    billed,
+    collect_actor_costs,
+    task_costs,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -128,3 +136,65 @@ def test_a_document_made_outside_a_task_keeps_its_cpu():
     out: list[dict] = []
     record_worker_metrics(None, [document], out)
     assert _cpu(out) == json.loads(document)["query"]["cpu_ns"] > 0
+
+
+def test_an_actor_reports_what_it_spent_once_and_no_idle_time():
+    cost = ProcessCost()
+
+    class Actor:
+        _cost = cost
+
+        @billed
+        def work(self):
+            end = time.process_time() + 0.05
+            while time.process_time() < end:
+                pass
+            return "done"
+
+    started = time.monotonic_ns()
+    assert Actor().work() == "done"
+    working = time.monotonic_ns() - started
+    time.sleep(0.05)
+    first = json.loads(cost.take())["query"]
+    assert first["cpu_ns"] >= 0.05e9
+    assert first["wall_ns"] <= working, "the time the actor sat idle was billed"
+    second = json.loads(cost.take())["query"]
+    assert second["wall_ns"] == 0
+    assert second["cpu_ns"] < first["cpu_ns"] / 2, "the first run was billed twice"
+
+
+def test_a_query_nobody_measures_does_not_leave_its_cost_for_the_next():
+    asked = []
+
+    class Actor:
+        class process_cost:  # an actor method handle
+            @staticmethod
+            def remote():
+                asked.append(1)
+
+    collect_actor_costs([Actor()])
+    assert asked == [1]
+
+
+def test_a_lost_actor_adds_nothing_and_costs_no_error(monkeypatch):
+    from batcher.dist.executors import map as map_executor
+
+    class Lost:
+        def __getattr__(self, name):
+            raise RuntimeError("actor died")
+
+    collected: list[dict] = []
+    with task_costs(collected):
+        collect_actor_costs([Lost()])
+    assert collected == []
+
+    class LostOnCall:
+        class _Method:
+            def remote(self):
+                raise RuntimeError("actor died")
+
+        gpu_stats = gpu_vram_stats = _Method()
+
+    pytest.importorskip("ray")
+    assert map_executor._drain_gpu_stat(LostOnCall()) is None
+    assert map_executor._drain_gpu_vram(LostOnCall()) is None

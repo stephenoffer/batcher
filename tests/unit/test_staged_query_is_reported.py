@@ -1,7 +1,7 @@
-"""A query run stage by stage starts, ends and reports its cost like any other.
+"""Every way of running a query starts, ends and reports its cost.
 
-The staged route returned before the reporting the one-shot route runs under, so the large
-joins it exists for reached no progress bar, event log, dashboard or metrics export.
+The staged route and an explicit `spill=True` both returned before the reporting the one-shot
+route runs under, so they reached no progress bar, event log, dashboard or metrics export.
 """
 
 from __future__ import annotations
@@ -39,6 +39,42 @@ def test_a_query_reports_once_whichever_route_runs_it(seen, adaptive):
     assert seen[0].fields.get("query_id") == seen[1].fields.get("query_id")
     assert seen[1].fields["rows"] == rows == 1000
     assert seen[1].fields["usage"]["cpu_ms"] > 0
+
+
+def test_an_explicit_spill_reports_its_cost_and_what_it_wrote(seen):
+    n = 300_000
+    ds = bt.from_pydict({"k": list(range(n)), "v": list(range(n))})
+    rows = ds.group_by("k").agg(s=col("v").sum()).collect(spill=True, distributed=False).num_rows
+    assert [e.kind for e in seen] == [events.QUERY_START, events.QUERY_END]
+    assert seen[1].fields["rows"] == rows == n
+    assert seen[1].fields["usage"]["cpu_ms"] > 0
+
+
+def test_an_explicit_spill_with_no_out_of_core_path_still_answers_and_reports(seen):
+    ds = bt.from_pydict({"v": [3, 1, 2]}).map_batches(lambda batch: batch)
+    assert ds.collect(spill=True, distributed=False).num_rows == 3
+    assert [e.kind for e in seen] == [events.QUERY_START, events.QUERY_END]
+
+
+def test_a_device_run_reports_what_its_workers_spent(seen, monkeypatch):
+    import json
+
+    import pyarrow as pa
+
+    from batcher.api.terminal import gpu_backend
+    from batcher.dist.executors.ray_runtime import task_cost
+
+    def on_device(*_args, **_kwargs):
+        cost = task_cost.ProcessCost()
+        with cost.call():
+            sum(range(200_000))
+        task_cost.query_metrics_out().append(json.loads(cost.take()))
+        return pa.table({"v": [1, 2]})
+
+    monkeypatch.setattr(gpu_backend, "try_gpu_collect", on_device)
+    assert bt.from_pydict({"v": [1, 2]}).filter(col("v") > 0).collect(backend="gpu").num_rows == 2
+    assert seen[-1].fields["shortcut"] == "gpu"
+    assert seen[-1].fields["usage"]["cpu_ms"] > 0
 
 
 def test_a_staged_query_that_fails_is_closed_out(seen, monkeypatch):
