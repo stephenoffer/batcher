@@ -214,6 +214,32 @@ KNOWN_DIVERGENCES: tuple[Divergence, ...] = _validate(
             ),
         ),
         Divergence(
+            case="tpcds-q44",
+            engine="duckdb",
+            versus="batcher",
+            signature="column 'rnk' row 7: 9 vs 8",
+            verdict="batcher",
+            reason=(
+                "`rnk` is `rank() OVER (ORDER BY avg(ss_net_profit))`, and at SF10 items 66772 "
+                "(one row) and 91091 (three rows) both average exactly -759.56, so they share "
+                "rank 8. `sources/tables.py::_normalize_types` casts `ss_net_profit` from "
+                "DECIMAL(7,2) to float64 for in-memory runs, after which the tie survives only "
+                "if 91091's three values are summed in one particular order. DuckDB sums them "
+                "on 60 threads in an order that varies: in 40 runs it returned -759.56 for "
+                "91091 ten times against -759.5600000000001 for 66772, and ranked 91091 ninth "
+                "in 13 of them. Batcher kept the tie in all 40, and in 12 fresh processes as "
+                "`--isolate` runs them. The tie is the exact answer, which both engines return "
+                "on the DECIMAL columns of a Parquet scan. Signed with DuckDB's 9 against "
+                "Batcher's 8 so that Batcher breaking the tie would still fail."
+            ),
+            citation=(
+                "TPC-DS SF10 in memory, 2026-12-25: q44-oracle prodjob_pxfllzlswbpytz7vuibq8as27m "
+                "(40 runs per engine), q44-fresh prodjob_ftd74ajb2aeiv1we775a3xasv1, q44-diag2 "
+                "prodjob_v41y33sa2pmq23jb5aj5e3kmlu (exact averages), q44-bisect "
+                "prodjob_w7wqhxgsl2smx4y492x2kl8niv (fails on main da5f98fa too)"
+            ),
+        ),
+        Divergence(
             case="tpch-q6",
             engine="polars",
             versus=None,
