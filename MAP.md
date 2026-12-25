@@ -2971,7 +2971,7 @@ Config range/consistency validation, applied at every `Config` entry point.
 | `optional.py` | 117 | The one optional-dependency import guard. |
 | `paths.py` | 205 | Filesystem locations of the installed package, and how to create things there safely. |
 | `prefetch.py` | 116 | Overlap a producer generator with its consumer on a background thread. |
-| `registry.py` | 309 | Keyed lookup tables: the generic extension-point registry and the identity memo. |
+| `registry.py` | 318 | Keyed lookup tables: the generic extension-point registry and the identity memo. |
 | `sql_errors.py` | 285 | Turn a sqlglot parse failure into a Batcher `PlanError` with a plain-text message. |
 
 ### `batcher/_internal/concurrency/` — 0 · utility
