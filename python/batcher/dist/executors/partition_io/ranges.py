@@ -164,7 +164,8 @@ def range_partitionable(dtype: pa.DataType) -> bool:
     return (
         pa.types.is_integer(dtype)
         or pa.types.is_floating(dtype)
-        or pa.types.is_temporal(dtype)
+        # An interval counts as temporal to Arrow and has no order the router can read.
+        or (pa.types.is_temporal(dtype) and not pa.types.is_interval(dtype))
         or pa.types.is_decimal(dtype)
         or grid_kind_of(dtype) != "numeric"
     )

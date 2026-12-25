@@ -33,6 +33,8 @@ def _reset_floor(monkeypatch):
     monkeypatch.setattr(ar, "_autoscale_gpu_floor", 0)
     monkeypatch.setattr(ar, "_autoscale_resources", ())
     monkeypatch.setattr(ar, "_drain_release_armed", False)
+    # The cluster running the suite has a maximum of its own, which would cap the requests.
+    monkeypatch.setattr(ar, "cluster_limit", lambda: None)
     return applied
 
 

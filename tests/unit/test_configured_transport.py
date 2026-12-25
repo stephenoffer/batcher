@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
 def topology(monkeypatch):
     """What `"auto"` sees, with no Ray behind it."""
     seen = {"nodes": 1}
-    monkeypatch.setattr(readiness, "_cluster_topology", lambda: seen)
+    monkeypatch.setattr(readiness, "_may_run_elsewhere", lambda: seen["nodes"] > 1)
     monkeypatch.setattr(readiness, "verify_disk_reach", lambda: None)
     monkeypatch.setattr("batcher.dist.executors.ray_runtime.lifecycle._ensure_ray", lambda _n: None)
     return seen

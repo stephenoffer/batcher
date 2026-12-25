@@ -18,6 +18,7 @@ import pyarrow as pa
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.logging import note_suppressed
 from batcher._internal.registry import MISSING, IdentityMemo, KeyedMemo
+from batcher.plan.types import empty_table
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -297,13 +298,13 @@ def empty_result_table(plan: LogicalPlan) -> pa.Table | None:
     if project is not None:
         node = below_row_only(project.input)
     if not isinstance(node, Scan):
-        return schema.empty_table()
+        return empty_table(schema)
     source = node.schema.arrow
     if project is None:
         if node.available_columns() != schema.names:
-            return schema.empty_table()
+            return empty_table(schema)
         fields = [f.with_type(t) for f, t in zip(source, schema.types, strict=True)]
-        return pa.schema(fields, metadata=source.metadata).empty_table()
+        return empty_table(pa.schema(fields, metadata=source.metadata))
     origin = {p.alias: p.expr.name for p in project.items if type(p.expr) is Col}
     fields = [
         f.with_metadata(source.field(origin[f.name]).metadata)
@@ -311,7 +312,7 @@ def empty_result_table(plan: LogicalPlan) -> pa.Table | None:
         else f
         for f in schema
     ]
-    return pa.schema(fields).empty_table()
+    return empty_table(pa.schema(fields))
 
 
 #: A re-issued query hands back the *same* plan object, and this analysis walks every node's

@@ -27,8 +27,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from batcher._internal.logging import get_logger, note_suppressed
+from batcher.config import active_config
+
+from .scaling import worker_node_memory_bytes
 
 __all__ = [
+    "SPILL_HEADROOM",
     "Demand",
     "describe_pending_demand",
     "fleet_task_headroom",
@@ -38,6 +42,7 @@ __all__ = [
     "placeable_workers",
     "preferred_fleet_zone",
     "slot_actor_options",
+    "spill_budget",
     "warn_once_if_allocation_is_wider_than_ray",
     "workers_per_node",
 ]
@@ -634,3 +639,77 @@ def fleet_worker_cpus(workers: int) -> list[float] | None:
     if env is None or len(env.worker_cpus) != workers:
         return None
     return list(env.worker_cpus)
+
+
+#: How much of an estimate a worker may exceed before it starts spilling.
+#:
+#: `SchedulingEnvelope.memory_bytes` is doing two jobs. It is Ray's `memory=` **reservation**,
+#: where it must be the honest expected footprint or the scheduler over-packs the node; and it
+#: is the engine's **spill threshold**, where being the honest expected footprint means any
+#: under-estimate spills. Those want different numbers, and using one for both makes a
+#: too-low estimate cost a disk round trip rather than a little over-packing.
+#:
+#: A too-low estimate is the ordinary case, not the exception: the grant is
+#: `learned_plan_peak // n_tasks`, a *point* estimate from a cardinality model, and a join's
+#: build side is exactly what such a model gets wrong. Measured on TPC-H sf1
+#: `lineitem ⋈ orders` grouped by `o_orderpriority`, distributed on one node: Kyber sized the
+#: peak at **31 MB**, the worker spilled its way through the join, and the query took
+#: **19.9 s**. The identical run with the spill threshold lifted took **11.5 s** — 1.73x, for
+#: memory that was there the whole time (the box has 184 GiB).
+#:
+#: The factor is where that query's curve flattens, not a round number. Sweeping the
+#: per-worker budget on it, best of two each:
+#:
+#: | budget | 31 MiB | 125 MiB | **512 MiB** | 2 GiB | 8 GiB | 32 GiB |
+#: |---|---:|---:|---:|---:|---:|---:|
+#: | wall | 23.6 s | 19.3 s | **11.2 s** | 11.7 s | 11.6 s | 12.6 s |
+#:
+#: 512 MiB is 16x the estimate and is the whole of the win; past it the curve is flat and the
+#: 32 GiB point is *slower*, which is why this is a bounded multiple rather than "give the
+#: worker the node".
+#:
+#: Only the *threshold* is lifted. The reservation Ray packs against is untouched, so
+#: placement still reflects what the task is expected to need, and the ceiling below keeps
+#: the headroom inside one task's share of one node — so a worker still spills rather than
+#: taking the node down, which is the invariant this number exists to serve.
+SPILL_HEADROOM = 16.0
+
+
+def spill_budget(granted: int, n_tasks: int, num_cpus: float = 1.0) -> int:
+    """The engine's spill threshold for a worker granted `granted` bytes.
+
+    `SPILL_HEADROOM` times the grant for each call a fleet actor runs at once, capped at the
+    worker's share of its node (`_node_share`). The actor divides its threshold by that many
+    calls, so headroom for the worker as a whole was divided away again: four workers of four
+    calls each left every reduce exactly the estimate, and a join of 200M rows staged all of its
+    660 MB buckets to disk on nodes with 64 GB. A budget that cannot be bounded (no node or
+    cgroup reading, a test stub) keeps the grant unchanged rather than guessing.
+    """
+    from .scheduling import FLEET_CONCURRENCY  # which imports this module
+
+    try:
+        share = _node_share(n_tasks, num_cpus)
+    except Exception as exc:  # a probe that cannot read the hosts
+        note_suppressed("dist", "read a worker's share of its node's memory", exc)
+        return granted
+    if share <= 0:
+        return granted
+    return max(granted, min(int(granted * SPILL_HEADROOM * FLEET_CONCURRENCY), share))
+
+
+def _node_share(n_tasks: int, num_cpus: float) -> int:
+    """The usable memory of the smallest worker node, over the tasks one node may host.
+
+    Read from the workers, and not from the driver this runs on: its free memory over the
+    cluster-wide fan-out shrank as the fleet grew, whatever the workers had. That is still the
+    answer when the cluster advertises no memory, being the safe direction for a ceiling.
+    """
+    usable = active_config().memory.soft_limit
+    node = worker_node_memory_bytes()
+    if node > 0:
+        from batcher.dist.executor import _max_workers_per_node
+
+        return int(node * usable) // max(1, min(n_tasks, _max_workers_per_node(n_tasks, num_cpus)))
+    from batcher.carbonite.memory.probe import available_bytes
+
+    return int(int(available_bytes() or 0) * usable) // max(1, n_tasks)

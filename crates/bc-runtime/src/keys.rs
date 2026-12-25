@@ -72,7 +72,7 @@ pub(crate) const SHUFFLE_HASHER: bc_arrow::PortableBuildHasher =
 /// `bc-interp/tests/dictionary_operators.rs` pins it.
 fn contains_float(dt: &DataType) -> bool {
     match dt {
-        DataType::Float32 | DataType::Float64 => true,
+        DataType::Float16 | DataType::Float32 | DataType::Float64 => true,
         DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _) => {
             contains_float(f.data_type())
         }
@@ -119,6 +119,12 @@ fn canon_array(arr: &ArrayRef) -> Option<ArrayRef> {
             }
             let canon: Float32Array = f.iter().map(|v| v.map(canon_f32)).collect();
             Some(Arc::new(canon) as ArrayRef)
+        }
+        // Reached only inside a container: the boundary widens a top-level Float16 column.
+        // Every Float16 is exact in Float32, so folding there and back loses nothing.
+        DataType::Float16 => {
+            let wide = arrow::compute::cast(arr, &DataType::Float32).ok()?;
+            arrow::compute::cast(&canon_array(&wide)?, &DataType::Float16).ok()
         }
         DataType::List(field) => {
             let l = arr.as_any().downcast_ref::<ListArray>()?;
@@ -392,6 +398,7 @@ pub(crate) fn u64_order_keys(arr: &ArrayRef, descending: bool) -> Option<Vec<u64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::array::{Float32Array, StructArray};
 
     #[test]
     fn canon_folds_both_zeros_and_all_nans() {
@@ -522,6 +529,19 @@ mod tests {
         );
         // Distinct finite values inside a list must stay distinct.
         assert!(!rows_equal_after_canon(mk(1.0), mk(2.0)));
+    }
+
+    #[test]
+    fn canonicalize_folds_half_precision_inside_a_container() {
+        let floats: ArrayRef = Arc::new(Float32Array::from(vec![0.0, -0.0, 1.5]));
+        let half = arrow::compute::cast(&floats, &DataType::Float16).unwrap();
+        let field = Arc::new(arrow::datatypes::Field::new("x", DataType::Float16, true));
+        let key: ArrayRef = Arc::new(StructArray::from(vec![(field, half)]));
+        assert!(contains_float(key.data_type()));
+        let canon = canon_array(&key).expect("a struct holding a float is a float key");
+        assert_eq!(canon.data_type(), key.data_type());
+        assert_eq!(canon.slice(0, 1).to_data(), canon.slice(1, 1).to_data());
+        assert_ne!(canon.slice(0, 1).to_data(), canon.slice(2, 1).to_data());
     }
 
     /// A float nested in a `Struct` key field must fold too (a `GROUP BY struct_col`).

@@ -45,6 +45,7 @@ from batcher.io.source import InMemorySource, Source
 from batcher.io.splits import Split, WholeSourceSplit
 from batcher.plan.logical import LogicalPlan, Scan
 from batcher.plan.schema import SchemaRef
+from batcher.plan.types import empty_batch
 
 
 def source_pushdown(plan: LogicalPlan, source_id: int) -> tuple[list[str] | None, dict | None]:
@@ -658,7 +659,7 @@ def _projected_empty_batch(schema: pa.Schema, projection) -> pa.RecordBatch:
     fully-pruned/empty partition still hands downstream so the native ops get a schema."""
     if projection is not None:
         schema = pa.schema([schema.field(c) for c in projection])
-    return pa.RecordBatch.from_pylist([], schema=schema)
+    return empty_batch(schema)
 
 
 def read_partition(path: str) -> list[pa.RecordBatch]:

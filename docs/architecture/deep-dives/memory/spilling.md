@@ -60,6 +60,12 @@ The per-operator budget path, `op_budget` keyed by Kyber's pre-order `op_id`, is
 If `EngineConfig.memory_budget_bytes` is 0, `agg_spill` is `None` and the engine runs fully in memory with no spill machinery engaged. That's what `memory.unbounded_memory` asks for.
 :::
 
+### On a cluster
+
+Each worker gets a spill threshold with the plan. It starts from the estimate of the query's memory per worker, and `ray_runtime/capacity.py::spill_budget` raises that sixteen times for each of the four calls a worker runs at once, because an estimate that is too low should cost memory that is free rather than a trip to disk. The threshold stops at the worker's share of its node: the smallest worker node's memory times `memory.soft_limit`, divided by the workers one node hosts. The number of nodes doesn't change it.
+
+A `max_memory_bytes` you set still wins when it is smaller. The memory Ray reserves for a worker stays at the estimate.
+
 ## Grace partitioning
 
 Aggregate and distinct spill by grace hashing, in [`crates/bc-runtime/src/agg/spill/mod.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-runtime/src/agg/spill/mod.rs). Phase one packs each morsel's partial state into one batch and routes it by a hash of the group key into a partition file. Phase two reads one partition at a time, combines it and finalizes it:

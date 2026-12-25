@@ -37,6 +37,7 @@ from batcher.dist.executors.aligned.hoist import (
 )
 from batcher.dist.executors.aligned.local import local_broadcast, release_held, resolve_local
 from batcher.dist.executors.aligned.memory_fit import fit_units_to_cluster, room_to_prefetch
+from batcher.dist.executors.aligned.overrun import DRIVER
 from batcher.dist.executors.aligned.reduce import (
     prefer_hash_joins,
     push_top_n,
@@ -312,7 +313,7 @@ def run_cut(
     Declines before any unit runs when a source's footers do not bound its key, when its
     files do not follow the key closely enough to cut units from, or when a broadcast result
     is too large to hold on every worker; and after, when the units' results would not fit
-    on the driver, or pass `max_bytes`.
+    on the driver, or pass `max_bytes`. That last adds `DRIVER` to `oversized`.
     """
     from batcher.dist.executors.plan_analysis import _empty_agg_table, empty_result_table
     from batcher.dist.executors.ray_runtime import engine_config_json, record_worker_metrics
@@ -431,6 +432,8 @@ def run_cut(
             "partial-aggregate" if cut.aggregate is not None else "row-returning",
             type(cut.body).__name__,
         )
+        if oversized is not None:
+            oversized.add(DRIVER)
         return None
     gathered = time.perf_counter()
     record_worker_metrics(hub, (m for _rows, m, _t in results), metrics_out)
@@ -491,12 +494,15 @@ def run_plan(
     hub=None,
     metrics_out=None,
     oversized: set[int] | None = None,
+    max_partial_bytes: int | None = None,
 ) -> pa.Table | None:
     """Execute `plan`'s cuts in order, then its residual on the driver; None to decline.
 
     A cut may read an earlier cut's result -- a blocking aggregate computed first -- so each
     result joins the source list, at its placeholder id, as soon as it is computed. A decline
-    because a broadcast overran adds the sources it read to `oversized`.
+    because a broadcast overran adds the sources it read to `oversized`, and one because a cut
+    returned too much adds `DRIVER`. `max_partial_bytes` bounds the partial groups one cut may
+    return for the driver to merge.
     """
     from batcher.dist.executors.ray_runtime import _single_node
     from batcher.io.source import InMemorySource
@@ -516,7 +522,8 @@ def run_plan(
         signature = cut_signature(cut, bound)
         found = computed.get(signature) if signature is not None else None
         if found is None:
-            table = run_cut(cut, bound, workers, hub, metrics_out, oversized)
+            limit = max_partial_bytes if cut.aggregate is not None else None
+            table = run_cut(cut, bound, workers, hub, metrics_out, oversized, limit)
             if table is None:
                 return None
             empty = [pa.RecordBatch.from_pylist([], schema=table.schema)]

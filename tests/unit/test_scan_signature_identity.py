@@ -177,3 +177,15 @@ def test_the_same_columns_at_another_size_still_share_a_signature():
     grown = bt.from_pydict({"d_year": [1999, 2000, 2001], "d_moy": [1, 2, 3]})
     pred = bt.col("d_year") == 1999
     assert plan_signature(small.filter(pred)._plan) == plan_signature(grown.filter(pred)._plan)
+
+
+def test_a_limit_teaches_only_limits_of_about_its_size(two_files):
+    """`LIMIT 10` taught `LIMIT 10000000` over the same input its row count, ten."""
+    ds = bt.read.parquet(str(two_files[0]))
+
+    def key(query):
+        return plan_signature(query._plan)
+
+    assert key(ds.limit(10)) != key(ds.limit(10_000_000))
+    assert key(ds.limit(100)) == key(ds.limit(101))
+    assert key(ds.sort("k")) != key(ds.sort("k").limit(10))

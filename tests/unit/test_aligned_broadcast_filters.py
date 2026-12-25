@@ -71,15 +71,15 @@ def test_without_bounds_any_range_still_counts():
 
 def test_an_overrunning_broadcast_is_left_to_the_residual_on_a_second_plan(monkeypatch):
     """A broadcast that outgrows its bound declines one plan, not the aligned executor."""
-    from batcher.dist.executors.aligned import route
+    from batcher.dist.executors.aligned import overrun, route
 
     asked = []
 
     def choose(plan, sources, *, strict=True, exclude=frozenset(), **_):
         asked.append(exclude)
-        return object()
+        return types.SimpleNamespace(cuts=())
 
-    def run(found, sources, workers, hub, metrics_out, oversized):
+    def run(found, sources, workers, hub, metrics_out, oversized, limit):
         if not asked[-1]:
             oversized.add(0)  # the first plan broadcast source 0 and it overran
             return None
@@ -87,8 +87,9 @@ def test_an_overrunning_broadcast_is_left_to_the_residual_on_a_second_plan(monke
 
     monkeypatch.setattr(route, "choose_plan", choose)
     monkeypatch.setattr(route, "_run_found", run)
-    monkeypatch.setattr(route, "_OVERRAN", {})
-    monkeypatch.setattr(route, "_overran_key", lambda plan, sources: ("plan",))
+    monkeypatch.setattr(overrun, "OVERRAN", {})
+    monkeypatch.setattr(route, "OVERRAN", overrun.OVERRAN)
+    monkeypatch.setattr(route, "overran_key", lambda plan, sources: ("plan",))
     assert route.try_aligned(None, [], 8) == "result"
     assert asked == [frozenset(), frozenset({0})]
     # The next run of the same plan starts from the plan that ran.
@@ -101,9 +102,13 @@ def test_a_decline_for_any_other_reason_is_not_retried(monkeypatch):
 
     asked = []
     monkeypatch.setattr(
-        route, "choose_plan", lambda *a, exclude=frozenset(), **k: asked.append(exclude) or 1
+        route,
+        "choose_plan",
+        lambda *a, exclude=frozenset(), **k: (
+            asked.append(exclude) or types.SimpleNamespace(cuts=())
+        ),
     )
     monkeypatch.setattr(route, "_run_found", lambda *a: None)
-    monkeypatch.setattr(route, "_overran_key", lambda plan, sources: None)
+    monkeypatch.setattr(route, "overran_key", lambda plan, sources: None)
     assert route.try_aligned(None, [], 8) is None
     assert asked == [frozenset()]

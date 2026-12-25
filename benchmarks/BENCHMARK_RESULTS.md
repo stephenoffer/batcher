@@ -1,6 +1,38 @@
 # Batcher CPU benchmark results
 
-## Out-of-core sorts, set operations without a shared disk, and scratch on one (2026-12-24, latest)
+## Repeated shuffles, a route that picks wrong, and clusters that grow (2026-12-25, latest)
+
+Base is `1c8d6d06`. The changed build is the uncommitted tree of `perf/locality-autoscale` on top of it. The full test suites have not run on the final tree.
+
+### Repeated shuffles of 200M rows (`dist4`)
+
+`python benchmarks/scenarios/scaling/raydata_shuffle.py`, four workers, answers checked, four runs, seconds.
+
+| | Base (`prodjob_1zsr37qnzc4q9vstqw7bkqul13`) | With the change (`prodjob_gm45iu15hgpkn1nig2daewqmlp`) |
+|---|---|---|
+| Group-by, ten rows to a key | 5.8 / 3.3 / 3.3 / 3.3 | 5.2 / 2.8 / 2.6 / 2.6 |
+| The same on a string key | 6.3 / 5.9 / 6.2 / 5.8 | 4.9 / 4.7 / 4.6 / 4.5 |
+| Join of two large tables | 2.1 / 1.5 / 2.0 / 1.5 | 2.0 / 2.0 / 1.4 / 1.5 |
+| That join, then one on the same key (runs 2 and 3) | 7.9 / 7.5 | 7.6 / 7.5 |
+
+The joins did not change. Lining up the bucket counts was expected to help the last row and could not here: a fleet of four already got power-of-two counts, and this query does not take the shuffle at all.
+
+### The aligned route against the shuffle (`dist4`)
+
+The same tables, with `distributed.aligned_execution` on and off (`prodjob_8luwmqi5xf2zc7ufj1wpatnby6`), three runs, seconds.
+
+| | On (the default) | Off |
+|---|---|---|
+| Fact joined to a dimension, then to its own counts | 21.1 / 7.7 / 7.4 | 15.7 / 13.0 / 12.8 |
+| Fact joined to its own counts | 6.6 / 6.1 / 6.2 | 2.4 / 2.3 / 2.3 |
+
+The default is the wrong choice for the second query, by about 2.6 times. The aligned route weighs what each worker reads and not what it sends back: here every unit returns nearly as many partial groups as there are groups, and one driver gathers and merges them.
+
+### A cluster that grows for a long query
+
+A cluster of two nodes grew to five for a long query (49.7 s) and stayed at two for a short one. A query's fan-out was sized from the nodes that were up, so a cluster that started small stayed small however much was read.
+
+## Out-of-core sorts, set operations without a shared disk, and scratch on one (2026-12-24)
 
 Base is `da5f98fa`. The changed build is the uncommitted tree of `perf/cross-node` on `ee95856e`, so what main gained between the two is in the difference as well. The tree has since moved to `d579aa87`, and the test suites named at the end ran there.
 

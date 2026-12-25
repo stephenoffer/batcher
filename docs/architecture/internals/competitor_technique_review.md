@@ -526,7 +526,7 @@ and gather through the keys. This compounds with item 2 rather than competing wi
 **Correction, 2026-07-29: "filters and group-by are dictionary-native" is true of the kernels
 and false of the engine.** A `Dictionary` column is decoded **at the FFI boundary**, one level
 above every one of those fast paths: `bc_py::normalize_to`
-(`crates/bc-py/src/normalize.rs:84`) rewrites `Dictionary(_, value)` to `value` for every input
+(`crates/bc-py/src/normalize/mod.rs:84`) rewrites `Dictionary(_, value)` to `value` for every input
 column, alongside the narrow-numeric widening, so **no dictionary ever reaches the engine from
 Python**. `try_dict_compare`, the `InList` dictionary path and `assign_groups`' dictionary
 grouping are all reachable only from Rust callers that construct a dictionary directly — which

@@ -53,6 +53,7 @@ from batcher.dist.executors.ray_runtime import (
 )
 from batcher.dist.executors.ray_runtime.task_cost import ProcessCost, billed, collect_actor_costs
 from batcher.dist.fleet.endpoint import FlightEndpoint
+from batcher.dist.reduction.drift import DriftingFold, partial_of_mapped
 from batcher.io.source import Source
 from batcher.plan.ir_specs import agg_spec_json
 from batcher.plan.logical import LogicalPlan, MapBatches, preserves_source_row_count
@@ -582,6 +583,22 @@ def _evict_foreign_pools(plan0, key: tuple, registry: dict, grant: dict) -> bool
     return release_foreign_agg_pools(plan0, float(grant.get("num_cpus", 0.0))) or killed
 
 
+def _may_get_devices(demand) -> bool:
+    """Whether the autoscaler may still bring the devices one actor needs.
+
+    A device group that scales from zero has no node to host an actor until one is asked for.
+    """
+    from batcher.dist.executors.ray_runtime.autoscale_request import cluster_limit
+    from batcher.dist.executors.ray_runtime.scaling import cluster_topology
+
+    limit = cluster_limit()
+    return (
+        limit is not None
+        and 0 < demand.num_gpus <= limit[1]
+        and float(cluster_topology()["gpus"]) < limit[1]
+    )
+
+
 def _room_for_actors(plan0, key: tuple, registry: dict, grant: dict, want: int, have: int) -> int:
     """How many of `want` new pool actors to spawn: never more than the cluster can place.
 
@@ -613,7 +630,7 @@ def _room_for_actors(plan0, key: tuple, registry: dict, grant: dict, want: int, 
         count=want,
     )
     why = describe_pending_demand(demand) or "the cluster's free capacity is held elsewhere"
-    if have + fits == 0 and why.startswith("no node"):
+    if have + fits == 0 and why.startswith("no node") and not _may_get_devices(demand):
         from batcher._internal.errors import PlanError
 
         raise PlanError(
@@ -2906,6 +2923,7 @@ class _MapActor:
         group_keys_json: str,
         aggregates_json: str,
         cfg_json: str | None = None,
+        target: pa.Schema | None = None,
     ):
         """Map this partition through the UDF prefix and PARTIAL-aggregate it here.
 
@@ -2930,14 +2948,11 @@ class _MapActor:
         """
         from batcher import core
 
-        nat = engine()
         source = _lazy_partition_source(partition)
         if source is None:
             return None
         out = core.execute_with_udfs(self._plan, [source], engine_config=cfg_json)
-        if not out or sum(b.num_rows for b in out) == 0:
-            return None
-        return nat.partial_aggregate(group_keys_json, aggregates_json, out)
+        return partial_of_mapped(out, group_keys_json, aggregates_json, target)
 
     @billed
     def run_split(self, addr: str, ticket):
@@ -3208,6 +3223,7 @@ def _map_agg_task(
     aggregates_json,
     workers: int = 1,
     cfg_json: str | None = None,
+    target: pa.Schema | None = None,
 ):
     """Run the map/UDF prefix on a partition, then PARTIAL-aggregate its output.
 
@@ -3215,7 +3231,6 @@ def _map_agg_task(
     small partial-aggregate state leaves the worker — the driver does the cross-partition
     `combine_finalize`. This distributes a `map_batches → aggregate` pipeline (Ray Data's
     bread and butter) instead of running the whole UDF single-node on the driver."""
-    nat = engine()
     from batcher import core
     from batcher.dist.executors.partition_io import read_partition_descriptor
     from batcher.io.source import InMemorySource
@@ -3226,9 +3241,7 @@ def _map_agg_task(
     out = core.execute_with_udfs(
         _with_map_workers(plan0, workers), [InMemorySource(rows)], engine_config=cfg_json
     )
-    if not out or sum(b.num_rows for b in out) == 0:
-        return None
-    return nat.partial_aggregate(group_keys_json, aggregates_json, out)
+    return partial_of_mapped(out, group_keys_json, aggregates_json, target)
 
 
 def _agg_actor_width(pool_size: int) -> int:
@@ -3389,7 +3402,6 @@ def _accelerator_map_aggregate(agg, sources, sid, map_plan, gk, aj, workers):
     """
     from batcher.dist.executors.ray_runtime import current_envelope
 
-    nat = engine()
     hub = _learning_hub()
     num_gpus, _wants_pool, concurrency, accelerator_type, resources = _map_resources(map_plan)
     # Carbonite's scheduling envelope carries the *adapted* device request, exactly as it
@@ -3406,29 +3418,31 @@ def _accelerator_map_aggregate(agg, sources, sid, map_plan, gk, aj, workers):
         sources[sid], workers, projection=proj, predicate=pred, max_partitions=n_parts
     )
 
-    def _launch(actor, partition, _idx, cfg_json=None):
-        """Dispatch the partition to the actor's *aggregating* entry point."""
-        return actor.run_agg.remote(partition, gk, aj, cfg_json)
+    def _run(indices, target=None):
+        """The partial states of the partitions at `indices`, in that order."""
 
-    partials = _run_pool_stage(
-        agg.input,
-        map_plan,
-        partitions,
-        _gpu_options(num_gpus, accelerator_type, resources),
-        workers,
-        hub,
-        num_gpus=num_gpus,
-        accelerator_type=accelerator_type,
-        resources=resources,
-        concurrency=concurrency,
-        launch=_launch,
-    )
-    state = None
-    for partial in partials:
-        if partial is None:
-            continue
-        state = partial if state is None else nat.combine(gk, aj, [state, partial])
-    return state
+        def _launch(actor, partition, _idx, cfg_json=None):
+            """Dispatch the partition to the actor's *aggregating* entry point."""
+            return actor.run_agg.remote(partition, gk, aj, cfg_json, target)
+
+        return _run_pool_stage(
+            agg.input,
+            map_plan,
+            [partitions[i] for i in indices],
+            _gpu_options(num_gpus, accelerator_type, resources),
+            workers,
+            hub,
+            num_gpus=num_gpus,
+            accelerator_type=accelerator_type,
+            resources=resources,
+            concurrency=concurrency,
+            launch=_launch,
+        )
+
+    fold = DriftingFold(gk, aj)
+    for idx, result in enumerate(_run(range(len(partitions)))):
+        fold.add(idx, result)
+    return fold.finish(_run)
 
 
 def _finish_map_aggregate(above, agg, gk, aj, state):
@@ -3454,7 +3468,6 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     applies anything above the aggregate. The UDF — the costly part — runs across the
     cluster, not single-node on the driver."""
 
-    nat = engine()
     from batcher.dist.executors.ray_runtime import current_envelope, gather_map_results
 
     _ensure_ray(workers)
@@ -3508,17 +3521,17 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     plan_ref = _shared_arg(map_plan)
     cfg_for = _engine_config_cache()
 
-    def _task_launch(idx):
+    def _task_launch(idx, target=None):
         task_workers = max(1, round(shares[idx]))
         options = {"num_cpus": shares[idx], **accel_opts, **sched}
         return _map_agg_task.options(**options).remote(
-            plan_ref, partitions[idx], gk, aj, task_workers, cfg_for(shares[idx])
+            plan_ref, partitions[idx], gk, aj, task_workers, cfg_for(shares[idx]), target
         )
 
-    def _actor_launch(idx):
+    def _actor_launch(idx, target=None):
         """Partition `idx` always goes to the same actor — the point of the pool."""
         return actors[idx % len(actors)].run_agg.remote(
-            partitions[idx], gk, aj, cfg_for(_agg_actor_width(len(actors)))
+            partitions[idx], gk, aj, cfg_for(_agg_actor_width(len(actors))), target
         )
 
     # Fold each partition's partial into a running state **as it lands**, rather than
@@ -3539,21 +3552,18 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     # the partition count.
     def _gather(launch):
         """One pass over every partition, folding partials as they land. Returns the state."""
-        running: list = [None]
+        fold = DriftingFold(gk, aj)
+        # The smallest share any of these asks for, so the submit-ahead window counts units
+        # rather than cores.
+        cpus = min(shares) if shares else 1.0
 
-        def _fold(_idx, partial):
-            if partial is None:
-                return
-            running[0] = (
-                partial if running[0] is None else nat.combine(gk, aj, [running[0], partial])
+        def _again(indices, target):
+            return gather_map_results(
+                lambda i: launch(indices[i], target), len(indices), task_cpus=cpus
             )
 
-        # `task_cpus` is the smallest share any of these asks for, so the submit-ahead window
-        # counts units rather than cores.
-        gather_map_results(
-            launch, len(partitions), task_cpus=min(shares) if shares else 1.0, sink=_fold
-        )
-        return running[0]
+        gather_map_results(launch, len(partitions), task_cpus=cpus, sink=fold.add)
+        return fold.finish(_again)
 
     with _agg_pool_in_use():
         try:

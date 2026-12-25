@@ -616,6 +616,7 @@ def optimize_logical(
     sources: list | None = None,
     hub: MetadataHub | None = None,
     source_stats: list | None = None,
+    hardware: HardwareProfile | None = None,
 ) -> LogicalPlan:
     """Run every optimizer phase but return the optimized **logical** plan, not its IR.
 
@@ -630,20 +631,30 @@ def optimize_logical(
     Memoized on the same key as `optimize_full` (see `kyber.plan_cache`) — the adaptive
     executor runs this once per collect over the query's base sources, which is the case
     the memo exists for. `LogicalPlan` nodes are frozen, so a hit hands out a value the
-    caller rewrites by transformation, never in place.
+    caller rewrites by transformation, never in place. `hardware` is as `optimize_full`'s.
     """
     cfg = config if config is not None else active_config()
     max_entries = cfg.optimizer.plan_cache_entries
     if max_entries <= 0:
-        return Optimizer(cfg, sources, hub, source_stats=source_stats).logical_rewrite(logical)
+        return Optimizer(
+            cfg, sources, hub, source_stats=source_stats, hardware=hardware
+        ).logical_rewrite(logical)
 
     key = plan_cache.cache_key(
-        logical.content_key(), sources, cfg, hub, kind="logical", source_stats=source_stats
+        logical.content_key(),
+        sources,
+        cfg,
+        hub,
+        kind="logical",
+        source_stats=source_stats,
+        hardware=hardware,
     )
     cached = plan_cache.lookup(key)
     if cached is not None:
         return cached
 
-    result = Optimizer(cfg, sources, hub, source_stats=source_stats).logical_rewrite(logical)
+    result = Optimizer(
+        cfg, sources, hub, source_stats=source_stats, hardware=hardware
+    ).logical_rewrite(logical)
     plan_cache.store(key, result, sources, max_entries)
     return result

@@ -170,6 +170,8 @@ def test_gpu_autoscale_requests_gpu_bundles(monkeypatch):
 
     captured: list = []
     monkeypatch.setattr(sdk, "request_resources", lambda **kw: captured.append(kw))
+    # The cluster running the suite may have no GPU group, and then none would be asked for.
+    monkeypatch.setattr(autoscale_request, "cluster_limit", lambda: None)
 
     autoscale_request.request_autoscale(4, target_gpus=2.0)
     try:

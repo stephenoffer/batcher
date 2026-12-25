@@ -25,6 +25,8 @@ from typing import Any
 
 from batcher._internal import events
 
+from .reducers import bucket_host, launch_order
+
 __all__ = [
     "RELAUNCH",
     "check_complete",
@@ -356,7 +358,7 @@ def _reduce_window(workers: int) -> int:
     The reduce side's answer to the same question `map_barrier._pending_window` answers for
     the map side, and it is deliberately a different one. A map task is stateless and Ray may
     place it anywhere, so its window is sized by *cores*. A bucket reduce runs on the actor
-    the bucket hashes to (``bucket % workers``), so no more than `workers` of them can run at
+    the bucket is hosted on (`bucket_host`), so no more than `workers` of them can run at
     all — everything past that is a task sitting in the scheduler's queue, which is exactly
     the flood the map barrier's window exists to prevent.
 
@@ -442,11 +444,9 @@ def run_bucket_reduce(
     _pick_live = live_picker(kind, workers, lost)
 
     def _host_for(bucket: int, avoid: set[int]) -> int:
-        # `bucket b → actor b % workers`, unless dead/avoided; `avoid` lets a straggler's
-        # backup land on a different live worker than the slow original. The modulo is what
-        # permits more buckets than workers (see `shuffle_partitions`); indexing `actors[b]`
-        # directly made the bucket count the worker count by construction.
-        host = bucket % workers
+        # `bucket_host`, unless dead/avoided; `avoid` lets a straggler's backup land on a
+        # different live worker than the slow original.
+        host = bucket_host(bucket, n_buckets, workers)
         return host if host not in lost and host not in avoid else _pick_live(avoid)
 
     def _survives_on_a_peer(src: int) -> bool:
@@ -485,7 +485,7 @@ def run_bucket_reduce(
 
     def attempt() -> tuple[dict[int, Any], set[int]]:
         failed: set[int] = set()
-        pending = [b for b in range(n_buckets) if b not in done]
+        pending = [b for b in launch_order(n_buckets, workers) if b not in done]
         # Submit-ahead window, the reduce-side twin of `map_barrier`'s. A bucket is reduced
         # by exactly one worker, so launching every bucket at once queues
         # `n_buckets - workers` tasks in Ray's scheduler that cannot start — the "too many
