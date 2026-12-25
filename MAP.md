@@ -1074,7 +1074,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `scaling.py` | 796 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 819 | The metadata-driven scheduling envelope and placement-group machinery. |
 | `stage_cpu.py` | 171 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
-| `task_cost.py` | 250 | What a Ray task's process spent, reported beside whatever the task returns. |
+| `task_cost.py` | 258 | What a Ray task's process spent, reported beside whatever the task returns. |
 | `trace.py` | 198 | Why this query got the fan-out it got. |
 
 ### `batcher/dist/executors/ray_runtime/fabric/` — 4 · backend

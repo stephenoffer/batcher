@@ -149,13 +149,14 @@ def task_costs(metrics_out: list[dict[str, Any]] | None) -> Iterator[None]:
 class ProcessCost:
     """What this actor's process has spent since it was last asked.
 
-    CPU is the whole process's, so a UDF's own threads count. Wall clock covers only the time a
-    call was running: a warm actor sits idle between queries, and that is no query's cost.
+    The account opens at the first call after it was last settled, because a warm actor's own
+    threads use CPU while it waits for a query. From then on CPU is the whole process's, so what
+    a UDF's threads do between two calls counts. Wall clock covers only the calls.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._cpu = time.process_time_ns()
+        self._opened: int | None = None  # the process's CPU then, or None while settled
         self._busy = 0
         self._calls = 0
         self._since = 0
@@ -164,6 +165,8 @@ class ProcessCost:
     def call(self) -> Iterator[None]:
         """Count the enclosed work's wall clock; calls that overlap count it once."""
         with self._lock:
+            if self._opened is None:
+                self._opened = time.process_time_ns()
             if self._calls == 0:
                 self._since = time.monotonic_ns()
             self._calls += 1
@@ -176,14 +179,15 @@ class ProcessCost:
                     self._busy += time.monotonic_ns() - self._since
 
     def take(self) -> str:
-        """The spending so far as an `ExecMetrics` document, and start again from nothing."""
+        """The spending so far as an `ExecMetrics` document, and settle it."""
         with self._lock:
             cpu, now = time.process_time_ns(), time.monotonic_ns()
             if self._calls:
                 self._busy += now - self._since
                 self._since = now
-            query = {"cpu_ns": cpu - self._cpu, "wall_ns": self._busy}
-            self._cpu, self._busy = cpu, 0
+            spent = 0 if self._opened is None else cpu - self._opened
+            query = {"cpu_ns": spent, "wall_ns": self._busy}
+            self._opened, self._busy = cpu if self._calls else None, 0
         return json.dumps({"ops": [], "query": query})
 
 
@@ -203,7 +207,7 @@ def billed(method: Callable) -> Callable:
 _ACTOR_COST_TIMEOUT_S = 5.0
 
 
-def collect_actor_costs(actors: Iterable[Any]) -> None:
+def collect_actor_costs(actors: Iterable[Any], *, retiring: bool = False) -> None:
     """Add what each actor spent since it was last asked to the current query's metrics.
 
     Called when a run ends, however it ends. A query nobody is measuring still asks, without
@@ -214,8 +218,12 @@ def collect_actor_costs(actors: Iterable[Any]) -> None:
 
     Args:
         actors: Handles of actors with a `process_cost` method.
+        retiring: The caller kills them next, so they have no next query to protect. Asking one
+            without waiting would only have Ray warn that the call died with it.
     """
     metrics_out = _METRICS_OUT.get()
+    if metrics_out is None and retiring:
+        return
     refs = []
     for actor in actors:
         with contextlib.suppress(Exception):

@@ -928,7 +928,14 @@ mod tests {
             .map(|_| rng.next_u64() as i64 % 1_700_000_000_000_000)
             .collect();
         let tn: Vec<Option<i64>> = (0..n)
-            .map(|i| (i % 5 != 0).then(|| rng.next_u64() as i64 % 1_700_000_000_000_000))
+            .map(|i| {
+                // An `if`, so that a null draws nothing and the sequence stays as it was.
+                if i % 5 == 0 {
+                    None
+                } else {
+                    Some(rng.next_u64() as i64 % 1_700_000_000_000_000)
+                }
+            })
             .collect();
         let ts = || DataType::Timestamp(TimeUnit::Microsecond, None);
         let schema = Schema::new(vec![

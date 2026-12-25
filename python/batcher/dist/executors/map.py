@@ -2520,7 +2520,7 @@ def _drive_actor_pool(
                 victim = fully_idle[-1]
                 peak_util = _max_opt(peak_util, _drain_gpu_stat(victim))
                 peak_vram = _max_opt(peak_vram, _drain_gpu_vram(victim))
-                collect_actor_costs([victim])
+                collect_actor_costs([victim], retiring=True)
                 actors.remove(victim)
                 slots.pop(victim, None)
                 _release_bundle(victim)
@@ -2579,7 +2579,7 @@ def _drive_actor_pool(
         for a in actors:
             peak_util = _max_opt(peak_util, _drain_gpu_stat(a))
             peak_vram = _max_opt(peak_vram, _drain_gpu_vram(a))
-        collect_actor_costs(actors)
+        collect_actor_costs(actors, retiring=True)
         return results, peak_util, peak_vram
     finally:
         _release_and_kill(actors)

@@ -1453,7 +1453,7 @@ fn running_numeric_i64(
                         })
                     },
                     |(s1, c1), (s2, c2)| (s1 + s2, c1 + c2),
-                    |(s, c)| Ok((c > 0).then(|| s as f64 / c as f64)),
+                    |(s, c)| Ok((c > 0).then_some(s as f64 / c as f64)),
                     &boundary,
                 )?;
                 for (pos, v) in vals.into_iter().enumerate() {
@@ -1468,7 +1468,7 @@ fn running_numeric_i64(
                     cnt += 1;
                 }
                 if peer_boundary(part, order_rows, pos) {
-                    let v = (cnt > 0).then(|| sum as f64 / cnt as f64);
+                    let v = (cnt > 0).then_some(sum as f64 / cnt as f64);
                     for j in gs..=pos {
                         out[part[j]] = v;
                     }

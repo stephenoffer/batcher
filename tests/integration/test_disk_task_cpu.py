@@ -11,10 +11,13 @@ import pytest
 import batcher as bt
 from batcher import col
 from batcher._internal import events
+from batcher.api.terminal.event_log import flush_event_log
 
 ray = pytest.importorskip("ray", reason="distributed path requires ray")
 
 pytestmark = pytest.mark.integration
+
+_ROUNDS = 3
 
 
 @pytest.fixture(scope="module")
@@ -56,6 +59,18 @@ def _udf(ds):
 
 def _loaded_model():
     class Model:  # a class, so it runs on a pool of actors that build it once
+        started = ""  # where each process notes the CPU it had used when it built its model
+
+        def __init__(self):
+            import os
+            import time
+
+            with (
+                contextlib.suppress(FileExistsError),
+                open(f"{self.started}/{os.getpid()}", "x") as f,
+            ):
+                f.write(str(time.process_time() * 1e3))
+
         def __call__(self, batch):
             import pyarrow.compute as pc
 
@@ -67,6 +82,14 @@ def _loaded_model():
 
 
 _MODEL = _loaded_model()  # one object, so the second run finds the first one's pool
+
+
+@pytest.fixture(scope="module", autouse=True)
+def started(tmp_path_factory):
+    """The CPU milliseconds each actor's process used before its account opened, by pid."""
+    root = tmp_path_factory.mktemp("started")
+    _MODEL.started = str(root)
+    return lambda: {int(note.name): float(note.read_text()) for note in root.iterdir()}
 
 
 def _model(ds):
@@ -83,11 +106,13 @@ def _union_of_aggregates(ds):
 
 
 def _read_worker_cpu_ms(spent: dict[int, float]) -> None:
-    for process in psutil.process_iter(["pid", "cmdline"]):
-        if " ".join(process.info["cmdline"] or ()).startswith("ray::"):
-            with contextlib.suppress(psutil.Error):  # it exited since it was listed
+    for process in psutil.process_iter():
+        # It exited since it was listed, which macOS can also report as a `SystemError`.
+        with contextlib.suppress(psutil.Error, SystemError):
+            title = " ".join(process.cmdline())
+            if title.startswith("ray::") and "Agent" not in title:  # Ray's agents are its own
                 times = process.cpu_times()
-                spent[process.info["pid"]] = (times.user + times.system) * 1e3
+                spent[process.pid] = (times.user + times.system) * 1e3
 
 
 @contextlib.contextmanager
@@ -128,14 +153,35 @@ def _worker_cpu_ms():
         _union_of_aggregates,
     ],
 )
-def test_a_query_reports_the_cpu_its_workers_used(source, shape):
+def test_a_query_reports_the_cpu_its_workers_used(source, started, shape):
     if not ray.is_initialized():
         ray.init(ignore_reinit_error=True, log_to_driver=False)
     if sum(bool(node["Alive"]) for node in ray.nodes()) > 1:
         pytest.skip("reads worker processes on this machine, and the cluster spans several")
     query = shape(source)
     how = {"distributed": True, "num_workers": 2, "transport": "disk"}
-    expected = query.collect(**how).num_rows  # the workers are up and warm
+    expected = query.collect(**how).num_rows
+    for _ in range(_ROUNDS):
+        before, after, reported = _one_run(query, how, expected)
+        used = sum(cpu - before.get(pid, 0.0) for pid, cpu in after.items())
+        assert used > 100, "no worker process was found to compare with"
+        # The driver's own merge is in the report and not in `used`.
+        assert reported < 1.25 * used
+        # A pipeline starts every actor afresh: those are held to what they used once started.
+        fresh = {pid: cpu for pid, cpu in started().items() if pid in after and pid not in before}
+        assert reported > 0.9 * sum(after[pid] - cpu for pid, cpu in fresh.items())
+        assert fresh or shape is not _model, "no actor noted its start-up to compare with"
+        # The rest were there before, but one that has yet to run a task spends CPU importing
+        # Batcher in its first, which no task reports. So only one round has to be free of that.
+        warm = sum(after[pid] - cpu for pid, cpu in before.items() if pid in after)
+        if reported > 0.8 * warm:
+            return
+    pytest.fail(f"reported {reported:.0f} ms of the {warm:.0f} ms its running workers used")
+
+
+def _one_run(query, how: dict, expected: int) -> tuple[dict, dict, float]:
+    """Each worker's CPU before and after one run of `query`, and the CPU the run reported."""
+    flush_event_log()  # or the previous run's end event can arrive after the subscription
     usages: list[dict] = []
     unsubscribe = events.subscribe(
         lambda e: usages.append(e.fields["usage"]) if e.kind == events.QUERY_END else None
@@ -145,12 +191,5 @@ def test_a_query_reports_the_cpu_its_workers_used(source, shape):
             assert query.collect(**how).num_rows == expected
     finally:
         unsubscribe()
-    used = sum(cpu - before.get(pid, 0.0) for pid, cpu in after.items())
-    warm = sum(after[pid] - cpu for pid, cpu in before.items() if pid in after)
-    reported = sum(usage["cpu_ms"] for usage in usages)
-    assert used > 100, "no worker process was found to compare with"
-    # A worker started during the query spent CPU importing, which no task reports; the driver's
-    # own merge is in the report and not in `used`.
-    assert 0.8 * warm < reported < 1.25 * used
-    # A pipeline starts every actor afresh, so there is no warm process to hold it to.
-    assert reported > 0.2 * used
+    assert len(usages) == 1
+    return before, after, usages[0]["cpu_ms"]

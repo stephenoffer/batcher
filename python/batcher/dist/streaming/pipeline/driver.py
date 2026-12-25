@@ -114,7 +114,7 @@ def stream_distributed_pipeline(
             alive=alive,
             ceilings=ceilings,
         )
-        collect_actor_costs(alive)
+        collect_actor_costs(alive, retiring=True)
         # Every pool stage measured its own utilization; record it so the next run's `num_gpus`
         # request adapts. Recording only the last stage's, as the two-stage form did, leaves a
         # model in the middle of the chain invisible to the sizing that is supposed to feed it.

@@ -146,9 +146,7 @@ def test_an_actor_reports_what_it_spent_once_and_no_idle_time():
 
         @billed
         def work(self):
-            end = time.process_time() + 0.05
-            while time.process_time() < end:
-                pass
+            _spend(0.05)
             return "done"
 
     started = time.monotonic_ns()
@@ -174,6 +172,8 @@ def test_a_query_nobody_measures_does_not_leave_its_cost_for_the_next():
 
     collect_actor_costs([Actor()])
     assert asked == [1]
+    collect_actor_costs([Actor()], retiring=True)  # about to be killed: no next query
+    assert asked == [1]
 
 
 def test_a_lost_actor_adds_nothing_and_costs_no_error(monkeypatch):
@@ -198,3 +198,25 @@ def test_a_lost_actor_adds_nothing_and_costs_no_error(monkeypatch):
     pytest.importorskip("ray")
     assert map_executor._drain_gpu_stat(LostOnCall()) is None
     assert map_executor._drain_gpu_vram(LostOnCall()) is None
+
+
+def _spend(seconds: float) -> None:
+    end = time.process_time() + seconds
+    while time.process_time() < end:
+        pass
+
+
+def test_an_actor_does_not_bill_its_next_query_for_the_time_it_sat_idle():
+    cost = ProcessCost()
+    with cost.call():
+        _spend(0.02)
+    cost.take()
+    _spend(0.2)  # a warm actor's own threads, with no query on it
+    with cost.call():
+        _spend(0.02)
+    _spend(0.05)  # between two calls of one query, where a UDF's threads can still be working
+    with cost.call():
+        pass
+    spent = json.loads(cost.take())["query"]["cpu_ns"] / 1e9
+    assert 0.07 <= spent < 0.15
+    assert json.loads(cost.take())["query"] == {"cpu_ns": 0, "wall_ns": 0}
