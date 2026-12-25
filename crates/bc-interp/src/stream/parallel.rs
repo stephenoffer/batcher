@@ -706,17 +706,14 @@ fn run_with_cache(
     let per_source: Vec<Vec<Vec<RecordBatch>>> = driving
         .iter()
         .map(|d| {
-            let batches = d.batches(sources, mats);
-            let mut sh = if interleave {
-                interleaved_shards(batches, shard_workers)
-            } else {
-                shard(batches, shard_workers)
-            };
+            let mut sh =
+                shards_cut_in_parallel(d.batches(sources, mats), shard_workers, interleave);
             sh.resize_with(shard_workers, Vec::new);
             sh
         })
         .collect();
     let shard_sources: Vec<Shard> = (0..shard_workers)
+        .into_par_iter()
         .map(|k| Shard::of(k, sources, mats, &driving, &per_source))
         .collect();
 
@@ -1243,6 +1240,95 @@ pub(super) fn morsel_pieces(batches: &[RecordBatch], pieces: usize) -> Vec<Vec<R
     let total: usize = batches.iter().map(|b| b.num_rows()).sum();
     let m = bc_arrow::DEFAULT_MORSEL_ROWS;
     cut(batches, total.div_ceil(pieces.max(1)).div_ceil(m) * m)
+}
+
+/// [`interleaved_shards`] when `interleave`, else [`shard`], with each shard cut on its own thread.
+///
+/// The driver used to cut every shard itself before any worker started: at TPC-H sf10 in memory,
+/// the step from the cut to the first fold, `lineitem`'s ~1,800 pieces and the views over them,
+/// was 2.3 ms of a 16.5 ms q6 on one core while the pool waited, and 1.7 ms with each worker
+/// cutting its own (a step trace on Anyscale's single64). A piece is a fixed row range of the
+/// concatenated relation, so a shard's slices follow from the row counts alone: every worker cuts
+/// the same slices, in the same order, as the serial cut.
+fn shards_cut_in_parallel(
+    batches: &[RecordBatch],
+    workers: usize,
+    interleave: bool,
+) -> Vec<Vec<RecordBatch>> {
+    let total: usize = batches.iter().map(|b| b.num_rows()).sum();
+    if total == 0 {
+        // The empty relation keeps the serial form, which carries its schema.
+        return if interleave {
+            interleaved_shards(batches, workers)
+        } else {
+            shard(batches, workers)
+        };
+    }
+    let m = bc_arrow::DEFAULT_MORSEL_ROWS;
+    let pieces = workers
+        .saturating_mul(INTERLEAVE_PIECES_PER_WORKER)
+        .min(total / m);
+    // `interleaved_shards` deals pieces round-robin only when it cuts more pieces than workers;
+    // otherwise it is `shard`, one contiguous piece per worker.
+    let deal = interleave && pieces > workers;
+    let per = if deal {
+        total.div_ceil(pieces).div_ceil(m) * m
+    } else {
+        total.div_ceil(workers.max(1))
+    }
+    .max(1);
+    let count = total.div_ceil(per);
+    let mut starts = Vec::with_capacity(batches.len() + 1);
+    starts.push(0usize);
+    for b in batches {
+        starts.push(starts[starts.len() - 1] + b.num_rows());
+    }
+    let lists = if deal { workers } else { count };
+    (0..lists)
+        .into_par_iter()
+        .map(|k| {
+            let mut out = Vec::new();
+            let mut i = k;
+            while i < count {
+                slice_rows(
+                    batches,
+                    &starts,
+                    i * per,
+                    ((i + 1) * per).min(total),
+                    &mut out,
+                );
+                if !deal {
+                    break;
+                }
+                i += workers;
+            }
+            out
+        })
+        .collect()
+}
+
+/// Append to `out` the slices of `batches` covering rows `lo..hi` of their concatenation, one
+/// per batch the range overlaps, as [`cut`] makes them. `starts[b]` is batch `b`'s first row.
+fn slice_rows(
+    batches: &[RecordBatch],
+    starts: &[usize],
+    lo: usize,
+    hi: usize,
+    out: &mut Vec<RecordBatch>,
+) {
+    let first = starts[1..].partition_point(|&end| end <= lo);
+    for (b, batch) in batches.iter().enumerate().skip(first) {
+        if starts[b] >= hi {
+            break;
+        }
+        let (s, e) = (
+            lo.max(starts[b]) - starts[b],
+            hi.min(starts[b + 1]) - starts[b],
+        );
+        if e > s {
+            out.push(batch.slice(s, e - s));
+        }
+    }
 }
 
 pub(super) fn shard(batches: &[RecordBatch], workers: usize) -> Vec<Vec<RecordBatch>> {
@@ -2261,6 +2347,49 @@ mod tests {
             0,
             "a key from a node that has since moved must not match"
         );
+    }
+
+    /// Cutting each shard on its own thread gives the serial cut exactly, slice for slice: over
+    /// batches of uneven sizes with empty ones among them, interleaved and contiguous, for widths
+    /// that deal pieces round-robin and widths that fall back to one piece per worker, and for a
+    /// relation with no rows, which keeps its schema-carrying form.
+    #[test]
+    fn shards_cut_in_parallel_are_the_serial_cut() {
+        use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
+
+        let m = bc_arrow::DEFAULT_MORSEL_ROWS;
+        let batch = |lo: usize, hi: usize| {
+            let r: ArrayRef = Arc::new(Int64Array::from_iter_values(lo as i64..hi as i64));
+            let s: ArrayRef = Arc::new(StringArray::from_iter_values(
+                (lo..hi).map(|i| format!("v{i}")),
+            ));
+            RecordBatch::try_from_iter(vec![("r", r), ("s", s)]).expect("batch")
+        };
+        let sizes = [0, 3 * m + 7, 5, 0, 7 * m + 123, 2 * m, 0, 11 * m + 1];
+        let mut input = Vec::new();
+        let mut at = 0;
+        for n in sizes {
+            input.push(batch(at, at + n));
+            at += n;
+        }
+        let small = vec![batch(0, 3 * m)];
+        let empty = vec![batch(0, 0)];
+        for rows in [&input, &small, &empty] {
+            for workers in [1, 2, 3, 8, 45] {
+                for interleave in [false, true] {
+                    let serial = if interleave {
+                        interleaved_shards(rows, workers)
+                    } else {
+                        shard(rows, workers)
+                    };
+                    let parallel = shards_cut_in_parallel(rows, workers, interleave);
+                    assert_eq!(
+                        parallel, serial,
+                        "{workers} workers, interleave {interleave}"
+                    );
+                }
+            }
+        }
     }
 
     /// `interleaved_shards` deals whole pieces out round-robin: every row lands in exactly one

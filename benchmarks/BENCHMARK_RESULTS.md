@@ -278,6 +278,17 @@ The slow mode faded only as the allocator came to hand back memory the process h
 
 **What did not move.** TPC-H sf1's geomean, after over before, was 0.975; no query other than q18 moved past what its two rounds overlap. `op-except` runs at about 15-20 ms or about 30-35 ms on both engines, so its medians (28.88 before, 30.87 after) compare mixtures of the two modes rather than the change. It is the next case to look at.
 
+## Each worker cuts its own shard: TPC-H sf10 in memory 3.5% faster (2026-12-24)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `d0aacce9`. Job `ab-pshard` (`prodjob_a1leqqesipe48pmz9hjpudxttr`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+The streaming executor cut the driving relation into shards on the driver before any worker started: `interleaved_shards` sliced `lineitem` into ~1,800 pieces at sf10 and `Shard::of` built each worker's view, all on one core. A step trace (temporary `BT_PHASE_TRACE` marks in `stream/parallel.rs`, `diag-ptrace`, `prodjob_ruq1jseijx37wqhn4anbnk9cb4`) put the step from the cut to the first fold at 2.3 ms of q6's 16.5 ms engine call, and at 1.8 to 3.0 ms in q15, q20, q3, q7 and q21. A piece is a fixed row range of the concatenated relation, so each worker now cuts its own from the row counts (`shards_cut_in_parallel`), and the views are built across the pool; the slices and their order are the serial cut's (`shards_cut_in_parallel_are_the_serial_cut`). The same step then measured 1.7 ms for q6 (`diag-ptrace2`), what is left being, as far as the trace can tell, the pool waking.
+
+Base time over new: TPC-H sf1 in memory 1.023, sf10 in memory 1.035, sf10 Parquet 1.004, sf100 1.006, TPC-DS sf10 1.013. At sf10 in memory q15 ran 29.3 and 27.8 ms against 30.2 and 31.6, q21 95.8 and 99.5 against 102.3 and 102.0, and q3 53.0 and 52.8 against 55.3 and 56.4. The two new runs lost 5 queries each to DuckDB there: q6, q15, q20, q7, and q3 or q21.
+
+The same traces show where those losses are. q3, q7 and q21 spend most of their engine call preparing join builds: q7's `orders` side, 1.46M rows, took 34 ms, 21.5 of it running the build pipeline over 15M `orders` rows, 3.8 concatenating its 3,965 output batches and 8.1 hashing. q15 spends 6.9 ms combining partials of its 100,000 groups.
+
+
 ## A fused aggregate gathers only the columns it reads: TPC-H q13 at sf10 in memory 122 -> 66 ms, ahead of DuckDB's 110 (2026-12-24)
 
 One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1. Job `ab-narrow` (`prodjob_7gb5myv41yal8c761qu4r1i56z`) ran new, base, base, new over `b964708e`, rebuilding the engine between arms (both arms also carried the conjunct-gathering trial below, which was then dropped), best of two runs per arm, every answer checked against DuckDB.
