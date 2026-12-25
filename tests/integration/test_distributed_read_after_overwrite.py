@@ -44,8 +44,8 @@ def _distributed(path: str) -> dict:
     return query.collect(distributed=True, num_workers=_WORKERS).to_pydict()
 
 
-def _worker_cache_hits() -> int:
-    """Scan-cache hits summed over the worker processes a distributed read can land on.
+def _worker_cache_hits() -> dict[int, int]:
+    """Scan-cache hits of each worker process a distributed read can land on, by pid.
 
     Those are the warm session fleet's actors, when there is one, and the processes Ray
     keeps for Batcher's tasks. The tasks carry Batcher's own `runtime_env`, so Ray runs
@@ -68,7 +68,7 @@ def _worker_cache_hits() -> int:
     env = worker_runtime_env()
     probe = ray.remote(num_cpus=0.01)(stats).options(**({"runtime_env": env} if env else {}))
     pool = ray.get([probe.remote() for _ in range(200)])
-    return sum(dict(fleet + pool).values())
+    return dict(fleet + pool)
 
 
 def test_a_distributed_read_after_an_overwrite_sees_the_new_rows(cluster_tmp_path):
@@ -87,4 +87,5 @@ def test_a_repeated_distributed_read_is_served_from_the_workers_cache(cluster_tm
     before = _worker_cache_hits()
     for _ in range(3):
         assert _distributed(path) == _NEW
-    assert _worker_cache_hits() > before
+    # By process: a total falls when Ray retires a worker that an earlier test had warmed.
+    assert any(hits > before.get(pid, 0) for pid, hits in _worker_cache_hits().items())
