@@ -47,6 +47,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use crate::exchange::FetchTiming;
+
 /// What one peer carried, as running totals.
 ///
 /// Counters rather than a rate, because a rate cannot be merged: two stages' figures add, and
@@ -236,13 +238,17 @@ fn entry(addr: &str) -> Arc<PeerTransfer> {
 /// into the starvation ratio the credit controller reads.
 /// `first_response` is the time from issuing the request to the first frame coming back — one
 /// full round trip, and the sample the `RTprop` min-filter is built from.
-pub fn record_fetch(
-    addr: &str,
-    bytes: u64,
-    elapsed: Duration,
-    starved: Duration,
-    first_response: Duration,
-) {
+///
+/// `first_bytes` is what that first frame's batch held. It arrived during `first_response`,
+/// so it is left out of the delivery rate. Counting it divided a one-batch bucket by the
+/// microseconds between its batch and the end of the stream, and the max-filter kept the
+/// result: one small bucket could set a path's bandwidth to many times its link's.
+pub fn record_fetch(addr: &str, bytes: u64, elapsed: Duration, timing: FetchTiming) {
+    let FetchTiming {
+        starved,
+        first_response,
+        first_bytes,
+    } = timing;
     let peer = entry(addr);
     peer.bytes.fetch_add(bytes, Ordering::Relaxed);
     peer.nanos.fetch_add(as_nanos(elapsed), Ordering::Relaxed);
@@ -251,13 +257,18 @@ pub fn record_fetch(
     peer.starved
         .fetch_add(as_nanos(starved).min(as_nanos(elapsed)), Ordering::Relaxed);
     peer.fetches.fetch_add(1, Ordering::Relaxed);
-    fold_min(&peer.rt_prop, as_nanos(first_response));
+    if bytes > 0 {
+        // A fetch that delivered nothing has no first response to sample, and folding its
+        // zero in would pin the path's delay at zero for the life of the process.
+        fold_min(&peer.rt_prop, as_nanos(first_response));
+    }
     // Delivery rate for *this* fetch. Only the transfer proper counts: charging the opening
     // round trip to the rate would make every small bucket look like a slow link, and the
     // max-filter would then never see the true ceiling on a shuffle made of small buckets.
     let moving = as_nanos(elapsed).saturating_sub(as_nanos(first_response));
-    if moving > 0 && bytes > 0 {
-        let rate = (u128::from(bytes) * 1_000_000_000) / u128::from(moving);
+    let streamed = bytes.saturating_sub(first_bytes);
+    if moving > 0 && streamed > 0 {
+        let rate = (u128::from(streamed) * 1_000_000_000) / u128::from(moving);
         fold_max(&peer.btl_bw, rate.min(u128::from(u64::MAX)) as u64);
     }
 }
@@ -422,17 +433,55 @@ mod tests {
         guard
     }
 
+    /// One fetch whose first frame carried no bytes of its own.
+    fn record(addr: &str, bytes: u64, elapsed: Duration, starved: Duration, first: Duration) {
+        let timing = FetchTiming {
+            starved,
+            first_response: first,
+            first_bytes: 0,
+        };
+        record_fetch(addr, bytes, elapsed, timing);
+    }
+
+    #[test]
+    fn a_one_batch_bucket_says_nothing_about_bandwidth() {
+        let _guard = fresh();
+        // 1 MiB that arrived whole with the first frame, then 20 us to see the stream end.
+        // Dividing the two reads as 50 GB/s, and a max-filter never forgets it.
+        let timing = FetchTiming {
+            starved: Duration::ZERO,
+            first_response: Duration::from_millis(1),
+            first_bytes: 1 << 20,
+        };
+        record_fetch("h:1", 1 << 20, Duration::from_micros(1020), timing);
+        assert_eq!(entry("h:1").btl_bw_bytes_per_second(), None);
+        assert_eq!(
+            entry("h:1").rt_prop_nanos(),
+            Some(1_000_000),
+            "the round trip was still measured"
+        );
+    }
+
+    #[test]
+    fn a_fetch_that_delivered_nothing_does_not_zero_the_delay() {
+        let _guard = fresh();
+        let ms = Duration::from_millis;
+        record("h:1", 1_000, ms(30), Duration::ZERO, ms(12));
+        record("h:1", 0, ms(1), Duration::ZERO, Duration::ZERO);
+        assert_eq!(entry("h:1").rt_prop_nanos(), Some(12_000_000));
+    }
+
     #[test]
     fn a_fetch_is_folded_into_its_peers_totals() {
         let _guard = fresh();
-        record_fetch(
+        record(
             "h:1",
             1_000,
             Duration::from_millis(1),
             Duration::ZERO,
             Duration::ZERO,
         );
-        record_fetch(
+        record(
             "h:1",
             2_000,
             Duration::from_millis(1),
@@ -449,14 +498,14 @@ mod tests {
     #[test]
     fn peers_are_kept_apart() {
         let _guard = fresh();
-        record_fetch(
+        record(
             "h:1",
             1_000,
             Duration::from_millis(1),
             Duration::ZERO,
             Duration::ZERO,
         );
-        record_fetch(
+        record(
             "h:2",
             5_000,
             Duration::from_millis(1),
@@ -488,14 +537,14 @@ mod tests {
     #[test]
     fn the_slowest_peer_is_the_one_worth_naming() {
         let _guard = fresh();
-        record_fetch(
+        record(
             "fast:1",
             8_000_000,
             Duration::from_millis(1),
             Duration::ZERO,
             Duration::ZERO,
         );
-        record_fetch(
+        record(
             "slow:1",
             8_000,
             Duration::from_millis(1),
@@ -510,14 +559,14 @@ mod tests {
     #[test]
     fn a_peer_below_the_byte_floor_is_not_named() {
         let _guard = fresh();
-        record_fetch(
+        record(
             "tiny:1",
             8,
             Duration::from_millis(50),
             Duration::ZERO,
             Duration::ZERO,
         );
-        record_fetch(
+        record(
             "real:1",
             8_000_000,
             Duration::from_millis(1),
@@ -534,7 +583,7 @@ mod tests {
     #[test]
     fn starvation_is_the_share_of_the_fetch_spent_waiting() {
         let _guard = fresh();
-        record_fetch(
+        record(
             "h:1",
             1_000,
             Duration::from_millis(10),
@@ -561,7 +610,7 @@ mod tests {
         let _guard = fresh();
         // The two clocks are read at different points, so a pathological pair must clamp
         // rather than report a channel starved for longer than it existed.
-        record_fetch(
+        record(
             "h:1",
             1_000,
             Duration::from_millis(1),
@@ -577,14 +626,14 @@ mod tests {
         // A long, fully starved fetch and a trivial saturated one. Averaging the per-peer
         // ratios would call the fleet half-starved; summing the clocks calls it starved,
         // which is what the wire actually did.
-        record_fetch(
+        record(
             "slow:1",
             1_000,
             Duration::from_millis(99),
             Duration::from_millis(99),
             Duration::ZERO,
         );
-        record_fetch(
+        record(
             "fast:1",
             1_000,
             Duration::from_millis(1),
@@ -602,7 +651,7 @@ mod tests {
         // worker, a lost scheduler slice -- so the truth is the smallest sample, and an
         // average would be biased upward by every one of them.
         for rtt in [50u64, 12, 200, 31] {
-            record_fetch(
+            record(
                 "h:1",
                 1_000,
                 Duration::from_millis(500),
@@ -621,14 +670,14 @@ mod tests {
         let _guard = fresh();
         // A fetch can only ever deliver slower than the bottleneck allows, never faster, so
         // the ceiling is the largest rate observed. Here: 1 MB in 1 s, then 8 MB in 1 s.
-        record_fetch(
+        record(
             "h:1",
             1_000_000,
             Duration::from_secs(1),
             Duration::ZERO,
             Duration::ZERO,
         );
-        record_fetch(
+        record(
             "h:1",
             8_000_000,
             Duration::from_secs(1),
@@ -645,7 +694,7 @@ mod tests {
     #[test]
     fn an_application_limited_fetch_cannot_drag_the_bandwidth_estimate_down() {
         let _guard = fresh();
-        record_fetch(
+        record(
             "h:1",
             8_000_000,
             Duration::from_secs(1),
@@ -655,7 +704,7 @@ mod tests {
         // A tiny bucket that finished before the window ever opened. On a wide shuffle most
         // fetches look like this, so averaging would put the estimate near zero.
         for _ in 0..50 {
-            record_fetch(
+            record(
                 "h:1",
                 8,
                 Duration::from_secs(1),
@@ -674,7 +723,7 @@ mod tests {
     fn the_bandwidth_delay_product_is_the_pipe_it_describes() {
         let _guard = fresh();
         // 100 MB/s over a 20 ms path holds 2 MB in flight.
-        record_fetch(
+        record(
             "h:1",
             100_000_000,
             Duration::from_millis(1020),
@@ -704,14 +753,14 @@ mod tests {
         let _guard = fresh();
         // One credit window serves every channel, so the target is the pipe that would
         // otherwise starve -- the largest -- not the typical one.
-        record_fetch(
+        record(
             "near:1",
             10_000_000,
             Duration::from_millis(1001),
             Duration::ZERO,
             Duration::from_millis(1),
         );
-        record_fetch(
+        record(
             "far:1",
             10_000_000,
             Duration::from_millis(1100),
@@ -725,7 +774,7 @@ mod tests {
     #[test]
     fn a_reset_forgets_everything() {
         let _guard = fresh();
-        record_fetch(
+        record(
             "h:1",
             1_000,
             Duration::from_millis(1),
@@ -740,7 +789,7 @@ mod tests {
     fn the_rate_is_bits_over_seconds() {
         let _guard = fresh();
         // 1 GB in 1 second is 8 Gb/s.
-        record_fetch(
+        record(
             "h:1",
             1_000_000_000,
             Duration::from_secs(1),

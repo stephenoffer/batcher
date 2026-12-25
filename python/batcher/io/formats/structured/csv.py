@@ -71,7 +71,7 @@ class CSVRangeSplit:
 
     def _header(self) -> bytes:
         fs = resolve_filesystem(self.path)
-        with fs.open(self.path) as fh:
+        with fs.open_partial(self.path) as fh:
             return fh.readline()
 
     def _table(self, projection: list[str] | None) -> pa.Table:

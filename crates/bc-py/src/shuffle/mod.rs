@@ -306,29 +306,28 @@ pub(crate) fn gather_combine(
     let _active = bc_interp::ActiveExecution::enter();
     let out: Result<(Option<RecordBatch>, Vec<(usize, String)>), GatherErr> = py.detach(|| {
         shared_runtime().block_on(async {
-            let mut running: Option<RecordBatch> = None;
-            let fold = |batches: Vec<RecordBatch>| -> Result<(), InterpError> {
-                let merged: Vec<RecordBatch> = match running.take() {
-                    Some(r) => std::iter::once(r).chain(batches).collect(),
-                    None => batches,
-                };
-                running = Some(bc_interp::dist::combine(&group_keys, &aggregates, &merged)?);
-                Ok(())
-            };
+            let mut state = bc_interp::dist::IncrementalCombine::new(&group_keys, &aggregates);
             let unreachable = drive(
-                server, pool, &sources, &replicas, credits, fan_in, token, shm, fold,
+                server,
+                pool,
+                &sources,
+                &replicas,
+                credits,
+                fan_in,
+                token,
+                shm,
+                |batches| state.push(batches),
             )
             .await?;
             if !unreachable.is_empty() {
                 return Ok((None, unreachable)); // incomplete → driver recomputes + retries
             }
-            let payload = match running {
-                Some(state) if finalize => Some(
-                    bc_interp::dist::combine_finalize(&group_keys, &aggregates, &[state])
-                        .map_err(GatherErr::Combine)?,
-                ),
-                other => other,
-            };
+            let payload = if finalize {
+                state.finish_finalized()
+            } else {
+                state.finish()
+            }
+            .map_err(GatherErr::Combine)?;
             Ok((payload, Vec::new()))
         })
     });

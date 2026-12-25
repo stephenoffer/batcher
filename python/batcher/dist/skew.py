@@ -394,7 +394,13 @@ _SAMPLE_CHUNK_ROWS = 250_000
 
 
 def sample_heavy_hitters(
-    nat, sub_ir: str, key_name: str, batches, fraction: float, engine_config: str
+    nat,
+    sub_ir: str,
+    key_name: str,
+    batches,
+    fraction: float,
+    engine_config: str,
+    query_id: str | None = None,
 ) -> tuple[list[tuple[str, int]], int]:
     """Heavy-hitter counts of `key_name` over a bounded, streamed sample of one join side.
 
@@ -416,6 +422,7 @@ def sample_heavy_hitters(
         batches: The split's input batches, as an iterator that reads lazily.
         fraction: The share of rows a value must hold to count as hot.
         engine_config: The engine config JSON.
+        query_id: The registration a cancelled query stops the engine through.
 
     Returns:
         `(value, count)` pairs and the sampled output row count they are counts out of.
@@ -428,7 +435,7 @@ def sample_heavy_hitters(
     def flush() -> None:
         nonlocal seen, chunk, chunk_rows
         if chunk:
-            rows = nat.execute_plan(sub_ir, [chunk], engine_config)
+            rows = nat.execute_plan(sub_ir, [chunk], engine_config, query_id)
             n = sum(b.num_rows for b in rows)
             if n:
                 seen += n

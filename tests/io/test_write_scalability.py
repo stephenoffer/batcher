@@ -255,8 +255,8 @@ def test_single_row_partitioned_write_round_trips(tmp_path):
 def test_distributed_shard_streams_the_same_rows_it_would_have_materialized(tmp_path):
     """`_write_plan_shard`'s two branches must write the same rows to the same files.
 
-    `num_files` is what selects the materializing branch (it names a total across the
-    write, so it cannot be resolved before the rows are counted); the default layout
+    A `num_files` share above one selects the materializing branch (it names a total across
+    the write, so it cannot be resolved before the rows are counted); the default layout
     streams. Running both over one partition descriptor compares them directly, with no
     cluster involved.
     """
@@ -281,7 +281,7 @@ def test_distributed_shard_streams_the_same_rows_it_would_have_materialized(tmp_
     cfg = engine_config_json()
 
     results = {}
-    for label, layout in (("stream", FileLayout()), ("materialize", FileLayout(num_files=1))):
+    for label, layout in (("stream", FileLayout()), ("materialize", FileLayout(num_files=2))):
         out = str(tmp_path / label)
         files = _write_plan_shard(map_ir, part, "parquet", {}, out, None, 0, cfg, layout, False)
         results[label] = (

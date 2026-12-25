@@ -208,7 +208,9 @@ def _run_union_shards(
         return _Recovering(cpu_task.remote(descriptor, shard_ops, cfg_json))
 
     refs = [_launch(i) for i in range(len(plan))]
-    results = gather_with_backups(refs, _launch, speculation_policy(), on_failure=_on_failure)
+    results = gather_with_backups(
+        refs, _launch, speculation_policy(), on_failure=_on_failure, task_cpus=1.0
+    )
     results = _await_recoveries(results)
     report.publish()
     return [t for t in results if t is not None and t.num_rows]

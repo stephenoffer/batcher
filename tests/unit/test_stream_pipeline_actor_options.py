@@ -23,6 +23,7 @@ import pytest
 
 pytest.importorskip("ray")  # `batcher.dist.streaming` imports Ray at module level
 
+from batcher.dist.fleet.endpoint import FlightEndpoint
 from batcher.dist.streaming.pipeline import driver
 
 
@@ -158,7 +159,7 @@ def test_a_consumers_fetch_runs_while_another_call_computes(monkeypatch):
 
     cls = getattr(dist_map._MapActor, "__ray_actor_class__", dist_map._MapActor)
     actor = cls.__new__(cls)
-    actor._compute, actor._shuffle_token, actor._plan = threading.Lock(), None, object()
+    actor._compute, actor._endpoint, actor._plan = threading.Lock(), FlightEndpoint(), object()
     actor._util = type("U", (), {"begin_call": lambda s: None, "end_call": lambda s: None})()
     actor._sample_gpu_vram = lambda _sample: None
     actor._cost = dist_map.ProcessCost()
@@ -167,7 +168,7 @@ def test_a_consumers_fetch_runs_while_another_call_computes(monkeypatch):
     computing, release = threading.Event(), threading.Event()
 
     class Client:
-        def fetch(self, _addr, ticket, token=None):
+        def fetch(self, _addr, ticket, token=None, required=False):
             events.append(f"fetch {ticket}")
             return [batch]
 
@@ -206,9 +207,9 @@ def test_every_streaming_actor_gets_the_drivers_shuffle_token(monkeypatch, stub_
 
     token = auth._generated
     assert token, "building a pipeline must draw the driver's secret"
-    assert producer.spawned[0][1][-1] == token
-    assert relay.spawned[0][1][-1] == token
-    assert terminal.spawned[0][1][-1] == token
+    assert producer.spawned[0][1][-1].token == token
+    assert relay.spawned[0][1][-1].token == token
+    assert terminal.spawned[0][1][-1].token == token
 
 
 # --------------------------------------------------------------------------- #

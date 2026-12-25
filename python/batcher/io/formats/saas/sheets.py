@@ -309,6 +309,8 @@ class GoogleSheetsSink:
     #: An overwrite clears the named range, so a second shard would clear the first's rows;
     #: the distributed writer refuses it before any shard runs.
     destructive_modes: frozenset[str] = frozenset({"overwrite"})
+    #: Each shard commits as it writes, so writing one again adds its rows again.
+    unretryable_modes: frozenset[str] = frozenset({"append"})
 
     def __init__(
         self,

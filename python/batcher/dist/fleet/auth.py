@@ -25,9 +25,9 @@ import threading
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from batcher.config import DistributedConfig
+    from batcher.config import DistributedConfig, ShuffleTlsConfig
 
-__all__ = ["shuffle_token"]
+__all__ = ["secured_as_configured", "shuffle_security", "shuffle_token"]
 
 _generated: str | None = None
 _lock = threading.Lock()
@@ -63,3 +63,44 @@ def _generated_token() -> str:
         if _generated is None:
             _generated = secrets.token_urlsafe(32)
         return _generated
+
+
+def shuffle_security() -> tuple[str, ShuffleTlsConfig]:
+    """The secret and the certificates the active config gives a shuffle server."""
+    from batcher.config import active_config
+
+    dc = active_config().distributed
+    return shuffle_token(dc), dc.tls
+
+
+def secured_as_configured(security: tuple[str, ShuffleTlsConfig], replaceable: bool) -> bool:
+    """Whether a warm fleet started with `security` is secured as this query's config asks.
+
+    A worker's token and certificates are fixed when it starts, and `require_secure_shuffle`
+    was asked only then. So a fleet left warm by an unsecured query went on to serve, in
+    plaintext, the next one that required encryption.
+
+    Args:
+        security: What `shuffle_security` answered when the fleet was spawned.
+        replaceable: Whether the caller may tear the fleet down, no other query using it.
+
+    Returns:
+        True to borrow the fleet, False to replace it.
+
+    Raises:
+        ConfigError: If the fleet differs and cannot be replaced, or if this config refuses to
+            run an unsecured shuffle and describes one.
+    """
+    from batcher._internal.errors import ConfigError
+    from batcher.config import active_config
+    from batcher.config.validation.distributed import require_secure_shuffle
+
+    wanted = shuffle_security()
+    require_secure_shuffle(active_config().distributed, wanted[0])
+    if security == wanted or replaceable:
+        return security == wanted
+    raise ConfigError(
+        "this query's shuffle token or TLS settings differ from those of the warm shuffle fleet, "
+        "which another query is still using. Run them one after the other, or set "
+        "distributed.reuse_session_fleet=False."
+    )

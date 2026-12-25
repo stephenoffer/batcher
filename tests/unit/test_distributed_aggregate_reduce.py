@@ -82,17 +82,25 @@ def wired(monkeypatch):
     return nat, written
 
 
+@pytest.fixture
+def heavy(monkeypatch):
+    """Each batch weighs a whole chunk, so the fold's byte bound has to act on every one."""
+    from batcher.dist.executors.partition_io import folds
+
+    monkeypatch.setattr(folds, "retained_bytes", lambda _batch: folds._FOLD_CHUNK_BYTES)
+
+
 def _wire_reads(monkeypatch, mapping):
     monkeypatch.setattr("batcher.dist.shuffle_io.read_ipc", lambda path: mapping[path])
 
 
-def test_fold_is_incremental_and_bounded(wired, monkeypatch, tmp_path):
+def test_fold_is_incremental_and_bounded(wired, heavy, monkeypatch, tmp_path):
     nat, written = wired
     # 5 mappers, each contributes one partial batch to this reducer.
     paths = [f"m{i}" for i in range(5)]
     _wire_reads(monkeypatch, {p: [_Batch(i + 1)] for i, p in enumerate(paths)})
 
-    path, rows = aggregate._reduce_task("gk", "aj", paths, str(tmp_path), 3)
+    path, rows = aggregate._reduce_task("[]", "[]", paths, str(tmp_path), 3)
 
     # Never combines all 5 at once: each combine sees at most running(1) + one input(1) = 2.
     assert max(nat.merged_sizes) <= 2
@@ -104,14 +112,14 @@ def test_fold_is_incremental_and_bounded(wired, monkeypatch, tmp_path):
     assert path.endswith("reduce_3.arrow")
 
 
-def test_multi_batch_input_still_bounded(wired, monkeypatch, tmp_path):
+def test_multi_batch_input_still_bounded(wired, heavy, monkeypatch, tmp_path):
     nat, _ = wired
     # One mapper file carrying 3 partial batches, plus two single-batch mappers.
     _wire_reads(
         monkeypatch,
         {"a": [_Batch(1), _Batch(2), _Batch(3)], "b": [_Batch(4)], "c": [_Batch(5)]},
     )
-    aggregate._reduce_task("gk", "aj", ["a", "b", "c"], str(tmp_path), 0)
+    aggregate._reduce_task("[]", "[]", ["a", "b", "c"], str(tmp_path), 0)
     # Bounded by running(1) + one file's batches (3) = 4 — not the grand total of 5 batches.
     assert max(nat.merged_sizes) <= 4
     assert nat.finalize_count == 1
@@ -120,7 +128,7 @@ def test_multi_batch_input_still_bounded(wired, monkeypatch, tmp_path):
 def test_empty_inputs_return_none(wired, monkeypatch, tmp_path):
     nat, written = wired
     _wire_reads(monkeypatch, {"x": [], "y": []})
-    result = aggregate._reduce_task("gk", "aj", ["x", "y"], str(tmp_path), 1)
+    result = aggregate._reduce_task("[]", "[]", ["x", "y"], str(tmp_path), 1)
     assert result == (None, 0)
     assert nat.finalize_count == 0  # nothing to finalize
     assert written == []
@@ -130,7 +138,7 @@ def test_finalize_zero_rows_returns_none(wired, monkeypatch, tmp_path):
     _nat, written = wired
     # A partial that finalizes to zero rows (value 0) → treated as an empty bucket.
     _wire_reads(monkeypatch, {"z": [_Batch(0)]})
-    result = aggregate._reduce_task("gk", "aj", ["z"], str(tmp_path), 2)
+    result = aggregate._reduce_task("[]", "[]", ["z"], str(tmp_path), 2)
     assert result == (None, 0)
     assert written == []
 
@@ -138,6 +146,6 @@ def test_finalize_zero_rows_returns_none(wired, monkeypatch, tmp_path):
 def test_some_empty_inputs_skipped(wired, monkeypatch, tmp_path):
     _nat, written = wired
     _wire_reads(monkeypatch, {"a": [_Batch(10)], "empty": [], "b": [_Batch(20)]})
-    _path, rows = aggregate._reduce_task("gk", "aj", ["a", "empty", "b"], str(tmp_path), 0)
+    _path, rows = aggregate._reduce_task("[]", "[]", ["a", "empty", "b"], str(tmp_path), 0)
     assert written[0][1][0].value == 30  # empty input contributes nothing, others preserved
     assert rows == 1

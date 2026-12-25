@@ -106,6 +106,8 @@ ENV_KNOBS: Final[dict[str, str]] = {
     "BATCHER_ALIGNED_LOCAL_BYTES": "broadcast size past which each node evaluates it itself",
     "BATCHER_ALIGNED_LOCAL_FILTERED_BYTES": "the same bound, for a filtered broadcast",
     "BATCHER_FOLD_CHUNK_BYTES": "bytes per chunk in the distributed fold",
+    "BATCHER_WRITE_MIN_SHARD_BYTES": "smallest input worth another file in a distributed write",
+    "BATCHER_MAX_PARTIAL_BYTES": "largest running partial in the distributed fold",
     "BATCHER_MIN_TASK_CPU": "floor on the CPU a map task reserves",
     "BATCHER_MAP_COMPUTE_WEIGHT": "compute weight used to size map tasks",
     "BATCHER_TARGET_TASK_CPUS": "cores a map task should be, capping the row-based fan-out",

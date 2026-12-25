@@ -14,13 +14,22 @@ import contextlib
 import hashlib
 import os
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
+from typing import Any
 
-from batcher._internal.paths import private_dir
+from batcher._internal.paths import owner_is_gone, owner_tag, private_dir
+from batcher.config import active_config
 
-__all__ = ["FileBytesCache", "get_file_cache"]
+__all__ = [
+    "FileBytesCache",
+    "adopt_file_cache",
+    "copy_in_ranges",
+    "file_cache_setting",
+    "get_file_cache",
+]
 
 
 #: How long a coalesced reader waits for the thread already fetching the same file.
@@ -32,6 +41,14 @@ __all__ = ["FileBytesCache", "get_file_cache"]
 _INFLIGHT_WAIT_S = 120.0
 
 
+#: How often an admission re-reads the directory to see what other workers put there. The
+#: listing costs a stat per cached file, so it is spread over many admissions.
+_RECONCILE_EVERY_S = 10.0
+
+#: Separates a temp file's name from the pid that is writing it.
+_TMP_MARK = ".tmp."
+
+
 class FileBytesCache:
     """A byte-bounded, LRU local-disk cache of whole remote files.
 
@@ -39,6 +56,11 @@ class FileBytesCache:
     Thread-safe. Fetching happens outside the lock (it is slow I/O) into a unique temp
     file that is atomically renamed into place, so concurrent readers never observe a
     half-written file.
+
+    The directory is the cache and the ledger here is this process's view of it. Every worker
+    on a node, and every run after this one, finds the files the others left: they are adopted
+    when asked for, counted toward the budget, and evicted in the order they were last used,
+    which each hit records in the file's own timestamp.
     """
 
     __slots__ = (
@@ -51,6 +73,7 @@ class FileBytesCache:
         "_lock",
         "_max_bytes",
         "_misses",
+        "_reconciled",
         "_stale",
         "_used",
     )
@@ -90,6 +113,64 @@ class FileBytesCache:
         # volume other tenants also mount. The *file* mode is not ours to set — the caller's
         # `fetch` writes the bytes — so the directory is what protects them.
         private_dir(cache_dir)
+        self._sweep_abandoned_temps()
+        self._reconciled = 0.0
+        with self._lock:
+            self._reconcile_locked()
+            self._evict_locked()
+
+    def _sweep_abandoned_temps(self) -> None:
+        """Delete half-written files whose writer died, which nothing else ever would."""
+        for name in self._names():
+            _, mark, rest = name.partition(_TMP_MARK)
+            if mark and owner_is_gone(rest.partition(".")[0]):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(self._dir, name))
+
+    def _names(self) -> list[str]:
+        """The files in the cache directory, or none if it cannot be listed."""
+        try:
+            return os.listdir(self._dir)
+        except OSError:
+            return []
+
+    def _reconcile_locked(self) -> None:
+        """Bring the ledger in line with the directory, oldest use first. Caller holds the lock.
+
+        Without this the budget bounded what *this process* had fetched: files from other
+        workers and earlier runs were on the disk, counted by nobody and deleted by nobody.
+        """
+        now = time.monotonic()
+        if self._reconciled and now - self._reconciled < _RECONCILE_EVERY_S:
+            return
+        self._reconciled = now
+        found: list[tuple[int, str, int]] = []
+        for name in self._names():
+            if len(name) != 64 or _TMP_MARK in name:
+                continue  # not a cache entry: a temp in progress, or somebody else's file
+            with contextlib.suppress(OSError):
+                info = os.stat(os.path.join(self._dir, name))
+                found.append((info.st_mtime_ns, name, info.st_size))
+        self._entries = OrderedDict((name, size) for _, name, size in sorted(found))
+        self._used = sum(self._entries.values())
+
+    def lookup(self, remote_path: str) -> str | None:
+        """The local copy of `remote_path` if there is one, never fetching it.
+
+        Args:
+            remote_path: The cache key, identifying the remote file and its version.
+
+        Returns:
+            The local path, or `None`. A miss here is not counted: the caller was not asking
+            for the file to be cached.
+        """
+        key = hashlib.sha256(remote_path.encode("utf-8")).hexdigest()
+        local = os.path.join(self._dir, key)
+        with self._lock:
+            if not self._resident_locked(key, local):
+                return None
+            self._hits += 1
+            return local
 
     def get_or_fetch(
         self, remote_path: str, fetch: Callable[[str], None], size_hint: int | None = None
@@ -181,7 +262,7 @@ class FileBytesCache:
         Returns:
             The local path, or `None` when the file turned out to be too large to keep.
         """
-        tmp = f"{local}.tmp.{os.getpid()}.{uuid.uuid4().hex}"
+        tmp = f"{local}{_TMP_MARK}{owner_tag()}.{uuid.uuid4().hex}"
         try:
             fetch(tmp)
             size = os.path.getsize(tmp)
@@ -205,13 +286,14 @@ class FileBytesCache:
             if key not in self._entries:
                 self._entries[key] = size
                 self._used += size
+                self._reconcile_locked()
                 self._evict_locked(protect=key)
             else:
                 self._entries.move_to_end(key)
         return local
 
     def _resident_locked(self, key: str, local: str) -> bool:
-        """Whether `key`'s file is both in the ledger and still on disk. Caller holds the lock.
+        """Whether `key`'s file is on disk, bringing the ledger up to date. Caller holds the lock.
 
         The two can disagree, and the ledger is not the authority. The cache directory is a
         *node* volume rather than a private one: `file_cache_dir="auto"` puts it on shared
@@ -220,8 +302,10 @@ class FileBytesCache:
         all deleting -- leaves this ledger reporting a hit for a path that no longer exists,
         and the caller opens it and raises.
 
-        A missing file is dropped here and reported as a miss, which re-fetches. The `stat`
-        is paid on every hit, against a local-disk read the caller is about to do anyway.
+        A missing file is dropped here and reported as a miss, which re-fetches. A file the
+        ledger has not heard of is another worker's download of the same bytes (the key names
+        the file's version, and a file only appears here complete), so it is adopted. Marking
+        the use on the file is what lets the other workers' evictions see it.
 
         Args:
             key: The hashed cache key.
@@ -230,12 +314,18 @@ class FileBytesCache:
         Returns:
             True when the entry may be served, having marked it most-recently-used.
         """
+        try:
+            size = os.stat(local).st_size
+        except OSError:
+            if key in self._entries:
+                self._stale += 1
+                self._used -= self._entries.pop(key)
+            return False
         if key not in self._entries:
-            return False
-        if not os.path.exists(local):
-            self._stale += 1
-            self._used -= self._entries.pop(key)
-            return False
+            self._entries[key] = size
+            self._used += size
+        with contextlib.suppress(OSError):
+            os.utime(local)
         self._entries.move_to_end(key)  # mark most-recently-used
         return True
 
@@ -293,6 +383,33 @@ _CACHES: dict[str, FileBytesCache] = {}
 _CACHES_LOCK = threading.Lock()
 
 
+#: The cache the driver configured, on a cluster worker reading for it. See `adopt_file_cache`.
+_DRIVERS: tuple[str | None, int] = (None, 0)
+
+
+def file_cache_setting() -> tuple[str | None, int, str]:
+    """The caller's `(directory, byte budget)` and process, to send along with a read."""
+    memory = active_config().memory
+    return memory.file_cache_dir, memory.file_cache_max_bytes, owner_tag()
+
+
+def adopt_file_cache(setting: tuple[str | None, int, str] | None) -> None:
+    """Use the cache a driver configured, in a worker process that configured none itself.
+
+    A worker runs under its own process's `Config`, so a cache set on the driver reached no
+    worker and a distributed scan downloaded every file every time. The setting is the
+    process's rather than one call's, because a read fans out over threads that start without
+    its context, and changing it never changes a result.
+
+    Args:
+        setting: What `file_cache_setting` returned on the driver. None changes nothing, and
+            neither does the caller's own, which its `Config` already states.
+    """
+    global _DRIVERS
+    if setting is not None and setting[2] != owner_tag():
+        _DRIVERS = setting[:2]
+
+
 def get_file_cache() -> FileBytesCache | None:
     """The process-wide file cache for the active config, or `None` when disabled.
 
@@ -301,16 +418,17 @@ def get_file_cache() -> FileBytesCache | None:
     resolved path rather than the configured one, so `"auto"` and the path it resolves to are
     one cache rather than two views of the same files.
     """
-    from batcher.config import active_config
-
-    mem = active_config().memory
-    directory = resolve_cache_dir(mem.file_cache_dir)
+    memory = active_config().memory
+    configured, max_bytes = memory.file_cache_dir, memory.file_cache_max_bytes
+    if configured is None:
+        configured, max_bytes = _DRIVERS
+    directory = resolve_cache_dir(configured)
     if not directory:
         return None
     with _CACHES_LOCK:
         cache = _CACHES.get(directory)
         if cache is None:
-            cache = FileBytesCache(directory, mem.file_cache_max_bytes)
+            cache = FileBytesCache(directory, max_bytes)
             _CACHES[directory] = cache
         return cache
 
@@ -350,3 +468,35 @@ def resolve_cache_dir(configured: str | None) -> str | None:
 
     root = local_scratch_root()
     return os.path.join(root, _CACHE_SUBDIR) if root else None
+
+
+#: Bytes per request when copying a whole remote file, and requests in flight: 64 MiB held.
+_DOWNLOAD_RANGE = 8 << 20
+_DOWNLOADS_IN_FLIGHT = 8
+
+
+def copy_in_ranges(src: Any, dst: str) -> None:
+    """Copy the open remote file `src` to local `dst`, several ranges in flight.
+
+    A store answers each request tens of milliseconds later however little it asks for, so
+    reading 1 MiB at a time, one after another, copied at about 30 MB/s on any link.
+
+    Args:
+        src: A pyarrow random-access file.
+        dst: The local path to write.
+
+    Raises:
+        OSError: If the bytes read do not add up to the size of `src`.
+    """
+    from batcher.io.source.readahead import ordered_concurrent
+
+    size = src.size()
+    with open(dst, "wb") as out:
+        for chunk in ordered_concurrent(
+            range(0, size, _DOWNLOAD_RANGE),
+            lambda at: src.read_at(min(_DOWNLOAD_RANGE, size - at), at),
+            _DOWNLOADS_IN_FLIGHT,
+        ):
+            out.write(chunk)
+        if out.tell() != size:
+            raise OSError(f"read {out.tell()} of the {size} bytes of a remote file")

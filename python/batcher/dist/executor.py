@@ -42,6 +42,7 @@ from batcher.dist.executors.plan_analysis import (
     _single_source,
     _split_at,
     empty_result_table,
+    reads_no_column,
     shuffle_branches,
 )
 from batcher.dist.executors.plan_analysis import _relabel_single_source as _relabel_single_source
@@ -1160,6 +1161,36 @@ def _collapse_limits(lim: Limit) -> tuple[int, int, LogicalPlan]:
     return n, offset, base
 
 
+def _limit_from_row_count(plan: LogicalPlan, source: Source, wanted: int) -> pa.Table | None:
+    """The result of a `LIMIT` plan that reads no column, from the source's row count alone.
+
+    No task and no read: the plan runs on the driver over `min(rows, wanted)` rows of nulls,
+    which nothing in it looks at. The staged `count(*)` over a join ends in this shape, and
+    sending it out as a plain Ray task cost 0.14 s when a worker process was idle and 1.3 s
+    when Ray had to start one, to fetch a row nobody reads.
+
+    None when a column is read, the row count is unknown, or `on_read_error="skip"` lets a
+    read return fewer rows than the source counts.
+    """
+    from batcher.config import active_config
+
+    if not reads_no_column(plan) or wanted > _TOPN_MAX_ROWS:
+        return None
+    if active_config().distributed.on_read_error == "skip":
+        return None
+    rows = source.row_count()
+    if rows is None:
+        return None
+    chain: list[LogicalPlan] = []
+    node = plan
+    while not isinstance(node, Scan):
+        chain.append(node)
+        node = node.input
+    fields = [f.with_nullable(True) for f in node.schema.arrow]
+    nulls = [pa.nulls(min(rows, wanted), f.type) for f in fields]
+    return _apply_above(chain, pa.Table.from_arrays(nulls, schema=pa.schema(fields)))
+
+
 def _join_sides_are_map_only(join) -> bool:
     """Whether both join operands are a single source with a breaker-free (map-only) plan.
 
@@ -1750,24 +1781,16 @@ def _staged_aggregate_over_join(
     if isinstance(joined, pa.Table):
         # The join shape had no partitioned form and already collected; aggregate it here
         # rather than re-shuffling a table the driver is holding anyway.
-        from batcher.io.source import InMemorySource
-
-        intermediate: Source = InMemorySource(joined.to_batches())
-        cleanup = None
-    else:
-        intermediate, cleanup = joined, joined.cleanup
+        return _apply_above([*above, agg], joined)
 
     sid = len(sources)
-    staged = dataclasses.replace(
-        agg, input=Scan(source_id=sid, schema=SchemaRef(intermediate.schema()))
-    )
+    staged = dataclasses.replace(agg, input=Scan(source_id=sid, schema=SchemaRef(joined.schema())))
     try:
         return _distributed_aggregate(
-            above, staged, [*sources, intermediate], workers, hub, metrics_out=metrics_out
+            above, staged, [*sources, joined], workers, hub, metrics_out=metrics_out
         )
     finally:
-        if cleanup is not None:
-            cleanup()
+        joined.cleanup()
 
 
 # Deduped rows below which aggregating them centrally beats a second distributed stage.
@@ -2027,6 +2050,9 @@ def _dispatch(
         if _single_source(base) and _is_linear_map_pipeline(base):
             sid = next(iter(scanned_source_ids(base)))
             if sid < len(sources) and _is_splittable_source(sources[sid]):
+                counted = _limit_from_row_count(plan, sources[sid], offset + n)
+                if counted is not None:
+                    return counted
                 from batcher.dist.executors.map import _distributed_map
 
                 per_worker = Limit(input=base, n=offset + n, offset=0)
@@ -2205,14 +2231,19 @@ def _dispatch(
         # and both set operators (`intersect`/`except_` lower to an aggregate over a union of
         # tagged branches) reach this. Without it they took `_distributed_union`, which runs
         # each branch to a driver table — the whole of both inputs through one node to answer
-        # a query that reduces them. Disk shuffle only, as the ASOF join is, so it needs the
-        # same cross-node scratch the disk transport always does.
+        # a query that reduces them.
         if shuffle_branches(agg.input) is not None and isinstance(agg.input, Union):
-            _require_shared_scratch("aggregate over union")
-            from batcher.dist.executors.aggregate import _distributed_aggregate
+            from batcher.dist.executors.union import reduce_union
 
-            return _distributed_aggregate(
-                above, agg, sources, workers, hub, materialize=materialize, metrics_out=metrics_out
+            return reduce_union(
+                above,
+                agg,
+                sources,
+                workers,
+                transport,
+                materialize=materialize,
+                hub=hub,
+                metrics_out=metrics_out,
             )
         # Aggregate over an inner join grouped by ⊇ the join key: fold each reducer's bucket
         # to groups (exchange elimination) — full join never collects on head.
@@ -2253,11 +2284,19 @@ def _dispatch(
         # An aggregate over a RANGE join. `_split_at` walks pass-through nodes only, and an
         # `Aggregate` is a breaker, so the range-join branch below can never see through one
         # -- `group_by` over an interval join reached `_unsupported` and raised, while the
-        # identical join without it distributes. The range path applies `above` to the
-        # concatenated result on the driver (`_apply_above`), so the aggregate is computed
-        # over the whole join output, which is what single-node computes.
+        # identical join without it distributes. Over Flight each probe task folds a partial
+        # and the driver combines them; the disk path aggregates the collected join instead.
         if isinstance(agg.input, RangeJoin) and _range_join_distributable(agg.input, sources):
-            return _distributed_range_join([*above, agg], agg.input, sources, workers, hub)
+            return _distributed_range_join(
+                above,
+                agg.input,
+                sources,
+                workers,
+                transport,
+                fused_agg=agg,
+                hub=hub,
+                metrics_out=metrics_out,
+            )
 
     join_split = _split_at(plan, Join)
     if join_split is not None:
@@ -2315,7 +2354,16 @@ def _dispatch(
     if range_split is not None:
         above, rj = range_split
         if _range_join_distributable(rj, sources):
-            return _distributed_range_join(above, rj, sources, workers, hub)
+            return _distributed_range_join(
+                above,
+                rj,
+                sources,
+                workers,
+                transport,
+                materialize=materialize,
+                hub=hub,
+                metrics_out=metrics_out,
+            )
 
     # A top-level sort over a scannable input distributes via range partitioning on the
     # leading key. That key must be a plain COLUMN (the range partitioner splits on its
@@ -2512,7 +2560,16 @@ def _dispatch(
         above, union = union_split
         from batcher.dist.executors.union import _distributed_union
 
-        return _distributed_union(above, union, sources, workers, transport)
+        return _distributed_union(
+            above,
+            union,
+            sources,
+            workers,
+            transport,
+            materialize=materialize,
+            hub=hub,
+            metrics_out=metrics_out,
+        )
 
     # No distributed path matched this shape.
     return _unsupported(plan, sources, "an unsupported operator combination")
@@ -3023,15 +3080,23 @@ def _asof_range_task(
     `fallback_schema` is this side's statically known Arrow schema, used for the empty
     files a mapper that read no rows still has to publish.
 
-    Returns `(bucket_paths, extremes_path_or_None, metrics_json)`.
+    Returns `(bucket_paths, extremes_path_or_None, metrics_documents)`.
     """
     import os as _os
 
-    from batcher.dist.executors.partition_io import bucketize, read_partition
-    from batcher.dist.executors.ray_runtime import execute_metered
+    from batcher.dist.executors.partition_io import bucketize, iter_partition, streaming_divide
+    from batcher.dist.executors.ray_runtime.metering import metered_runner
     from batcher.dist.shuffle_io import write_ipc
 
-    rows, metrics_json = execute_metered(map_ir, [read_partition(part_path)], engine_config)
+    run, metrics = metered_runner(map_ir, engine_config)
+    # Ascending, nulls last: an ASOF key is ordered one way only, and a null key matches
+    # nothing on either side, so which end it lands on cannot change a row.
+    buckets, schema = streaming_divide(
+        run,
+        lambda rows: bucketize(rows, key_name, boundaries, n_buckets, False, False),
+        iter_partition(part_path),
+        n_buckets,
+    )
     # A mapper that returned no batch at all has no schema of its own, and the empty bucket
     # files it publishes would then carry no columns — which the reducer reports as "join
     # over an empty input side (no input schema)" rather than as an empty join, and an ASOF
@@ -3039,10 +3104,7 @@ def _asof_range_task(
     # `_join_reduce_task` deliberately does not short-circuit a left-style join). The engine
     # returns a zero-row batch that still carries its schema, so this is a backstop rather
     # than the common path; the driver knows the schema statically, so the backstop is free.
-    schema = rows[0].schema if rows else (fallback_schema or pa.schema([]))
-    # Ascending, nulls last: an ASOF key is ordered one way only, and a null key matches
-    # nothing on either side, so which end it lands on cannot change a row.
-    buckets = bucketize(rows, key_name, boundaries, n_buckets, False, False)
+    schema = schema or fallback_schema or pa.schema([])
     paths = []
     for r in range(n_buckets):
         path = _os.path.join(work_dir, f"{tag}m{mapper_id}_r{r}.arrow")
@@ -3052,13 +3114,13 @@ def _asof_range_task(
         write_ipc(batches, path)
         paths.append(path)
     if not extremes:
-        return paths, None, metrics_json
+        return paths, None, metrics
     ext = _bucket_extremes(buckets, key_name)
     if ext is None:
-        return paths, None, metrics_json
+        return paths, None, metrics
     ext_path = _os.path.join(work_dir, f"{tag}ext{mapper_id}.arrow")
     write_ipc(ext.to_batches(), ext_path)
-    return paths, ext_path, metrics_json
+    return paths, ext_path, metrics
 
 
 #: The column a carry row's bucket index rides in, between the range task that measures it
@@ -3347,8 +3409,13 @@ def _distributed_range_join(
     rj: RangeJoin,
     sources: list[Source],
     workers: int,
+    transport: str,
+    *,
+    fused_agg: Aggregate | None = None,
+    materialize: bool = True,
     hub=None,
-) -> pa.Table:
+    metrics_out=None,
+):
     """Broadcast the right side and range-join each partition of the left against it.
 
     Exact for the `_BROADCAST_SAFE` join types the dispatcher gates on: each probe task
@@ -3360,30 +3427,53 @@ def _distributed_range_join(
     fall back to — the shuffle the equi-join would use does not exist for an inequality —
     so this raises with the actual fix rather than silently running the whole join on one
     node (`_unsupported`'s rule) or replicating an over-large side into an OOM.
-    """
-    from batcher.dist.executors.join import broadcast_probe_join
 
-    result = broadcast_probe_join(
-        above,
-        rj,
-        rj.left,
-        rj.right,
-        _range_join_reducer_ir(rj),
-        sources,
-        workers,
-        hub=hub,
-        # An empty right side is broadcast, not refused: inner/semi owe nothing and
-        # left/anti owe every left row, and the probe tasks compute both exactly.
-        empty_build=True,
-    )
-    if result is not None:
-        return result
+    On Flight the probe tasks need no shared directory. They hold their joined output in
+    memory, so one that outgrows its node declines; the disk path, which streams its output to
+    a file, then answers if there is scratch every node can reach.
+    """
+    from batcher.dist.shuffle_io import shared_scratch_root
+
+    if transport == "flight":
+        from batcher.dist.flight_broadcast import execute_broadcast_join_flight
+
+        result = execute_broadcast_join_flight(
+            above,
+            rj,
+            sources,
+            workers,
+            fused_agg=fused_agg,
+            materialize=materialize,
+            hub=hub,
+            metrics_out=metrics_out,
+        )
+        if result is not None:
+            return result
+    if shared_scratch_root() is not None or alive_node_count() <= 1:
+        from batcher.dist.executors.join import broadcast_probe_join
+
+        result = broadcast_probe_join(
+            above if fused_agg is None else [*above, fused_agg],
+            rj,
+            rj.left,
+            rj.right,
+            _range_join_reducer_ir(rj),
+            sources,
+            workers,
+            hub=hub,
+            materialize=materialize,
+        )
+        if result is not None:
+            return result
+    elif transport != "flight":
+        _require_shared_scratch("range join")
 
     from batcher._internal.errors import PlanError
 
     raise PlanError(
         "distributed range (inequality) join requires one side small enough to broadcast, "
-        "and this query's right side is over the broadcast budget. An inequality "
+        "and this query's right side is over the broadcast budget, or its output is too large "
+        "for a worker to hold and there is no shared scratch to stream it to. An inequality "
         "has no join key to co-partition on, so there is no shuffle fallback. Filter or "
         "pre-aggregate the right side, raise `OptimizerConfig.broadcast_max_bytes`, or run "
         "it single-node (`distributed=False`)."

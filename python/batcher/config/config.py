@@ -1599,7 +1599,7 @@ class DistributedConfig:
     # ready the bloom — a win when the probe is much larger and the join selective, an
     # overhead on balanced joins — so the choice is cardinality-driven:
     #   "auto" (default) — engage only when Kyber estimates the probe is much larger
-    #       than the build (see `dist.executors.join._bloom_beneficial`); zero config,
+    #       than a filtered build (see `partition_io.key_bloom.expected_build_keys`); zero config,
     #       the metadata-driven default.
     #   True  — always engage (for a known-selective workload).
     #   False — never engage (pin the plain shuffle).
@@ -1611,7 +1611,7 @@ class DistributedConfig:
     # (`dist.fleet.auth`), held only in memory and never on this config. Set it to share
     # one secret across drivers or to supply it from a secret store. Also read from the
     # `BATCHER_SHUFFLE_TOKEN` env var so it can be injected without a config file.
-    shuffle_token: str | None = None
+    shuffle_token: str | None = dataclasses.field(default=None, repr=False)
     # Refuse to start a Flight shuffle fleet unless it is authenticated AND encrypted. The
     # token half always holds, configured or generated; `tls.enabled` defaults off, so a
     # fleet on a trusted network works with no setup, which is also how a deployment that
@@ -2412,7 +2412,7 @@ class ObservabilityConfig:
     # Bearer token for the receiver. Empty → read ``OPENLINEAGE_API_KEY``. Accepts a
     # ``env:``/``file:``/``cmd:`` secret reference for the same reason every other
     # credential here does.
-    openlineage_api_key: str = ""
+    openlineage_api_key: str = dataclasses.field(default="", repr=False)
     # Per-request timeout, in seconds, for the lineage POST. Bounds how long the drain
     # thread can be held by an unresponsive receiver; it never bounds a query.
     openlineage_timeout_s: float = 5.0

@@ -116,3 +116,52 @@ def test_free_cores_scattered_across_nodes_do_not_fit_one_task(monkeypatch):
     assert _fleet._free_cluster_cpus() == 1.0
     per_node["node3"] = {"CPU": 9.0}
     assert _fleet._free_cluster_cpus() == 9.0
+
+
+@pytest.mark.parametrize(
+    ("leases", "stuck", "free", "ask", "released"),
+    [
+        (0, True, 0.0, 1.0, True),
+        (1, True, 0.0, 1.0, False),
+        (0, False, 0.0, 1.0, False),
+        (0, True, 1.0, 8.0, True),
+        (0, True, 8.0, 8.0, False),
+    ],
+    ids=[
+        "idle fleet, stage stuck",
+        "fleet mid-shuffle",
+        "stage already finishing",
+        "a free core is no room for a task of eight",
+        "room for the task",
+    ],
+)
+def test_a_reduce_barrier_takes_an_idle_fleets_cores(
+    warm, monkeypatch, leases, stuck, free, ask, released
+):
+    """A disk shuffle's tasks waited out the fleet's 30 s idle timer; only the map path asked.
+
+    Then the barrier asked, but for one core whatever its tasks needed, and a fleet leaves
+    about one free on each node.
+    """
+    ray = pytest.importorskip("ray", reason="the shuffle barriers live behind the ray extra")
+    from batcher.dist.executors.ray_runtime import gather_with_backups, scheduling
+    from batcher.plan.resource import SchedulingEnvelope
+
+    monkeypatch.setattr(_fleet, "_SESSION_LEASES", leases)
+    monkeypatch.setattr(_fleet, "_free_cluster_cpus", lambda: free)
+    grant = SchedulingEnvelope(num_cpus=ask, n_tasks=3)
+    monkeypatch.setattr(scheduling, "current_envelope", lambda: grant)
+    polls = []
+
+    def wait(refs, num_returns=1, timeout=None):
+        polls.append(timeout)
+        # Stuck: nothing finishes until the fleet is gone, or after a few polls for the case
+        # that must keep it.
+        if stuck and not warm.cleaned and len(polls) < 6:
+            return [], list(refs)
+        return list(refs)[:1], list(refs)[1:]
+
+    monkeypatch.setattr(ray, "wait", wait)
+    monkeypatch.setattr(ray, "get", lambda ref, **_: ref)
+    assert gather_with_backups(["a", "b", "c"], lambda i: "x") == ["a", "b", "c"]
+    assert bool(warm.cleaned) is released

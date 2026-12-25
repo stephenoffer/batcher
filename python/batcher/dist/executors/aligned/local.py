@@ -23,6 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 import pyarrow as pa
 
 from batcher.config.env import env_int
+from batcher.dist.executors.aligned import transfer
+from batcher.io.filesystem import adopt_file_cache, file_cache_setting
 from batcher.io.source import Source
 from batcher.plan.logical import LogicalPlan, Scan
 
@@ -30,9 +32,11 @@ __all__ = [
     "LOCAL_BROADCAST_BYTES",
     "LOCAL_FILTERED_BYTES",
     "LocalBroadcast",
+    "forget_held",
     "local_broadcast",
     "on_node_schema",
     "reduces",
+    "release_held",
     "resolve_local",
 ]
 
@@ -63,10 +67,11 @@ class LocalBroadcast:
     empties: dict[int, list[pa.RecordBatch]]  #: a schema-only batch per source it reads
     empty: list[pa.RecordBatch]  #: the subtree's own schema-only result
     cfg_json: str
+    file_cache: tuple | None = None  #: the driver's disk cache (`adopt_file_cache`)
 
 
-#: A column-to-literal comparison is judged to keep nearly every row when the files whose
-#: footer range it overlaps hold this share of the source's bytes.
+#: A column-to-literal comparison is judged to keep nearly every row when the part of each
+#: file's footer range it admits comes to this share of the source's bytes.
 _KEEPS_MOST = 0.9
 
 _BOUNDS = {"ge": "hi", "gt": "hi", "le": "lo", "lt": "lo"}
@@ -77,7 +82,7 @@ def reduces(node: LogicalPlan, sources: list[Source] | None = None) -> bool:
 
     A predicate of only `IS NOT NULL` terms (which join planning adds everywhere) keeps
     nearly every row, so it does not count; nor, given `sources`, does a comparison of a
-    scanned column with a literal that nearly every file's footer range satisfies. That is
+    scanned column with a literal that admits nearly all of the files' footer ranges. That is
     the key range Kyber derives from a join's other side: TPC-H q10 reads `customer` under
     `c_custkey BETWEEN 1 AND 14999999` at SF100, which is every customer.
     """
@@ -113,12 +118,16 @@ def _keeps_most(ir: dict, below: LogicalPlan, sources: list[Source]) -> bool:
     bounds = source_key_bounds(sources[origin[0]], origin[1])
     if not isinstance(value, int | float) or not bounds:
         return False
+
+    def share(lo, hi) -> float:
+        """How much of a file whose column spans `[lo, hi]` is kept, its values spread evenly."""
+        if hi == lo:
+            return float(lo >= value if side == "hi" else lo <= value)
+        kept = (hi - value if side == "hi" else value - lo) / (hi - lo)
+        return min(max(float(kept), 0.0), 1.0)
+
     try:
-        kept = sum(
-            b.nbytes
-            for b in bounds
-            if (getattr(b, side) >= value if side == "hi" else getattr(b, side) <= value)
-        )
+        kept = sum(b.nbytes * share(b.lo, b.hi) for b in bounds)
     except TypeError:  # a bound of another type than the literal
         return False
     return kept >= _KEEPS_MOST * sum(b.nbytes for b in bounds)
@@ -217,6 +226,7 @@ def local_broadcast(
         empties=empties,
         empty=[pa.RecordBatch.from_pylist([], schema=empty)],
         cfg_json=cfg_json,
+        file_cache=file_cache_setting(),
     )
 
 
@@ -244,6 +254,26 @@ def resolve_local(held: dict[int, object]) -> dict[int, object]:
         return {**tables, **{sid: _RESULTS[r.key] for sid, r in recipes.items()}}
 
 
+def release_held(actors: list, held: dict[int, object]) -> None:
+    """Ask each fleet worker to drop what it kept of a finished run's broadcasts.
+
+    A later run replaces them too, but only one that ships broadcasts of its own: on a warm
+    worker serving other queries they stayed resident until the fleet went idle. Not waited
+    for, since the run already has its answer.
+    """
+    keys = [v.key for v in held.values() if isinstance(v, transfer.Packed | LocalBroadcast)]
+    for actor in actors if keys else ():
+        actor.forget_held.remote(keys)
+
+
+def forget_held(keys: list[str]) -> None:
+    """Drop this process's decoded broadcasts named `keys`, whoever else's it also holds."""
+    for lock, kept in ((transfer._DECODE_LOCK, transfer._DECODED), (_LOCK, _RESULTS)):
+        with lock:
+            for key in keys:
+                kept.pop(key, None)
+
+
 def _evaluate(recipe: LocalBroadcast, tables: dict[int, object]) -> list[pa.RecordBatch]:
     from batcher.dist.executors.ray_runtime import execute_metered
 
@@ -261,6 +291,7 @@ def _read_all(recipe: LocalBroadcast) -> dict[int, list[pa.RecordBatch]]:
     """Every source the recipe reads, its splits fetched concurrently."""
     from batcher.dist.executors.partition_io import read_partition_descriptor
 
+    adopt_file_cache(recipe.file_cache)
     jobs = [
         (sid, {"splits": [split], "projection": proj, "predicate": pred, "version": version})
         for sid, (splits, proj, pred, version) in recipe.reads.items()

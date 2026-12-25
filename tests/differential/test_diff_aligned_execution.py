@@ -52,7 +52,7 @@ _TABLES = (
 )
 
 
-def _inline_units(calls, held, empties, unit_cpus, slots, depth=2):
+def _inline_units(calls, held, empties, unit_cpus, slots, depth=2, max_bytes=None):
     return aligned_run._aligned_units_task(calls, held, empties)
 
 
@@ -639,6 +639,8 @@ def test_a_key_range_every_file_satisfies_does_not_count_as_a_filter(tables):
     # The first file only: a range that genuinely prunes, and a predicate no footer answers.
     assert judged(orders.filter(col("o_ok") <= 700).select("o_ok")) == (True, True)
     assert judged(orders.filter(col("o_prio") == "HIGH").select("o_ok")) == (True, True)
+    # `o_ck` is scattered, so every file overlaps the range, which still keeps only a part of each.
+    assert judged(orders.filter(col("o_ck") <= 20).select("o_ok")) == (True, True)
 
 
 def test_a_node_read_broadcast_is_cut_by_a_held_one(tables, monkeypatch):

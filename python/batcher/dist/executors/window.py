@@ -41,18 +41,17 @@ def _distributed_window(
     relation through the driver — the shuffle underneath has supported keeping it in place
     all along (`keyed_row_shuffle`), and this is what connects the two. Only honored when
     nothing is stacked `above`, so the caller must handle either return type."""
-    # Partition-key column positions in the window input's output (caller guarantees
-    # every partition key is a plain `Col`).
-    cols = window.input.available_columns()
-    key_indices = [cols.index(k.name) for k in window.partition_keys]
     map_plan, source_id = _relabel_single_source(window.input)
     return keyed_row_shuffle(
         above,
+        operator=window,
         map_plan=map_plan,
         reduce_ir=scan_rooted_ir(window),
-        key_indices=key_indices,
+        # The caller guarantees every partition key is a plain `Col`.
+        key_names=[k.name for k in window.partition_keys],
         out_schema=empty_result_table(window, window.available_columns()).schema,
-        source=sources[source_id],
+        sources=sources,
+        source_id=source_id,
         workers=workers,
         hub=hub,
         tag="win",

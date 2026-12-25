@@ -156,7 +156,11 @@ print(inside.select("t", "crew").sort("t").to_pydict())  # explain() shows a ran
 | two general inequalities | IEJoin, the algorithm behind DuckDB's `PhysicalIEJoin`: sort both axes, sweep one, read matches off a mark array |
 | a right side of at most 32 rows | no sort: `|R|` vectorized comparisons over the left key column (`small.rs`) |
 
-The sorts and the sweep fan out across cores and fold back in order, so the parallel output is identical to the sequential sweep. Distributed, a range join broadcasts its right side; a right side over `optimizer.broadcast_max_bytes` raises a `PlanError` naming the fixes rather than running the whole join on one node.
+The sorts and the sweep fan out across cores and fold back in order, so the parallel output is identical to the sequential sweep. Distributed, a range join broadcasts its right side, and each worker joins its own share of the left side against it. An aggregate above the join is folded on the workers, so the joined rows never reach the driver. A right side over `optimizer.broadcast_max_bytes` raises a `PlanError` naming the fixes rather than running the whole join on one node.
+
+A broadcast side that turns out to be empty is still broadcast, in an equality join as well as a range join. A `left` or `anti` join then returns its left rows without shuffling them. An `inner` or `semi` join can't match anything, so it returns without reading the left side.
+
+The broadcast ceiling is about what a side comes to after its filters, so a side small enough to broadcast can still be filtered out of a very large table. On a cluster, a side that has to read more than 1 GiB of columns is read and filtered by the workers, and only the rows that survive travel. A smaller one is read on the driver. Either way the size is checked while the side is being read. Once it passes the ceiling, an equality join falls back to the shuffle.
 
 ## ASOF
 

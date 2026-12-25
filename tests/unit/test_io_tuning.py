@@ -21,6 +21,7 @@ def test_resolve_filesystem_is_memoized_per_authority(monkeypatch):
 
     class _FS:
         type_name = "s3"
+        region = "us-west-2"
 
     class _FakeFS:
         @staticmethod

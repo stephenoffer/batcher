@@ -42,9 +42,10 @@ class _Ref:
     forever — and the credit-window bound below would read as broken when it is not.
     """
 
-    __slots__ = ("error", "value")
+    __slots__ = ("error", "name", "value")
 
     def __init__(self, bound, args) -> None:
+        self.name = getattr(bound, "__name__", "")
         self.value = None
         self.error: BaseException | None = None
         try:
@@ -68,6 +69,8 @@ class _Handle:
         object.__setattr__(self, "_impl", impl)
 
     def __getattr__(self, name: str) -> _Method:
+        if name == "__ray_ready__":  # Ray adds this one to every actor
+            return _Method(getattr(self.impl, "ready", lambda: True))
         return _Method(getattr(object.__getattribute__(self, "_impl"), name))
 
     @property
@@ -755,3 +758,263 @@ def test_a_pass_with_one_call_outstanding_returns_that_one(monkeypatch):
     monkeypatch.setattr(schedule, "ray", _FakeRay)
     refs = [_Ref(lambda: 1, ())]
     assert schedule._completed(refs) == refs
+
+
+# --- losing an actor, as opposed to a call ------------------------------------------------
+
+
+def _lost_fetch() -> Exception:
+    """What a reader's call raises when the server it fetches from is gone."""
+    from ray.exceptions import RayTaskError
+
+    from batcher._internal.errors import RetryableShuffleError
+
+    return RayTaskError("run_split", "Traceback", RetryableShuffleError("connection refused"))
+
+
+class _MortalFlight(_Flight):
+    """A wire whose servers can die: what they published goes with them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dead: set[str] = set()
+
+    def kill(self, addr: str) -> None:
+        self.dead.add(addr)
+        self.store = {key: rows for key, rows in self.store.items() if key[0] != addr}
+
+    def check(self, addr: str) -> None:
+        if addr in self.dead:
+            raise _Preempted(f"{addr} is dead")
+
+    def fetch(self, addr: str, ticket) -> list:
+        if addr in self.dead:
+            raise _lost_fetch()
+        return super().fetch(addr, ticket)
+
+
+class _MortalProducer(_Producer):
+    def ready(self) -> None:
+        self._flight.check(self._addr)
+
+    def publish_next(self, ticket) -> bool:
+        self.ready()
+        return super().publish_next(ticket)
+
+
+class _MortalRelay(_Relay):
+    def ready(self) -> None:
+        self._flight.check(self._addr)
+
+    def consume(self, *args) -> int:
+        self.ready()
+        return super().consume(*args)
+
+
+def _killing(cls, victim: str, at: int):
+    """`cls`, whose call number `at` finds that `victim` has just died."""
+
+    class _Killing(cls):
+        calls = 0
+
+        def _strike(self) -> None:
+            self.calls += 1
+            if self.calls == at:
+                self._flight.kill(victim)
+
+        def consume(self, *args) -> int:
+            self._strike()
+            return super().consume(*args)
+
+        def run_split(self, *args) -> list:
+            self._strike()
+            return super().run_split(*args)
+
+    return _Killing
+
+
+@pytest.fixture
+def losing(loop, monkeypatch):
+    """`loop` where a call can also fail as a task error; returns it and the actors killed."""
+    from ray.exceptions import RayTaskError
+
+    from batcher.dist.streaming.pipeline import recovery, schedule
+
+    monkeypatch.setattr(schedule, "_worker_loss_errors", lambda: (_Preempted, RayTaskError))
+    killed: list = []
+    monkeypatch.setattr(
+        recovery, "ray", type("_Ray", (_FakeRay,), {"kill": staticmethod(killed.append)})
+    )
+    return loop, killed
+
+
+def test_a_producer_lost_after_its_last_publish_is_recovered(losing):
+    """Nothing is in flight on it, so only its reader's failed fetch says it is gone.
+
+    The fetch was charged to the reader: a healthy consumer was replaced, the morsel was sent
+    to the dead address again, and the query failed once the attempts ran out.
+    """
+    run, _ = losing
+    flight = _MortalFlight()
+    consumer = _Handle(_killing(_Consumer, "p0", at=2)(flight))
+    replaced: list = []
+    results = run(
+        [[_Handle(_MortalProducer(flight, "p0"))], [consumer]],
+        _partitions([5]),
+        1,
+        8,
+        spawn=[
+            lambda: _Handle(_MortalProducer(flight, "p1")),
+            lambda: replaced.append(1) or _Handle(_Consumer(flight)),
+        ],
+    )
+    assert _values(results) == list(range(5))
+    assert replaced == [], "the reader was replaced for its upstream's death"
+
+
+def test_a_relay_lost_after_publishing_replays_only_through_its_parents(losing):
+    """Its children had partly moved up, so the replay must supersede those as well.
+
+    Left alone, a grandchild's record was overwritten by the replay's under the same path. Its
+    morsel was never released, and it kept a slot of its holder's window for the whole run.
+    """
+    run, _ = losing
+    flight = _MortalFlight()
+    second = _killing(_MortalRelay, "r0", at=2)(flight, "s0", fanout=2)
+    results = run(
+        [
+            [_Handle(_MortalProducer(flight, "p0"))],
+            [_Handle(_MortalRelay(flight, "r0", fanout=2))],
+            [_Handle(second)],
+            [_Handle(_Consumer(flight))],
+        ],
+        _partitions([6]),
+        1,
+        4,
+        spawn=[None, lambda: _Handle(_MortalRelay(flight, "r1", fanout=2)), None, None],
+    )
+    assert _values(results) == sorted(
+        ((v, i), j) for v in range(6) for i in range(2) for j in range(2)
+    )
+    assert flight.store == {}, "a superseded morsel was never released"
+
+
+def test_a_call_that_raised_keeps_its_actor(losing):
+    """A transient fault is the call's, not the actor's: a replacement would reload the model
+    and, on a full cluster, wait forever for the device the first one is still holding."""
+    run, killed = losing
+    flight = _MortalFlight()
+
+    class _Blips(_Consumer):
+        blips = 1
+
+        def run_split(self, addr, ticket) -> list:
+            if self.blips:
+                self.blips -= 1
+                raise _lost_fetch()
+            return super().run_split(addr, ticket)
+
+    replaced: list = []
+    results = run(
+        [[_Handle(_MortalProducer(flight, "p0"))], [_Handle(_Blips(flight))]],
+        _partitions([4]),
+        1,
+        2,
+        spawn=[None, lambda: replaced.append(1) or _Handle(_Consumer(flight))],
+    )
+    assert _values(results) == list(range(4))
+    assert (replaced, killed) == ([], [])
+
+
+def test_a_lost_actor_is_killed_before_its_replacement_asks_for_the_same_device(losing):
+    """Ray reports an actor it cannot reach for now with the error a dead one gives."""
+    run, killed = losing
+    flight = _Flight()
+    lost = _Handle(_Consumer(flight, fail_first=1))
+    held_at_spawn: list = []
+
+    def spawn_consumer():
+        held_at_spawn.append(lost not in killed)
+        return _Handle(_Consumer(flight))
+
+    results = run(
+        [[_Handle(_Producer(flight, "p0"))], [lost]],
+        _partitions([3]),
+        1,
+        2,
+        spawn=[None, spawn_consumer],
+    )
+    assert _values(results) == list(range(3))
+    assert held_at_spawn == [False]
+
+
+def test_a_result_that_arrives_after_its_partition_was_replayed_is_discarded(losing, monkeypatch):
+    """A slow call can outlive the producer it read from, and finish on the replay's watch.
+
+    It settled the replay's morsel, which released it before anyone had read it. The real
+    server answers a released ticket with an empty stream, so the morsel's rows were replaced
+    by nothing and the query returned short.
+    """
+    from batcher.dist.streaming.pipeline import schedule
+
+    run, _ = losing
+
+    class _SlowFirstWork(_FakeRay):
+        held = None
+
+        @classmethod
+        def wait(cls, refs, num_returns=1, timeout=None):
+            cls.held = cls.held or next((r for r in refs if r.name == "run_split"), None)
+            ready = [r for r in refs if r is not cls.held] or refs
+            return ready, [r for r in refs if r not in ready]
+
+    class _DiesMidway(_MortalProducer):
+        def publish_next(self, ticket) -> bool:
+            if len(self._rows) == 2:
+                self._flight.kill(self._addr)
+            return super().publish_next(ticket)
+
+    monkeypatch.setattr(schedule, "ray", _SlowFirstWork)
+    monkeypatch.setattr(schedule, "_consumer_depth", lambda: 1)
+    flight = _MortalFlight()
+    results = run(
+        [[_Handle(_DiesMidway(flight, "p0"))], [_Handle(_Consumer(flight))]],
+        _partitions([4]),
+        1,
+        8,
+        spawn=[lambda: _Handle(_MortalProducer(flight, "p1")), None],
+    )
+    assert _values(results) == list(range(4))
+    assert flight.store == {}
+
+
+def test_output_published_by_a_relay_that_then_died_is_produced_again(losing, monkeypatch):
+    """Its last answer can be read after its death is: what it announced is already gone."""
+    from batcher.dist.streaming.pipeline import schedule
+
+    run, _ = losing
+
+    class _DiesOnSecondCall(_MortalRelay):
+        calls = 0
+
+        def consume(self, *args) -> int:
+            self.calls += 1
+            if self.calls == 2:
+                self._flight.kill(self._addr)
+            return super().consume(*args)
+
+    monkeypatch.setattr(schedule, "ray", _LifoRay)
+    monkeypatch.setattr(schedule, "_consumer_depth", lambda: 2)
+    flight = _MortalFlight()
+    results = run(
+        [
+            [_Handle(_MortalProducer(flight, "p0"))],
+            [_Handle(_DiesOnSecondCall(flight, "r0"))],
+            [_Handle(_Consumer(flight))],
+        ],
+        _partitions([5]),
+        1,
+        4,
+        spawn=[None, lambda: _Handle(_MortalRelay(flight, "r1")), None],
+    )
+    assert _values(results) == [(v, 0) for v in range(5)]

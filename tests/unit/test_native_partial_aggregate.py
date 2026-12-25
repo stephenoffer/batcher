@@ -72,7 +72,7 @@ def test_each_partition_folds_to_the_streaming_partial(parquet_dir, threshold):
         native = native_partial_aggregate(nat, map_ir, gk, aj, part, "", on_metrics=metrics.append)
         assert native is not None, "a row-group manifest must take the engine path"
         assert metrics, "the engine path must still meter the map prefix"
-        chunked = streaming_partial_aggregate(
+        (chunked,) = streaming_partial_aggregate(
             nat, map_ir, gk, aj, iter_partition_descriptor(part), ""
         )
         assert native.schema == chunked.schema

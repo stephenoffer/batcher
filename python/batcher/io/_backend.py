@@ -16,6 +16,7 @@ import fnmatch
 import io
 import os
 import posixpath
+import re
 import uuid
 from collections.abc import Iterator
 from typing import IO, Any, Protocol, runtime_checkable
@@ -24,9 +25,9 @@ import pyarrow.fs as pafs
 
 from batcher._internal.errors import IOError
 from batcher._internal.logging import note_suppressed
-from batcher.io._file_cache import get_file_cache
+from batcher.io._file_cache import copy_in_ranges, get_file_cache
 
-__all__ = ["FileSystem", "_ArrowFileSystem", "_is_data_file", "_scheme"]
+__all__ = ["FileSystem", "_ArrowFileSystem", "_is_data_file", "_scheme", "split_query"]
 
 
 # Read-ahead buffer for a remote handle-path read — 1 MiB coalesces the split readers'
@@ -35,6 +36,29 @@ _REMOTE_READ_BUFFER = 1 << 20
 
 # The characters that make a path a glob rather than a literal.
 _WILDCARDS = "*?["
+
+# Where a URI's option query starts: a ``?`` followed by ``name=``. A ``?`` anywhere else is the
+# single-character wildcard.
+_QUERY_START = re.compile(r"\?(?=[A-Za-z_][\w.-]*=)")
+
+
+def split_query(path: str) -> tuple[str, str]:
+    """Split a URI into its address and its ``?name=value`` option query.
+
+    ``?`` is both the query separator and a glob wildcard, and only what follows tells them
+    apart. Reading every ``?`` as a wildcard made ``s3://b/dir?endpoint_override=...`` a glob
+    that matched nothing; reading every one as a separator cut ``part-?.parquet`` short.
+
+    Args:
+        path: A path or URI, possibly a glob, possibly carrying options.
+
+    Returns:
+        The address, and the query including its ``?`` (``""`` when there is none).
+    """
+    if "://" not in path:
+        return path, ""
+    found = _QUERY_START.search(path)
+    return (path[: found.start()], path[found.start() :]) if found else (path, "")
 
 
 def _has_wildcard(segment: str) -> bool:
@@ -80,6 +104,11 @@ def _fsspec_mtime_ns(info: dict[str, Any]) -> int:
         if isinstance(raw, (int, float)):
             return int(raw * 1_000_000_000)
     return 0
+
+
+def _identity(info: pafs.FileInfo) -> tuple[int, int]:
+    """The `(size, mtime_ns)` a pyarrow listing or stat reports for one file."""
+    return int(info.size or 0), int(info.mtime_ns or 0)
 
 
 def _is_data_file(path: str) -> bool:
@@ -131,6 +160,14 @@ class FileSystem(Protocol):
         one (a read-through byte cache serves reads through `open`).
         """
         ...
+
+    def cached_copy(self, path: str, *, fetch: bool = True) -> str | None:  # noqa: ARG002
+        """The local disk-cache copy of `path`, or None to read `path` itself."""
+        return None
+
+    def open_partial(self, path: str) -> IO[Any]:
+        """Open a file to read a small part of it, without caching the whole of it."""
+        return self.open(path)
 
     def atomic_writer(self, path: str) -> contextlib.AbstractContextManager[IO[Any]]:
         """A context manager yielding a write handle that becomes visible at `path`
@@ -202,6 +239,7 @@ class _ArrowFileSystem:
     """
 
     __slots__ = (
+        "_ambient_credentials",
         "_atomic_rename",
         "_cacheable",
         "_fs",
@@ -220,8 +258,12 @@ class _ArrowFileSystem:
         strip_query: bool = True,
         cacheable: bool = False,
         root: str = "",
+        ambient_credentials: bool = False,
     ) -> None:
         self._fs = fs
+        # Whether this backend was built from the environment alone. Only then does another
+        # client built the same way (`_glob_prefix_scoped`'s fsspec one) reach the same store.
+        self._ambient_credentials = ambient_credentials
         # `(size, mtime_ns)` per URI, harvested from the directory listing `expand`
         # already performs. It is not a data cache — it only answers "could this file have
         # changed", so a metadata memo can be keyed on the file's version rather than its
@@ -248,7 +290,7 @@ class _ArrowFileSystem:
     # ---- path <-> URI mapping ---------------------------------------------
     def _p(self, path: str) -> str:
         """A full path/URI → the in-filesystem path the backend expects."""
-        p = path.split("?", 1)[0] if self._strip_query else path
+        p = split_query(path)[0] if self._strip_query else path
         if self._prefix and p.startswith(self._prefix):
             return f"{self._root}{p[len(self._prefix) :]}"
         return p
@@ -290,8 +332,12 @@ class _ArrowFileSystem:
         return self._listing_info.get(path)
 
     def expand(self, path: str, *, suffix: str | tuple[str, ...]) -> list[str]:
-        if _has_wildcard(path):
-            return self._glob(path)
+        # The options in the query say which store the files are in, so every path handed back
+        # carries them: a worker or the native reader resolves the store from the path alone,
+        # and without them it would address real S3 for a file on an on-prem endpoint.
+        address, query = split_query(path) if self._strip_query else (path, "")
+        if _has_wildcard(address):
+            return self._glob(address, query)
         # `str.endswith` takes a tuple directly, so a multi-extension source lists the
         # directory once and keeps any matching file — not once per extension.
         suffixes = (suffix,) if isinstance(suffix, str) else tuple(suffix)
@@ -321,19 +367,22 @@ class _ArrowFileSystem:
                 raise IOError(f"no {'/'.join(suffixes)} files found in directory {path!r}")
             matched.sort(key=lambda fi: fi.path)
             # Remember each file's size/mtime so `stats_version` need not stat them all.
-            self._record_listing(matched)
-            return [self._uri(fi.path) for fi in matched]
+            return self._record_listing(matched, query)
         if info.type == pafs.FileType.NotFound:
             raise IOError(f"path {path!r} does not exist")
+        # Record this answer too. The backend is shared by every source in the process, so an
+        # earlier listing of the parent may still hold this file's old size and time, and the
+        # footer and rows cached under those would be served for a file rewritten since.
+        self._listing_info[path] = _identity(info)
         return [path]
 
-    def _glob(self, pattern: str) -> list[str]:
+    def _glob(self, pattern: str, query: str = "") -> list[str]:
         in_pat = self._p(pattern)
         # Fast path: push the glob's literal key-prefix to the store's own prefix-scoped
         # LIST (via fsspec) — globbing `dir/00000*.jpg` in a 200k-object bucket is one LIST
         # of the ~10 matches, not a page of every object. Opt-only: it short-circuits only
         # on a positive hit, so the pyarrow listing below stays the correctness backstop.
-        fast = self._glob_prefix_scoped(pattern, in_pat)
+        fast = self._glob_prefix_scoped(pattern, in_pat) if not query else None
         if fast is not None:
             return fast
         # `**` keeps the flat list-the-subtree-then-match-the-path strategy, because that is
@@ -351,8 +400,7 @@ class _ArrowFileSystem:
         # now drop a path's entry as they write it, closing the case that produces it: this
         # process overwriting its own deterministically-named output. An overwrite by
         # another process needs a stat, and the directory branch has that same exposure.
-        self._record_listing(infos)
-        return [self._uri(fi.path) for fi in infos]
+        return self._record_listing(infos, query)
 
     def _recursive_glob(self, in_pat: str) -> list:
         """Every file under the pattern's literal root whose *full path* matches `in_pat`.
@@ -410,11 +458,14 @@ class _ArrowFileSystem:
         dirs = (fi for fi in self._list_dir(root) if fi.type == pafs.FileType.Directory)
         return [fi.path for fi in dirs if fnmatch.fnmatch(posixpath.basename(fi.path), seg)]
 
-    def _record_listing(self, infos: list) -> None:
-        """Remember each listed file's `(size, mtime_ns)` so a caller need not stat it — the
-        listing already fetched both, and re-asking is one HEAD per file (`listing_info`)."""
-        for fi in infos:
-            self._listing_info[self._uri(fi.path)] = (int(fi.size or 0), int(fi.mtime_ns or 0))
+    def _record_listing(self, infos: list, query: str = "") -> list[str]:
+        """Remember each listed file's `(size, mtime_ns)`, and return the files' full paths.
+
+        The listing already fetched both, and re-asking is one HEAD per file (`listing_info`).
+        """
+        found = {f"{self._uri(fi.path)}{query}": _identity(fi) for fi in infos}
+        self._listing_info.update(found)
+        return list(found)
 
     def _forget_listing(self, path: str) -> None:
         """Drop `path`'s listing entry, because this filesystem is about to write it.
@@ -445,6 +496,10 @@ class _ArrowFileSystem:
         scheme = _scheme(pattern)
         if scheme in ("", "file"):
             return None  # local globbing is already a cheap single-directory listing.
+        if not self._ambient_credentials:
+            # fsspec would be asked with the environment's credentials and endpoint, not the
+            # caller's: a different account's bucket, or a different store altogether.
+            return None
         # Only worth it when the *filename* has a literal prefix before its wildcard
         # (``dir/PREFIX*.ext``): that prefix narrows the LIST below the directory, which is
         # the one thing `_walk_glob`'s per-component listing cannot do. For a bare
@@ -459,6 +514,9 @@ class _ArrowFileSystem:
             return None
         try:
             backend = fsspec.filesystem(scheme)
+            # fsspec shares one instance per process and its listing cache never expires, so a
+            # file added or rewritten since the last glob would be missed or misdescribed.
+            backend.invalidate_cache()
             matches = backend.glob(in_pat, detail=True)
         except Exception:
             return None  # missing backend (e.g. s3fs), credential, or API issue → pyarrow.
@@ -492,17 +550,52 @@ class _ArrowFileSystem:
         in_path = self._p(path)
         local = self._cached_local(in_path)
         if local is not None:
-            return io.BufferedReader(open(local, "rb"))
+            # Another worker on this node can evict the copy between the lookup and here.
+            with contextlib.suppress(OSError):
+                return io.BufferedReader(open(local, "rb"))
+        return self._open_remote(in_path)
+
+    def open_partial(self, path: str) -> IO[Any]:
+        """Open `path` for a reader that wants a small part of it, such as a footer.
+
+        Reads the cached copy when there is one but never downloads the file to make one:
+        planning a scan reads every file's footer, and pulling whole files through the driver
+        for that moved the entire table to a machine that reads none of it.
+        """
+        in_path = self._p(path)
+        local = self._cached_local(in_path, fetch=False)
+        if local is not None:
+            with contextlib.suppress(OSError):
+                return io.BufferedReader(open(local, "rb"))
+        return self._open_remote(in_path)
+
+    def _open_remote(self, in_path: str) -> IO[Any]:
+        """A buffered handle reading straight from the backend."""
         # A 1 MiB buffer (not the 8 KiB default) coalesces the tiny reads the byte-range
         # split readers issue into far fewer, larger GETs against object storage — the
-        # small-request tax on a high-latency remote path. Matches `_download`'s chunk size.
+        # small-request tax on a high-latency remote path.
         return io.BufferedReader(
             self._fs.open_input_file(in_path),
             buffer_size=_REMOTE_READ_BUFFER,
         )
 
-    def _cached_local(self, in_path: str) -> str | None:
-        """The local-cache copy of a remote file, fetched on a miss; `None` when caching is off.
+    def cached_copy(self, path: str, *, fetch: bool = True) -> str | None:
+        """The local disk-cache copy of `path`, or None to read `path` itself.
+
+        For a reader that does its own I/O and takes a path rather than a handle. Another
+        worker on the node may evict the copy at any time, so a failed read of it must fall
+        back to `path`.
+
+        Args:
+            path: The remote file.
+            fetch: Whether to download the file when there is no copy yet.
+        """
+        return self._cached_local(self._p(path), fetch=fetch)
+
+    def _cached_local(self, in_path: str, *, fetch: bool = True) -> str | None:
+        """The local-cache copy of a remote file, or `None` to read it remotely.
+
+        A miss is fetched into the cache unless `fetch` is off.
 
         Best-effort: any failure falls back to a direct remote read, so the cache never breaks
         a read. The cache key folds in the file's size and mtime (one cheap HEAD/stat per open),
@@ -516,6 +609,8 @@ class _ArrowFileSystem:
                 return None
             info = self._fs.get_file_info(in_path)
             key = f"{in_path}\0{info.size}\0{info.mtime_ns}"
+            if not fetch:
+                return cache.lookup(key)
             # The size is already in hand from the stat above, so pass it: a file too big
             # for the whole budget is declined without downloading it, and the read below
             # goes straight to the object store.
@@ -527,10 +622,8 @@ class _ArrowFileSystem:
             return None
 
     def _download(self, in_path: str, dst: str) -> None:
-        """Stream a remote file to local `dst`, chunked so a large file never fully materializes."""
-        with self._fs.open_input_file(in_path) as src, open(dst, "wb") as out:
-            while chunk := src.read(1 << 20):
-                out.write(chunk)
+        with self._fs.open_input_file(in_path) as src:
+            copy_in_ranges(src, dst)
 
     @contextlib.contextmanager
     def atomic_writer(self, path: str) -> Iterator[IO[Any]]:
@@ -576,7 +669,8 @@ class _ArrowFileSystem:
         dirs = sorted(
             fi.path for fi in self._fs.get_file_info(sel) if fi.type == pafs.FileType.Directory
         )
-        return [self._uri(d) for d in dirs]
+        query = split_query(path)[1] if self._strip_query else ""
+        return [f"{self._uri(d)}{query}" for d in dirs]
 
     def remove(self, path: str) -> None:
         self._forget_listing(path)

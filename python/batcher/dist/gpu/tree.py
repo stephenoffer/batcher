@@ -237,7 +237,9 @@ def _run_tree_shards(descriptors: list[list[dict]], spec: dict, split_leaf: int)
         )
 
     refs = [_launch(i) for i in range(len(descriptors))]
-    results = gather_with_backups(refs, _launch, speculation_policy(), on_failure=_on_failure)
+    results = gather_with_backups(
+        refs, _launch, speculation_policy(), on_failure=_on_failure, task_cpus=1.0
+    )
     report.publish()
     return [t for t in results if t is not None and t.num_rows]
 

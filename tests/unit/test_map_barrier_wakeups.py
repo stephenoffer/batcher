@@ -138,16 +138,16 @@ def test_a_stage_no_node_can_host_fails_instead_of_polling_forever(monkeypatch):
 
 def test_an_unsatisfiable_stall_waits_out_the_autoscale_budget(monkeypatch):
     """An autoscaler may yet add a node of the missing shape, so the budget is honored."""
-    run, _, cancelled = _stalled_barrier(monkeypatch, _UNSATISFIABLE, autoscale_wait_s=3600.0)
+    run, calls, _ = _stalled_barrier(monkeypatch, _UNSATISFIABLE, autoscale_wait_s=3600.0)
 
     with pytest.raises(AssertionError, match="never left"):
         run()
-    assert not cancelled
+    assert len(calls) > 1  # still waiting past the report that would have failed it
 
 
 def test_a_merely_full_cluster_is_waited_on(monkeypatch):
     """A cluster short of *free* capacity clears when other work finishes; never fail it."""
-    run, _, cancelled = _stalled_barrier(
+    run, calls, _ = _stalled_barrier(
         monkeypatch,
         "the cluster is short of free capacity: 4 outstanding at 1 CPU each",
         autoscale_wait_s=0.0,
@@ -155,4 +155,4 @@ def test_a_merely_full_cluster_is_waited_on(monkeypatch):
 
     with pytest.raises(AssertionError, match="never left"):
         run()
-    assert not cancelled
+    assert len(calls) > 1  # still waiting past the report that would have failed it

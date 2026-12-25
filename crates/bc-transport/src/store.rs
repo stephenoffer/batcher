@@ -244,24 +244,18 @@ pub(crate) struct PartitionStore {
     spill_seq: std::sync::atomic::AtomicU64,
 }
 
-/// Remove every `<pid>_<store>` directory under `root` whose process no longer exists.
+/// Remove every `<owner>_<store>` directory under `root` whose owner is gone.
 ///
-/// Linux only, where `/proc/<pid>` answers the question; elsewhere nothing is removed. A pid
-/// the kernel has since reused keeps its directory, which is the safe direction to be wrong.
+/// `bc_arrow::owner_is_gone` decides, and says no for another machine's process: the root may
+/// be a mount they share.
 fn sweep_orphaned_spill_dirs(root: &std::path::Path) {
-    let proc_fs = std::path::Path::new("/proc");
-    if !proc_fs.is_dir() {
-        return;
-    }
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|n| n.split('_').next()) else {
-            continue;
-        };
-        if pid.parse::<u32>().is_ok() && !proc_fs.join(pid).exists() {
+        let owner = name.to_str().and_then(|n| n.split_once('_'));
+        if owner.is_some_and(|(tag, _)| bc_arrow::owner_is_gone(tag)) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -529,7 +523,7 @@ impl PartitionStore {
             .get_or_init(|| {
                 let root = self.spill_root.join("batcher_shuffle_spill");
                 sweep_orphaned_spill_dirs(&root);
-                let dir = root.join(format!("{}_{:p}", std::process::id(), self));
+                let dir = root.join(format!("{}_{:p}", bc_arrow::owner_tag(), self));
                 crate::shared::create_private_dir(&dir).ok().map(|()| dir)
             })
             .as_ref()
@@ -621,22 +615,35 @@ impl PartitionStore {
 mod tests {
     use super::*;
 
+    /// The spill directory of a process of this machine that has exited.
+    #[cfg(target_os = "linux")]
+    fn dead_owner_dir() -> String {
+        let tag = bc_arrow::owner_tag();
+        let (scope, _) = tag.split_once('-').unwrap();
+        format!("{scope}-4294967294_0xdead")
+    }
+
     /// A store whose process was killed never removes its spill directory; the next store
     /// on the node must, and must leave a live process's alone.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_new_store_sweeps_only_dead_owners_spill_dirs() {
         let root = std::env::temp_dir().join(format!("bc_sweep_test_{}", std::process::id()));
-        let dead = root.join("4294967294_0xdead");
-        let live = root.join(format!("{}_0xbeef", std::process::id()));
+        let dead = root.join(dead_owner_dir());
+        let live = root.join(format!("{}_0xbeef", bc_arrow::owner_tag()));
+        let elsewhere = root.join("0000000000000000-4294967294_0xdead");
         let other = root.join("not-a-store");
-        for d in [&dead, &live, &other] {
+        for d in [&dead, &live, &elsewhere, &other] {
             std::fs::create_dir_all(d).unwrap();
             std::fs::write(d.join("bucket.arrow"), b"x").unwrap();
         }
         super::sweep_orphaned_spill_dirs(&root);
         assert!(!dead.exists(), "a dead process's spill dir must be removed");
         assert!(live.exists(), "a live process's spill dir must survive");
+        assert!(
+            elsewhere.exists(),
+            "another machine's process cannot be judged from here"
+        );
         assert!(
             other.exists(),
             "a directory that is not a store's must survive"
@@ -1099,9 +1106,7 @@ mod tests {
         let scratch =
             std::env::temp_dir().join(format!("bc_spill_root_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
-        let orphan = scratch
-            .join("batcher_shuffle_spill")
-            .join("4294967294_0xdead");
+        let orphan = scratch.join("batcher_shuffle_spill").join(dead_owner_dir());
         std::fs::create_dir_all(&orphan).unwrap();
 
         let store = PartitionStore::with_cap_in(1, scratch.clone());

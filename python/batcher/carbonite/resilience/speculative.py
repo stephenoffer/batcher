@@ -322,15 +322,27 @@ def gather_with_backups(
                         alive[i].add(backup)
                     pending.append(backup)
 
-    import contextlib
-
     for r in pending:  # cancel any backups still running after their slot finished
-        with contextlib.suppress(Exception):  # cancellation is best-effort
-            # force=True: the winning copy's result is already in hand and tasks are
-            # deterministic, so killing the loser outright reclaims the resource a
-            # soft cancel would leave wedged on a stuck straggler.
-            ray.cancel(r, force=True)
+        _cancel_loser(ray, r)
     return [result_of[i] for i in range(n)]
+
+
+def _cancel_loser(ray: Any, ref: Any) -> None:
+    """Cancel a copy whose slot another copy already filled, best-effort.
+
+    A plain task is killed outright: the winner's result is in hand, so killing the loser
+    reclaims a core a soft cancel would leave wedged on a stuck straggler. Ray refuses that
+    for an actor call, with a `ValueError`, and every shuffle reducer is one. Swallowing the
+    refusal left the loser queued, so a worker later re-fetched and re-reduced a whole bucket
+    for nobody; the soft cancel takes it out of the queue.
+    """
+    try:
+        try:
+            ray.cancel(ref, force=True)
+        except ValueError:
+            ray.cancel(ref)
+    except Exception as exc:  # cancelling is cleanup; the stage already has its answer
+        note_suppressed("carbonite", "cancel a losing backup task", exc)
 
 
 def _poll_doomed(doomed_slots: Callable[[], frozenset[int]] | None) -> frozenset[int]:

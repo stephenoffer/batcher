@@ -168,7 +168,7 @@ A range read assigns every partition of the topic rather than joining the consum
 ## Rate-limit a micro-batch
 
 A backlogged topic hands over as much as one poll allows, and two bounds ask different questions. `max_offsets_per_trigger` caps the message count, 16,384 by default. `max_bytes_per_trigger` caps the payload size, 128 MiB by default, which is the one that decides whether a
-micro-batch fits in memory when a message can be a megabyte. Both are Spark's spellings, `poll_size` and `poll_bytes` are the native names for the same bounds, and the two compose:
+micro-batch fits in memory when a message can be a megabyte. Both are Spark's spellings and both count the whole trigger, so on a cluster the partitions share them equally. `poll_size` and `poll_bytes` are the native names, and they bound each poll: the same thing on one machine, and one poll per partition on a cluster. The two bounds compose:
 
 ```python
 # docs: skip

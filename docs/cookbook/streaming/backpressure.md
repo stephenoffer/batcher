@@ -36,7 +36,7 @@ events = bt.read.kafka(
 | Kafka, Kinesis, Pulsar, Pub/Sub, Event Hubs | `max_offsets_per_trigger`, `max_bytes_per_trigger` |
 | Incremental file discovery (Auto Loader) | `max_files_per_trigger`, `max_bytes_per_trigger` |
 
-Both bounds apply together, and whichever trips first wins. Capping bytes as well as count matters more than it looks: ten thousand 4 KiB JSON files and three 8 GiB Parquet files are both "a backlog", and only one of them fits.
+Both bounds apply together, and whichever trips first wins. They count the whole trigger, on one machine or on a cluster: when several workers read a broker topic, each partition gets an equal share of the cap. A topic whose traffic sits in a few partitions therefore admits fewer rows than the cap allows, so raise the cap if such a query falls behind. Capping bytes as well as count matters more than it looks: ten thousand 4 KiB JSON files and three 8 GiB Parquet files are both "a backlog", and only one of them fits.
 
 This is a real bound and it is the right first move. Its limit is that you have to pick the number, and you have to pick it for the worst trigger the query will ever see. That number then throttles every other trigger, and it goes stale as soon as the cluster, the data, or the plan changes.
 

@@ -19,11 +19,13 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import uuid
 
+from batcher._internal.paths import owner_is_gone, owner_tag
 from batcher.carbonite.spill.store import TieredSpillStore
 from batcher.config import active_config
 
-__all__ = ["make_store", "scratch_dir"]
+__all__ = ["make_store", "owned_dir", "scratch_dir"]
 
 
 def scratch_dir(spill_dir: str | None, prefix: str) -> tuple[str, bool]:
@@ -48,9 +50,22 @@ def scratch_dir(spill_dir: str | None, prefix: str) -> tuple[str, bool]:
     if spill_dir is not None:
         return spill_dir, False
     root = active_config().memory.spill_dir or local_scratch_root() or tempfile.gettempdir()
+    return owned_dir(root, prefix), True
+
+
+def owned_dir(root: str, prefix: str) -> str:
+    """Create a directory under `root` named for this process, clearing exited owners' first.
+
+    Args:
+        root: The scratch root, created if it does not exist on this node.
+        prefix: Prefix for the directory's name, and the only names the sweep considers.
+
+    Returns:
+        The new directory, which the caller owns and removes.
+    """
     os.makedirs(root, exist_ok=True)
     _sweep_orphans(root, prefix)
-    return tempfile.mkdtemp(prefix=f"{prefix}{os.getpid()}-", dir=root), True
+    return tempfile.mkdtemp(prefix=f"{prefix}{owner_tag()}-", dir=root)
 
 
 #: `(root, prefix)` pairs this process has already swept, so a sweep costs one directory
@@ -64,14 +79,12 @@ def _sweep_orphans(root: str, prefix: str) -> None:
     `rmtree` in a `finally` and an `atexit` hook cover every ordinary end, and neither runs
     on `SIGKILL` -- which is how the OOM killer ends the process most likely to be spilling.
     Its scratch then outlives it on the spill volume, so the next query has less room and is
-    likelier to be killed in turn. The engine's own grace stores already embed their pid and
-    sweep the dead ones (`bc-runtime` `DiskSpillStore`); this is the same fence for the
-    directories allocated here, which is what the pid in the name is for.
+    likelier to be killed in turn. The engine's own grace stores sweep the same way
+    (`bc-runtime` `DiskSpillStore`).
 
-    Only a name this module creates -- `prefix`, a pid, `-` -- is ever considered, and only
-    when that pid is not a live process, so a concurrently spilling sibling is never touched.
-    A reused pid reads as alive and the directory is kept, which is the safe way to be wrong.
-    Best-effort throughout: cleanup must never fail a query.
+    Only a name `owned_dir` creates is ever considered, and only when `owner_is_gone` answers
+    for its owner, so a sibling still spilling -- on this machine or, under a shared mount, on
+    another -- is never touched. Best-effort throughout: cleanup must never fail a query.
 
     Args:
         root: The scratch root the new directory is about to be created under.
@@ -86,28 +99,9 @@ def _sweep_orphans(root: str, prefix: str) -> None:
     except OSError:
         return
     for name in names:
-        pid = _owner_pid(name, prefix)
-        if pid is not None and pid != os.getpid() and not _alive(pid):
+        owner = name.removeprefix(prefix).rpartition("-")[0]
+        if name.startswith(prefix) and owner_is_gone(owner):
             shutil.rmtree(os.path.join(root, name), ignore_errors=True)
-
-
-def _owner_pid(name: str, prefix: str) -> int | None:
-    """The pid in a `{prefix}{pid}-{suffix}` directory name, or `None` for any other name."""
-    if not name.startswith(prefix):
-        return None
-    pid, sep, _ = name[len(prefix) :].partition("-")
-    return int(pid) if sep and pid.isdigit() else None
-
-
-def _alive(pid: int) -> bool:
-    """Whether `pid` is a live process; anything that cannot answer says it is."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
 
 
 def make_store(work_dir: str) -> TieredSpillStore:
@@ -117,6 +111,11 @@ def make_store(work_dir: str) -> TieredSpillStore:
     budget is exhausted — so a write survives a full local disk. Batches are compressed
     with the configured codec.
 
+    The remote tier gets a prefix of its own under that URI. Bucket files are named by number,
+    so two queries spilling to the same URI overwrote each other's `bucket_0`, and one's
+    cleanup deleted the other's rows. The directory's own name says whose files they are; the
+    random part separates two machines, whose pids repeat.
+
     Args:
         work_dir: The local directory the store's local tier writes under.
 
@@ -124,9 +123,13 @@ def make_store(work_dir: str) -> TieredSpillStore:
         The configured store.
     """
     mem = active_config().memory
+    remote = mem.spill_remote_uri
+    if remote:
+        name = os.path.basename(os.path.normpath(work_dir))
+        remote = f"{remote.rstrip('/')}/{name}-{uuid.uuid4().hex}"
     return TieredSpillStore(
         work_dir,
-        remote_uri=mem.spill_remote_uri,
+        remote_uri=remote,
         local_budget_bytes=mem.spill_local_budget_bytes,
         compression=mem.spill_compression,
     )

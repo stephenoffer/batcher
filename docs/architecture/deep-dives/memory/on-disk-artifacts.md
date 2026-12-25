@@ -20,7 +20,7 @@ one batch or memory-map the whole thing.
 
 | Artifact | Written by | Format | Lands in |
 |---|---|---|---|
-| Grace spill partition | `bc-runtime::agg::spill::DiskSpillStore` | IPC stream | `bc-spill-{pid}-{seq}/part-{i}.arrow` under the spill root |
+| Grace spill partition | `bc-runtime::agg::spill::DiskSpillStore` | IPC stream | `bc-spill-{owner}-{seq}/part-{i}.arrow` under the spill root |
 | Tiered spill bucket | `carbonite/spill/writer.py::BucketWriter` | IPC stream | the spill directory, or `memory.spill_remote_uri` |
 | Demoted cache result | `carbonite/cache_disk.py::DiskCacheTier`, through the tiered spill store | IPC stream | the spill scratch directory, up to `memory.result_cache_disk_max_bytes` |
 | Disk shuffle bucket | `dist/shuffle_io.py::IpcWriter` | IPC stream | the shuffle scratch directory |
@@ -29,6 +29,7 @@ one batch or memory-map the whole thing.
 | Process-pool UDF shard | `core/udf/processes.py` | IPC file | `/dev/shm`, or the temp directory |
 | Streaming checkpoint state | `io/formats/streaming/checkpoint/state_store.py` | IPC file | `<checkpoint_location>/state/batch-{id}.arrow` |
 | Cached remote file | `io/_file_cache.py::FileBytesCache` | the source file, verbatim | `batcher_file_cache/` under the scratch volume |
+| Write shard record | `io/base/_layout.py` | JSON | `_batcher_shards.json` beside a distributed file write's output |
 | Event log document | `api/terminal/event_log.py` | JSON | `~/.batcher/logs` |
 | Learned statistics | `metadata/backends/sqlite.py` | SQLite | `~/.batcher` |
 
@@ -111,9 +112,9 @@ zstd
 ## Cleanup
 
 A spill directory has the fullest lifecycle of anything in the catalogue, and the two ends
-a `Drop` cannot reach are what the pid in its name is for.
+a `Drop` cannot reach are what the owner in its name is for.
 
-![What a spill puts on disk, and its whole lifecycle. Under the spill root, which is memory.spill_dir or else the node's local scratch, each store owns a directory bc-spill-{pid}-{seq} holding part-0.arrow through part-N.arrow, one Arrow IPC stream each, made owner-only where the filesystem allows. A partition is a hash bucket for the grace operators and a sorted run for the external sort, in the same file format. A writer opens on the first append, so a bucket that received no rows has no file at all, and the codec comes from the first batch's schema: ZSTD for blob-bearing columns, none for anything else. The ordinary lifecycle is created, appended with rows and bytes counted per file, then read back once in the merge phase before the partition is released, and the store removes its own directory on drop, on success, on an error and on a panic alike. Two ends fall outside that: a SIGKILL leaves the directory behind, because the OOM killer picks the spilling process, and it is reclaimed by an orphan sweep that removes only directories whose embedded pid is no longer a live process, which is what keeps a concurrently spilling sibling safe. A truncated IPC stream reads back as a shorter valid one, so every read is checked against the row count taken on the way in.](/_static/diagrams/spill_artifacts.svg)
+![What a spill puts on disk, and its whole lifecycle. Under the spill root, which is memory.spill_dir or else the node's local scratch, each store owns a directory bc-spill-{owner}-{seq} holding part-0.arrow through part-N.arrow, one Arrow IPC stream each, made owner-only where the filesystem allows. A partition is a hash bucket for the grace operators and a sorted run for the external sort, in the same file format. A writer opens on the first append, so a bucket that received no rows has no file at all, and the codec comes from the first batch's schema: ZSTD for blob-bearing columns, none for anything else. The ordinary lifecycle is created, appended with rows and bytes counted per file, then read back once in the merge phase before the partition is released, and the store removes its own directory on drop, on success, on an error and on a panic alike. Two ends fall outside that: a SIGKILL leaves the directory behind, because the OOM killer picks the spilling process, and it is reclaimed by an orphan sweep that removes only directories whose owner ran on this machine and has exited, which is what keeps a concurrently spilling sibling safe. A truncated IPC stream reads back as a shorter valid one, so every read is checked against the row count taken on the way in.](/_static/diagrams/spill_artifacts.svg)
 
 Each artifact is removed by the thing that created it. `DiskSpillStore` has a `Drop` that
 removes its directory. `dist/spill/buckets.py::spill_scratch` removes a work directory it allocated and leaves an
@@ -122,7 +123,7 @@ its byte budget.
 
 A remote file larger than the whole file-cache budget is never admitted, so `file_cache_max_bytes` bounds the volume exactly, and concurrent readers that miss the same file share one download.
 
-Two cases survive a crash by design. The streaming checkpoint is durable on purpose, and `prune_state` deletes snapshots older than the last commit. A spill directory orphaned by a killed process is swept on the next run, which is what the pid in `bc-spill-{pid}-{seq}` is for. The control plane's scratch directories, created by `carbonite/spill/scratch.py::scratch_dir` as `{prefix}{pid}-{suffix}`, follow the same rule: only directories with that prefix whose pid is no longer a live process are removed.
+Two cases survive a crash by design. The streaming checkpoint is durable on purpose, and `prune_state` deletes snapshots older than the last commit. A spill directory orphaned by a killed process is swept on the next run, which is what the owner in `bc-spill-{owner}-{seq}` is for. The owner is `{scope}-{pid}`, where the scope identifies this boot of this host and this container on it. On a spill root that several machines share, a pid alone would name a different process on each one, so a machine sweeps only its own directories. Another machine's are left for a process there to remove. The control plane's scratch directories, created by `carbonite/spill/scratch.py::scratch_dir` as `{prefix}{owner}-{suffix}`, follow the same rule, and so do the shuffle store's spill directories and the file cache's partial downloads.
 
 ## See also
 

@@ -35,7 +35,7 @@ from ._faults import is_worker_loss, recovery_policy
 __all__ = ["topn_partition", "topn_partitions"]
 
 
-def topn_partitions(actors: list, local_ir: str, parts: list, plan_id: int) -> Iterator[list]:
+def topn_partitions(actors: list, plans: tuple, parts: list, plan_id: int) -> Iterator[list]:
     """Run one local top-N per partition, yielding each one's batches in partition order.
 
     In partition order, not arrival order. The caller's fold has to be bounded, but it must
@@ -46,19 +46,21 @@ def topn_partitions(actors: list, local_ir: str, parts: list, plan_id: int) -> I
 
     Args:
         actors: The fleet, one worker per partition.
-        local_ir: The per-worker plan (map prefix + local top-N heap).
+        plans: The per-worker plan and its merge plan, as in `topn_partition`.
         parts: Partition descriptors over the durable source.
         plan_id: The query's plan id, which each worker accounts its CPU under.
 
     Yields:
         Each partition's non-empty batches.
     """
+    local_ir, merge_ir = plans
     refs = [
-        actors[i].local_topn.remote(local_ir, part, plan_id=plan_id) for i, part in enumerate(parts)
+        actors[i].local_topn.remote(local_ir, part, merge_ir, plan_id=plan_id)
+        for i, part in enumerate(parts)
     ]
     dead: set[int] = set()
     for i in range(len(refs)):
-        arrived = topn_partition(refs, i, actors, local_ir, parts, dead, plan_id)
+        arrived = topn_partition(refs, i, actors, plans, parts, dead, plan_id)
         refs[i] = None  # drop the ref so the worker's copy can be freed
         yield arrived
 
@@ -67,7 +69,7 @@ def topn_partition(
     refs: list[Any],
     index: int,
     actors: list,
-    local_ir: str,
+    plans: tuple,
     parts: list,
     dead: set[int],
     plan_id: int | None = None,
@@ -78,7 +80,8 @@ def topn_partition(
         refs: The per-worker result handles; `refs[index]` is the one being collected.
         index: Which partition to collect. Also the worker that was asked for it first.
         actors: The fleet, indexed by worker id -- recompute targets are drawn from it.
-        local_ir: The per-worker plan (map prefix + local top-N heap) to re-run.
+        plans: The per-worker plan (map prefix + local top-N heap) to re-run, and the merge
+            plan that lets a worker fold its split through the heap a chunk at a time.
         parts: Partition descriptors over the durable source, indexed like `refs`.
         dead: Workers already known lost. Mutated as further losses are found, so one fold
             does not retry a worker a previous partition already buried.
@@ -93,17 +96,17 @@ def topn_partition(
         ResourceError: When every surviving worker has been tried and the partition is still
             unrecoverable.
     """
-    import ray
+    from batcher.dist.executors.ray_runtime.reduce import get_or_cancel
 
     try:
-        return _nonempty(ray.get(refs[index]))
+        return _nonempty(get_or_cancel(refs[index], refs[index + 1 :]))
     except Exception as exc:
         # Broad on purpose, then classified on the next line: worker loss arrives as several
         # unrelated Ray types and a deterministic bug must still be re-raised untouched.
         if not is_worker_loss(exc):
             raise
         dead.add(index)
-        return _recompute_elsewhere(index, exc, actors, local_ir, parts, dead, plan_id)
+        return _recompute_elsewhere(index, exc, actors, plans, parts, dead, plan_id)
 
 
 def _nonempty(batches: Iterable) -> list:
@@ -114,13 +117,13 @@ def _recompute_elsewhere(
     index: int,
     original: BaseException,
     actors: list,
-    local_ir: str,
+    plans: tuple,
     parts: list,
     dead: set[int],
     plan_id: int | None,
 ) -> list:
     """Re-run partition `index` on surviving workers until one answers or none is left."""
-    import ray
+    from batcher.dist.executors.ray_runtime.reduce import get_or_cancel
 
     policy = recovery_policy()
     workers = len(actors)
@@ -130,8 +133,11 @@ def _recompute_elsewhere(
             if target in dead:
                 continue
             try:
-                ref = actors[target].local_topn.remote(local_ir, parts[index], plan_id=plan_id)
-                return _nonempty(ray.get(ref))
+                local_ir, merge_ir = plans
+                ref = actors[target].local_topn.remote(
+                    local_ir, parts[index], merge_ir, plan_id=plan_id
+                )
+                return _nonempty(get_or_cancel(ref))
             except Exception as exc:
                 # A deterministic failure fails identically on every host, so surfacing it
                 # here keeps the real traceback instead of spending the budget and reporting

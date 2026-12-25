@@ -10,6 +10,8 @@ not a policy.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterator
+from typing import Any
 
 from batcher._internal import events
 from batcher._internal.logging import note_suppressed
@@ -29,8 +31,9 @@ from ._faults import (
     recovery_policy,
     retry_budget,
 )
+from ._stall import _cancel_inflight, _relieve_stall, _stall_diagnosis, _unschedulable
 
-__all__ = ["gather_map_results", "map_barrier"]
+__all__ = ["gather_map_results", "iter_map_results", "map_barrier"]
 
 #: How often the map barrier wakes while nothing has completed: to ask whether its query was
 #: cancelled, and so a stage that cannot be scheduled is *reported* rather than waited on in
@@ -82,111 +85,6 @@ def _pending_window(task_cpus: float = 1.0) -> int:
         return max(1, _DEFAULT_PENDING_WINDOW)
     share = min(1.0, max(float(task_cpus), 1e-3))
     return max(1, int(cores / share) * max(1, d.pending_window_factor))
-
-
-def _stall_diagnosis(task_cpus: float, outstanding: int) -> str | None:
-    """Why this barrier's outstanding tasks have not been placed, or `None`.
-
-    The map path sizes each task's CPU share from its own partition, so the ask that is
-    actually pending is `task_cpus` — not the ambient fleet envelope, which describes a
-    whole worker. The rest of the envelope (GPUs, the memory grant, a custom accelerator)
-    is still the fleet's, so it is folded in around that share.
-    """
-    try:
-        from batcher.dist.executors.ray_runtime.capacity import Demand, describe_pending_demand
-        from batcher.dist.executors.ray_runtime.scheduling import current_envelope
-
-        demand = Demand.from_envelope(current_envelope(), count=outstanding)
-        return describe_pending_demand(
-            Demand(
-                num_cpus=max(float(task_cpus), 1e-3),
-                num_gpus=demand.num_gpus,
-                memory_bytes=demand.memory_bytes,
-                resources=demand.resources,
-                count=outstanding,
-            )
-        )
-    except Exception as exc:  # a diagnostic must never be the thing that fails the query
-        from batcher._internal.logging import note_suppressed
-
-        note_suppressed("dist", "diagnose the stalled barrier", exc)
-        return None
-
-
-def _unschedulable(diagnosis: str | None, waited: float) -> bool:
-    """Whether a stall is one waiting cannot fix, and the autoscaler has had its turn.
-
-    `describe_pending_demand` words its two unsatisfiable verdicts — no node advertises the
-    resource, no node is wide enough for one task — as "no node ...", the prefix the actor-pool
-    path (`map._room_for_actors`) already fails fast on. Without the same check here the
-    barrier logged that exact verdict every two minutes, forever. Any other diagnosis (the
-    cluster is merely full) can clear, so it is reported and waited on. An unsatisfiable one
-    can still clear if the autoscaler adds a node of a new shape, so it is given
-    `distributed.autoscale_wait_s` first; on a fixed cluster that is 0, and the first stall
-    report is the last.
-    """
-    if not diagnosis or not diagnosis.startswith("no node"):
-        return False
-    return waited >= max(0.0, float(active_config().distributed.autoscale_wait_s))
-
-
-def _cancel_inflight(ray, inflight: dict) -> None:
-    """Cancel tasks that will never place, so they do not outlive the query that failed."""
-    for ref in inflight:
-        try:
-            ray.cancel(ref)
-        except Exception as exc:  # cancelling is cleanup; the ResourceError is the answer
-            note_suppressed("dist", "cancel an unschedulable map task", exc)
-            return
-
-
-def _relieve_stall(task_cpus: float, *, pinned: bool) -> bool:
-    """Hand the idle session fleet's cores back, so this stage's pending tasks can place.
-
-    A warm fleet is a placement-group reservation of nearly the whole cluster, held for
-    `distributed.session_fleet_idle_s` after the query that used it finished. That is what
-    makes a *second* Batcher query cheap, and it is also what a stage of plain Ray tasks
-    submitted outside the reservation waits on. Measured on a 27-node fleet: the uniform
-    fan-out reserved 384 of 384 cores, so such a stage had no core to run on at all and
-    waited out the idle timer.
-
-    `yield_session_fleet` already knew how to resolve that and had one caller
-    (`map._placeable_scheduling`), which covers the map and write stages and nothing else.
-    Calling it here covers every stage that gathers through this barrier, and does so
-    *reactively* — the fleet is kept warm right up to the point something else needs its
-    cores, which is the whole value of keeping it.
-
-    Args:
-        task_cpus: What one pending task requests, the figure that has to become free.
-        pinned: Whether this barrier's work runs on the fleet's own actors. Then the fleet
-            must NOT be released: tearing it down would kill the actors mid-stage, turning a
-            slow query into a failed one. `on_lost` is the caller's own marker for that —
-            a stateless-task barrier passes none, an actor-pinned one must.
-
-    Returns:
-        Whether the fleet was released. `False` leaves the caller exactly where it was.
-    """
-    import logging
-
-    from batcher._internal.logging import get_logger, log_kv, note_suppressed
-
-    if pinned:
-        return False
-    try:
-        from batcher.dist.fleet import yield_session_fleet
-
-        if not yield_session_fleet(task_cpus):
-            return False
-    except Exception as exc:  # relief must never fail the stage
-        note_suppressed("dist", "yield the idle fleet for a stalled stage", exc)
-        return False
-    log_kv(
-        get_logger("dist"),
-        logging.INFO,
-        "released the idle shuffle fleet so this stage could be scheduled",
-        task_cpus=task_cpus,
-    )
-    return True
 
 
 def gather_map_results(
@@ -262,27 +160,82 @@ def gather_map_results(
     Returns results in partition order (assembly is index-addressed, so the submit
     order never affects the output).
     """
+    results: list = [None] * n
+    stream = iter_map_results(
+        submit,
+        n,
+        policy,
+        max_pending=max_pending,
+        on_lost=on_lost,
+        on_done=on_done,
+        task_cpus=task_cpus,
+        budget=budget,
+        stage=stage,
+    )
+    try:
+        for idx, value in stream:
+            # Consumed on arrival, or retained — never both, so the driver's peak is the
+            # sink's running state rather than every partition's result at once.
+            if sink is not None:
+                sink(idx, value)
+            else:
+                results[idx] = value
+            del value
+    except BaseException as exc:
+        stream.throw(exc)  # a failing `sink` ends the stage as a failing partition does
+        raise
+    return results
+
+
+def iter_map_results(
+    submit,
+    n: int,
+    policy=None,
+    *,
+    max_pending: int | None = None,
+    on_lost=None,
+    on_done=None,
+    task_cpus: float = 1.0,
+    budget=None,
+    stage: str = "",
+) -> Iterator[tuple[int, Any]]:
+    """`gather_map_results` one result at a time: `(idx, result)` in completion order.
+
+    A slot is refilled only once the caller has come back for more, so at most the window's
+    worth of results is outstanding however slowly they are consumed. Closing the generator
+    early cancels what is still running. The arguments are `gather_map_results`'s.
+    """
+    import time
+
     import ray
     from ray.exceptions import RayError, RayTaskError
 
     policy = policy or recovery_policy()
     if n <= 0:
-        return []
+        return
     budget = retry_budget() if budget is None else budget
     budget.record_attempt(n)
     window = max_pending if (max_pending and max_pending > 0) else _pending_window(task_cpus)
     window = max(1, min(window, n))
-    results: list = [None] * n
     attempts = [0] * n
     pending: deque[int] = deque(range(n))  # indices awaiting (re)submission, in order
     inflight: dict = {}  # ref -> idx
+    not_before: dict[int, float] = {}  # idx -> earliest resubmission, for a transient failure
 
     def _fill() -> None:
         # Top the window back up. When window >= n this submits every partition before
         # the first wait (the unchanged fast path); otherwise it keeps <= window in flight.
+        # A partition waiting out its backoff is passed over, not waited for.
+        now = time.monotonic() if not_before else 0.0
+        held = []
         while pending and len(inflight) < window:
             idx = pending.popleft()
+            if not_before.get(idx, 0.0) > now:
+                held.append(idx)
+                continue
+            not_before.pop(idx, None)
             inflight[submit(idx)] = idx
+        pending.extendleft(reversed(held))
 
     _fill()
     # A map/inference stage that cannot be scheduled looks exactly like one that is merely
@@ -296,9 +249,8 @@ def gather_map_results(
     # (`_relieve_stall`): the warm fleet is handed back, and the tasks already pending place
     # themselves on the cores it was holding. Reporting remains the answer for every other
     # cause, because a legitimately slow first task is indistinguishable from a stuck one.
-    import time
-
-    from batcher.carbonite.resilience import STALL_WARN_AFTER_S, warn_barrier_stalled
+    from batcher._internal.errors import QueryCancelledError
+    from batcher.carbonite.resilience import STALL_WARN_AFTER_S, abandon, warn_barrier_stalled
     from batcher.core.runtime import check_cancelled
 
     barrier_started = time.monotonic()
@@ -306,107 +258,116 @@ def gather_map_results(
     relieved = False
     finished = 0
     completed = 0
-    while inflight:
-        try:
+    try:
+        while inflight or pending:
             check_cancelled(stage or "distributed stage")
-        except BaseException:
-            # Stateless tasks, so cancelling them loses nothing a rerun would not recompute,
-            # and leaves no slot or worker held past the query that asked for them.
-            from batcher.carbonite.resilience import abandon
-
-            abandon(list(inflight))
-            raise
-        done, _ = ray.wait(list(inflight), num_returns=1, timeout=_CANCEL_POLL_S)
-        if not done:
-            waited = time.monotonic() - barrier_started
-            if not finished and waited > STALL_WARN_AFTER_S * (stall_warnings + 1):
-                stall_warnings += 1
-                if not relieved:
-                    # Once per barrier: a second attempt cannot help (the fleet is gone) and
-                    # would only spend the stall window re-reading the cluster.
-                    relieved = True
-                    if _relieve_stall(task_cpus, pinned=on_lost is not None):
-                        continue
-                diagnosis = _stall_diagnosis(task_cpus, len(inflight))
-                if _unschedulable(diagnosis, waited):
-                    from batcher._internal.errors import ResourceError
-
-                    _cancel_inflight(ray, inflight)
-                    raise ResourceError(f"cannot schedule this map stage: {diagnosis}")
-                warn_barrier_stalled(waited, n, diagnosis)
-            continue
-        for ref in _ready_batch(ray, done[0], inflight):
-            finished += 1
-            idx = inflight.pop(ref)
-            try:
-                value = ray.get(ref)
-                # Consumed on arrival, or retained — never both, so the driver's peak is the
-                # sink's running state rather than every partition's result at once.
-                if sink is not None:
-                    sink(idx, value)
-                else:
-                    results[idx] = value
-                del value
-                if on_done is not None:
-                    on_done(idx)
-                completed += 1
-                # After the result is safely handled, so a partition is only ever counted when
-                # it really landed -- `finished` above counts *wakeups*, including the ones that
-                # turn out to be a transient failure and get resubmitted.
-                events.publish(
-                    events.PARTITION, name=stage or "stage", total=n, slot=idx, done=completed
+            if not inflight:
+                # Everything left is waiting out its backoff.
+                time.sleep(
+                    min(_CANCEL_POLL_S, max(0.0, min(not_before.values()) - time.monotonic()))
                 )
-            except RayTaskError as exc:
-                # A deterministic UDF error fails the same way everywhere, so resubmitting cannot
-                # help — surface it immediately. But a CUDA OOM, a throttled model endpoint, or a
-                # network timeout also arrives as a `RayTaskError`, and those DO clear on a retry.
-                # Failing the whole job on one would discard hours of completed inference.
-                #
-                # `is_recoverable_task_failure` covers worker loss that arrives as a task error: a
-                # map task can **read a Flight intermediate**, so a stage scanning what a previous
-                # stage published fetches from a peer inside the task, and a lost peer arrives here
-                # as a `RetryableShuffleError` wrapped in a `RayTaskError` — the transport's own
-                # word for "retry me". Re-raising it was observed as a windowed rank over a hot
-                # key dying with `transport error` while the identical query on a uniform key
-                # passed, because only the skewed one moved a bucket big enough for the fetch to
-                # break.
-                if not (_is_transient_udf_error(exc) or is_recoverable_task_failure(exc)):
-                    raise
-                # Almost every failure loses work, which is what a retry is for. A device that
-                # took an uncontained ECC fault did something else: it kept running and returned
-                # a wrong number, so the partitions that already *succeeded* on it are suspect
-                # too. Retrying past that produces a job that completes and writes out
-                # corruption, which is worse than the crash it avoided.
-                check_results_trusted(exc)
-                attempts[idx] += 1
-                if attempts[idx] > policy.max_attempts or not budget.try_consume():
-                    raise
-                pending.appendleft(idx)
-            except RayError as exc:
-                # Worker / actor / node loss (preemption). Requeue at the front so the
-                # survivor-resubmit keeps priority for the next free slot. A `RayError` that
-                # is *not* a death (broken runtime_env, OOM, cancellation) is re-raised: it
-                # would otherwise be retried onto healthy workers and, via `on_lost`, blame
-                # each of them in turn until the fleet looked entirely dead.
-                if _is_fatal_ray_error(exc):
-                    raise
-                # A failure that taught us a worker is dead is *progress*, not a wasted try:
-                # in a correlated preemption wave a retry can land on a host that is already
-                # gone but not yet observed, and charging that to the partition's budget can
-                # exhaust it while survivors still exist. Progress is bounded (each worker is
-                # discovered dead at most once), and `submit` raises once none are left.
-                progressed = bool(on_lost(idx, exc)) if on_lost is not None else False
-                if not progressed:
+                _fill()
+                continue
+            done, _ = ray.wait(list(inflight), num_returns=1, timeout=_CANCEL_POLL_S)
+            if not done:
+                waited = time.monotonic() - barrier_started
+                if not finished and waited > STALL_WARN_AFTER_S * (stall_warnings + 1):
+                    stall_warnings += 1
+                    if not relieved:
+                        # Once per barrier: a second attempt cannot help (the fleet is gone) and
+                        # would only spend the stall window re-reading the cluster.
+                        relieved = True
+                        if _relieve_stall(task_cpus, pinned=on_lost is not None):
+                            continue
+                    diagnosis = _stall_diagnosis(task_cpus, len(inflight))
+                    if _unschedulable(diagnosis, waited):
+                        from batcher._internal.errors import ResourceError
+
+                        raise ResourceError(f"cannot schedule this map stage: {diagnosis}")
+                    warn_barrier_stalled(waited, n, diagnosis)
+                continue
+            for ref in _ready_batch(ray, done[0], inflight):
+                finished += 1
+                idx = inflight.pop(ref)
+                try:
+                    value = ray.get(ref)
+                except RayTaskError as exc:
+                    # A deterministic UDF error fails the same way everywhere, so resubmitting
+                    # cannot help — surface it immediately. But a CUDA OOM, a throttled model
+                    # endpoint, or a network timeout also arrives as a `RayTaskError`, and those DO
+                    # clear on a retry. Failing the whole job on one would discard hours of
+                    # completed inference.
+                    #
+                    # `is_recoverable_task_failure` covers worker loss that arrives as a task error:
+                    # a map task can **read a Flight intermediate**, so a stage scanning what a
+                    # previous stage published fetches from a peer inside the task, and a lost peer
+                    # arrives here as a `RetryableShuffleError` wrapped in a `RayTaskError` — the
+                    # transport's own word for "retry me". Re-raising it was observed as a windowed
+                    # rank over a hot key dying with `transport error` while the identical query on
+                    # a uniform key passed, because only the skewed one moved a bucket big enough
+                    # for the fetch to break.
+                    if not (_is_transient_udf_error(exc) or is_recoverable_task_failure(exc)):
+                        raise
+                    # Almost every failure loses work, which is what a retry is for. A device that
+                    # took an uncontained ECC fault did something else: it kept running and returned
+                    # a wrong number, so the partitions that already *succeeded* on it are suspect
+                    # too. Retrying past that produces a job that completes and writes out
+                    # corruption, which is worse than the crash it avoided.
+                    check_results_trusted(exc)
                     attempts[idx] += 1
-                    # Charged to the job-wide budget for the same reason it is charged to the
-                    # partition's: a retry that taught us nothing is a retry, and a cluster
-                    # losing workers faster than the stage can finish must fail on the loss
-                    # rather than resubmit into it indefinitely.
                     if attempts[idx] > policy.max_attempts or not budget.try_consume():
                         raise
-                pending.appendleft(idx)
-        _fill()
-    return results
+                    # What failed was a service (a throttled store, a busy endpoint), and asking
+                    # again at once spends the partition's attempts before it can recover.
+                    not_before[idx] = time.monotonic() + policy.backoff_s(attempts[idx] - 1)
+                    pending.appendleft(idx)
+                except RayError as exc:
+                    # Worker / actor / node loss (preemption). Requeue at the front so the
+                    # survivor-resubmit keeps priority for the next free slot. A `RayError` that
+                    # is *not* a death (broken runtime_env, OOM, cancellation) is re-raised: it
+                    # would otherwise be retried onto healthy workers and, via `on_lost`, blame
+                    # each of them in turn until the fleet looked entirely dead.
+                    if _is_fatal_ray_error(exc):
+                        raise
+                    # A failure that taught us a worker is dead is *progress*, not a wasted try:
+                    # in a correlated preemption wave a retry can land on a host that is already
+                    # gone but not yet observed, and charging that to the partition's budget can
+                    # exhaust it while survivors still exist. Progress is bounded (each worker is
+                    # discovered dead at most once), and `submit` raises once none are left.
+                    progressed = bool(on_lost(idx, exc)) if on_lost is not None else False
+                    if not progressed:
+                        attempts[idx] += 1
+                        # Charged to the job-wide budget for the same reason it is charged to the
+                        # partition's: a retry that taught us nothing is a retry, and a cluster
+                        # losing workers faster than the stage can finish must fail on the loss
+                        # rather than resubmit into it indefinitely.
+                        if attempts[idx] > policy.max_attempts or not budget.try_consume():
+                            raise
+                    pending.appendleft(idx)
+                else:
+                    yield idx, value
+                    del value
+                    if on_done is not None:
+                        on_done(idx)
+                    completed += 1
+                    # After the result is safely handled, so a partition is only ever counted when
+                    # it really landed -- `finished` above counts *wakeups*, including the ones that
+                    # turn out to be a transient failure and get resubmitted.
+                    events.publish(
+                        events.PARTITION, name=stage or "stage", total=n, slot=idx, done=completed
+                    )
+            _fill()
+    except BaseException as exc:
+        # However the stage ends early, its remaining tasks have nobody to report to. Left
+        # running they held their cores against the next query, up to a whole window of them.
+        # A cancelled query, and an actor that may be publishing a bucket, are also waited for
+        # (see `abandon`); a plain task's failure is not held back from the user for it.
+        waits = on_lost is not None or isinstance(exc, QueryCancelledError)
+        if waits and isinstance(exc, Exception):
+            abandon(list(inflight))
+        else:
+            _cancel_inflight(ray, inflight)
+        raise
 
 
 def _ready_batch(ray, first, inflight: dict) -> list:

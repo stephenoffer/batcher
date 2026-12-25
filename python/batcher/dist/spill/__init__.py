@@ -42,7 +42,6 @@ from batcher.dist.spill.buckets import (
 from batcher.dist.spill.scratch import _FD_SAFE_PARTITIONS as _FD_SAFE_PARTITIONS
 from batcher.dist.spill.scratch import _SPILL_INPUT_CHUNK_BYTES as _SPILL_INPUT_CHUNK_BYTES
 from batcher.dist.spill.scratch import _fd_safe as _fd_safe
-from batcher.dist.spill.scratch import _iter_spill_morsels as _iter_spill_morsels
 from batcher.dist.spill.scratch import _make_store as _make_store
 from batcher.dist.spill.scratch import _work_dir as _work_dir
 from batcher.dist.spill.scratch import map_predicate, map_projection

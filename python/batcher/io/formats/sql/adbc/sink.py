@@ -79,6 +79,8 @@ class ADBCSink:
     #: fails on a table another shard made). Safe for a single writer; ruinous when every
     #: shard of a distributed write applies one, so a multi-shard write refuses them.
     destructive_modes: ClassVar[frozenset[str]] = frozenset({"replace", "create"})
+    #: Each shard commits as it writes, so writing one again adds its rows again.
+    unretryable_modes: ClassVar[frozenset[str]] = frozenset({"append", "create_append"})
 
     def __post_init__(self) -> None:
         from batcher._internal.errors import BackendError

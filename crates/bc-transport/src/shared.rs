@@ -100,12 +100,30 @@ fn sanitize(addr: &str) -> String {
         .collect()
 }
 
-/// The file a partition published by `addr` under `ticket` lives at (producer and
+/// The file a partition published by `addr` under `ticket` lives at under `dir` (producer and
 /// consumer derive the *same* path from data they both hold).
-fn shm_path(addr: &str, ticket: &str) -> Option<PathBuf> {
+fn bucket_file(dir: &std::path::Path, ticket: &str) -> PathBuf {
+    dir.join(format!("{}.arrow", sanitize(ticket)))
+}
+
+/// Where this process, publishing as `addr`, writes `ticket`. Creates and claims the peer
+/// directory, which only its producer may do.
+fn publish_path(addr: &str, ticket: &str) -> Option<PathBuf> {
     let dir = trusted_dir(shm_root()?.join(sanitize(addr)))?;
     mark_owner(&dir);
-    Some(dir.join(format!("{}.arrow", sanitize(ticket))))
+    Some(bucket_file(&dir, ticket))
+}
+
+/// Where a reader looks for `ticket` from `addr`, or `None` if that peer has published nothing
+/// here or its directory is not one to trust.
+///
+/// Never creates the directory. A reader once took the producer's path, so the first fetch
+/// from a peer that had not published yet made its directory and stamped the *reader's* pid
+/// on it as owner. When that reader exited, the next worker to start read the directory as a
+/// dead process's and deleted a live peer's buckets.
+fn fetch_path(addr: &str, ticket: &str) -> Option<PathBuf> {
+    let dir = shm_root()?.join(sanitize(addr));
+    bc_arrow::verify_private_dir(&dir).then(|| bucket_file(&dir, ticket))
 }
 
 /// Create `path` for writing with owner-only permissions, truncating any existing file.
@@ -192,7 +210,8 @@ pub fn publish_shared(addr: &str, ticket: &str, batches: &[RecordBatch]) -> std:
     if batches.is_empty() {
         return Ok(());
     }
-    let path = shm_path(addr, ticket).ok_or_else(|| std::io::Error::other("no shm directory"))?;
+    let path =
+        publish_path(addr, ticket).ok_or_else(|| std::io::Error::other("no shm directory"))?;
     write_ipc_file(&path, batches)
 }
 
@@ -208,47 +227,53 @@ pub(crate) fn write_ipc_file(
     batches: &[RecordBatch],
 ) -> std::io::Result<()> {
     let tmp = path.with_extension("arrow.tmp");
-    {
-        // Arrow IPC **file** format (with a footer of per-batch block offsets), 64-byte aligned,
-        // so a same-node reader mmaps it and decodes each block ZERO-COPY — the arrays point
-        // straight into the mmap instead of the reader copying every buffer out (`fetch_shared`).
-        // 0600 at create, not by a later chmod: a chmod leaves a window in which the
-        // query's rows are world-readable, and the bucket is fully written inside it.
-        let file = create_private_file(&tmp)?;
-        let opts = arrow::ipc::writer::IpcWriteOptions::try_new(
-            64,
-            false,
-            arrow::ipc::MetadataVersion::V5,
-        )
-        .map_err(std::io::Error::other)?;
-        // Buffered, because arrow's IPC writer issues a separate `write` per message *and
-        // per buffer within it*: a batch with `k` columns costs on the order of `2k`
-        // syscalls, most of them a few KB of validity/offset data. A spilled bucket of a few
-        // hundred morsels over a dozen columns is thousands of syscalls for bytes that
-        // coalesce into a handful of 1 MiB writes. Unlike the runtime spill store — which
-        // holds one writer per partition and so budgets its buffering in total — this path
-        // writes exactly one file at a time, so a fixed buffer cannot multiply.
-        //
-        // The bytes on disk are identical (the reader mmaps the same file), and the flush
-        // below still runs before the rename that publishes it.
-        let file = std::io::BufWriter::with_capacity(1 << 20, file);
-        let mut writer = FileWriter::try_new_with_options(file, &batches[0].schema(), opts)
-            .map_err(std::io::Error::other)?;
-        for b in batches {
-            writer.write(b).map_err(std::io::Error::other)?;
-        }
-        writer.finish().map_err(std::io::Error::other)?;
-        // `into_inner` on the `BufWriter` is what surfaces a failed flush of the *buffered*
-        // tail. Dropping it would swallow that error and the rename below would publish a
-        // truncated bucket — the one failure this path must not make silent.
-        let mut file = writer
-            .into_inner()
-            .map_err(std::io::Error::other)?
-            .into_inner()
-            .map_err(std::io::Error::other)?;
-        file.flush()?;
+    let written = write_ipc_body(&tmp, batches).and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        // A failed write is usually a full disk or a full tmpfs, and the partial file is what
+        // is filling it. No caller knows the temp name, so nothing else would ever remove it.
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, path)
+    written
+}
+
+/// Write `batches` to `tmp` and flush them, the part of [`write_ipc_file`] that can fail with
+/// a partial file on disk.
+fn write_ipc_body(tmp: &std::path::Path, batches: &[RecordBatch]) -> std::io::Result<()> {
+    // Arrow IPC **file** format (with a footer of per-batch block offsets), 64-byte aligned,
+    // so a same-node reader mmaps it and decodes each block ZERO-COPY — the arrays point
+    // straight into the mmap instead of the reader copying every buffer out (`fetch_shared`).
+    // 0600 at create, not by a later chmod: a chmod leaves a window in which the
+    // query's rows are world-readable, and the bucket is fully written inside it.
+    let file = create_private_file(tmp)?;
+    let opts =
+        arrow::ipc::writer::IpcWriteOptions::try_new(64, false, arrow::ipc::MetadataVersion::V5)
+            .map_err(std::io::Error::other)?;
+    // Buffered, because arrow's IPC writer issues a separate `write` per message *and
+    // per buffer within it*: a batch with `k` columns costs on the order of `2k`
+    // syscalls, most of them a few KB of validity/offset data. A spilled bucket of a few
+    // hundred morsels over a dozen columns is thousands of syscalls for bytes that
+    // coalesce into a handful of 1 MiB writes. Unlike the runtime spill store — which
+    // holds one writer per partition and so budgets its buffering in total — this path
+    // writes exactly one file at a time, so a fixed buffer cannot multiply.
+    //
+    // The bytes on disk are identical (the reader mmaps the same file), and the flush
+    // below still runs before the rename that publishes it.
+    let file = std::io::BufWriter::with_capacity(1 << 20, file);
+    let mut writer = FileWriter::try_new_with_options(file, &batches[0].schema(), opts)
+        .map_err(std::io::Error::other)?;
+    for b in batches {
+        writer.write(b).map_err(std::io::Error::other)?;
+    }
+    writer.finish().map_err(std::io::Error::other)?;
+    // `into_inner` on the `BufWriter` is what surfaces a failed flush of the *buffered*
+    // tail. Dropping it would swallow that error and the rename below would publish a
+    // truncated bucket — the one failure this path must not make silent.
+    let mut file = writer
+        .into_inner()
+        .map_err(std::io::Error::other)?
+        .into_inner()
+        .map_err(std::io::Error::other)?;
+    file.flush()
 }
 
 /// Read an Arrow IPC file written by [`write_ipc_file`], zero-copy over an mmap.
@@ -295,7 +320,7 @@ pub(crate) fn read_ipc_file_strict(path: &std::path::Path) -> std::io::Result<Ve
 /// — never an error or a panic, so a bad file can never fail or crash a healthy reducer.
 /// Only a genuine I/O fault (a read error on the mapping) surfaces as `Err`.
 pub fn fetch_shared(addr: &str, ticket: &str) -> std::io::Result<Option<Vec<RecordBatch>>> {
-    let Some(path) = shm_path(addr, ticket) else {
+    let Some(path) = fetch_path(addr, ticket) else {
         return Ok(None);
     };
     read_ipc_file(&path)
@@ -425,17 +450,26 @@ pub fn clear_shared(addr: &str) {
 /// Best-effort by design, exactly like `publish_shared`: shm is a fast path that Flight
 /// always backs, so a failure to evict wastes memory but cannot produce a wrong answer.
 pub fn clear_plan_shared(addr: &str, plan_id: u64) {
-    let Some(root) = shm_root() else { return };
-    let dir = root.join(sanitize(addr));
     // Tickets render as `plan/stage/src/dst/epoch` and `sanitize` maps every non-alphanumeric
     // byte to `_`, so a plan's files are exactly those named `{plan_id}_…`. The trailing
     // separator matters: without it, clearing plan 1 would also take plan 10's files.
-    let prefix = format!("{plan_id}_");
+    remove_named(addr, &format!("{plan_id}_"));
+}
+
+/// Remove one ticket stage's shared buckets, as [`clear_plan_shared`] removes a whole plan's.
+pub fn clear_stage_shared(addr: &str, plan_id: u64, stage: u64) {
+    remove_named(addr, &format!("{plan_id}_{stage}_"));
+}
+
+/// Remove every file `addr` shared whose name starts with `prefix`.
+fn remove_named(addr: &str, prefix: &str) {
+    let Some(root) = shm_root() else { return };
+    let dir = root.join(sanitize(addr));
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+        if entry.file_name().to_string_lossy().starts_with(prefix) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -483,6 +517,14 @@ mod tests {
         }
         assert!(super::fetch_shared(addr, "1/0/0/0/0").unwrap().is_some());
 
+        // One stage at a time first: stage 1 is not a prefix match for stage 10 either.
+        super::publish_shared(addr, "1/1/0/0/0", std::slice::from_ref(&batch)).unwrap();
+        super::publish_shared(addr, "1/10/0/0/0", std::slice::from_ref(&batch)).unwrap();
+        super::clear_stage_shared(addr, 1, 1);
+        assert!(super::fetch_shared(addr, "1/1/0/0/0").unwrap().is_none());
+        assert!(super::fetch_shared(addr, "1/10/0/0/0").unwrap().is_some());
+        assert!(super::fetch_shared(addr, "1/0/0/0/0").unwrap().is_some());
+
         super::clear_plan_shared(addr, 1);
 
         assert!(super::fetch_shared(addr, "1/0/0/0/0").unwrap().is_none());
@@ -508,6 +550,33 @@ mod tests {
     fn batch(vals: &[i64]) -> RecordBatch {
         let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
         RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vals.to_vec()))]).unwrap()
+    }
+
+    /// Looking for a peer's bucket must not claim the peer's directory.
+    ///
+    /// The owner marker is what `reap_stale_shm` trusts. A reader that stamped its own pid on
+    /// a directory it had created made a live producer's buckets look abandoned the moment
+    /// that reader exited.
+    #[test]
+    fn a_fetch_never_creates_or_claims_the_producers_directory() {
+        let addr = &test_addr("not-published-yet");
+        clear_shared(addr);
+        assert!(fetch_shared(addr, "1/0/0/0/0").unwrap().is_none());
+        let dir = shm_root().expect("root").join(sanitize(addr));
+        assert!(!dir.exists(), "a read created {}", dir.display());
+    }
+
+    /// A write that fails removes its partial file, which on a full disk is what fills it.
+    #[test]
+    fn a_failed_write_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("bt-failed-write-{}", std::process::id()));
+        create_private_dir(&dir).unwrap();
+        // The target is a non-empty directory, so the final rename fails after a full write.
+        let target = dir.join("bucket.arrow");
+        fs::create_dir_all(target.join("occupied")).unwrap();
+        assert!(write_ipc_file(&target, &[batch(&[1, 2, 3])]).is_err());
+        assert!(!dir.join("bucket.arrow.tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -580,7 +649,7 @@ mod tests {
         let ticket = "9/0/3/3/0";
         // A valid multi-batch file so the footer references non-trivial block offsets.
         publish_shared(addr, ticket, &[batch(&[1, 2, 3]), batch(&[4, 5, 6])]).unwrap();
-        let path = shm_path(addr, ticket).unwrap();
+        let path = publish_path(addr, ticket).unwrap();
         let v = fs::read(&path).unwrap();
         let len = v.len();
         // IPC-file trailer: <i32 footer_len LE><"ARROW1"> = 10 bytes at end.
@@ -643,7 +712,7 @@ mod tests {
         let ticket = "perm/0/0/0";
         publish_shared(addr, ticket, &[batch(&[1])]).expect("publish");
 
-        let path = shm_path(addr, ticket).expect("a shm path");
+        let path = publish_path(addr, ticket).expect("a shm path");
         let file_mode = fs::metadata(&path)
             .expect("published file")
             .permissions()

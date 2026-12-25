@@ -11,13 +11,13 @@ Both of the specific gaps this guards against have already shipped here. The bou
 drivers in `core.streaming` read the source *whole* until `_pushdown` was added: a
 `group_by("user").sum("cents")` over a forty-column event decoded thirty-eight columns per
 micro-batch and threw them away. `map_projection` records the same defect on the spill side --
-`_iter_spill_morsels` took a `projection` parameter that no call site ever passed -- and that
+`iter_spill_chunks` took a `projection` parameter that no call site ever passed -- and that
 one costs the most, because the source read is the dominant IO of a spilling aggregate and an
 unwanted column is decoded, chunked, hash-partitioned, compressed, written to disk, and read
 back.
 
 **Deliberately compares the pure functions rather than spying on the readers.** An earlier
-version of this file wrapped `read_source`, `iter_source` and `_iter_spill_morsels` to record
+version of this file wrapped `read_source`, `iter_source` and `iter_spill_chunks` to record
 what each mode actually asked for. That is closer to the truth and it was unusable: those
 names are bound in many modules, patching a module twice made `monkeypatch` restore a wrapper
 instead of the original, and the tap then stayed unwrapped for the *next* test -- producing a

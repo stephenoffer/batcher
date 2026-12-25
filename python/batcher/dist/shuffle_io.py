@@ -20,11 +20,13 @@ import pyarrow as pa
 
 from batcher._internal.errors import IOError
 from batcher._internal.paths import open_private, private_dir
+from batcher.plan.types import retained_bytes
 
 __all__ = [
     "IpcWriter",
     "distributed_work_dir",
     "read_ipc",
+    "read_ipc_within",
     "read_visibility_token",
     "reduce_envelope",
     "shared_scratch_root",
@@ -571,3 +573,39 @@ def read_ipc(path: str) -> list[pa.RecordBatch]:
     """Read all record batches from an Arrow IPC stream file."""
     with pa.OSFile(path, "rb") as src, pa.ipc.open_stream(src) as reader:
         return list(reader)
+
+
+def read_ipc_within(
+    sides: Iterable[Iterable[str]], budget: int
+) -> tuple[list[list[pa.RecordBatch]] | None, int]:
+    """Read each side's IPC files, giving up once they hold more than `budget` in memory.
+
+    A file's size does not say whether it fits: scratch is compressed on a shared mount, and
+    for wide columns on a local disk, so a bucket can be many times larger once decoded. The
+    batches are therefore weighed as they are read. Files already over `budget` on disk are
+    not read past their first batch, which is enough to estimate the rest.
+
+    Args:
+        sides: The files of each input, such as a join's left and right.
+        budget: The most to hold, in bytes. 0 is unbounded.
+
+    Returns:
+        `(batches of each side, bytes held)`, or `(None, estimated bytes)` when they do not fit.
+    """
+    sides = [list(paths) for paths in sides]
+    on_disk = sum(os.path.getsize(p) for paths in sides for p in paths)
+    limit = budget if on_disk <= budget else 0
+    held = done = 0
+    out: list[list[pa.RecordBatch]] = []
+    for paths in sides:
+        batches: list[pa.RecordBatch] = []
+        for path in paths:
+            with pa.OSFile(path, "rb") as src, pa.ipc.open_stream(src) as reader:
+                for batch in reader:
+                    held += retained_bytes(batch)
+                    if budget > 0 and held > limit:
+                        return None, max(held, on_disk * held // max(1, done + src.tell()))
+                    batches.append(batch)
+            done += os.path.getsize(path)
+        out.append(batches)
+    return out, held

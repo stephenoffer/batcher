@@ -17,6 +17,7 @@ import pytest
 pytest.importorskip("ray", reason="the fleet actor lives behind the optional ray extra")
 
 import batcher.carbonite.transfer as transfer_mod
+import batcher.dist.fleet.endpoint as endpoint
 import batcher.dist.flight_worker as fw
 from batcher.config import active_config
 
@@ -53,7 +54,7 @@ def _driver_config():
 @pytest.fixture
 def construct(monkeypatch):
     nat = _FakeNative()
-    monkeypatch.setattr(fw, "engine", lambda: nat)
+    monkeypatch.setattr(endpoint, "engine", lambda: nat)
     monkeypatch.setattr(transfer_mod, "ShuffleSession", _FakeSession)
     monkeypatch.setattr(fw.ray.util, "get_node_ip_address", lambda: "127.0.0.1")
 

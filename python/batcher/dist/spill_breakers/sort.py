@@ -17,7 +17,6 @@ from batcher.dist.executors.partition_io import range_partitionable, sample_key_
 from batcher.dist.executors.plan_analysis import _single_source
 from batcher.dist.spill import (
     _fd_safe,
-    _iter_spill_morsels,
     map_predicate,
     map_projection,
 )
@@ -31,6 +30,7 @@ from batcher.dist.spill.buckets import (
     resident_bytes,
     spill_scratch,
 )
+from batcher.dist.spill.scratch import grouped, iter_spill_chunks, spill_chunk_bytes
 from batcher.io.source import Source
 from batcher.plan.expr_ir import Col
 from batcher.plan.ir_specs import unary_task_ir
@@ -289,14 +289,13 @@ def stage_and_partition(
     # re-reads locally, not re-mapping a possibly-remote source), and sketch the key.
     grids: list[tuple[list[float], int]] = []
     stage = store.writer("stage")
-    for batch in _iter_spill_morsels(source, projection, predicate):
-        for rb in nat.execute_plan(map_ir, [[batch]], cfg_json):
-            if not rb.num_rows:
-                continue
+    for chunk in iter_spill_chunks(source, projection, predicate, spill_chunk_bytes()):
+        rows = [rb for rb in nat.execute_plan(map_ir, [chunk], cfg_json) if rb.num_rows]
+        for rb in rows:
             stage.write(rb)
-            grid = sample_key_grid([rb], key_name, list(SAMPLE_PROBS))
-            if grid:
-                grids.append((grid, rb.num_rows))
+        grid = sample_key_grid(rows, key_name, list(SAMPLE_PROBS))
+        if grid:
+            grids.append((grid, sum(rb.num_rows for rb in rows)))
     stage_handle = stage.close()
     # Staging has measured the whole mapped input, so the bucket count no longer has to be
     # guessed — size it from what was actually staged. See `_buckets_for_staged`.
@@ -306,8 +305,8 @@ def stage_and_partition(
     # --- pass 2: assign staged rows to ordered buckets and spill ----------
     writers = BucketWriters(store, "bucket")
     staged = store.read_stream(stage_handle) if stage_handle is not None else iter(())
-    for rb in staged:
-        writers.add(bucketize([rb], key_name, boundaries, n_buckets, nulls_first, descending))
+    for rows in grouped(staged, spill_chunk_bytes()):
+        writers.add(bucketize(rows, key_name, boundaries, n_buckets, nulls_first, descending))
     handles = writers.close_dense(n_buckets)
     # The staged copy is the *whole* mapped input and pass 2 has finished re-reading it, so
     # holding it while the buckets are processed doubled peak scratch for no reader. Giving

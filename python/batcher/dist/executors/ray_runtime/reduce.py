@@ -11,20 +11,29 @@ The caller supplies two closures:
 - ``remote_reduce(host, bucket)`` launches the bucket's reduce on `actors[host]` and
   returns its ``ObjectRef``. The task must be deterministic: a straggler backup on
   another worker has to produce a byte-identical result.
-- ``republish(target, src)`` regenerates worker `src`'s mapped output onto the live
-  worker `target`, from the on-disk source partition, and updates the address table
-  the reducers read.
+- ``republish(target, src)`` launches the regeneration of source `src`'s mapped output on
+  the live worker `target`, from the on-disk source partition, and returns the
+  ``ObjectRef`` of the address it is served on.
 """
 
 from __future__ import annotations
 
 import contextlib
+import itertools
 from collections.abc import Callable
 from typing import Any
 
 from batcher._internal import events
 
-__all__ = ["RELAUNCH", "check_complete", "gather_in_windows", "run_bucket_reduce"]
+__all__ = [
+    "RELAUNCH",
+    "check_complete",
+    "gather_in_windows",
+    "get_or_cancel",
+    "live_picker",
+    "regenerate_sources",
+    "run_bucket_reduce",
+]
 
 #: A `failed` entry meaning "a bucket is unfinished but no source needs regenerating". Never a
 #: source id (those are non-negative), so `recompute` can skip it while the recovery loop
@@ -37,17 +46,26 @@ RELAUNCH = -1
 _CANCEL_POLL_S = 0.5
 
 
-def gather_with_backups(refs: list[Any], relaunch: Callable[[int], Any], *args: Any, **kwargs: Any):
+def gather_with_backups(
+    refs: list[Any],
+    relaunch: Callable[[int], Any],
+    *args: Any,
+    task_cpus: float | None = None,
+    **kwargs: Any,
+):
     """`carbonite.resilience.gather_with_backups`, abandoned when this query is cancelled.
 
     The shuffle barrier lives in Carbonite, which may not read the executor's query state, so
     it takes the cancellation probe as an argument. This is the form every `dist` stage calls,
-    so no stage can leave the probe out.
+    so no stage can leave the probe out. The same probe hands an idle fleet's cores to a stage
+    of plain tasks that cannot start without them (`_free_idle_fleet`).
 
     Args:
         refs: The stage's task `ObjectRef`s, one per slot.
         relaunch: Re-issues slot `i`'s task and returns its new `ObjectRef`.
         *args: Passed through to the barrier.
+        task_cpus: The cores one of the stage's tasks asks for; None for a stage whose tasks
+            are created with the query's own grant (`lifecycle._wrap_tasks`).
         **kwargs: Passed through to the barrier.
 
     Returns:
@@ -56,7 +74,36 @@ def gather_with_backups(refs: list[Any], relaunch: Callable[[int], Any], *args: 
     from batcher.carbonite.resilience import gather_with_backups as gather
 
     stage = kwargs.get("stage") or "shuffle stage"
-    return gather(refs, relaunch, *args, cancelled=lambda: _check(stage), **kwargs)
+    wakes = itertools.count()
+
+    def probe() -> None:
+        _check(stage)
+        if next(wakes) == 1:  # the barrier has waited once: a poll, or until a task finished
+            _free_idle_fleet(refs, task_cpus)
+
+    return gather(refs, relaunch, *args, cancelled=probe, **kwargs)
+
+
+def _free_idle_fleet(refs: list[Any], task_cpus: float | None) -> None:
+    """Release a warm fleet nobody is using when `refs` are stuck without its cores.
+
+    Stuck is none of them finished and no node with the cores one task asks for. A disk
+    shuffle's stages are plain tasks, and a fleet kept warm by an earlier Flight query reserves
+    nearly every core, so they waited out its idle timer, 30 s on a query of a few seconds.
+    Asking for one core was not enough: a fleet leaves about one free on each node, which is no
+    room for tasks of eight. A stage running on the fleet's own actors holds a lease, which
+    refuses this.
+    """
+    import ray
+
+    from batcher.dist.executors.ray_runtime.policies._stall import _relieve_stall
+    from batcher.dist.executors.ray_runtime.scheduling import current_envelope
+
+    if task_cpus is None:
+        env = current_envelope()
+        task_cpus = env.num_cpus if env is not None else 1.0
+    if not ray.wait(refs, num_returns=1, timeout=0)[0]:
+        _relieve_stall(task_cpus, pinned=False)
 
 
 def _check(stage: str) -> None:
@@ -90,6 +137,141 @@ def _stop_if_cancelled(refs: list[Any]) -> None:
     except BaseException:
         abandon(refs)
         raise
+
+
+def get_or_cancel(ref: Any, others: list[Any] | None = None) -> Any:
+    """`ray.get(ref)`, abandoned when this query is cancelled.
+
+    Args:
+        ref: The result to wait for.
+        others: Refs of the same stage to abandon along with it.
+
+    Returns:
+        The task's result.
+    """
+    import ray
+
+    while not ray.wait([ref], num_returns=1, timeout=_CANCEL_POLL_S)[0]:
+        _stop_if_cancelled([ref, *(others or [])])
+    return ray.get(ref)
+
+
+def live_picker(kind: str, workers: int, lost: set[int]) -> Callable[[set[int]], int]:
+    """A chooser of surviving workers that takes them in turn.
+
+    Taking the first live worker every time put every displaced bucket, every backup and every
+    regenerated source on the same host, which then ran them one after another while the rest
+    of the fleet waited.
+
+    Args:
+        kind: The shuffle's name, for the error when nobody is left.
+        workers: The fleet width; worker ids are `range(workers)`.
+        lost: Workers known gone. Read on each call, so later losses are seen.
+
+    Returns:
+        `pick(avoid)`, a live worker outside `avoid`; raises `ResourceError` when none is.
+    """
+    from batcher._internal.errors import ResourceError
+
+    turn = itertools.count()
+
+    def pick(avoid: set[int]) -> int:
+        live = [i for i in range(workers) if i not in lost and i not in avoid]
+        if not live:
+            raise ResourceError(f"no surviving worker to recover the {kind} shuffle on")
+        return live[next(turn) % len(live)]
+
+    return pick
+
+
+def regenerate_sources(
+    sources: set[int],
+    launch: Callable[[int, int], Any],
+    addrs: list | None,
+    *,
+    kind: str,
+    workers: int,
+    lost: set[int],
+    placement: Any,
+    leaving: frozenset[int] | set[int] = frozenset(),
+    on_moved: Callable[[int], None] | None = None,
+) -> None:
+    """Re-run the map of every source in `sources` on surviving workers, all at once.
+
+    The survivors are the workers most likely to die next: whatever took the first one is
+    often still going on. So a target dying here is one more loss to work around rather than
+    the end of the query. It joins `lost`, and everything it held is regenerated too. That
+    ends, because each such round removes a worker.
+
+    A source is recorded as living on its new host, and its address replaced, only once the
+    map has succeeded there. Recorded at launch, a failed regeneration left `placement` naming
+    a worker that never had the data, and the next failure condemned that healthy worker.
+
+    Args:
+        sources: The source ids to regenerate.
+        launch: `launch(target, src)` starts the map on a worker and returns the `ObjectRef`
+            of the address its output is served on.
+        addrs: `addrs[src]` is updated in place with that address; `None` when the caller
+            keeps no such table.
+        kind: The shuffle's name, used in events and errors.
+        workers: The fleet width.
+        lost: Workers known gone; workers found dead here are added.
+        placement: The `SourcePlacement` to keep current.
+        leaving: Workers still alive but about to go, used only when nobody else is left.
+        on_moved: Called with each source once its new copy is being served, for state that
+            must not change while reducers still read the old one.
+    """
+    import ray
+
+    from batcher.carbonite.resilience import abandon
+    from batcher.dist.executors.ray_runtime import is_worker_loss
+
+    pick = live_picker(kind, workers, lost)
+
+    def target_for(src: int) -> int:
+        # Off the worker it was on where possible: that one just failed to serve it.
+        here = {placement.host_of(src)}
+        for avoid in ({*here, *leaving}, here, set()):
+            if any(i not in lost and i not in avoid for i in range(workers)):
+                return pick(avoid)
+        return pick(set())
+
+    todo = set(sources)
+    while todo:
+        launched = {}
+        for src in sorted(todo):
+            target = target_for(src)
+            launched[launch(target, src)] = (src, target)
+        todo = set()
+        refs = list(launched)
+        for i, (ref, (src, target)) in enumerate(launched.items()):
+            try:
+                served_at = get_or_cancel(ref, refs[i + 1 :])
+            except Exception as exc:
+                # A `RayTaskError` is the map itself failing, which it would on any host.
+                if isinstance(exc, ray.exceptions.RayTaskError) or not is_worker_loss(exc):
+                    abandon(refs[i + 1 :])
+                    raise
+                if target not in lost:
+                    lost.add(target)
+                    events.publish(
+                        events.RECOVERY,
+                        name=kind,
+                        event="worker_lost",
+                        shuffle=kind,
+                        worker=target,
+                        dead_total=len(lost),
+                    )
+                todo.add(src)
+                continue
+            placement.relocate(src, target)
+            if addrs is not None:
+                addrs[src] = served_at
+            if on_moved is not None:
+                on_moved(src)
+        # A target that died took with it what it already held, including anything this loop
+        # had just put there.
+        todo |= {src for host in lost for src in placement.sources_on(host)} if todo else set()
 
 
 def gather_in_windows(launch: Callable[[Any], Any], items: list[Any], workers: int) -> list[Any]:
@@ -204,7 +386,7 @@ def run_bucket_reduce(
     workers: int,
     actors: list[Any],
     remote_reduce: Callable[[int, int], Any],
-    republish: Callable[[int, int], None],
+    republish: Callable[[int, int], Any],
     dead: set[int] | None = None,
     mapper_addrs: list[str] | None = None,
     replicas: list[list[str]] | None = None,
@@ -223,10 +405,12 @@ def run_bucket_reduce(
         workers: The worker count; worker indices are `range(workers)`.
         actors: The worker actor handles, indexed by worker.
         remote_reduce: Launches one bucket's reduce on a host, returning an `ObjectRef`.
-        republish: Regenerates a lost worker's mapped output onto a live worker.
+        republish: Launches the regeneration of a lost source on a live worker, returning
+            the `ObjectRef` of its new address.
         dead: Workers already known to be gone.
-        mapper_addrs: `mapper_addrs[src]` is the address source `src` published on, used
-            with `replicas` to tell a lost *copy* from a lost *source*.
+        mapper_addrs: `mapper_addrs[src]` is the address source `src` published on: the
+            table the reducers read, kept current as sources are regenerated, and used with
+            `replicas` to tell a lost *copy* from a lost *source*.
         replicas: `replicas[src]` are the peers holding a copy of that source's buckets.
             Supplying both this and `mapper_addrs` is what lets a dead worker that also
             hosted a reducer avoid an unnecessary recompute — see `_survives_on_a_peer`.
@@ -255,11 +439,7 @@ def run_bucket_reduce(
     # see `SourcePlacement` for what conflating the two costs.
     placement = SourcePlacement(workers) if placement is None else placement
 
-    def _pick_live(avoid: set[int]) -> int:
-        for i in range(workers):
-            if i not in lost and i not in avoid:
-                return i
-        raise ResourceError(f"no surviving worker to recover the {kind} shuffle on")
+    _pick_live = live_picker(kind, workers, lost)
 
     def _host_for(bucket: int, avoid: set[int]) -> int:
         # `bucket b → actor b % workers`, unless dead/avoided; `avoid` lets a straggler's
@@ -428,6 +608,7 @@ def run_bucket_reduce(
     replica_served: set[int] = set()
 
     def recompute(failed_srcs: set[int]) -> None:
+        regenerate: set[int] = set()
         for src in failed_srcs:
             if src == RELAUNCH:
                 continue  # nothing to regenerate; the next attempt relaunches the bucket
@@ -445,9 +626,17 @@ def run_bucket_reduce(
                 # copy. Placement is left alone on purpose: the source has not moved.
                 replica_served.add(src)
                 continue
-            target = _pick_live({host})
-            placement.relocate(src, target)  # it lives here now, not on `src`
-            republish(target, src)
+            regenerate.add(src)
+        regenerate_sources(
+            regenerate,
+            republish,
+            mapper_addrs,
+            kind=kind,
+            workers=workers,
+            lost=lost,
+            placement=placement,
+            leaving=draining_workers(actors, workers),
+        )
 
     # Proactive spot-preemption migration: move a draining worker's mapped output to a
     # survivor before reclamation (no recovery round, no idle-timeout stall).

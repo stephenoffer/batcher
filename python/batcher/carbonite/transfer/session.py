@@ -44,7 +44,7 @@ from batcher.carbonite.transfer.server import FlightShuffleServer, ShuffleTicket
 if TYPE_CHECKING:
     from batcher.carbonite.memory.pressure import PressureMonitor
     from batcher.carbonite.policies import AIMDFlowControl
-    from batcher.carbonite.transfer.tls import ShuffleTlsMaterial
+    from batcher.carbonite.transfer.tls import ClientTls, ShuffleTlsMaterial
 
 __all__ = ["ShuffleSession"]
 
@@ -345,6 +345,7 @@ class ShuffleSession:
         *,
         required: bool = False,
         token: str | None = None,
+        tls: ClientTls | None = None,
     ) -> list[pa.RecordBatch]:
         """Fetch one partition from `addr`, choosing the cheapest transfer mode.
 
@@ -359,7 +360,8 @@ class ShuffleSession:
         empty partition, which would copy or return nothing in place of lost rows.
 
         `token` is the secret to present over the network instead of this session's own, for
-        a bucket held by a server this session's fleet does not share a secret with.
+        a bucket held by a server this session's fleet does not share a secret with. `tls` is
+        likewise that server's (`tls.client_tls`), so the secret is not sent to it in clear.
         """
         # Pass node identity (the address host) only when shm is on, so the default
         # path's mode selection — and behavior — is exactly as before.
@@ -394,7 +396,7 @@ class ShuffleSession:
         # fetches. The window is adaptive when a flow controller is set.
         window = self._window()
         out = process_client().fetch(
-            addr, ticket, credits=window, token=token or self._token, required=required
+            addr, ticket, credits=window, token=token or self._token, required=required, tls=tls
         )
         with self._stats_lock:
             self._settle_round([(addr, ticket)], sum(batch.nbytes for batch in out))
@@ -676,6 +678,10 @@ class ShuffleSession:
     def clear_plan(self, plan_id: int) -> None:
         """Evict every partition for `plan_id` at plan teardown (C8/C9)."""
         self._server.clear_plan(plan_id)
+
+    def clear_stage(self, plan_id: int, stage: int) -> None:
+        """Evict one shuffle's map output, once its reduce has finished."""
+        self._server.clear_stage(plan_id, stage)
 
     def clear(self) -> None:
         """Evict every published partition on this session's server."""

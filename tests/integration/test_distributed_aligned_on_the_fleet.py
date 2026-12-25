@@ -15,6 +15,7 @@ import pytest
 import batcher as bt
 from _ray_cluster import ray_session_fixture
 from batcher import col
+from batcher.dist.executors.aligned import run as aligned_run
 
 pytest.importorskip("ray", reason="ray not installed")
 pytest.importorskip("batcher._native", reason="native engine not built")
@@ -102,3 +103,51 @@ def test_a_broadcast_read_on_each_node_matches_single_node(star, monkeypatch):
     assert _rows(ds.collect(distributed=True, num_workers=_WORKERS)) == expected
     # Positive control: the dimension went to the workers as a recipe.
     assert built, "no broadcast was read on the workers"
+
+
+def test_a_warm_fleet_keeps_no_broadcast_after_the_run(star, monkeypatch):
+    """A decoded broadcast is dropped when its run ends, not when the fleet next goes idle."""
+    import time
+
+    import ray
+
+    from batcher.dist.executors.aligned import transfer
+    from batcher.dist.fleet import _fleet
+
+    released = []
+    monkeypatch.setattr(transfer, "PACK_BYTES", 1)  # so the small dimension is packed
+    monkeypatch.setattr(aligned_run, "release_held", _recording(aligned_run.release_held, released))
+    shuffle = bt.read.parquet(star["lineitem"]).group_by("l_ok").agg(n=bt.count())
+    shuffle.collect(distributed=True, num_workers=_WORKERS, transport="flight")
+    orders, items = bt.read.parquet(star["orders"]), bt.read.parquet(star["lineitem"])
+    # Grouped by order and counting names, so the names are needed on the workers. Grouped by
+    # name, the optimizer may aggregate first and join them on the driver, broadcasting nothing.
+    customer = bt.read.parquet(star["customer"])
+    named = (
+        items.join(orders, left_on="l_ok", right_on="o_ok")
+        .join(customer, left_on="o_ck", right_on="c_ck")
+        .group_by("l_ok")
+        .agg(rev=col("l_price").sum(), names=col("c_name").count_distinct())
+    )
+    expected = _rows(named.collect(distributed=False))
+    assert _rows(named.collect(distributed=True, num_workers=_WORKERS)) == expected
+    assert released and released[0], "the run shipped no broadcast, so this checks nothing"
+
+    def kept(_worker):
+        from batcher.dist.executors.aligned import local, transfer
+
+        return len(transfer._DECODED) + len(local._RESULTS)
+
+    deadline = time.monotonic() + 30
+    actors = _fleet._SESSION.actors
+    while any(ray.get([a.__ray_call__.remote(kept) for a in actors])):
+        assert time.monotonic() < deadline, "a finished run's broadcasts are still held"
+        time.sleep(0.2)
+
+
+def _recording(release, released: list):
+    def record(actors, held):
+        released.append([k for k, v in held.items() if not isinstance(v, list)] if actors else [])
+        release(actors, held)
+
+    return record

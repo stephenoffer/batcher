@@ -7,14 +7,20 @@
 //! different questions: `exchange` is what one stream *is* (credit-gated, ticket-named),
 //! and this is how many of them a peer gets and over what connections.
 
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use arrow::array::RecordBatch;
 
-use crate::exchange::{classify, credit_exchange_group_shard, group_name, FetchFault};
+use crate::exchange::{
+    classify, credit_exchange_group_shard, group_name, Delivery, FetchFault, FetchTiming,
+};
 use crate::ticket::ShuffleTicket;
-use crate::{FlightClient, TransportError, TransportResult};
+use crate::{FlightClient, TlsClientConfig, TransportError, TransportResult};
+
+/// The TLS a peer is dialed with, or `None` for plaintext.
+type PeerTls = Option<Arc<TlsClientConfig>>;
 
 /// A lazily-grown set of gRPC channels to one peer, striping concurrent fetches
 /// across up to `max` TCP connections.
@@ -30,39 +36,78 @@ struct PeerChannels {
     /// mutex (not std) because a channel is *built* under the lock (an `.await`).
     channels: tokio::sync::Mutex<Vec<tonic::transport::Channel>>,
     /// Round-robin cursor over the built channels.
-    next: std::sync::atomic::AtomicUsize,
+    next: AtomicUsize,
+    /// How many times the pool has been emptied. A fetch remembers the value its channel came
+    /// from, so several fetches failing on one dead connection empty the pool once rather than
+    /// each discarding the connection the previous one had just rebuilt.
+    generation: AtomicU64,
+    /// How many connection attempts have failed, and why the last one did.
+    failures: AtomicU64,
+    last_failure: std::sync::Mutex<String>,
     max: usize,
     addr: String,
+    /// What every connection here is dialed with; `None` is plaintext.
+    tls: PeerTls,
 }
 
 impl PeerChannels {
-    fn new(addr: String, max: usize) -> Self {
+    fn new(addr: String, tls: PeerTls, max: usize) -> Self {
         Self {
             channels: tokio::sync::Mutex::new(Vec::new()),
-            next: std::sync::atomic::AtomicUsize::new(0),
+            next: AtomicUsize::new(0),
+            generation: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
+            last_failure: std::sync::Mutex::new(String::new()),
             max: max.max(1),
             addr,
+            tls,
         }
     }
 
     /// A channel to the peer: build a fresh connection while the pool is below `max`
     /// (so concurrent fetches each open their own flow), otherwise round-robin an
     /// existing one. Building holds the async lock, so the pool never overshoots `max`.
-    async fn acquire(&self) -> TransportResult<tonic::transport::Channel> {
+    ///
+    /// **A failed attempt answers every fetch that was queued behind it.** They all want the
+    /// same connection to the same peer, and each making its own attempt in turn turned one
+    /// dead host into a connect timeout per waiting stream, one after another. A fetch that
+    /// arrives after the failure still tries for itself, so a peer that comes back is found.
+    ///
+    /// Returns the channel with the pool generation it belongs to, for [`Self::reset`].
+    async fn acquire(&self) -> TransportResult<(tonic::transport::Channel, u64)> {
+        let failures = self.failures.load(Ordering::Acquire);
         let mut chans = self.channels.lock().await;
+        let generation = self.generation.load(Ordering::Relaxed);
         if chans.len() < self.max {
-            let channel = FlightClient::build_channel(&self.addr).await?;
+            if self.failures.load(Ordering::Acquire) != failures {
+                let why = self.last_failure.lock().unwrap_or_else(|e| e.into_inner());
+                return Err(TransportError::Unreachable(why.clone()));
+            }
+            let channel = match FlightClient::build_channel_tls(&self.addr, self.tls.as_deref())
+                .await
+            {
+                Ok(channel) => channel,
+                Err(e) => {
+                    *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = e.to_string();
+                    self.failures.fetch_add(1, Ordering::Release);
+                    return Err(e);
+                }
+            };
             chans.push(channel.clone());
-            return Ok(channel);
+            return Ok((channel, generation));
         }
-        let i = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % chans.len();
-        Ok(chans[i].clone())
+        let i = self.next.fetch_add(1, Ordering::Relaxed) % chans.len();
+        Ok((chans[i].clone(), generation))
     }
 
-    /// Drop every connection (the peer restarted, so they are all stale); the next
-    /// `acquire` rebuilds from scratch.
-    async fn reset(&self) {
-        self.channels.lock().await.clear();
+    /// Drop every connection of `generation` (the peer restarted, so they are all stale); the
+    /// next `acquire` rebuilds from scratch. Does nothing if another fetch already did.
+    async fn reset(&self, generation: u64) {
+        let mut chans = self.channels.lock().await;
+        if self.generation.load(Ordering::Relaxed) == generation {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            chans.clear();
+        }
     }
 
     /// Whether this peer currently holds no connections.
@@ -86,10 +131,16 @@ impl PeerChannels {
 /// shuffle, `O(peers x connections_per_peer)` for a throughput-bound one — which is
 /// what lets the shuffle both scale to a large cluster and saturate the NIC.
 ///
+/// Peers are keyed by address *and* TLS. A port is reused after its worker goes, and a
+/// plaintext channel to it would otherwise redial the encrypted server that took its place,
+/// sending the bearer token in clear.
+///
 /// [`connections_per_peer`]: crate::connections_per_peer
 #[derive(Default)]
 pub struct ClientPool {
-    peers: dashmap::DashMap<String, Arc<PeerChannels>>,
+    peers: Arc<dashmap::DashMap<(String, PeerTls), Arc<PeerChannels>>>,
+    /// The TLS this handle dials with, or `None` to follow the process-wide setting.
+    dialing: Option<PeerTls>,
 }
 
 impl ClientPool {
@@ -97,6 +148,21 @@ impl ClientPool {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A handle on this pool's connections that dials with `tls` (`None` is plaintext) whatever
+    /// the process-wide setting is, for a peer whose fleet is secured its own way.
+    #[must_use]
+    pub fn dialing(&self, tls: Option<TlsClientConfig>) -> Self {
+        Self {
+            peers: self.peers.clone(),
+            dialing: Some(tls.map(Arc::new)),
+        }
+    }
+
+    fn key(&self, addr: &str) -> (String, PeerTls) {
+        let tls = self.dialing.clone().unwrap_or_else(crate::client_tls);
+        (addr.to_string(), tls)
     }
 
     /// Number of peer addresses with a live connection pool (telemetry/tests). Counts
@@ -119,19 +185,18 @@ impl ClientPool {
     fn peer(&self, addr: &str) -> Arc<PeerChannels> {
         // `entry` briefly holds a shard lock but does no await, so it is safe. A
         // concurrent first-fetch to the same peer resolves to one shared pool.
+        let key = self.key(addr);
+        let tls = key.1.clone();
         self.peers
-            .entry(addr.to_string())
+            .entry(key)
             .or_insert_with(|| {
                 Arc::new(PeerChannels::new(
                     addr.to_string(),
+                    tls,
                     crate::connections_per_peer(),
                 ))
             })
             .clone()
-    }
-
-    async fn channel(&self, addr: &str) -> TransportResult<tonic::transport::Channel> {
-        self.peer(addr).acquire().await
     }
 
     /// Fetch `ticket` from `addr` over a credit-gated stream on a *pooled* channel.
@@ -192,48 +257,81 @@ impl ClientPool {
         credits: u32,
         token: Option<&str>,
     ) -> TransportResult<Vec<RecordBatch>> {
-        // Timed here rather than inside the retry, so a redial's dead-connection timeout is
-        // never charged to the peer's bandwidth: a stale channel would otherwise make a
-        // healthy node read as the slowest wire in the fleet.
-        let started = std::time::Instant::now();
-        let out = self.fetch_once_with_retry(addr, name, credits, token).await;
-        if let Ok((batches, starved, first)) = out.as_ref() {
-            let bytes: usize = batches.iter().map(|b| b.get_array_memory_size()).sum();
-            crate::record_fetch(addr, bytes as u64, started.elapsed(), *starved, *first);
+        self.fetch_shard(addr, name, credits, token, 0, 1).await
+    }
+
+    /// Fetch the `shard`-th of `nshards` slices of `name`, recording what the stream measured.
+    ///
+    /// The one path every pooled fetch takes, striped or not, so a stale connection is redialed
+    /// and a dead peer forgotten whichever way a bucket was packed. The striped path used to
+    /// have its own copy without either: one reset connection reported the whole source lost
+    /// and re-ran its mapper.
+    async fn fetch_shard(
+        &self,
+        addr: &str,
+        name: &str,
+        credits: u32,
+        token: Option<&str>,
+        shard: u32,
+        nshards: u32,
+    ) -> TransportResult<Vec<RecordBatch>> {
+        // Per shard, not per bucket. Each shard is its own TCP flow, so its bytes over its own
+        // duration is the per-stream rate the striping exists to multiply.
+        let out = self
+            .fetch_once_with_retry(addr, name, credits, token, shard, nshards)
+            .await;
+        match out {
+            Ok((got, elapsed)) => {
+                let bytes: u64 = got.batches.iter().map(bc_arrow::batch_slice_bytes).sum();
+                crate::record_fetch(addr, bytes, elapsed, got.timing);
+                Ok(got.batches)
+            }
+            Err(e @ TransportError::MissingTicket(_)) => {
+                // The peer answered: it is reachable and its round trip moved no rows, so it
+                // registers with zero bytes and no starvation rather than being forgotten.
+                crate::record_fetch(addr, 0, Duration::ZERO, FetchTiming::default());
+                Err(e)
+            }
+            Err(e) => {
+                // Every failure path lands here, including a first `acquire` that could not
+                // connect at all — which is the common shape for a peer that has gone away,
+                // and the one that still leaves an entry behind. See `forget_unreachable`.
+                self.forget_unreachable(addr).await;
+                Err(e)
+            }
         }
-        if matches!(out, Err(TransportError::MissingTicket(_))) {
-            // The peer answered: it is reachable and its round trip moved no rows, so it
-            // registers with zero bytes and no starvation rather than being forgotten.
-            crate::record_fetch(addr, 0, started.elapsed(), Duration::ZERO, Duration::ZERO);
-            return out.map(|(batches, ..)| batches);
-        }
-        if out.is_err() {
-            // Every failure path lands here, including a first `acquire` that could not
-            // connect at all — which is the common shape for a peer that has gone away, and
-            // the one that still leaves an entry behind. See `forget_unreachable`.
-            self.forget_unreachable(addr).await;
-        }
-        out.map(|(batches, ..)| batches)
     }
 
     /// One pooled fetch, redialing once if the cached connections turn out to be stale.
+    ///
+    /// Returns the delivery with the duration of the attempt that made it, so a redial's
+    /// dead-connection timeout is never charged to the peer's bandwidth: a stale channel would
+    /// otherwise make a healthy node read as the slowest wire in the fleet.
     async fn fetch_once_with_retry(
         &self,
         addr: &str,
         name: &str,
         credits: u32,
         token: Option<&str>,
-    ) -> TransportResult<(Vec<RecordBatch>, Duration, Duration)> {
-        let channel = self.channel(addr).await?;
-        let mut client = FlightClient::from_channel(channel);
-        match credit_exchange_group_shard(&mut client, name, credits, token, 0, 1).await {
+        shard: u32,
+        nshards: u32,
+    ) -> TransportResult<(Delivery, Duration)> {
+        let peer = self.peer(addr);
+        let (channel, generation) = peer.acquire().await?;
+        let attempt = |channel| async move {
+            let started = std::time::Instant::now();
+            let mut client = FlightClient::from_channel(channel);
+            credit_exchange_group_shard(&mut client, name, credits, token, shard, nshards)
+                .await
+                .map(|got| (got, started.elapsed()))
+        };
+        match attempt(channel).await {
             Err(e) if is_connection_error(&e) => {
                 // Drop the dead connections and redial once.
                 crate::record_retry(addr);
-                self.peer(addr).reset().await;
-                let channel = self.channel(addr).await?;
-                let mut client = FlightClient::from_channel(channel);
-                credit_exchange_group_shard(&mut client, name, credits, token, 0, 1).await
+                peer.reset(generation).await;
+                let (channel, _) = peer.acquire().await?;
+                attempt(channel).await
             }
             other => other,
         }
@@ -269,12 +367,13 @@ impl ClientPool {
         // concurrent fetches to one dead peer that consumes the whole runtime and the gather
         // never finishes: an unreachable peer is exactly when many fetches fail at once, so
         // the deadlock is likeliest in the case this function exists for.
-        let peer = match self.peers.get(addr) {
+        let key = self.key(addr);
+        let peer = match self.peers.get(&key) {
             Some(entry) => entry.value().clone(),
             None => return,
         };
         if peer.is_empty().await {
-            self.peers.remove(addr);
+            self.peers.remove(&key);
         }
     }
 
@@ -351,21 +450,8 @@ impl ClientPool {
         let per_shard = credits.max(1);
         let name = &name;
         let fetches = (0..stripe).map(|shard| async move {
-            let channel = self.channel(addr).await?;
-            let mut client = FlightClient::from_channel(channel);
-            // Per shard, not per bucket. Each shard is its own TCP flow, so its bytes over
-            // its own duration is the per-stream rate the striping exists to multiply; timing
-            // the whole `try_join_all` instead would divide the bucket by the slowest flow's
-            // wall time and report a rate no flow achieved.
-            let started = std::time::Instant::now();
-            let out =
-                credit_exchange_group_shard(&mut client, name, per_shard, token, shard, stripe)
-                    .await;
-            if let Ok((batches, starved, first)) = out.as_ref() {
-                let bytes: usize = batches.iter().map(|b| b.get_array_memory_size()).sum();
-                crate::record_fetch(addr, bytes as u64, started.elapsed(), *starved, *first);
-            }
-            out.map(|(batches, ..)| batches)
+            self.fetch_shard(addr, name, per_shard, token, shard, stripe)
+                .await
         });
         let shards = futures::future::try_join_all(fetches).await?;
         Ok(shards.into_iter().flatten().collect())
@@ -392,4 +478,83 @@ fn is_lost_bucket(err: &TransportError) -> bool {
         _ => return false,
     };
     code == tonic::Code::DataLoss
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fetches queued behind a failed connection attempt take its answer instead of repeating
+    /// it. The lock stands in for the attempt, so the queue is certain to have formed.
+    #[tokio::test]
+    async fn fetches_queued_behind_a_failed_connect_share_its_failure() {
+        // Bound and never accepted from, so a fetch that did dial would connect and succeed.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let peer = Arc::new(PeerChannels::new(addr, None, 4));
+
+        let attempt = peer.channels.lock().await;
+        let queued: Vec<_> = (0..4)
+            .map(|_| {
+                let peer = peer.clone();
+                tokio::spawn(async move { peer.acquire().await.map(|_| ()) })
+            })
+            .collect();
+        for _ in 0..100 {
+            tokio::task::yield_now().await; // let every task reach the lock
+        }
+        *peer.last_failure.lock().unwrap() = "no route".to_string();
+        peer.failures.fetch_add(1, Ordering::Release);
+        drop(attempt);
+
+        for task in queued {
+            match task.await.unwrap() {
+                Err(TransportError::Unreachable(why)) => assert_eq!(why, "no route"),
+                other => panic!("dialed again instead of sharing the failure: {other:?}"),
+            }
+        }
+        // A fetch that arrives afterwards tries for itself.
+        assert!(peer.acquire().await.is_ok());
+    }
+
+    /// Several fetches failing on one dead connection empty the pool once.
+    #[tokio::test]
+    async fn a_late_reset_keeps_the_connection_rebuilt_since() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = PeerChannels::new(listener.local_addr().unwrap().to_string(), None, 4);
+        let (_, generation) = peer.acquire().await.unwrap();
+        peer.reset(generation).await;
+        let (_, rebuilt) = peer.acquire().await.unwrap();
+        peer.reset(generation).await; // the second fetch that had failed on the old one
+        assert_eq!(
+            peer.len().await,
+            1,
+            "the rebuilt connection was thrown away"
+        );
+        peer.reset(rebuilt).await;
+        assert!(peer.is_empty().await);
+    }
+
+    /// A plaintext connection to an address is not reused once that address is dialed with TLS.
+    #[tokio::test]
+    async fn a_plaintext_channel_is_never_reused_for_a_tls_peer() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let pool = ClientPool::new();
+        let plain = pool.dialing(None);
+        plain.peer(&addr).acquire().await.unwrap();
+        assert_eq!(plain.peer(&addr).len().await, 1);
+
+        let trust = |ca: &str| Some(TlsClientConfig::new(ca, "shuffle.test"));
+        let first = pool.dialing(trust("ca one")).peer(&addr);
+        assert!(first.is_empty().await, "handed the plaintext connection");
+        assert!(first.tls.is_some());
+        // Rotated certificates are a different peer too, and the same ones are not.
+        let rotated = pool.dialing(trust("ca two")).peer(&addr);
+        assert!(!Arc::ptr_eq(&first, &rotated));
+        assert!(Arc::ptr_eq(
+            &first,
+            &pool.dialing(trust("ca one")).peer(&addr)
+        ));
+    }
 }

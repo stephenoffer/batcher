@@ -68,7 +68,7 @@ def _narrowed(source: _RecordingSource) -> set[str]:
 # Source pushdown through each partition phase.
 # --------------------------------------------------------------------------
 def test_a_spilling_aggregate_reads_only_the_columns_its_plan_touches():
-    """The `projection` parameter on `_iter_spill_morsels` existed and no partition phase
+    """The `projection` parameter on the spill input tap existed and no partition phase
     ever passed one, so every out-of-core run decoded, partitioned, compressed, wrote, and
     re-read columns the plan never referenced."""
     source = _RecordingSource()

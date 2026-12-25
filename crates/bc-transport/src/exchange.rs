@@ -36,6 +36,7 @@ pub enum FetchFault {
 pub fn classify(err: &TransportError) -> FetchFault {
     match err {
         TransportError::Transport(_)
+        | TransportError::Unreachable(_)
         | TransportError::IdleTimeout(_)
         | TransportError::MissingTicket(_) => FetchFault::Retryable,
         TransportError::Status(s) if is_retryable_status(s) => FetchFault::Retryable,
@@ -75,12 +76,21 @@ fn lost_connection(err: &(dyn std::error::Error + 'static)) -> bool {
             .downcast_ref::<std::io::Error>()
             .or_else(|| e.downcast_ref::<h2::Error>().and_then(h2::Error::get_io));
         if let Some(io) = io {
+            // `TimedOut` and the two unreachable kinds are how a host that vanished without a
+            // reset reads: the kernel gives up retransmitting (ETIMEDOUT), or a router
+            // answers for it (EHOSTUNREACH, ENETUNREACH). A terminated spot node is that
+            // case, so leaving them out failed the query on the loss recovery exists for.
             if matches!(
                 io.kind(),
                 ErrorKind::ConnectionReset
                     | ErrorKind::ConnectionAborted
+                    | ErrorKind::ConnectionRefused
+                    | ErrorKind::NotConnected
                     | ErrorKind::BrokenPipe
                     | ErrorKind::UnexpectedEof
+                    | ErrorKind::TimedOut
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkUnreachable
             ) {
                 return true;
             }
@@ -98,6 +108,10 @@ fn lost_connection(err: &(dyn std::error::Error + 'static)) -> bool {
 /// but the bucket is gone, which is exactly what the recovery loop exists for. Treating it
 /// as fatal would fail a query a recompute can finish. Treating it as `NotFound` would
 /// return the query short.
+///
+/// `DeadlineExceeded` is the producer giving up on a consumer that granted nothing for the
+/// idle timeout. A consumer that hears it was paused (a frozen VM, a starved runtime), not
+/// wrong, and the bucket is still registered, so asking again succeeds.
 fn is_retryable_code(code: tonic::Code) -> bool {
     matches!(
         code,
@@ -105,6 +119,7 @@ fn is_retryable_code(code: tonic::Code) -> bool {
             | tonic::Code::Aborted
             | tonic::Code::Cancelled
             | tonic::Code::DataLoss
+            | tonic::Code::DeadlineExceeded
     )
 }
 
@@ -315,6 +330,17 @@ impl ShuffleExchange {
         self.store.remove_prefix(&format!("{plan_id}/")).await;
     }
 
+    /// Evict every partition of one ticket stage of `plan_id`.
+    ///
+    /// For a shuffle whose reduce has finished: its map output is dead, but the query goes on
+    /// and would otherwise hold it until [`clear_plan`](Self::clear_plan). A gather that asks
+    /// for an evicted bucket is refused, never answered with an empty one.
+    pub async fn clear_stage(&self, plan_id: u64, stage: u64) {
+        self.store
+            .remove_prefix(&format!("{plan_id}/{stage}/"))
+            .await;
+    }
+
     /// Evict every published partition on this exchange.
     pub async fn clear(&self) {
         self.store.clear().await;
@@ -376,8 +402,9 @@ impl ShuffleExchange {
         // The un-pooled path connects fresh per fetch, so its duration is dominated by the
         // handshake rather than by the flow. It feeds no counters, and the starvation clock
         // goes with them.
-        let (batches, ..) = credit_exchange(&mut client, ticket, credits, token).await?;
-        Ok(batches)
+        Ok(credit_exchange(&mut client, ticket, credits, token)
+            .await?
+            .batches)
     }
 
     /// Fetch a remote partition from `(addr, ticket)` over a credit-gated
@@ -394,8 +421,9 @@ impl ShuffleExchange {
         credits: u32,
     ) -> TransportResult<Vec<RecordBatch>> {
         let mut client = FlightClient::connect(addr).await?;
-        let (batches, ..) = credit_exchange(&mut client, ticket, credits, None).await?;
-        Ok(batches)
+        Ok(credit_exchange(&mut client, ticket, credits, None)
+            .await?
+            .batches)
     }
 }
 
@@ -423,6 +451,26 @@ fn not_found_detail(err: &TransportError) -> Option<String> {
     }
 }
 
+/// What one stream delivered, and how long its consumer waited for it.
+#[derive(Debug, Default)]
+pub(crate) struct Delivery {
+    pub(crate) batches: Vec<RecordBatch>,
+    pub(crate) timing: FetchTiming,
+}
+
+/// The clocks one stream feeds to [`crate::peers`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FetchTiming {
+    /// Time blocked awaiting a batch *after the first*: the part a wider window can remove.
+    pub starved: Duration,
+    /// Time from issuing the request to the first batch: a round trip plus the producer's
+    /// first encode, which no window shortens.
+    pub first_response: Duration,
+    /// Decoded bytes of that first batch, which arrived during `first_response` and so are
+    /// not part of what the rest of the stream delivered.
+    pub first_bytes: u64,
+}
+
 /// Run the credit-gated `DoExchange` over an already-connected client.
 ///
 /// The consumer seeds `credits` and tops up by one per consumed batch, so the
@@ -438,7 +486,7 @@ pub(crate) async fn credit_exchange(
     ticket: &ShuffleTicket,
     credits: u32,
     token: Option<&str>,
-) -> TransportResult<(Vec<RecordBatch>, Duration, Duration)> {
+) -> TransportResult<Delivery> {
     absent_as_empty(credit_exchange_shard(client, ticket, credits, token, 0, 1).await)
 }
 
@@ -448,13 +496,11 @@ pub(crate) async fn credit_exchange(
 /// consumer that knows the bucket was published -- every shuffle mapper publishes every
 /// bucket, empty ones included -- must not call this: for it an absent ticket is lost data,
 /// and reading it as empty is a short result.
-pub(crate) fn absent_as_empty(
-    out: TransportResult<(Vec<RecordBatch>, Duration, Duration)>,
-) -> TransportResult<(Vec<RecordBatch>, Duration, Duration)> {
+pub(crate) fn absent_as_empty(out: TransportResult<Delivery>) -> TransportResult<Delivery> {
     match out {
         // An unpublished ticket measures nothing: reporting its round trip as starvation
         // would tell the controller to widen a window that carried no rows.
-        Err(TransportError::MissingTicket(_)) => Ok((Vec::new(), Duration::ZERO, Duration::ZERO)),
+        Err(TransportError::MissingTicket(_)) => Ok(Delivery::default()),
         other => other,
     }
 }
@@ -478,7 +524,7 @@ pub(crate) async fn credit_exchange_shard(
     token: Option<&str>,
     shard: u32,
     nshards: u32,
-) -> TransportResult<(Vec<RecordBatch>, Duration, Duration)> {
+) -> TransportResult<Delivery> {
     credit_exchange_group_shard(client, &ticket.to_string(), credits, token, shard, nshards).await
 }
 
@@ -517,7 +563,7 @@ pub(crate) async fn credit_exchange_group_shard(
     token: Option<&str>,
     shard: u32,
     nshards: u32,
-) -> TransportResult<(Vec<RecordBatch>, Duration, Duration)> {
+) -> TransportResult<Delivery> {
     match credit_exchange_inner(client, name, credits, token, shard, nshards).await {
         // Typed rather than resolved here: whether an absent bucket is "empty" or "lost" is
         // the caller's knowledge, not the wire's. The server names every missing ticket of a
@@ -536,7 +582,7 @@ async fn credit_exchange_inner(
     token: Option<&str>,
     shard: u32,
     nshards: u32,
-) -> TransportResult<(Vec<RecordBatch>, Duration, Duration)> {
+) -> TransportResult<Delivery> {
     let credits = credits.max(1);
     let ticket_str = name.to_string();
 
@@ -570,8 +616,30 @@ async fn credit_exchange_inner(
     let request_stream = tokio_stream::wrappers::ReceiverStream::new(grant_rx)
         .map(Ok::<_, arrow_flight::error::FlightError>);
 
-    let mut response = client.do_exchange(request_stream).await?;
+    // Bounded like the waits between batches. The response headers only arrive once the
+    // producer has looked the ticket up, so a peer that accepts the connection and then hangs
+    // would otherwise block the reducer here, before the loop's own timeout ever starts.
+    let idle = crate::fetch_idle_timeout();
+    let started = std::time::Instant::now();
+    let response = tokio::time::timeout(idle, client.do_exchange(request_stream))
+        .await
+        .map_err(|_| TransportError::IdleTimeout(idle))??;
+    drain_credited(response, grant_tx, credits, started).await
+}
 
+/// Read `response` to its end, granting credits back as batches are consumed.
+///
+/// Separate from the request so the loop's fault handling can be tested against a stream that
+/// fails on cue, which a real connection cannot be made to do reliably.
+async fn drain_credited<S>(
+    mut response: S,
+    grant_tx: tokio::sync::mpsc::Sender<FlightData>,
+    credits: u32,
+    started: std::time::Instant,
+) -> TransportResult<Delivery>
+where
+    S: futures::Stream<Item = Result<RecordBatch, arrow_flight::error::FlightError>> + Unpin,
+{
     // Consume the producer's data stream, replenishing credits in *low-watermark
     // batches* rather than one grant per batch. A grant is a control message on the
     // exchange stream (an mpsc send + a wire frame + a producer-side wakeup and
@@ -588,21 +656,19 @@ async fn credit_exchange_inner(
     // after every batch the moment the accumulator crosses the low watermark, and the
     // watermark is <= half the window, so a blocked producer is always released by the
     // slots the consumer is still draining (see the crate's flow-control tests).
-    let started = std::time::Instant::now();
     let refill_at = (credits / 2).max(1);
     let mut pending: u32 = 0;
-    let mut batches = Vec::new();
-    // How long this consumer sat with nothing to do, waiting for the producer. Accumulated
-    // across the whole stream and handed back so the credit controller can ask the only
-    // question that decides a window's width: was the wire ever the thing we were waiting on?
-    // Near zero means the producer stayed ahead and more credits buy buffering rather than
-    // throughput; a large share means the window is below the channel's bandwidth-delay
-    // product and widening it will fill the link.
-    let mut starved = Duration::ZERO;
-    // Time from issuing the request to the first frame coming back: one full round trip, and
-    // the sample the `RTprop` min-filter is built from. Measured here rather than inferred
-    // because this is the only place both ends of it are visible.
-    let mut first_response = Duration::ZERO;
+    let mut granting = true;
+    let mut out = Delivery::default();
+    // `starved` is how long this consumer sat waiting for the producer between batches. It is
+    // handed back so the credit controller can ask the only question that decides a window's
+    // width: was the wire ever the thing we were waiting on? Near zero means the producer
+    // stayed ahead and more credits buy buffering rather than throughput. A large share means
+    // the window is below the channel's bandwidth-delay product.
+    //
+    // The wait for the *first* batch is kept apart. It is a full round trip whatever the
+    // window is, and counting it made every one-batch bucket look wholly starved, which grew
+    // the window on exactly the shuffles it could not help.
     let mut seen_first = false;
     loop {
         // Idle timeout: a hung/dead peer must not block the reducer forever.
@@ -618,42 +684,147 @@ async fn credit_exchange_inner(
         let batch = match next {
             Ok(res) => {
                 let waited = waiting.elapsed();
-                starved += waited;
-                if !seen_first {
+                let res = res?;
+                if seen_first {
+                    out.timing.starved += waited;
+                } else {
                     seen_first = true;
-                    first_response = started.elapsed();
+                    out.timing.first_response = started.elapsed();
+                    out.timing.first_bytes = res.as_ref().map_or(0, bc_arrow::batch_slice_bytes);
                 }
-                res?
+                res
             }
             Err(_) => return Err(TransportError::IdleTimeout(idle)),
         };
         let Some(batch) = batch else { break };
-        batches.push(batch);
+        out.batches.push(batch);
         // A slot freed. Grant back in bulk once we've drained the low watermark. Use
         // `send().await` rather than `try_send` so a momentarily-full control
         // channel never *drops* a grant — a dropped grant would stall the credit-gated
-        // producer. A closed channel means the producer already finished; benign.
+        // producer.
+        //
+        // **A closed channel ends the granting, never the reading.** It closes when the
+        // request half of the call is gone, which happens when the producer has finished --
+        // and also when the connection to it has died with batches still buffered here. This
+        // once stopped reading in both cases and returned what it had as the whole bucket, so
+        // a mapper lost mid-stream became a successful reduce with fewer rows. Only the
+        // response stream knows which case it is: it ends cleanly, or it yields the error.
         pending += 1;
-        if pending >= refill_at {
-            if grant_tx
-                .send(FlightData {
-                    app_metadata: encode_credits(pending).into(),
-                    ..Default::default()
-                })
-                .await
-                .is_err()
-            {
-                break;
-            }
+        if granting && pending >= refill_at {
+            let grant = FlightData {
+                app_metadata: encode_credits(pending).into(),
+                ..Default::default()
+            };
+            granting = grant_tx.send(grant).await.is_ok();
             pending = 0;
         }
     }
-    Ok((batches, starved, first_response))
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn one_row_batch() -> RecordBatch {
+        use arrow::array::Int64Array;
+        use arrow::datatypes::{DataType, Field, Schema};
+        let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
+        RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![1_i64]))]).unwrap()
+    }
+
+    /// A producer lost with batches still buffered here must surface as a fault.
+    ///
+    /// The state a killed mapper leaves: the request half is gone (the grant channel is
+    /// closed) while the response still holds decoded batches, then the connection error. The
+    /// loop used to stop at the failed grant and return the buffered batches as the bucket.
+    #[tokio::test]
+    async fn a_closed_grant_channel_never_ends_a_bucket_early() {
+        use arrow_flight::error::FlightError;
+        let batches = |n: usize| (0..n).map(|_| Ok(one_row_batch())).collect::<Vec<_>>();
+        let lost = || {
+            Err(FlightError::Tonic(Box::new(tonic::Status::unavailable(
+                "peer gone",
+            ))))
+        };
+        for credits in [1, 2, 8] {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            drop(rx);
+            let mut items = batches(5);
+            items.push(lost());
+            let got = drain_credited(
+                futures::stream::iter(items),
+                tx,
+                credits,
+                std::time::Instant::now(),
+            )
+            .await;
+            let err = got.expect_err("a truncated bucket was returned as a whole one");
+            assert_eq!(classify(&err), FetchFault::Retryable);
+
+            // The benign half: the producer finished, so every buffered batch is delivered.
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            drop(rx);
+            let got = drain_credited(
+                futures::stream::iter(batches(5)),
+                tx,
+                credits,
+                std::time::Instant::now(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.batches.len(), 5, "credits={credits}");
+        }
+    }
+
+    /// The first batch's wait is a round trip, not starvation, and its bytes are not part of
+    /// the delivery rate.
+    #[tokio::test]
+    async fn the_first_wait_is_a_round_trip_not_starvation() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let stream = Box::pin(async_stream::stream! {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            yield Ok(one_row_batch());
+        });
+        let got = drain_credited(stream, tx, 4, std::time::Instant::now())
+            .await
+            .unwrap();
+        assert!(got.timing.first_response >= Duration::from_millis(40));
+        assert!(
+            got.timing.starved < Duration::from_millis(20),
+            "{:?}",
+            got.timing
+        );
+        assert_eq!(
+            got.timing.first_bytes,
+            bc_arrow::batch_slice_bytes(&one_row_batch())
+        );
+    }
+
+    /// A host that vanishes without a reset is retryable, like one that sends it.
+    #[test]
+    fn a_vanished_host_is_retryable() {
+        use std::io::ErrorKind;
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+        ] {
+            let mut status = tonic::Status::unknown("error reading a body from connection");
+            status.set_source(Arc::new(std::io::Error::from(kind)));
+            assert_eq!(
+                classify(&TransportError::from(status)),
+                FetchFault::Retryable,
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            classify(&TransportError::from(tonic::Status::deadline_exceeded(
+                "no credit granted"
+            ))),
+            FetchFault::Retryable
+        );
+    }
 
     #[test]
     fn an_ipv6_advertise_host_is_bracketed() {

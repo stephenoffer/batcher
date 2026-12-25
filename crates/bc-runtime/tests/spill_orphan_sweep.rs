@@ -41,14 +41,19 @@ fn scratch_from_a_dead_process_is_reclaimed_and_nothing_else_is() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("root");
 
-    let orphan = plant(&root, &format!("bc-spill-{DEAD_PID}-0"));
-    let orphan2 = plant(&root, &format!("bc-spill-{DEAD_PID}-17"));
+    let me = bc_arrow::owner_tag();
+    let (scope, _) = me.split_once('-').expect("scope-pid");
+    let orphan = plant(&root, &format!("bc-spill-{scope}-{DEAD_PID}-0"));
+    let orphan2 = plant(&root, &format!("bc-spill-{scope}-{DEAD_PID}-17"));
     // A live sibling: this very process. Its scratch is in use and must survive.
-    let live = plant(&root, &format!("bc-spill-{}-999999", std::process::id()));
+    let live = plant(&root, &format!("bc-spill-{me}-999999"));
+    // Another machine under the same shared mount. Its pid means nothing in this one's process
+    // table, and reading it as dead deleted the partitions of reducers still running there.
+    let elsewhere = plant(&root, &format!("bc-spill-0000000000000000-{DEAD_PID}-0"));
     // Names the sweep did not create. It must not touch them, whatever they look like.
     let foreign = plant(&root, "someone-elses-data");
     let near_miss = plant(&root, "bc-spill-not-a-pid-0");
-    let near_miss2 = plant(&root, &format!("bc-spill-{DEAD_PID}-not-a-seq"));
+    let near_miss2 = plant(&root, &format!("bc-spill-{scope}-{DEAD_PID}-not-a-seq"));
 
     // Creating a store on this root triggers the sweep.
     let mut store = DiskSpillStore::new(root.clone(), 1).expect("spill store");
@@ -69,6 +74,10 @@ fn scratch_from_a_dead_process_is_reclaimed_and_nothing_else_is() {
         live.exists(),
         "the sweep deleted scratch belonging to a LIVE process — that corrupts a running \
          query rather than merely failing one"
+    );
+    assert!(
+        elsewhere.exists(),
+        "the sweep deleted another machine's scratch"
     );
     assert!(foreign.exists(), "the sweep deleted an unrelated directory");
     assert!(

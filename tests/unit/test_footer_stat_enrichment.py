@@ -54,6 +54,8 @@ class _FakeFS:
     def open(self, path):
         return open(path, "rb")
 
+    open_partial = open
+
 
 def _finalize(acc, schema, *, single_row_group=True):
     return _finalize_columns({"c": acc}, schema, single_row_group=single_row_group)

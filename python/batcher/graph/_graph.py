@@ -315,9 +315,9 @@ class Graph:
         if self.symmetrized:
             return self
         # An `explode` over the two endpoints rather than a `union` of the table with its
-        # reverse. The rows are the same, but an aggregate over a union cannot feed a join or
-        # a second aggregate on a cluster, and nearly every algorithm that symmetrizes does
-        # exactly that next: PageRank sums out-weight per node and joins it back.
+        # reverse. The rows are the same and the edges are read once instead of twice, and
+        # nearly every algorithm that symmetrizes aggregates and joins the result next:
+        # PageRank sums out-weight per node and joins it back.
         start = bt.col("_start")
         both = (
             self.edges.select(SRC, DST, WEIGHT, _start=bt.array(bt.col(SRC), bt.col(DST)))
@@ -459,9 +459,8 @@ def undirected_pairs(g: Graph) -> Dataset:
 
     Oriented by a swap rather than filtered on ``src < dst``: which endpoint a row names
     first carries no information in an undirected graph, so a filter would silently drop
-    every edge written larger-endpoint first. Built from the edge table directly, without
-    `to_undirected`, because that is a `union` and an aggregate over a union cannot feed a
-    further aggregate or join on a cluster.
+    every edge written larger-endpoint first. Built from the edge table directly, because
+    `to_undirected` would double every edge only for the `distinct` to halve them again.
     """
     return g.edges.select(
         _lo=bt.least(bt.col(SRC), bt.col(DST)), _hi=bt.greatest(bt.col(SRC), bt.col(DST))

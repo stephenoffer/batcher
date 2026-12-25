@@ -13,6 +13,7 @@ import dataclasses
 import pyarrow as pa
 
 from batcher._internal.errors import PlanError
+from batcher.plan.expr_ir.walk import referenced_columns
 from batcher.plan.logical import (
     Aggregate,
     Distinct,
@@ -137,6 +138,37 @@ def _single_source(plan: LogicalPlan) -> bool:
     return len(scanned_source_ids(plan)) == 1
 
 
+def reads_no_column(plan: LogicalPlan) -> bool:
+    """Whether a plan's rows depend on how many rows its one scan has, and on nothing else.
+
+    True when a `Project` of constants sits above the `Scan` with only other `Project`s and
+    `Limit`s between them: everything above that projection sees constants, so no value of the
+    scan can reach the result. Kyber leaves this shape when it folds a global aggregate whose
+    answer it already knows -- `count(*)` over a finished stage becomes a constant over
+    ``Limit(scan, 1)``.
+
+    Args:
+        plan: The plan to test.
+
+    Returns:
+        True only for that shape. A plan with more than one input is always False.
+    """
+    chain: list[LogicalPlan] = []
+    node = plan
+    while not isinstance(node, Scan):
+        inputs = children(node)
+        if len(inputs) != 1:
+            return False
+        chain.append(node)
+        node = inputs[0]
+    for op in reversed(chain):  # innermost (closest to the scan) first
+        if isinstance(op, Project) and not any(referenced_columns(i.expr) for i in op.items):
+            return True
+        if not isinstance(op, (Project, Limit)):
+            return False
+    return False
+
+
 def _relabel_single_source(plan: LogicalPlan) -> tuple[LogicalPlan, int]:
     """Rewrite a single-source subplan so its scan reads source 0; return its id."""
     ids = scanned_source_ids(plan)
@@ -205,6 +237,22 @@ def shuffle_branches(node: LogicalPlan) -> list[LogicalPlan] | None:
     first = schemas[0].arrow
     if any(s.arrow != first for s in schemas[1:]):
         return None
+    return branches
+
+
+def aggregate_branches(agg: Aggregate) -> list[LogicalPlan]:
+    """`agg`'s map-side sub-plans (`shuffle_branches`), raising where it has none.
+
+    Raises:
+        PlanError: When the input is neither a breaker-free single-source prefix nor a
+            `UNION ALL` of them, so mapping it per partition would be wrong.
+    """
+    branches = shuffle_branches(agg.input)
+    if branches is None:
+        raise PlanError(
+            "the distributed aggregate shuffle needs a breaker-free single-source map "
+            f"prefix (or a UNION ALL of them), got {type(agg.input).__name__}"
+        )
     return branches
 
 
@@ -530,8 +578,31 @@ def empty_result_table(plan: LogicalPlan, names: list[str]) -> pa.Table:
     return pa.Table.from_batches([], schema=empty_result_schema(plan, names))
 
 
+def schema_carrying(batches: list[pa.RecordBatch], plan: LogicalPlan) -> list[pa.RecordBatch]:
+    """A zero-row build side that still states its schema, or `[]` when nothing can.
+
+    The engine may return no batch at all for an empty side, and an IPC file needs one to
+    take its schema from; the plan's own type analysis answers for exactly that case.
+    """
+    if batches:
+        return [batches[0].slice(0, 0)]
+    schema = plan.available_schema()
+    if schema is None:
+        return []
+    return [pa.RecordBatch.from_pylist([], schema=schema.arrow)]
+
+
 def _empty_agg_table(agg: Aggregate) -> pa.Table:
-    """The typed, zero-row result of an aggregate that saw no rows."""
+    """The typed result of an aggregate that saw no rows: zero rows, or one for a keyless one.
+
+    `SELECT count(*)` over nothing is one row, so a keyless aggregate is computed over an empty
+    input. Returning zero rows made a distributed global aggregate over a semi join that
+    matched nothing answer with no row at all.
+    """
+    if not agg.group_keys:
+        from batcher.dist.executors.partition_io import _apply_above
+
+        return _apply_above([agg], empty_result_table(agg.input, agg.input.available_columns()))
     names = [k.alias for k in agg.group_keys] + [s.alias for s in agg.aggregates]
     return empty_result_table(agg, names)
 

@@ -239,6 +239,94 @@ pub fn combine(
     partial_to_batch(group_keys, aggregates, &merged)
 }
 
+/// Folds partial-state batches as they arrive, merging when enough have gathered to pay for it.
+///
+/// Every [`combine`] re-hashes the running state, so merging on each arrival costs
+/// `arrivals x groups`: a reducer fed by a hundred mappers with disjoint keys re-hashed what
+/// it already held a hundred times. Waiting until the unmerged batches are as large as the
+/// running state makes each merge at least double it, so the total work is a small multiple
+/// of the input however many mappers there are.
+///
+/// The unmerged batches are bounded: they never exceed the running state, a floor below which
+/// a merge is not worth starting, or a ceiling that holds however large the state grows.
+/// `combine` is associative and commutative, so when the merges happen does not change the
+/// answer (floating-point sums keep the reassociation bound every arrival order already has).
+pub struct IncrementalCombine<'a> {
+    group_keys: &'a [ProjectionItem],
+    aggregates: &'a [AggregateItem],
+    running: Option<RecordBatch>,
+    pending: Vec<RecordBatch>,
+    pending_bytes: usize,
+    merges: usize,
+}
+
+impl<'a> IncrementalCombine<'a> {
+    /// Unmerged bytes always allowed, so small arrivals are merged together.
+    const FLOOR_BYTES: usize = 16 << 20;
+    /// Unmerged bytes never exceeded, whatever the running state's size.
+    const CEILING_BYTES: usize = 256 << 20;
+
+    /// A fold holding nothing yet.
+    #[must_use]
+    pub fn new(group_keys: &'a [ProjectionItem], aggregates: &'a [AggregateItem]) -> Self {
+        Self {
+            group_keys,
+            aggregates,
+            running: None,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            merges: 0,
+        }
+    }
+
+    /// Take in one arrival's partial-state batches, merging if enough are waiting.
+    pub fn push(&mut self, batches: Vec<RecordBatch>) -> Result<(), InterpError> {
+        self.pending_bytes += batches
+            .iter()
+            .map(RecordBatch::get_array_memory_size)
+            .sum::<usize>();
+        self.pending.extend(batches);
+        let running = self
+            .running
+            .as_ref()
+            .map_or(0, RecordBatch::get_array_memory_size);
+        if self.pending_bytes >= running.clamp(Self::FLOOR_BYTES, Self::CEILING_BYTES) {
+            self.merge()?;
+        }
+        Ok(())
+    }
+
+    fn merge(&mut self) -> Result<(), InterpError> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut parts = std::mem::take(&mut self.pending);
+        self.pending_bytes = 0;
+        parts.extend(self.running.take());
+        self.running = Some(combine(self.group_keys, self.aggregates, &parts)?);
+        self.merges += 1;
+        Ok(())
+    }
+
+    /// The merged partial state, or `None` if nothing arrived.
+    pub fn finish(mut self) -> Result<Option<RecordBatch>, InterpError> {
+        self.merge()?;
+        Ok(self.running)
+    }
+
+    /// The merged state finalized into output rows, or `None` if nothing arrived.
+    ///
+    /// Finalizing merges whatever is still waiting, so this costs one pass over the state
+    /// where [`Self::finish`] followed by [`combine_finalize`] costs two.
+    pub fn finish_finalized(mut self) -> Result<Option<RecordBatch>, InterpError> {
+        self.pending.extend(self.running.take());
+        if self.pending.is_empty() {
+            return Ok(None);
+        }
+        combine_finalize(self.group_keys, self.aggregates, &self.pending).map(Some)
+    }
+}
+
 /// Reduce step: merge the partial-state batches routed to one reducer and
 /// finalize them into the output schema (group aliases + aggregate aliases).
 pub fn combine_finalize(
@@ -645,6 +733,76 @@ mod tests {
             .map(|_| Arc::new(Int64Array::from(vec![1i64])) as ArrayRef)
             .collect();
         RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).unwrap()
+    }
+
+    /// `n` disjoint integer groups starting at `start`, as one mapper's partial for `sum`.
+    fn sum_partial(
+        keys: &[ProjectionItem],
+        aggs: &[AggregateItem],
+        start: i64,
+        n: i64,
+    ) -> RecordBatch {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v", DataType::Int64, true),
+        ]));
+        let k: ArrayRef = Arc::new(Int64Array::from_iter_values(start..start + n));
+        let input = RecordBatch::try_new(schema, vec![k.clone(), k]).unwrap();
+        partial_aggregate(keys, aggs, &[input]).unwrap()
+    }
+
+    /// Folding arrivals incrementally gives the one-shot answer, in far fewer merges than
+    /// arrivals. Sixty-four mappers with disjoint keys is the shape that re-hashed the whole
+    /// running state on every arrival.
+    #[test]
+    fn incremental_combine_matches_one_shot_and_merges_rarely() {
+        let (keys, aggs) = (gk("k"), vec![agg(AggFunc::Sum, Some("v"), None, None, "s")]);
+        let arrivals: Vec<_> = (0..64)
+            .map(|m| sum_partial(&keys, &aggs, m * 40_000, 40_000))
+            .collect();
+        let rows = |b: &RecordBatch| -> BTreeMap<i64, i64> {
+            let col = |i: usize| b.column(i).as_any().downcast_ref::<Int64Array>().unwrap();
+            col(0)
+                .values()
+                .iter()
+                .copied()
+                .zip(col(1).values().iter().copied())
+                .collect()
+        };
+        let want = rows(&combine_finalize(&keys, &aggs, &arrivals).unwrap());
+        assert_eq!(want.len(), 64 * 40_000);
+
+        let mut fold = IncrementalCombine::new(&keys, &aggs);
+        for a in &arrivals {
+            fold.push(vec![a.clone()]).unwrap();
+        }
+        assert!(
+            fold.merges > 0,
+            "the fixture never reached the merge threshold"
+        );
+        assert!(fold.merges <= 8, "{} merges for 64 arrivals", fold.merges);
+        let got = fold.finish_finalized().unwrap().unwrap();
+        assert!(rows(&got) == want);
+
+        // The un-finalized form is still a partial another reducer can merge.
+        let mut fold = IncrementalCombine::new(&keys, &aggs);
+        for a in &arrivals {
+            fold.push(vec![a.clone()]).unwrap();
+        }
+        let partial = fold.finish().unwrap().unwrap();
+        assert!(rows(&combine_finalize(&keys, &aggs, &[partial]).unwrap()) == want);
+    }
+
+    /// Nothing arriving is `None`, not an error: every bucket of a reducer can be empty.
+    #[test]
+    fn incremental_combine_of_nothing_is_none() {
+        let (keys, aggs) = (gk("k"), vec![agg(AggFunc::Sum, Some("v"), None, None, "s")]);
+        let fold = || IncrementalCombine::new(&keys, &aggs);
+        assert!(fold().finish().unwrap().is_none());
+        assert!(fold().finish_finalized().unwrap().is_none());
+        let mut one = fold();
+        one.push(Vec::new()).unwrap();
+        assert!(one.finish().unwrap().is_none());
     }
 
     /// A version-skewed/corrupt partial (wrong column count) from another worker is

@@ -7,6 +7,8 @@ behaviors that a live-broker test would only observe as "slow" or "quiet".
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from batcher._internal.errors import BackendError
@@ -323,6 +325,60 @@ def test_a_non_contiguous_resume_rebuilds_rather_than_reading_from_a_stale_curso
     assert _CountingBroker.built == 1
     counting_split.read_epoch(0)  # a restart from an older checkpoint -> rebuilt and seeked
     assert _CountingBroker.built == 2
+
+
+def test_a_reused_consumer_takes_the_trigger_cap_set_since_the_last_epoch(counting_split):
+    """The rate controller narrows and widens a cap between triggers. A consumer that is kept
+    across them went on polling the size it was built with, so the cap had no effect."""
+    sizes, position = [], None
+    for cap in (None, 1, None):
+        split = dataclasses.replace(counting_split, admission=cap)
+        batches, position = split.read_epoch(position)
+        sizes.append(sum(b.num_rows for b in batches))
+    assert sizes == [2, 1, 2]
+    assert _CountingBroker.built == 1  # the same consumer throughout
+
+
+class _FourPartitions(_CountingBroker):
+    format_name = "four_partitions"
+    __slots__ = ()
+
+    def _discover_partitions(self):
+        return [0, 1, 2, 3]
+
+
+def test_a_trigger_cap_is_shared_by_the_partitions_that_read_it(monkeypatch):
+    """`max_offsets_per_trigger` counts the whole trigger's rows, as in Spark. Each worker was
+    given all of it, so a topic of N partitions took N times the cap on a cluster."""
+    from batcher.io.formats.base import SOURCES
+
+    monkeypatch.setitem(SOURCES._items, "four_partitions", _FourPartitions)
+    uncapped = _FourPartitions("t", poll_size=1000)
+    assert [(s.poll_size, s.admission) for s in uncapped.splits()] == [(1000, None)] * 4
+
+    capped = _FourPartitions("t", max_offsets_per_trigger=1000, max_bytes_per_trigger=4096)
+    splits = capped.splits()
+    assert [s.admission for s in splits] == [250] * 4
+    assert [s.poll_bytes for s in splits] == [1024] * 4
+    assert [s._reader().poll_size for s in splits] == [250] * 4
+
+    capped.set_admission_limit(100)  # the controller lowers it for the next trigger
+    assert [s.admission for s in capped.admit(splits)] == [25] * 4
+    capped.set_admission_limit(5000)  # and can never raise it past what was configured
+    assert [s.admission for s in capped.admit(splits)] == [250] * 4
+    capped.set_admission_limit(2)  # a partition that reads nothing would never advance
+    assert [s.admission for s in capped.admit(splits)] == [1] * 4
+
+
+def test_the_driver_applies_a_new_cap_to_the_splits_it_remembered():
+    from batcher.dist.streaming.microbatch import DistributedRunner
+
+    source = _FourPartitions("t", poll_size=1000)
+    runner = DistributedRunner.__new__(DistributedRunner)
+    runner._source, runner._split_cache = source, None
+    assert [s.admission for s in runner._splits()] == [None] * 4
+    source.set_admission_limit(400)
+    assert [s.admission for s in runner._splits()] == [100] * 4
 
 
 def test_an_empty_epoch_reports_the_offset_it_started_from(monkeypatch):

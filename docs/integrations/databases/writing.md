@@ -209,7 +209,9 @@ is still there for a write that needs more than one statement per batch.
 
 A deadlock, a serialization failure, a lock-wait timeout or a dropped connection is the server saying "run this again". Each is retried with jittered exponential backoff. `retries=` sets how many extra attempts, and `retries=0` turns it off. Anything unrecognized is raised immediately, so a syntax error or a constraint violation fails fast instead of spending the retry budget.
 
-A retry re-runs a transaction the server already rolled back, so it starts from the state the first attempt did. The one case no retry can decide is a connection lost *after* the server committed: an upsert absorbs the repeat, an append duplicates it. Prefer a keyed mode wherever keys exist.
+A retry re-runs a transaction the server already rolled back, so it starts from the state the first attempt did. The one case no retry can decide is a commit whose answer never arrived. A keyed mode absorbs the repeat, so it is retried. An `append` would store the rows twice, so it raises `BackendError` saying the outcome is unknown.
+
+The same rule covers a worker lost during a distributed `append`. Its shard may already have committed, so Batcher raises `BackendError` rather than run it again, and rows from other shards may already be in the table. Use `staged=True`, or a keyed mode wherever keys exist, so that losing a worker costs a retry and not the write. This holds for every sink that commits per shard, including Snowflake, BigQuery, ClickHouse and the document stores.
 
 ## Bring your own connection
 

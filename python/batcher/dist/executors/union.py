@@ -14,11 +14,14 @@ either way.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pyarrow as pa
 
 from batcher.dist.executors.partition_io import _apply_above
+from batcher.dist.executors.plan_analysis import shuffle_branches
 from batcher.io.source import Source
-from batcher.plan.logical import LogicalPlan, Union
+from batcher.plan.logical import Aggregate, Distinct, LogicalPlan, Union
 
 
 def _distributed_union(
@@ -27,8 +30,16 @@ def _distributed_union(
     sources: list[Source],
     workers: int,
     transport: str,
-) -> pa.Table:
-    """Run `union` by distributing each branch and concatenating the results."""
+    *,
+    materialize: bool = True,
+    hub=None,
+    metrics_out=None,
+):
+    """Run `union` through one shuffle when it deduplicates, else branch by branch.
+
+    Returns a `pa.Table`, or a materialized source when `materialize=False` and the shuffle
+    could leave its result on the workers.
+    """
     from batcher.dist.executor import execute_distributed
 
     # UNION (distinct) IS a `Distinct` over UNION ALL, and a distinct is a group-by over every
@@ -37,9 +48,19 @@ def _distributed_union(
     # result comes back. The alternative below concatenates every branch on the driver and
     # dedups there, which is the whole of both inputs through one node and one core.
     if union.distinct:
-        deduped = _shuffled_dedup(union, sources, workers)
-        if deduped is not None:
-            return deduped if not above else _apply_above(above, deduped)
+        union_all = dataclasses.replace(union, distinct=False)
+        # A branch with its own breaker, or of another type, needs its own pass first.
+        if shuffle_branches(union_all) is not None:
+            return reduce_union(
+                above,
+                Distinct(union_all).as_aggregate(),
+                sources,
+                workers,
+                transport,
+                materialize=materialize,
+                hub=hub,
+                metrics_out=metrics_out,
+            )
 
     # Each branch scans its own source ids out of the shared `sources` list.
     tables = [execute_distributed(inp, sources, workers, transport) for inp in union.inputs]
@@ -73,30 +94,43 @@ def _concat(tables: list[pa.Table]) -> pa.Table:
         return pa.concat_tables(tables)
 
 
-def _shuffled_dedup(union: Union, sources: list[Source], workers: int) -> pa.Table | None:
-    """`union` deduplicated through the aggregate shuffle, or `None` if its shape can't.
+def reduce_union(
+    above: list[LogicalPlan],
+    agg: Aggregate,
+    sources: list[Source],
+    workers: int,
+    transport: str,
+    *,
+    materialize: bool = True,
+    hub=None,
+    metrics_out=None,
+):
+    """Run `agg` over a `UNION ALL` of map-only branches through one shuffle.
 
-    The rewrite is `UNION` → `DISTINCT(UNION ALL)` → the group-by-every-column aggregate
-    `Distinct.as_aggregate` already derives for every other dedup path, so no new semantics
-    and no distinct-specific state — the reducers run the same `partial → combine → finalize`
-    they run for a `GROUP BY`. Returns `None` when the branches are not all map-only over a
-    single source each (a branch with its own breaker still needs its own distributed pass
-    first), leaving the caller's per-branch path exactly as it was.
+    Every branch maps into the same bucket space on either transport, so this only picks the
+    transport. The disk shuffle hands paths between tasks and so needs scratch every node can
+    read. `transport` is already resolved, so a multi-node cluster arrives here on disk only
+    when the caller forced it.
     """
-    import dataclasses
+    if transport == "flight":
+        from batcher.dist.flight_aggregate import execute_aggregate_flight
 
+        return execute_aggregate_flight(
+            above,
+            agg,
+            sources,
+            workers,
+            materialize=materialize,
+            hub=hub,
+            metrics_out=metrics_out,
+        )
     from batcher.dist.executor import _require_shared_scratch
     from batcher.dist.executors.aggregate import _distributed_aggregate
-    from batcher.dist.executors.plan_analysis import shuffle_branches
-    from batcher.plan.logical import Distinct
 
-    union_all = dataclasses.replace(union, distinct=False)
-    if shuffle_branches(union_all) is None:
-        return None
-    # The disk shuffle hands paths between tasks, so it needs scratch every node can read —
-    # the same requirement, for the same reason, that the ASOF join carries.
-    _require_shared_scratch("union distinct")
-    return _distributed_aggregate([], Distinct(union_all).as_aggregate(), sources, workers)
+    _require_shared_scratch("aggregate over union")
+    return _distributed_aggregate(
+        above, agg, sources, workers, hub, materialize=materialize, metrics_out=metrics_out
+    )
 
 
 def _empty_union(union: Union) -> pa.Table:
@@ -112,7 +146,7 @@ def _dedup(table: pa.Table) -> pa.Table:
         return table
     from batcher.dist.executors.ray_runtime import _single_node
     from batcher.io.source import InMemorySource
-    from batcher.plan.logical import Distinct, Scan
+    from batcher.plan.logical import Scan
     from batcher.plan.schema import SchemaRef
 
     src = InMemorySource(table.to_batches())

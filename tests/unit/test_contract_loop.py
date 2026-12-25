@@ -192,13 +192,9 @@ def test_uncongested_rounds_grow_the_window():
 
 def test_recovery_does_not_recompute_on_the_final_round():
     from batcher._internal.errors import ResourceError
-    from batcher.carbonite.resilience.recovery import ShuffleRecovery
+    from batcher.carbonite.resilience.recovery import RecoveryPolicy, ShuffleRecovery
 
-    class _Policy:
-        max_attempts = 3
-        backoff_base_s = 0.0
-
-    recovery = ShuffleRecovery(_Policy())
+    recovery = ShuffleRecovery(RecoveryPolicy(max_attempts=3, backoff_base_s=0.0))
     recomputes: list[object] = []
 
     def attempt():

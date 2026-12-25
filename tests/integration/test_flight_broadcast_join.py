@@ -107,16 +107,35 @@ def test_broadcast_join_declines_an_oversized_build_side():
 
 
 @pytest.mark.integration
-def test_broadcast_join_with_an_empty_build_side_falls_back():
-    """An empty build side is handed back to the shuffle rather than answered here, so the
-    outer-join null extension comes from the one path that builds it from real schemas."""
-    from batcher.dist.flight_broadcast import execute_broadcast_join_flight
+@pytest.mark.parametrize("fused", [False, True], ids=["plain", "global_aggregate"])
+@pytest.mark.parametrize("how", ["inner", "left", "semi", "anti"])
+def test_an_empty_build_side_is_broadcast_not_shuffled(how, fused, monkeypatch):
+    """Declining an empty build side sent the whole probe through the shuffle to meet nothing.
 
-    left, _ = _sides()
+    `left` and `anti` owe every probe row. `inner` and `semi` owe none, and an aggregate over
+    no rows still owes its one row.
+    """
+    from batcher.dist import flight_broadcast, flight_join
+
+    left, _ = _sides(nulls=True)
     empty = pa.table({"k": pa.array([], pa.int64()), "label": pa.array([], pa.string())})
-    ds = _plan(left, empty, "left")
+    ds = _plan(left, empty, how)
     plan = dataclasses.replace(ds._plan, strategy="broadcast")
-    assert execute_broadcast_join_flight([], plan, ds._sources, workers=WORKERS) is None
+    agg = None
+    if fused:
+        ds = ds.agg(n=bt.count(), s=bt.col("lv").sum())
+        agg = dataclasses.replace(ds._plan, input=plan)
+
+    def forbidden(*_a, **_k):
+        raise AssertionError("an empty build side reached the shuffle, or read an unowed probe")
+
+    monkeypatch.setattr(flight_join, "_co_partition_join", forbidden)
+    if how in ("inner", "semi"):
+        monkeypatch.setattr(flight_broadcast, "acquire_fleet", forbidden)
+    got = flight_join.execute_join_flight([], plan, ds._sources, workers=WORKERS, fused_agg=agg)
+    expected = ds.collect(distributed=False)
+    assert got.schema.names == expected.schema.names
+    assert _rowset(got) == _rowset(expected)
 
 
 @pytest.mark.integration
@@ -156,3 +175,21 @@ def test_salting_is_withheld_from_a_finalizing_reducer():
     join = _plan(left, right, "inner")._plan
     assert salting_preserves_result(join, reducer_finalizes=False)
     assert not salting_preserves_result(join, reducer_finalizes=True)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("killed", [{2}, {1, 3}])
+def test_broadcast_join_survives_worker_loss(killed):
+    """A dead worker's probe split is joined again on a survivor.
+
+    `left` with unmatched and NULL keys, because losing a split there loses rows that exist
+    nowhere else. The gather was a bare `ray.get`, so one preemption ended the query.
+    """
+    from batcher.dist.flight_broadcast import execute_broadcast_join_flight
+
+    left, right = _sides(nulls=True)
+    ds = _plan(left, right, "left")
+    expected = ds.collect(distributed=False)
+    got = execute_broadcast_join_flight([], ds._plan, ds._sources, WORKERS, _fault_inject=killed)
+    assert got is not None and got.num_rows == expected.num_rows
+    assert _rowset(got) == _rowset(expected)

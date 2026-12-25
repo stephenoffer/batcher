@@ -16,11 +16,11 @@ Split out of `stream` so that file stays within its size budget; `stream` import
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator
 
 import pyarrow as pa
 
-from batcher._internal.hardware import available_cpu_count
 from batcher.io.source import Source
 from batcher.plan.logical import LogicalPlan
 
@@ -125,8 +125,13 @@ def iter_distributed_scan(
     output back one partition at a time — parallel reads with the driver holding only one
     partition's result. The caller guarantees the shape (`distributable_scan_source`)."""
 
+    from batcher import core
+    from batcher.dist import resolve_worker_fanout
     from batcher.dist.executors.map import stream_distributed_map
 
-    workers = num_workers or available_cpu_count()
-    for b in stream_distributed_map(plan, sources, workers):
-        yield from _rechunk(b, batch_size)
+    workers = resolve_worker_fanout(num_workers)
+    with contextlib.closing(
+        stream_distributed_map(plan, sources, workers, core.default_hub())
+    ) as batches:
+        for b in batches:
+            yield from _rechunk(b, batch_size)

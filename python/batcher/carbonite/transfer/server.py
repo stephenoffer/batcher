@@ -22,7 +22,7 @@ from batcher._internal.native import engine
 from batcher.plan.types import total_logical_bytes
 
 if TYPE_CHECKING:
-    from batcher.carbonite.transfer.tls import ShuffleTlsMaterial
+    from batcher.carbonite.transfer.tls import ClientTls, ShuffleTlsMaterial
 
 __all__ = [
     "FlightShuffleServer",
@@ -215,6 +215,10 @@ class FlightShuffleServer:
         """Evict every partition for `plan_id` at plan teardown."""
         self._srv.clear_plan(plan_id)
 
+    def clear_stage(self, plan_id: int, stage: int) -> None:
+        """Evict every partition of one ticket stage of `plan_id`."""
+        self._srv.clear_stage(plan_id, stage)
+
     def clear(self) -> None:
         """Evict every published partition on this server."""
         self._srv.clear()
@@ -388,16 +392,20 @@ class ShuffleClient:
         credits: int | None = None,
         token: str | None = None,
         required: bool = False,
+        tls: ClientTls | None = None,
     ) -> list[pa.RecordBatch]:
         """Fetch a remote partition over a credit-bounded stream on a pooled channel.
 
         `token` is the shuffle auth secret presented to an auth-gated peer. With
         `required=True` an unpublished ticket raises `RetryableShuffleError` rather than
         reading as an empty partition; use it for a ticket known to have been published.
+        `tls` dials this peer with its own settings (`tls.client_tls`) rather than the ones
+        this process was set up with.
         """
-        if credits is None:
-            return self._client.fetch(addr, str(ticket), token=token, required=required)
-        return self._client.fetch(addr, str(ticket), credits, token, required)
+        window = {} if credits is None else {"credits": credits}
+        return self._client.fetch(
+            addr, str(ticket), token=token, required=required, tls=tls, **window
+        )
 
     @property
     def connection_count(self) -> int:

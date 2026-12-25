@@ -33,7 +33,7 @@ pub(crate) struct Resolved {
     pub local: Option<std::path::PathBuf>,
 }
 
-/// Process-wide cache of built object stores, keyed by `(scheme, host, sorted-options)`.
+/// Process-wide cache of built object stores, keyed by [`store_key`].
 /// Building an S3 store resolves the credential chain — for an instance role that is an
 /// HTTP round-trip to the metadata service — and opens a connection pool, so doing it on
 /// every read (one per row-group split) dominated the read time. The store is `Send +
@@ -91,13 +91,8 @@ pub(crate) fn resolve(uri: &str) -> Result<Resolved, IoError> {
     let mut opts = store_options(&url);
     resolve_s3_region(&url, &mut opts);
     // The path within the store is per-object (not cached); the store (connection pool +
-    // resolved credentials) is keyed by scheme+host+options so it is built once and reused.
-    let key = format!(
-        "{}::{}::{:?}",
-        url.scheme(),
-        url.host_str().unwrap_or(""),
-        opts
-    );
+    // resolved credentials) is keyed by what it addresses, so it is built once and reused.
+    let key = store_key(&url, &opts);
     let url2 = url.clone();
     let store = cached_store(&key, move || {
         // `parse_url_opts` dispatches on the scheme and threads region/endpoint/credential
@@ -136,6 +131,26 @@ pub(crate) fn resolve(uri: &str) -> Result<Resolved, IoError> {
         remote,
         local,
     })
+}
+
+/// What one built store addresses, which is what its cache entry must be keyed on.
+///
+/// The host alone is not enough. Azure names the container in the URL's *userinfo*
+/// (`abfss://container@account...`), two endpoints can differ only in port, and the HTTPS
+/// forms of S3 and Azure name the bucket in the first *path* segment. Keyed on the host, the
+/// second container read in a process was served by the first one's store: the wrong file's
+/// rows where the key existed in both, a spurious 404 where it did not.
+fn store_key(url: &Url, opts: &[(String, String)]) -> String {
+    let authority = &url[..url::Position::BeforePath];
+    let bucket = match url.scheme() {
+        "http" | "https" => match object_store::ObjectStoreScheme::parse(url) {
+            // A plain web server's store covers the whole host, so its paths share one entry.
+            Ok((object_store::ObjectStoreScheme::Http, _)) | Err(_) => "",
+            Ok(_) => url.path_segments().and_then(|mut s| s.next()).unwrap_or(""),
+        },
+        _ => "",
+    };
+    format!("{authority}::{bucket}::{opts:?}")
 }
 
 /// The bucket whose region needs looking up, or `None` when it must not be asked for.
@@ -439,11 +454,86 @@ fn as_duration(value: &str) -> String {
 /// The failure this prevents is not a stale-looking answer — it is reading the new bytes
 /// with the **old row-group offsets**, which surfaces as a corrupt-file error
 /// (`Column cannot have more than one dictionary`) on a perfectly valid file.
-pub(crate) fn meta_cache(
-) -> &'static std::sync::Mutex<std::collections::HashMap<String, CachedFooter>> {
-    static C: OnceLock<std::sync::Mutex<std::collections::HashMap<String, CachedFooter>>> =
-        OnceLock::new();
-    C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+pub(crate) fn meta_cache() -> &'static Mutex<FooterCache> {
+    static C: OnceLock<Mutex<FooterCache>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(FooterCache::new(MAX_FOOTER_BYTES)))
+}
+
+/// Memory the parsed footers of one process may hold.
+///
+/// A long-lived worker otherwise keeps the footer and page index of every file it has ever
+/// read: a wide table's footer parses to megabytes, and a session fleet reads for days.
+const MAX_FOOTER_BYTES: usize = 512 << 20;
+
+/// Parsed footers by URI, bounded by the memory they hold, least recently used dropped first.
+pub(crate) struct FooterCache {
+    entries: HashMap<String, FooterEntry>,
+    held: usize,
+    max: usize,
+    clock: u64,
+}
+
+struct FooterEntry {
+    footer: CachedFooter,
+    bytes: usize,
+    used: u64,
+}
+
+impl FooterCache {
+    fn new(max: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            held: 0,
+            max,
+            clock: 0,
+        }
+    }
+
+    /// The footer cached for `uri`, marked as just used.
+    pub(crate) fn get(&mut self, uri: &str) -> Option<CachedFooter> {
+        self.clock += 1;
+        let entry = self.entries.get_mut(uri)?;
+        entry.used = self.clock;
+        Some(entry.footer.clone())
+    }
+
+    /// Cache `footer` for `uri`, making room for it if the budget is spent.
+    pub(crate) fn insert(&mut self, uri: String, footer: CachedFooter) {
+        let bytes = footer.2.metadata().memory_size();
+        self.insert_sized(uri, footer, bytes);
+    }
+
+    fn insert_sized(&mut self, uri: String, footer: CachedFooter, bytes: usize) {
+        self.clock += 1;
+        let used = self.clock;
+        let entry = FooterEntry {
+            footer,
+            bytes,
+            used,
+        };
+        if let Some(old) = self.entries.insert(uri, entry) {
+            self.held -= old.bytes;
+        }
+        self.held += bytes;
+        if self.held <= self.max {
+            return;
+        }
+        // Down to three quarters rather than to the line, so a scan over more files than fit
+        // sorts the ages once per quarter of the cache instead of once per file.
+        let mut ages: Vec<(u64, usize)> =
+            self.entries.values().map(|e| (e.used, e.bytes)).collect();
+        ages.sort_unstable();
+        let mut cutoff = 0;
+        for (age, bytes) in ages {
+            // The entry just inserted always stays, whatever its size.
+            if self.held <= self.max / 4 * 3 || age == used {
+                break;
+            }
+            self.held -= bytes;
+            cutoff = age;
+        }
+        self.entries.retain(|_, e| e.used > cutoff);
+    }
 }
 
 /// How long a remote object's validated footer is reused without asking the store again.
@@ -472,11 +562,16 @@ pub(crate) fn recently_validated(uri: &str) -> bool {
 
 /// Record that `uri`'s cached footer was just confirmed (or freshly read).
 pub(crate) fn mark_validated(uri: &str) {
-    validated()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(uri.to_string(), std::time::Instant::now());
+    let mut seen = validated().lock().unwrap_or_else(|p| p.into_inner());
+    // An entry past the window answers nothing, so the map only needs the recent ones.
+    if seen.len() >= MAX_VALIDATED {
+        seen.retain(|_, at| at.elapsed() < FOOTER_REVALIDATE_AFTER);
+    }
+    seen.insert(uri.to_string(), std::time::Instant::now());
 }
+
+/// Validation times held before the expired ones are swept out.
+const MAX_VALIDATED: usize = 16 * 1024;
 
 /// A cached Parquet footer: the object's size and [`object_version`], and its metadata.
 pub(crate) type CachedFooter = (
@@ -864,6 +959,96 @@ mod tests {
             let (_scheme, path) = object_store::ObjectStoreScheme::parse(&url).unwrap();
             assert_eq!(path.as_ref(), expected, "path for {uri}");
         }
+    }
+
+    /// Two URLs share a store only when they address the same container on the same endpoint.
+    #[test]
+    fn stores_are_keyed_by_container_and_endpoint() {
+        let key = |uri: &str| store_key(&Url::parse(uri).unwrap(), &[]);
+        for (a, b) in [
+            (
+                "abfss://bronze@acct.dfs.core.windows.net/t/part-0.parquet",
+                "abfss://silver@acct.dfs.core.windows.net/t/part-0.parquet",
+            ),
+            ("http://host:9000/t/a", "http://host:9001/t/a"),
+            (
+                "https://s3.us-east-1.amazonaws.com/one/t/a",
+                "https://s3.us-east-1.amazonaws.com/two/t/a",
+            ),
+            (
+                "https://acct.blob.core.windows.net/one/a",
+                "https://acct.blob.core.windows.net/two/a",
+            ),
+        ] {
+            assert_ne!(key(a), key(b), "{a} and {b} share a store");
+        }
+        for (a, b) in [
+            ("s3://bucket/a/x", "s3://bucket/b/y"),
+            (
+                "abfss://c@acct.dfs.core.windows.net/a",
+                "abfss://c@acct.dfs.core.windows.net/b/c",
+            ),
+            ("https://host.example/a/x", "https://host.example/b/y"),
+        ] {
+            assert_eq!(key(a), key(b), "{a} and {b} should reuse one store");
+        }
+    }
+
+    /// The same thing through the real cache: the second container gets its own store.
+    #[test]
+    fn a_second_container_is_not_served_by_the_first_ones_store() {
+        let open = |container: &str| {
+            let account = "acct.dfs.core.windows.net";
+            let key = "azure_storage_account_key=a2V5"; // base64 of "key": never sent anywhere
+            resolve(&format!("abfss://{container}@{account}/t/a.parquet?{key}"))
+                .unwrap()
+                .store
+        };
+        let bronze = open("bronze");
+        assert!(!Arc::ptr_eq(&bronze, &open("silver")));
+        assert!(Arc::ptr_eq(&bronze, &open("bronze")));
+    }
+
+    fn footer() -> CachedFooter {
+        use arrow::array::{ArrayRef, Int64Array};
+        let column: ArrayRef = Arc::new(Int64Array::from(vec![1]));
+        let batch = arrow::array::RecordBatch::try_from_iter([("a", column)]).unwrap();
+        let mut file = Vec::new();
+        let mut w = parquet::arrow::ArrowWriter::try_new(&mut file, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        let bytes = bytes::Bytes::from(file);
+        let meta =
+            parquet::arrow::arrow_reader::ArrowReaderMetadata::load(&bytes, Default::default())
+                .unwrap();
+        (bytes.len() as u64, Arc::from("v1"), meta)
+    }
+
+    /// The footer cache holds its budget and drops what was used longest ago.
+    #[test]
+    fn the_footer_cache_is_bounded_and_keeps_what_is_used() {
+        let mut cache = FooterCache::new(100);
+        let f = footer();
+        for i in 0..10 {
+            cache.insert_sized(format!("f{i}"), f.clone(), 10);
+        }
+        assert!(
+            cache.get("f0").is_some(),
+            "within budget, nothing is dropped"
+        );
+        cache.insert_sized("f10".into(), f.clone(), 10);
+        assert!(cache.held <= 100, "held {}", cache.held);
+        assert!(cache.get("f0").is_some(), "the entry just used was dropped");
+        assert!(cache.get("f1").is_none(), "the oldest entry was kept");
+        assert!(cache.get("f10").is_some());
+        // Replacing an entry does not count it twice, and an oversized one is still served.
+        let before = cache.held;
+        cache.insert_sized("f10".into(), f.clone(), 10);
+        assert_eq!(cache.held, before);
+        cache.insert_sized("big".into(), f, 1000);
+        assert!(cache.get("big").is_some());
+        let total: usize = cache.entries.values().map(|e| e.bytes).sum();
+        assert_eq!(cache.held, total);
     }
 
     /// `AWS_ALLOW_HTTP=false` must not switch plain HTTP *on*. It had, because the variable

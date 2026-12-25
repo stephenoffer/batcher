@@ -28,6 +28,20 @@ print(ft.quarantine.failure_threshold, ft.quarantine.half_life_s, ft.fail_on_unt
 The kernel ring buffer holds a node's history, not its present, so a fatal Xid from before the last device reset is still in it. A quarantine keyed on "the buffer contains a fatal code" would never release a repaired device, and the fleet would shrink with nothing in any log to explain it. So every signal is windowed: recorded failures decay over a half-life, and a quarantine expires into probation. Only a success clears one.
 :::
 
+## What runs again, and what doesn't
+
+Batcher runs work again when another attempt could succeed. The table shows which failures qualify:
+
+| What happened | What Batcher does |
+|---|---|
+| A worker or node is lost | Runs that worker's partitions again on another worker, within the retry budget. |
+| Your function raises | Raises your error, because running the function again would repeat it. |
+| Your function hits a passing condition, such as a throttled model endpoint | Tries again, within the retry budget. |
+| A worker is lost during a database `append` | Raises `BackendError`, because its rows may already be committed. |
+| A file write is interrupted | Finishes only the missing files when you run it again with `resume=True`. |
+
+{doc}`/user-guide/moving-data/writing-data` covers resuming a file write, and {doc}`/integrations/databases/writing` covers the database modes that are safe to retry.
+
 ## Check the fleet before you trust it
 
 {py:func}`bt.accelerator_problems() <batcher.accelerator_problems>` returns everything wrong with this node and its cluster as complete sentences, ready to paste into an alert. On a healthy node it returns an empty list:

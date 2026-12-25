@@ -12,7 +12,7 @@ lifecycle state, so it imports nothing from the rest of the package.
 
 from __future__ import annotations
 
-from ._barrier import _pending_window, gather_map_results, map_barrier
+from ._barrier import _pending_window, gather_map_results, iter_map_results, map_barrier
 from ._drain import draining_workers
 from ._faults import (
     _DEFAULT_PENDING_WINDOW,
@@ -53,6 +53,7 @@ __all__ = [
     "gather_map_results",
     "is_recoverable_task_failure",
     "is_worker_loss",
+    "iter_map_results",
     "kill_workers",
     "map_barrier",
     "node_ledger",

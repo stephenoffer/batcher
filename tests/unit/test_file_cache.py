@@ -9,6 +9,7 @@ read from local disk.
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import pyarrow.fs as pafs
 import pytest
@@ -360,3 +361,237 @@ def test_the_file_cache_counters_are_reachable_from_cache_stats(tmp_path):
         keys = {k for k in bt.cache_stats() if k.startswith("file_")}
 
     assert {"file_hits", "file_misses", "file_coalesced", "file_declined"} <= keys
+
+
+def _never(_dst: str) -> None:
+    raise AssertionError("fetched a file that was already on this node's disk")
+
+
+def test_another_workers_download_is_used_and_counted(tmp_path):
+    """Two processes on one node share the directory, so they share what is in it."""
+    first = FileBytesCache(str(tmp_path), max_bytes=1 << 20)
+    second = FileBytesCache(str(tmp_path), max_bytes=1 << 20)  # started before the download
+    path = first.get_or_fetch("s3://b/dim.parquet", _writer(b"x" * 100))
+
+    assert second.get_or_fetch("s3://b/dim.parquet", _never) == path
+    assert second.used_bytes == 100
+    assert second.stats()["hits"] == 1
+
+
+def test_a_restarted_worker_finds_the_cache_and_keeps_it_in_budget(tmp_path):
+    """Files from an earlier run are reused, and evicted oldest use first when over budget."""
+    old = FileBytesCache(str(tmp_path), max_bytes=1 << 20)
+    for i, name in enumerate("abc"):
+        os.utime(old.get_or_fetch(name, _writer(b"x" * 100)), ns=(i, i))
+    old.get_or_fetch("a", _never)  # used again, so "b" is now the one nobody wants
+
+    restarted = FileBytesCache(str(tmp_path), max_bytes=200)
+    assert restarted.used_bytes == 200
+    restarted.get_or_fetch("a", _never)
+    restarted.get_or_fetch("c", _never)
+    assert restarted.lookup("b") is None
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_a_dead_writers_partial_file_is_swept_and_a_live_ones_is_not(tmp_path):
+    """A killed worker's half-written file otherwise stays on the spill volume for good."""
+    import subprocess
+    import sys
+
+    from batcher._internal.paths import owner_tag
+
+    dead = subprocess.Popen([sys.executable, "-c", ""])
+    dead.wait()
+    scope = owner_tag().partition("-")[0]
+    abandoned = tmp_path / f"{'0' * 64}.tmp.{scope}-{dead.pid}.abc"
+    writing = tmp_path / f"{'1' * 64}.tmp.{owner_tag()}.abc"
+    elsewhere = tmp_path / f"{'2' * 64}.tmp.0000000000000000-{dead.pid}.abc"
+    unrelated = tmp_path / "somebody-elses-file"
+    for path in (abandoned, writing, elsewhere, unrelated):
+        path.write_bytes(b"x")
+
+    cache = FileBytesCache(str(tmp_path), max_bytes=1 << 20)
+
+    assert not abandoned.exists()
+    assert writing.exists() and unrelated.exists()
+    assert elsewhere.exists(), "a worker on another node is still downloading it"
+    assert cache.used_bytes == 0, "neither is a cache entry"
+
+
+def _remote(tmp_path, monkeypatch, data: bytes):
+    """A cacheable filesystem over a local file, counting whole-file downloads."""
+    (tmp_path / "remote").mkdir()
+    (tmp_path / "remote" / "f.bin").write_bytes(data)
+    fs = _ArrowFileSystem(pafs.LocalFileSystem(), "", atomic_rename=False, cacheable=True)
+    downloads: list[str] = []
+    real = _ArrowFileSystem._download
+    monkeypatch.setattr(
+        _ArrowFileSystem,
+        "_download",
+        lambda self, src, dst: (downloads.append(src), real(self, src, dst))[1],
+    )
+    return fs, str(tmp_path / "remote" / "f.bin"), downloads
+
+
+def _caching(tmp_path):
+    cfg = active_config()
+    memory = dataclasses.replace(cfg.memory, file_cache_dir=str(tmp_path / "cache"))
+    return config_context(dataclasses.replace(cfg, memory=memory))
+
+
+def test_a_partial_read_never_downloads_the_file(tmp_path, monkeypatch):
+    """Planning reads footers; it must not pull every file through the driver to do it."""
+    fs, path, downloads = _remote(tmp_path, monkeypatch, b"body-FOOTER")
+    with _caching(tmp_path):
+        with fs.open_partial(path) as fh:
+            fh.seek(-6, 2)
+            assert fh.read() == b"FOOTER"
+        assert downloads == []
+        with fs.open(path) as fh:  # a whole read still fills the cache...
+            assert fh.read() == b"body-FOOTER"
+        assert len(downloads) == 1
+        monkeypatch.setattr(_ArrowFileSystem, "_open_remote", _never)
+        with fs.open_partial(path) as fh:  # ...and a partial one then uses it
+            assert fh.read(4) == b"body"
+
+
+def test_a_copy_evicted_before_it_is_opened_is_read_remotely(tmp_path, monkeypatch):
+    """Another worker can delete the cached copy between the lookup and the open."""
+    fs, path, _ = _remote(tmp_path, monkeypatch, b"data")
+    monkeypatch.setattr(
+        _ArrowFileSystem, "_cached_local", lambda *_a, **_k: str(tmp_path / "evicted")
+    )
+    for opener in (fs.open, fs.open_partial):
+        with opener(path) as fh:
+            assert fh.read() == b"data"
+
+
+@pytest.fixture
+def cached_scan(tmp_path, monkeypatch):
+    """A four-row-group file behind a cacheable backend, and the paths the native reader got."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from batcher.dist.executors import scan_read
+    from batcher.io import _file_cache
+    from batcher.io.formats.structured import _parquet_native
+
+    path = str(tmp_path / "remote.parquet")
+    pq.write_table(pa.table({"a": list(range(40))}), path, row_group_size=10)
+    fs = _ArrowFileSystem(pafs.LocalFileSystem(), "", atomic_rename=True, cacheable=True)
+    monkeypatch.setattr(scan_read, "resolve_filesystem", lambda _path: fs)
+    monkeypatch.setattr(_file_cache, "_DRIVERS", (None, 0))
+    seen = []
+    real = _parquet_native.read_row_groups_filtered
+    monkeypatch.setattr(
+        _parquet_native,
+        "read_row_groups_filtered",
+        lambda uri, *rest: seen.append(uri) or real(uri, *rest),
+    )
+
+    def scan(groups, setting):
+        from batcher.dist.executors.partition_io import read_partition_descriptor
+        from batcher.io.splits import RowGroupSplit
+
+        seen.clear()
+        batches = read_partition_descriptor(
+            {
+                "splits": [RowGroupSplit(path, (g,)) for g in groups],
+                "projection": None,
+                "predicate": None,
+                "file_cache": setting,
+            }
+        )
+        rows = [v for b in batches for v in b.column("a").to_pylist()]
+        assert rows == [v for g in groups for v in range(10 * g, 10 * g + 10)]
+        return [os.path.dirname(uri) for uri in seen]
+
+    return scan, str(tmp_path), str(tmp_path / "cache")
+
+
+def test_a_worker_reads_through_the_cache_its_driver_configured(cached_scan):
+    """The native reader took the remote path whatever was configured, and no worker knew of a
+    cache set on the driver, so `file_cache_dir` did nothing for a distributed Parquet scan."""
+    scan, remote, cache = cached_scan
+    driver = (cache, 1 << 30, "elsewhere-1")
+    assert scan([0], driver) == [remote]  # a quarter of the file: not worth downloading it all
+    assert scan([0, 1, 2, 3], driver) == [cache]
+    assert scan([0], driver) == [cache]  # there now, so used for any part of the file
+    assert scan([0], (None, 0, "elsewhere-1")) == [remote]  # the next driver configured none
+
+
+def test_a_driver_reading_for_itself_is_not_configured_by_its_own_setting(cached_scan):
+    from batcher.io.filesystem import file_cache_setting, get_file_cache
+
+    scan, remote, cache = cached_scan
+    base = active_config()
+    cfg = base.replace(memory=dataclasses.replace(base.memory, file_cache_dir=cache))
+    with config_context(cfg):
+        assert scan([0, 1, 2, 3], file_cache_setting()) == [cache]
+    assert get_file_cache() is None
+    assert scan([0, 1, 2, 3], None) == [remote]
+
+
+def test_a_copy_evicted_before_the_native_read_is_read_remotely(cached_scan, monkeypatch):
+    """Another worker on the node may evict a copy once its path has been handed out."""
+    scan, _remote, cache = cached_scan
+    gone = os.path.join(cache, "evicted")
+    monkeypatch.setattr(_ArrowFileSystem, "cached_copy", lambda self, path, fetch=True: gone)
+    assert scan([0, 1, 2, 3], (cache, 1 << 30, "elsewhere-1"))[0] == cache  # tried, and the
+    # rows, which `scan` checks, came from the remote file instead.
+
+
+@pytest.mark.parametrize("size", [0, 1, 100, 101, 1_000])
+def test_a_download_reads_ranges_at_once_and_writes_them_in_order(tmp_path, monkeypatch, size):
+    """It read 1 MiB at a time, each waiting a round trip: 271 MiB from S3 took nine seconds."""
+    import threading
+
+    from batcher.io import _file_cache
+
+    monkeypatch.setattr(_file_cache, "_DOWNLOAD_RANGE", 100)
+    monkeypatch.setattr(_file_cache, "_DOWNLOADS_IN_FLIGHT", 4)
+    data = bytes(i % 251 for i in range(size))
+    (tmp_path / "remote").write_bytes(data)
+    fs = _ArrowFileSystem(pafs.LocalFileSystem(), "", atomic_rename=True, cacheable=True)
+    together = threading.Barrier(4)
+
+    class _Remote:
+        """Answers no range of the 1,000-byte file until four have been asked for."""
+
+        def __init__(self, path):
+            self._file = pafs.LocalFileSystem().open_input_file(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self._file.close()
+
+        def size(self):
+            return self._file.size()
+
+        def read_at(self, n, at):
+            if size == 1_000 and at < 800:
+                together.wait(timeout=10)
+            return self._file.read_at(n, at)
+
+    monkeypatch.setattr(
+        fs, "_fs", type("Fs", (), {"open_input_file": staticmethod(lambda path: _Remote(path))})()
+    )
+    fs._download(str(tmp_path / "remote"), str(tmp_path / "copy"))
+    assert (tmp_path / "copy").read_bytes() == data
+
+
+def test_a_short_download_is_an_error_and_not_a_short_file(tmp_path, monkeypatch):
+    class _Short:
+        __enter__ = lambda self: self  # noqa: E731
+        __exit__ = lambda self, *_exc: None  # noqa: E731
+        size = staticmethod(lambda: 10)
+        read_at = staticmethod(lambda n, at: b"12345")
+
+    fs = _ArrowFileSystem(pafs.LocalFileSystem(), "", atomic_rename=True, cacheable=True)
+    monkeypatch.setattr(
+        fs, "_fs", type("Fs", (), {"open_input_file": staticmethod(lambda path: _Short())})()
+    )
+    with pytest.raises(OSError, match="read 5 of the 10 bytes"):
+        fs._download("remote", str(tmp_path / "copy"))

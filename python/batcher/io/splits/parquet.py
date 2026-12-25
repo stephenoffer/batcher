@@ -129,7 +129,7 @@ def _read_footer(path: str, fs: Any | None = None):
         from batcher.io.filesystem import resolve_filesystem
 
         fs = resolve_filesystem(path)
-    with fs.open(path) as fh:
+    with fs.open_partial(path) as fh:
         return pq.ParquetFile(fh).metadata
 
 

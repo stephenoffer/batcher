@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import deque
 
 from batcher.dist.executors.ray_runtime.task_cost import ProcessCost, billed
+from batcher.dist.fleet.endpoint import FlightEndpoint
 from batcher.plan.logical import LogicalPlan
 from batcher.plan.types import one_batch
 
@@ -127,9 +128,8 @@ try:
             credits: int,
             target_rows: int = 0,
             cpu_workers: int | None = None,
-            token: str | None = None,
+            endpoint: FlightEndpoint | None = None,
         ) -> None:
-            from batcher.carbonite.transfer import ShuffleSession
             from batcher.dist.executors.map import _prebuild_factories, _with_inference_workers
 
             # Threads this actor runs its sub-plan with. Left at the plan's own width, a
@@ -151,12 +151,9 @@ try:
             # wants; this is where it has to be honored, because past this point the rows are
             # a Flight ticket the consumer cannot re-group across.
             self._target_rows = max(0, int(target_rows))
-            # Advertise the node's routable IP so a consumer on another host can dial
-            # this server (loopback would be unreachable cross-node).
-            host = ray.util.get_node_ip_address()
-            # The driver's shuffle secret (`dist.fleet.auth.shuffle_token`): this server is
-            # reachable on the node's routable address, so it demands what a fleet worker does.
-            self.session = ShuffleSession(credits, advertise_host=host, token=token)
+            # The driver's network settings: this server is reachable on the node's routable
+            # address, so it demands what a fleet worker's does and is encrypted when theirs is.
+            self.session = (endpoint or FlightEndpoint()).serve(credits)
             self._it = None  # iterator over the current partition's input batches
             self._pending: deque = deque()  # mapped output morsels awaiting publish
             self._inp_rest = None  # unconsumed tail of an oversized input batch

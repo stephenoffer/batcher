@@ -114,9 +114,9 @@ def test_the_hot_value_really_dominates(skewed):
 @pytest.fixture
 def no_split(monkeypatch):
     """Turn the hot-value split off, so a test can compare against the shuffle it replaced."""
-    from batcher.dist.executors import sort as sort_mod
+    from batcher.dist.executors.partition_io import sort_split
 
-    monkeypatch.setattr(sort_mod, "plan_hot_split", lambda *a, **k: None)
+    monkeypatch.setattr(sort_split, "plan_hot_split", lambda *a, **k: None)
 
 
 @pytest.mark.parametrize("descending", [False, True])
@@ -144,7 +144,8 @@ def test_a_descending_skewed_sort_is_not_split(skewed, disk_shuffle):
     assert _rows(single) == _rows(dist)
     # and the planner refuses it for every null placement
     for nulls_first in (False, True):
-        seen.append(plan_hot_split([([777.0] * 60, 1000)] * 8, [0.0, 900.0], 8, nulls_first, True))
+        grids = [([777.0] * 60, 1000)] * 8
+        seen.append(plan_hot_split(grids, [0.0, 900.0], 8, nulls_first, True, key_type=pa.int64()))
     assert seen == [None, None]
 
 
@@ -235,3 +236,117 @@ def test_a_skewed_lexical_limited_sort_selects_the_same_rows(skewed, disk_shuffl
     mapper order, or the limit keeps a different set of tied rows than one node would."""
     ds = bt.read.parquet(skewed).sort(key).limit(500)
     assert _rows(ds.collect(distributed=True, num_workers=8)) == _rows(ds.collect())
+
+
+@pytest.fixture(params=["disk", "flight"])
+def transport(request):
+    """Run on each shuffle: the two share how rows are cut, and move them differently."""
+    from batcher.config import active_config, set_config
+
+    cfg = active_config()
+    set_config(
+        dataclasses.replace(
+            cfg,
+            distributed=dataclasses.replace(
+                cfg.distributed, transport=request.param, shared_filesystem=True
+            ),
+        )
+    )
+    try:
+        yield request.param
+    finally:
+        set_config(cfg)
+
+
+@pytest.fixture
+def splits(monkeypatch):
+    """The split every distributed sort settled on, so a test can show one was made."""
+    from batcher.dist import flight_sort
+    from batcher.dist.executors import sort as disk_sort
+
+    made: list = []
+    for module in (flight_sort, disk_sort):
+
+        def watched(*args, _real=module.plan_sort_split, **kwargs):
+            split, learned = _real(*args, **kwargs)
+            made.append(split)
+            return split, learned
+
+        monkeypatch.setattr(module, "plan_sort_split", watched)
+    return made
+
+
+@pytest.mark.parametrize("lead_desc", [False, True])
+@pytest.mark.parametrize("then_desc", [False, True])
+@pytest.mark.parametrize("lead", ["k", "tk", "bk"])
+def test_a_skewed_multi_key_sort_is_divided_by_its_second_key(
+    skewed, transport, splits, lead, lead_desc, then_desc
+):
+    """`payload` is unique, so the sort has exactly one right answer and row order is exact."""
+    ds = bt.read.parquet(skewed).sort(lead, "payload", descending=[lead_desc, then_desc])
+    single = ds.collect(distributed=False)
+    dist = ds.collect(distributed=True, num_workers=8)
+
+    assert dist.to_pylist() == single.to_pylist()
+    assert [s.next_key.key_name for s in splits] == ["payload"], "the hot value was not divided"
+    assert splits[0].subs > 1
+
+
+@pytest.mark.parametrize("nulls_first", [False, True])
+@pytest.mark.parametrize("then_desc", [False, True])
+def test_a_null_second_key_keeps_its_place_within_the_hot_value(
+    skewed, transport, splits, then_desc, nulls_first
+):
+    ds = (
+        bt.read.parquet(skewed)
+        .with_columns(
+            part=bt.when(bt.col("payload") % 3 == 0).then(None).otherwise(bt.col("payload"))
+        )
+        .sort("k", "part", "payload", descending=[False, then_desc, False], nulls_first=nulls_first)
+    )
+    single = ds.collect(distributed=False)
+    dist = ds.collect(distributed=True, num_workers=8)
+    assert dist.to_pylist() == single.to_pylist()
+    assert splits[0].next_key is not None
+
+
+@pytest.mark.parametrize("lim", [137, 30_000])
+def test_a_limit_inside_the_divided_value_stops_at_the_right_row(
+    skewed, transport, splits, monkeypatch, lim
+):
+    """A limit past `_TOPN_MAX_ROWS` is cut from the range shuffle, bucket by bucket in order."""
+    from batcher.dist import executor
+
+    monkeypatch.setattr(executor, "_TOPN_MAX_ROWS", 0)
+    ds = bt.read.parquet(skewed).sort("k", "payload").limit(lim)
+    assert (
+        ds.collect(distributed=True, num_workers=8).to_pylist()
+        == ds.collect(distributed=False).to_pylist()
+    )
+    assert splits[0].next_key is not None, "the hot value was not divided"
+
+
+def test_distinct_ids_that_share_a_double_come_back_in_order(tmp_path_factory, transport, splits):
+    """Keys are routed as doubles, and above 2**53 neighbouring integers share one.
+
+    A narrow range of large ids then looked like one dominant value, and its rows were handed
+    out by mapper as if they tied: a sort on one key, returned out of order.
+    """
+    from batcher.dist.shuffle_io import shared_scratch_root
+
+    root = shared_scratch_root()
+    base = (
+        os.path.join(root, f"big_ids_{os.getpid()}_{transport}")
+        if root
+        else str(tmp_path_factory.mktemp("big_ids"))
+    )
+    os.makedirs(base, exist_ok=True)
+    rng = np.random.default_rng(5)
+    for i in range(8):
+        ids = 10**18 + rng.integers(0, 100, 4_000)
+        pq.write_table(pa.table({"id": ids}), os.path.join(base, f"ids_{i}.parquet"))
+
+    ds = bt.read.parquet(base).sort("id")
+    dist = ds.collect(distributed=True, num_workers=4).column("id").to_pylist()
+    assert dist == ds.collect(distributed=False).column("id").to_pylist()
+    assert len(splits) == 1, "the sort did not take the range shuffle"

@@ -209,7 +209,7 @@ class TestDrainReadsAreCached:
 
         class _Ray:
             @staticmethod
-            def get(refs):
+            def get(refs, timeout=None):
                 return list(refs)
 
         monkeypatch.setitem(__import__("sys").modules, "ray", _Ray)
@@ -233,10 +233,62 @@ class TestDrainReadsAreCached:
 
         class _Ray:
             @staticmethod
-            def get(refs):
+            def get(refs, timeout=None):
                 return list(refs)
 
         monkeypatch.setitem(__import__("sys").modules, "ray", _Ray)
         _drain._reset_drain_caches()
         assert _drain._worker_node_ids([_Handle("n1")], 1) == ["n1"]
         assert _drain._worker_node_ids([_Handle("n2")], 1) == ["n2"]
+
+
+def test_a_worker_that_never_answers_does_not_hold_up_the_drain_check(monkeypatch):
+    """A machine that stopped responding is not a drain notice, and is waited for once.
+
+    The check runs from inside the shuffle barrier. Without a limit, one silent worker held
+    the barrier until Ray declared its machine dead.
+    """
+    import dataclasses
+    import sys
+
+    from batcher.config import Config, config_context
+    from batcher.dist.executors.ray_runtime.policies import _drain
+
+    waits: list[float | None] = []
+
+    class _Actor:
+        def __init__(self, answer):
+            self.is_draining = self
+            self._answer = answer
+
+        def remote(self):
+            return self
+
+    class _Ray:
+        @staticmethod
+        def wait(refs, num_returns, timeout=None):
+            waits.append(timeout)
+            done = [r for r in refs if r._answer is not None]
+            return done, [r for r in refs if r._answer is None]
+
+        @staticmethod
+        def get(ref, timeout=None):
+            assert ref._answer is not None, "blocked on a worker that never answers"
+            if isinstance(ref._answer, Exception):
+                raise ref._answer
+            return ref._answer
+
+    monkeypatch.setitem(sys.modules, "ray", _Ray)
+    monkeypatch.setattr(_drain, "_nodes_draining", lambda actors, workers: set())
+    monkeypatch.setattr(_drain, "_quarantined_workers", lambda workers: set())
+    spot = Config().replace(
+        distributed=dataclasses.replace(Config().distributed, resilience="spot")
+    )
+    _drain._reset_drain_caches()
+    fleet = [_Actor(False), _Actor(None), _Actor(True), _Actor(RuntimeError("gone"))]
+    try:
+        with config_context(spot):
+            assert _drain.draining_workers(fleet, len(fleet)) == {2, 3}
+    finally:
+        _drain._reset_drain_caches()
+    assert len(waits) == 1 and waits[0] is not None and waits[0] > 0

@@ -43,14 +43,13 @@ Footers and schemas are held against each file's identity: its path, size and mo
 :::
 
 A worker also keeps the batches it decoded, so a repeated query against the same files
-skips both the fetch and the decode. That cache is per worker process and bounded by
-`BATCHER_SCAN_CACHE_FRACTION` of the worker's memory (0.3 by default), or set outright with
-`BATCHER_SCAN_CACHE_BYTES`. It is why a second run of the same query is faster than the
+skips both the fetch and the decode. That cache is per worker process.
+`BATCHER_SCAN_CACHE_FRACTION` of the node's memory (0.3 by default), divided by the node's CPU count, bounds each one, so a 16-CPU node with 64 GB gives a worker about 1.2 GB. Set `BATCHER_SCAN_CACHE_BYTES` to give each worker a fixed size instead. It is why a second run of the same query is faster than the
 first, and why a benchmark that reports only its best-of-N is measuring a warm read.
 
 The figure puts those pieces on one read path:
 
-![The read path of a distributed scan. On the driver, reading footers and schemas gives row counts, byte sizes and column bounds, and the result is cached per file identity, meaning path, size and modification time, so a second query over the same files reuses it. The driver hands splits to a scan task on a worker. The task first looks up the worker scan cache of decoded batches, sized at 0.3 of worker memory. On a hit, the batches go straight to the downstream operators with no fetch and no decode. On a miss, the task keeps up to 32 reads in flight, set by BATCHER_SCAN_PREFETCH, sending GET requests to object storage such as S3, GCS or Azure and receiving bytes back. The bytes are decoded and yielded in file order, so downstream operators can't tell the reads overlapped, and the decoded batches are also kept in the scan cache for the next run. Latency, not bandwidth, caps the scan, and the window keeps a task to a few files in memory.](/_static/diagrams/object_storage_read_path.svg)
+![The read path of a distributed scan. On the driver, reading footers and schemas gives row counts, byte sizes and column bounds, and the result is cached per file identity, meaning path, size and modification time, so a second query over the same files reuses it. The driver hands splits to a scan task on a worker. The task first looks up the worker scan cache of decoded batches, sized at 0.3 of the node's memory divided by its CPU count. On a hit, the batches go straight to the downstream operators with no fetch and no decode. On a miss, the task keeps up to 32 reads in flight, set by BATCHER_SCAN_PREFETCH, sending GET requests to object storage such as S3, GCS or Azure and receiving bytes back. The bytes are decoded and yielded in file order, so downstream operators can't tell the reads overlapped, and the decoded batches are also kept in the scan cache for the next run. Latency, not bandwidth, caps the scan, and the window keeps a task to a few files in memory.](/_static/diagrams/object_storage_read_path.svg)
 
 ## Meeting the worker that holds your cache
 

@@ -64,14 +64,16 @@ A reducer fetching a bucket has three possible sources, and it picks the cheapes
 :::{dropdown} The shared-memory mirror
 The shared-memory file is a second copy of the bucket in tmpfs. `ShuffleSession._shm_mirror_ok()` skips it under memory pressure (`SPILL` or worse) and on a worker that shares its node with no other worker, where it has no possible reader. A skipped mirror is harmless: the shared-memory read misses and the fetch falls back to Flight with the same batches.
 
-The mirror is charged to the worker's cgroup and stays until the plan is torn down (`clear_plan`). `ShuffleSession.stats()` reports it as `bytes_mirrored_shm`, and buckets the gate declined as `shm_mirrors_skipped`. The mmap read is zero-copy: `read_mmap_zero_copy` wraps the mapping as an Arrow `Buffer::from_custom_allocation`.
+The mirror is charged to the worker's cgroup and is freed with the bucket it copies. `ShuffleSession.stats()` reports it as `bytes_mirrored_shm`, and buckets the gate declined as `shm_mirrors_skipped`. The mmap read is zero-copy: `read_mmap_zero_copy` wraps the mapping as an Arrow `Buffer::from_custom_allocation`.
 :::
 
 ## The Flight server
 
 Each worker process hosts one Flight server. `bc_transport::ShuffleExchange::bind_tls` binds `0.0.0.0:0` over a shared `Arc<PartitionStore>` and advertises `{node_ip}:{port}`. Only `do_exchange` is on the production path; every other Flight method returns `unimplemented`. It serves one query's buckets to one query's reducers.
 
-A published bucket is held in the worker's heap until a reducer fetches it, and nobody reserved it, so the store keeps a running byte total and gives memory back two ways, spilling the largest buckets first to local Arrow IPC:
+A fetched bucket isn't freed straight away, because its reducer's worker might die and the bucket would be needed again. Batcher frees buckets at two points. When a stage's result stays on the workers for the next stage to read, its map output is dropped as soon as every reducer has finished (`dist/fleet/eviction.py::evict_stages`). Everything else goes when the query ends (`evict_plan`).
+
+Until then a published bucket sits in the worker's heap, and nobody reserved it. The store keeps a running byte total and gives memory back two ways, spilling the largest buckets first to local Arrow IPC:
 
 - **A cap.** `carbonite/policies/flow_control.py::shuffle_store_cap` sets it per worker at a quarter of the memory envelope, never above `memory.hard_limit` of it.
 - **Cooperative spilling.** When an operator can't get a reservation, the {doc}`buffer pool </architecture/deep-dives/memory/buffer-pool>` asks the store to yield first. Published output is finished work, so spilling it costs one re-read.
@@ -111,6 +113,8 @@ The reducer's gather, `crates/bc-py/src/shuffle/gather.rs::drive`, works in four
 1. Each remote fetch tries shared memory for a same-host peer, then Flight. With `distributed.shuffle_replication` above 1, replica addresses follow the primary, so a lost mapper is re-fetched rather than recomputed.
 1. Arriving batches fold into a running partial *in Rust* (`gather_combine`) or concatenate (`gather_concat`), so the reducer never materializes every mapper's bucket as a Python object.
 
+Arrow addresses a string column with 32-bit offsets, so one batch holds at most 2 GiB of text. A group-by with long, mostly distinct keys can pass that on one worker. The map side therefore starts another partial once the running one reaches 1 GiB (`BATCHER_MAX_PARTIAL_BYTES`), and a reducer whose merged groups wouldn't fit in one batch hashes its bucket again into smaller ones and returns several batches. On a cluster wide enough for a combiner tree, a combiner whose merge wouldn't fit passes on several partials instead of one. Equal keys always land in the same smaller bucket, so the groups are unchanged. Both shuffles use the same code, `dist/executors/partition_io/folds.py`.
+
 Holding the stream count fixed and packing by bytes makes the transfer rate width-independent: a cluster of `W` workers makes `W^2` buckets, and one stream per bucket would tie the rate to the cluster's width rather than the link. On one 25 Gbps link, the run recorded in [`benchmarks/BENCHMARK_RESULTS.md`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/BENCHMARK_RESULTS.md) (2026-08-29, [`benchmarks/cluster/carbonite/bucket_shape.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/cluster/carbonite/bucket_shape.py)) puts the uncompressed wire at 2,684 MiB/s, 86% of line rate, and LZ4 at 2.67x on that data.
 
 Folding in Rust keeps the join reducer's intermediate out of Python. On TPC-H sf10 that intermediate is 3.75M rows and roughly 106 MB per reducer, and `execute_plan_aggregated` runs the join and folds the aggregate inside the engine.
@@ -138,9 +142,13 @@ A single reducer's inbound rate is bounded by its NIC; the scaling is in the agg
 
 An exchange of `m` mappers and `r` reducers opens `m x r` streams, so the reducer count is sized from the data rather than the fleet. `aggregate_reducer_count` sizes an aggregate from its group count, and `row_shuffle_reducer_count` sizes a join, sort or window from its rows. Measured on a 64-worker fleet, a 64-group aggregate given one reducer per worker spent 302 ms moving a few kilobytes through 4,096 streams, against 91 ms through one. Measure a given cluster shape with [`benchmarks/cluster/carbonite/xnode.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/cluster/carbonite/xnode.py).
 
+### One shuffle for a union
+
+A `union(distinct=True)`, an `intersect`, an `except_`, and a `group_by` over a union each reduce several inputs at once. When every input is a plain read with filters and projections, they all map into the same shuffle: each input is partitioned and mapped under its own sub-plan, and a key reaches the same reducer whichever input it came from. The inputs are never concatenated on the driver. An input with its own aggregate, join, sort or limit runs first, as a stage of its own. A union whose inputs have different column types is still concatenated on the driver before it is reduced.
+
 ## The disk alternative
 
-`distributed.transport` takes three settings, resolved by `resolve_transport` in `dist/executors/ray_runtime/lifecycle.py`:
+`distributed.transport` takes three settings, resolved by `resolve_transport` in `dist/executors/ray_runtime/readiness.py`:
 
 - `"flight"` forces the network shuffle. `"auto"` chooses it whenever the cluster has more than one node.
 - `"disk"` forces the Arrow IPC file shuffle, where only paths pass through Ray. `"auto"` chooses it on a single node, where there's no gRPC and the page cache does the work, and whenever `distributed.shared_filesystem` is set.
@@ -155,7 +163,7 @@ Before the disk shuffle runs on more than one node, `dist/shuffle_io.py::verify_
 
 Two independent layers protect the shuffle:
 
-- A shuffle token, `distributed.shuffle_token` or `BATCHER_SHUFFLE_TOKEN`, checked in constant time against `path[1]` before any data is served. It's one shared secret for the fleet, authenticating membership rather than a principal or a query, and it is read when the fleet is spawned. With neither set, `dist/fleet/auth.py` draws a random one once per driver process, so a fleet's servers never run open. A reader with no shuffle session of its own, the driver or a plain Ray task reading a `FlightFetchSplit`, presents the token the split carries.
+- A shuffle token, `distributed.shuffle_token` or `BATCHER_SHUFFLE_TOKEN`, checked in constant time against `path[1]` before any data is served. It's one shared secret for the fleet, authenticating membership rather than a principal or a query, and it is read when the fleet is spawned. A query borrows a warm fleet only when its own token and TLS settings match the fleet's. With neither set, `dist/fleet/auth.py` draws a random one once per driver process, so a fleet's servers never run open. A reader with no shuffle session of its own, the driver or a plain Ray task reading a `FlightFetchSplit`, presents the token the split carries.
 - `distributed.tls`, through {py:class}`ShuffleTlsConfig <batcher.config.config.ShuffleTlsConfig>`, with `require_client_auth` for mutual TLS. It's off by default.
 
 `distributed.require_secure_shuffle=True` makes a plaintext fleet a startup failure: spawning one with TLS off raises {py:exc}`ConfigError <batcher.ConfigError>` before any worker is spawned.

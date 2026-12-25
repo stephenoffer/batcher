@@ -33,9 +33,12 @@ import json
 from typing import Any
 
 from batcher._internal.logging import note_suppressed
+from batcher.plan.expr_ir import Col
+from batcher.plan.logical import LogicalPlan, Project, Projection
 
 __all__ = [
     "grid_kind_of",
+    "key_sample_stage",
     "load_learned_grids",
     "persist_grids",
     "sort_grid_kind",
@@ -50,6 +53,37 @@ _SORT_NAMESPACE = "dist.sort_grid"
 # already pinned and the rest is storage. Kept well above a typical fleet so the common
 # case stores everything it measured.
 _MAX_GRIDS = 256
+
+
+def key_sample_stage(map_plan: LogicalPlan, keys: list[str], parts: list) -> tuple[str, list]:
+    """The map stage cut down to what sampling its keys needs: its IR and its partitions.
+
+    The sample returns a few dozen floats per partition, and it ran the whole map prefix over
+    every column the sort carries to get them, so the first pass of a cold sort over a wide
+    table read as much as the second. A column store reads one column without the others.
+
+    Args:
+        map_plan: The sort's map prefix over source 0.
+        keys: The columns to keep, all of them produced by `map_plan`.
+        parts: The partition descriptors the map stage reads.
+
+    Returns:
+        The IR to sample with, and a descriptor per partition over the same rows.
+    """
+    from batcher.dist.executors.partition_io import source_pushdown
+    from batcher.kyber.rules.projections import rewrite_projection
+
+    only_keys = tuple(Projection(alias=k, expr=Col(k)) for k in dict.fromkeys(keys))
+    plan = rewrite_projection(Project(map_plan, only_keys))
+    projection, predicate = source_pushdown(plan, 0)
+    if projection is not None:
+        # An in-memory or on-disk partition is written already, so its read stays as it is.
+        narrowed = {"projection": projection, "predicate": predicate}
+        parts = [
+            {**part, **narrowed} if isinstance(part, dict) and "splits" in part else part
+            for part in parts
+        ]
+    return json.dumps(plan.to_ir()), parts
 
 
 def sort_shape_key(map_ir: str, key_name: str, key_identity: str | None = None) -> str:

@@ -20,6 +20,7 @@ they live here as the single source of truth.
 from __future__ import annotations
 
 import collections
+import contextvars
 import functools
 import os
 import threading
@@ -29,7 +30,7 @@ from batcher._internal.hardware.memory import machine_memory_bytes
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
 from batcher.config.env import env_float, env_int
-from batcher.io.filesystem import resolve_filesystem
+from batcher.io.filesystem import get_file_cache, resolve_filesystem
 from batcher.io.source.readahead import native_read_depth, projected_rg_bytes
 from batcher.io.source.readahead import ordered_concurrent as _ordered_concurrent
 from batcher.io.splits import Split
@@ -484,17 +485,18 @@ def _native_scan_batches(splits, projection, predicate=None):
     # read/compute overlap) instead of materializing its whole partition.
     units: list[tuple[str, list[int]]] = []
     for path, rgs in by_file.items():
-        uri = _native_uri(path)
         ordered = sorted(set(rgs))
         for i in range(0, len(ordered), _NATIVE_RG_WINDOW):
-            units.append((uri, ordered[i : i + _NATIVE_RG_WINDOW]))
+            units.append((path, ordered[i : i + _NATIVE_RG_WINDOW]))
+    uris: dict[str, str] = {}
 
     def _read_window(unit: tuple[str, list[int]]):
-        uri, window = unit
-        batches = _parquet_native.read_row_groups_filtered(uri, window, cols, predicate, batch_rows)
-        if batches is None:  # native unavailable/failed → fall back to pyarrow
-            raise _NativeUnavailable
-        return batches
+        path, window = unit
+        if path not in uris:  # here, not up front: with a disk cache on, this downloads the file
+            uris[path] = _local_copy(path, len(set(by_file[path]))) or _native_uri(path)
+        return _parquet_native.read_row_groups_filtered(
+            uris[path], window, cols, predicate, batch_rows
+        )
 
     def _gen():
         """The windows, read CONCURRENTLY and yielded in file order.
@@ -522,9 +524,20 @@ def _native_scan_batches(splits, projection, predicate=None):
         entirely — which is why a warm best-of-N benchmark moves far less. See
         `benchmarks/BENCHMARK_RESULTS.md` for the cold/warm split.
         """
-        for batches in _ordered_concurrent(
-            units, _read_window, _native_read_depth(units, splits, cols)
-        ):
+        # Under the caller's config, which a pool thread starts without: it names the disk cache.
+        context = contextvars.copy_context()
+        reads = _ordered_concurrent(
+            units,
+            lambda unit: context.copy().run(_read_window, unit),
+            _native_read_depth(units, splits, cols),
+        )
+        for i, ((path, window), batches) in enumerate(zip(units, reads, strict=True)):
+            if batches is None:
+                if i == 0:  # nothing delivered yet, so the whole scan can go to pyarrow
+                    raise _NativeUnavailable
+                # Earlier windows are already downstream, so only this one is read again. If
+                # pyarrow fails too, its error says why, and is classified for a task retry.
+                batches = RowGroupSplit(path, tuple(window)).read(cols, predicate)
             yield from batches
 
     # Probe the first read eagerly so a failure falls back to pyarrow instead of yielding
@@ -587,6 +600,21 @@ def _native_uri(path: str) -> str:
     return f"{path}{sep}region={region}"
 
 
+def _local_copy(path: str, wanted_groups: int) -> str | None:
+    """The disk-cache copy of `path` for the native reader, or None to read it where it is.
+
+    Downloads the file only for a caller reading at least half of its row groups. A large file
+    is split over many workers, and each would otherwise fetch all of it to read its own part.
+    A copy that is already there is used whoever asks.
+    """
+    if get_file_cache() is None:
+        return None
+    from batcher.io.splits.parquet import _parquet_footer
+
+    fetch = 2 * wanted_groups >= _parquet_footer(path).num_row_groups
+    return resolve_filesystem(path).cached_copy(path, fetch=fetch)
+
+
 def _dataset_scan_batches(splits, projection, predicate):
     """A streaming pyarrow dataset scanner over `splits` as Parquet fragments, or `None`
     when `_scannable_fragments` declines them OR the scan can't be built (caller then falls
@@ -606,8 +634,8 @@ def _dataset_scan_batches(splits, projection, predicate):
         ensure_io_threads()  # lift the 8-thread S3 read cap (shared with the single-node path)
         fsw = resolve_filesystem(fragments[0][0])
         pafs = getattr(fsw, "_fs", None)
-        if pafs is None:
-            return None
+        if pafs is None or fsw.native_read_target(fragments[0][0]) is None:
+            return None  # no pyarrow filesystem, or a disk cache only the per-split read uses
         fmt = pads.ParquetFileFormat(
             default_fragment_scan_options=pads.ParquetFragmentScanOptions(pre_buffer=True)
         )

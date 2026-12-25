@@ -31,6 +31,11 @@ if TYPE_CHECKING:  # the loop's shared state, defined by the module that drives 
     from batcher.dist.streaming.pipeline.schedule import _Context
 
 
+def is_below(path: tuple, prefix: tuple) -> bool:
+    """Whether `path` names a morsel derived from `prefix`."""
+    return len(path) > len(prefix) and path[: len(prefix)] == prefix
+
+
 def _probe(pool) -> dict:
     from batcher.dist.streaming.consumers import probe_consumer_hosts
 
@@ -66,6 +71,38 @@ def _grow_stage(ctx: _Context, k: int) -> None:
     ctx.addr_of.update(_probe_addrs([fresh]))
 
 
+def _retire(ctx: _Context, actor) -> None:
+    """Mark `actor` lost and make it true.
+
+    Ray also reports an actor it cannot reach *for now*, and a producer is given up on when its
+    call raises. Either is still a live process holding its CPUs or its device, and the
+    replacement asks for the same ones.
+    """
+    ctx.dead.add(actor)
+    with contextlib.suppress(Exception):
+        ray.kill(actor)
+
+
+def _on_probe(ctx: _Context, probe_inflight: dict, ref, loss_errors) -> None:
+    """Retry a morsel whose fetch failed, or recover its holder if that is what was lost."""
+    k, record, retry = probe_inflight.pop(ref)
+    holder, path = retry[2], retry[3]
+    try:
+        ray.get(ref)
+    except loss_errors as exc:
+        _lose_holder(ctx, holder, k - 1, exc=exc)
+    if ctx.morsels.get(path) is record:
+        ctx.ready[k].append(retry)
+
+
+def _lose_holder(ctx: _Context, holder, k: int, *, exc) -> None:
+    """Recover a stage-`k` actor found dead while its published morsels were still being read."""
+    if k == 0:
+        _lose_producer(ctx, holder, exc=exc)
+    else:
+        _replace_actor(ctx, holder, k)
+
+
 def _replace_actor(ctx: _Context, dead_actor, k: int) -> None:
     """Drop a lost stage-`k` actor, void what it was holding, and spawn a replacement.
 
@@ -77,7 +114,7 @@ def _replace_actor(ctx: _Context, dead_actor, k: int) -> None:
     """
     if dead_actor in ctx.dead:
         return
-    ctx.dead.add(dead_actor)
+    _retire(ctx, dead_actor)
     while dead_actor in ctx.free[k]:
         ctx.free[k].remove(dead_actor)  # every slot of it, not just the first
     with contextlib.suppress(ValueError):
@@ -99,18 +136,14 @@ def _replace_actor(ctx: _Context, dead_actor, k: int) -> None:
 
 def _void_published_by(ctx: _Context, dead_actor, k: int) -> None:
     """Forget every morsel a lost relay published and re-queue the parents that produced them."""
-    replay: dict[tuple, tuple] = {}
-    for path in ctx.morsels.paths_held_by(dead_actor):
-        record = ctx.morsels.pop(path)
-        parent = record["parent"]
-        if parent is not None and parent in ctx.morsels:
-            replay[parent] = ()
-    for entry in [e for e in ctx.ready[k + 1] if e[2] is dead_actor]:
-        ctx.ready[k + 1].remove(entry)
-    for parent in replay:
+    held = [ctx.morsels.get(path) for path in ctx.morsels.paths_held_by(dead_actor)]
+    for parent in {record["parent"] for record in held}:
         record = ctx.morsels.get(parent)
         if record is None:
             continue
+        # All of the parent's subtree, not only the lost actor's part of it: the replay
+        # produces every child again, including the ones that had already moved up.
+        _void_below(ctx, parent)
         record["pending"] = None
         holder = record["holder"]
         ctx.ready[k].append((ctx.addr_of.get(holder), record["ticket"], holder, parent, 0))
@@ -125,7 +158,7 @@ def _lose_producer(ctx: _Context, dead_producer, *, exc) -> None:
     """
     if dead_producer in ctx.dead:
         return
-    ctx.dead.add(dead_producer)
+    _retire(ctx, dead_producer)
     with contextlib.suppress(ValueError):
         ctx.free[0].remove(dead_producer)
     with contextlib.suppress(ValueError):
@@ -133,7 +166,7 @@ def _lose_producer(ctx: _Context, dead_producer, *, exc) -> None:
     st = ctx.state.pop(dead_producer, None)
     if st is not None:
         pidx = st["pidx"]
-        _void_partition(ctx, pidx)
+        _void_below(ctx, (pidx,))
         ctx.part_attempts[pidx] = ctx.part_attempts.get(pidx, 0) + 1
         if ctx.part_attempts[pidx] > ctx.max_attempts:
             raise exc  # a partition that keeps killing its producer is not recoverable
@@ -148,13 +181,24 @@ def _lose_producer(ctx: _Context, dead_producer, *, exc) -> None:
     ctx.free[0].append(fresh)
 
 
-def _void_partition(ctx: _Context, pidx: int) -> None:
-    """Drop every morsel descended from partition `pidx`, wherever it is waiting."""
-    for path in ctx.morsels.paths_under_partition(pidx):
+def _void_below(ctx: _Context, prefix: tuple) -> None:
+    """Drop everything derived from `prefix`: what is published, what is queued, what is done.
+
+    A call still running on one of these morsels is left to finish. Its result no longer
+    matches the record it was dispatched with, so `_on_work` discards it.
+    """
+    for path in ctx.morsels.paths_below(prefix):
         record = ctx.morsels.pop(path)
         holder = record["holder"]
+        if holder in ctx.dead:
+            continue
+        with contextlib.suppress(Exception):
+            holder.release.remote(record["ticket"])
         if record["parent"] is not None:
             ctx.outstanding[holder] = max(0, ctx.outstanding.get(holder, 0) - 1)
-    for k in range(1, len(ctx.pools)):
-        for entry in [e for e in ctx.ready[k] if e[3] and e[3][0] == pidx]:
-            ctx.ready[k].remove(entry)
+    for queue in ctx.ready:
+        kept = [entry for entry in queue if not is_below(entry[3], prefix)]
+        queue.clear()
+        queue.extend(kept)
+    for path in [p for p in ctx.results if is_below(p, prefix)]:
+        del ctx.results[path]

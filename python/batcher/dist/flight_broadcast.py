@@ -1,4 +1,4 @@
-"""Broadcast (replicated build side) equi-join on the Flight transport — no exchange.
+"""Broadcast (replicated build side) join on the Flight transport — no exchange.
 
 The co-partition shuffle (`flight_join`) moves **both** sides across the network so equal
 keys meet on one reducer. When the build side is small enough to replicate, that is the
@@ -13,11 +13,13 @@ The shape is map-only: the build side is materialized once on the driver, put in
 object store once, and each worker joins **its own** probe split against the whole of it.
 Nothing is shuffled, so nothing is O(probe bytes) on the network — which is also what
 makes it scale with workers rather than flatten out.
+
+Nothing here reads the join *condition*, so an inequality join (`RangeJoin`) takes the same
+path. It is the only distributed form that join has, since there is no key to co-partition on.
 """
 
 from __future__ import annotations
 
-import contextlib
 import itertools
 import json
 from collections.abc import Callable
@@ -26,10 +28,14 @@ import pyarrow as pa
 
 from batcher._internal.logging import note_suppressed
 from batcher._internal.native import engine
-from batcher.dist.executors.join import _byte_chunks
 from batcher.dist.executors.partition_io import partition_descriptors, source_pushdown
-from batcher.dist.executors.plan_analysis import empty_result_table
-from batcher.dist.executors.ray_runtime import engine_config_json
+from batcher.dist.executors.partition_io.folds import _byte_chunks
+from batcher.dist.executors.plan_analysis import (
+    _empty_agg_table,
+    empty_result_table,
+    schema_carrying,
+)
+from batcher.dist.executors.ray_runtime import engine_config_json, kill_workers, map_barrier
 from batcher.dist.executors.ray_runtime.metering import drain_worker_metrics
 from batcher.dist.fleet import acquire_fleet, borrows_session_fleet, release_fleet
 from batcher.dist.fleet.plan_id import next_result_stage
@@ -37,8 +43,8 @@ from batcher.dist.flight_aggregate import _shuffle_credits
 from batcher.dist.flight_worker import current_plan_id
 from batcher.io.source import Source
 from batcher.plan.distribution import BROADCAST_SAFE_JOINS
-from batcher.plan.ir_specs import agg_spec_json, task_scan_ir
-from batcher.plan.logical import Aggregate, Join, LogicalPlan, Scan
+from batcher.plan.ir_specs import agg_spec_json, binary_task_ir
+from batcher.plan.logical import Aggregate, Join, LogicalPlan, RangeJoin, Scan
 from batcher.plan.types import retained_bytes, total_retained_bytes
 
 __all__ = ["broadcast_eligible", "execute_broadcast_join_flight", "stream_probe_join"]
@@ -77,7 +83,7 @@ class BroadcastOutputTooLarge(Exception):
     """A probe task's joined output outgrew its node, so the broadcast must not be finished.
 
     Raised on the worker and caught on the driver, which falls back to the co-partition
-    shuffle — the same "measured re-check beats an estimate" contract `_materialize_build_side`
+    shuffle — the same "measured re-check beats an estimate" contract `materialize_build_side`
     applies to the *build* side, extended to the side nothing was checking.
     """
 
@@ -192,7 +198,7 @@ def stream_probe_join(
     # 87.7 GB and 85.9 GB, and Ray OOM-killed the node at 179 of 184 GB.
     #
     # Bounded rather than restructured: publishing incrementally would change the worker
-    # protocol, and the useful property here is the one `_materialize_build_side` already
+    # protocol, and the useful property here is the one `materialize_build_side` already
     # states — an over-budget broadcast should cost a fallback to the shuffle, never a
     # cluster-wide OOM. Going over raises, the driver catches it, and the co-partition path
     # (which streams both sides) answers the query instead.
@@ -329,9 +335,16 @@ def _memory_short() -> bool:
     return reading is not None and reading[0] < 2 * reading[1]
 
 
+def _key_columns(join: Join | RangeJoin) -> tuple[set[str], set[str]]:
+    """The `(left, right)` columns the join's condition reads."""
+    if isinstance(join, RangeJoin):
+        return {c.left_key for c in join.conditions}, {c.right_key for c in join.conditions}
+    return set(join.left_keys), set(join.right_keys)
+
+
 def execute_broadcast_join_flight(
     above: list[LogicalPlan],
-    join: Join,
+    join: Join | RangeJoin,
     sources: list[Source],
     workers: int,
     *,
@@ -339,18 +352,24 @@ def execute_broadcast_join_flight(
     materialize: bool = True,
     hub=None,
     metrics_out: list | None = None,
+    _fault_inject: set[int] | None = None,
 ):
     """Replicate the build side to every worker and join each probe split in place.
 
-    Returns `None` when the build side turns out to be empty or larger than the broadcast
-    budget, so the caller falls back to the co-partition shuffle. That guard is on the
-    **measured** side, not the planner's estimate: an under-estimate that reached the
-    replication would put a too-large relation on every worker at once, which is the one
-    way this strategy can be worse than the shuffle rather than merely no better.
+    Returns `None` when the build side turns out to be larger than the broadcast budget, or a
+    probe task's output larger than its node, so the caller falls back to the co-partition
+    shuffle. That guard is on the **measured** side, not the planner's estimate: an
+    under-estimate that reached the replication would put a too-large relation on every worker
+    at once, which is the one way this strategy can be worse than the shuffle rather than
+    merely no better.
 
     `materialize=False` leaves each worker's joined split published on its own Flight
     server and returns a `FlightMaterializedSource`, so an intermediate join in a
     multi-join query never round-trips through the driver.
+
+    An **empty** build side is replicated like any other, as a zero-row batch: `left` and
+    `anti` still owe every probe row, and shuffling the probe to say so moved a whole fact
+    table to meet nothing. `inner` and `semi` owe no rows, so they never read the probe.
 
     Args:
         above: Operators stacked above the join, re-applied to the collected result.
@@ -361,13 +380,14 @@ def execute_broadcast_join_flight(
         materialize: False to leave the result partitioned on the workers.
         hub: `FeedbackSink` the workers' measurements are recorded into, or None.
         metrics_out: When given, each worker's parsed metrics document, for the profile.
+        _fault_inject: Test hook: worker ids to kill before they are asked for anything.
 
     Returns:
         The result table, a `FlightMaterializedSource`, or None to fall back.
     """
     import ray
 
-    from batcher.dist.executor import _apply_above, _ensure_ray, _relabel_single_source
+    from batcher.dist.executor import _ensure_ray, _relabel_single_source
 
     nat = engine()
     _ensure_ray(workers)
@@ -376,24 +396,21 @@ def execute_broadcast_join_flight(
     # Carry only the columns the join output needs (plus the keys), as the shuffle path
     # does — here it shrinks what is *replicated*, so a wide dimension does not cost every
     # worker its unused columns.
-    probe_need = {o.name for o in join.output if o.side == "left"} | set(join.left_keys)
-    build_need = {o.name for o in join.output if o.side == "right"} | set(join.right_keys)
+    probe_keys, build_keys = _key_columns(join)
+    probe_need = {o.name for o in join.output if o.side == "left"} | probe_keys
+    build_need = {o.name for o in join.output if o.side == "right"} | build_keys
     probe_plan, probe_sid = _relabel_single_source(_project_join_side(join.left, probe_need))
     build_plan, build_sid = _relabel_single_source(_project_join_side(join.right, build_need))
     probe_ir = json.dumps(probe_plan.to_ir())
-    join_ir = json.dumps(
-        {
-            **join.shape_ir(),
-            "left": task_scan_ir(),
-            "right": task_scan_ir(1),
-        }
-    )
+    join_ir = json.dumps(binary_task_ir(join))
 
     # Before the fleet is acquired: a build side that turns out too large falls back to the
     # shuffle, and it should do so without having reserved the cluster first.
-    build_side = _materialize_build_side(nat, build_plan, sources[build_sid], cfg_json, workers)
+    build_side = materialize_build_side(nat, build_plan, sources[build_sid], cfg_json, workers)
     if build_side is None:
         return None
+    if join.join_type in ("inner", "semi") and not any(b.num_rows for b in build_side):
+        return _joined_table(nat, above, join, fused_agg, [])
 
     gk = aj = None
     if fused_agg is not None:
@@ -422,23 +439,21 @@ def execute_broadcast_join_flight(
         build_ref = ray.put(build_side)
         result_stage = next_result_stage() if publish else 0
         plan_id = current_plan_id()
-        refs = [
-            actors[i % len(actors)].broadcast_probe_join.remote(
-                probe_ir,
-                join_ir,
-                parts[i],
-                build_ref,
-                gk,
-                aj,
-                plan_id,
-                publish,
-                result_stage,
-                i,
+        refs = []
+
+        def launch(host: int, i: int):
+            ref = actors[host].broadcast_probe_join.remote(
+                probe_ir, join_ir, parts[i], build_ref, gk, aj, plan_id, publish, result_stage, i
             )
-            for i in range(len(parts))
-        ]
+            refs.append(ref)
+            return ref
+
+        if _fault_inject:  # test hook: workers that die before they answer
+            kill_workers(actors, _fault_inject)
         try:
-            done = ray.get(refs)
+            # The shuffle's map barrier, though nothing is shuffled: a probe split is read from
+            # its source, so one whose worker dies is joined again on another.
+            done, _dead = map_barrier(len(parts), launch, workers=workers)
         except BroadcastOutputTooLarge:
             # A probe task's joined output outgrew its node. Decline the strategy; the caller
             # runs the co-partition shuffle, which streams both sides instead of holding one
@@ -447,10 +462,8 @@ def execute_broadcast_join_flight(
             # Nor is anything learned from it: the probes that finished are the ones that fit.
             # Every probe is settled before the drain, the queued ones cancelled and the
             # running ones waited for, so none reports late and the shuffle replacing them
-            # learns as any other stage does.
-            for ref in refs:
-                with contextlib.suppress(Exception):
-                    ray.cancel(ref)
+            # learns as any other stage does. The barrier has cancelled them, and waits only
+            # a bounded time.
             ray.wait(refs, num_returns=len(refs))
             failed = settled = True
             return None
@@ -483,18 +496,27 @@ def execute_broadcast_join_flight(
         if not keep_actors:
             release_fleet(actors, pg, owns)
 
+    return _joined_table(nat, above, join, fused_agg, batches)
+
+
+def _joined_table(
+    nat,
+    above: list[LogicalPlan],
+    join: Join | RangeJoin,
+    fused_agg: Aggregate | None,
+    batches: list[pa.RecordBatch],
+) -> pa.Table:
+    """The driver's half of a collected broadcast join: close the aggregate, apply `above`."""
+    from batcher.dist.executor import _apply_above
+
     if fused_agg is not None:
+        gk, aj = agg_spec_json(fused_agg)
         # Every worker's every chunk emitted a PARTIAL: a broadcast join co-partitions
         # nothing, so one group's rows are spread over every worker and only the driver can
         # close it. The partials are `workers x chunks x groups` rows of aggregate state,
         # not the join — the whole point is that the join itself never leaves the workers.
         final = nat.combine_finalize(gk, aj, batches) if batches else None
-        keys = [k.alias for k in fused_agg.group_keys]
-        table = (
-            pa.Table.from_batches([final])
-            if final is not None
-            else empty_result_table(fused_agg, keys + [s.alias for s in fused_agg.aggregates])
-        )
+        table = pa.Table.from_batches([final]) if final is not None else _empty_agg_table(fused_agg)
         return table if not above else _apply_above(above, table)
 
     table = (
@@ -505,30 +527,46 @@ def execute_broadcast_join_flight(
     return table if not above else _apply_above(above, table)
 
 
-def _materialize_build_side(nat, build_plan, source: Source, cfg_json: str, workers: int):
-    """Read and run the build side on the driver, or None when it must not be replicated.
+def materialize_build_side(
+    nat, build_plan, source: Source, cfg_json: str, workers: int, pushdown=None
+):
+    """Read and run the build side into the driver, or None when it must not be replicated.
 
-    None means "fall back to the shuffle", for either of two reasons. An **empty** build
-    side is handed back so the caller's shuffle produces the outer-join null-extension
-    without a hand-built empty schema here. An **over-budget** one is the guard that keeps
-    this strategy safe to attempt on an estimate: the planner's byte figure can be low, and
+    None means "fall back": the side is over budget, or it is empty and its plan cannot state
+    the schema an empty broadcast has to carry. The budget is the guard that keeps this
+    strategy safe to attempt on an estimate: the planner's byte figure can be low, and
     the cost of finding out after replicating it to every worker is a cluster-wide OOM
     rather than a slow query.
 
     The over-budget answer is reached **incrementally** — see `_bounded_build_side` for why
     reading the whole relation first was costing more than the strategy it guards.
+
+    `pushdown` is the scan's `(projection, predicate)` when the caller knows a narrower one
+    than `build_plan` states by itself.
     """
     from batcher._internal.hardware import l3_cache_bytes
     from batcher.config import active_config
+    from batcher.dist.executors.aligned.hoist import build_side_from_fleet
 
-    proj, pred = source_pushdown(build_plan, 0)
+    proj, pred = source_pushdown(build_plan, 0) if pushdown is None else pushdown
     # The same number the planner used to mark this join broadcast, asked again against
     # the side that was actually read. Kyber decides on an estimate; this is the measured
     # re-check, so a low estimate costs a fallback rather than a cluster-wide OOM.
     budget = active_config().optimizer.resolved_broadcast_max_bytes(l3_cache_bytes(), workers)
-    rows = _bounded_build_side(nat, build_plan, source, proj, pred, cfg_json, budget)
-    if rows is None or not any(b.num_rows for b in rows):
+    rows = build_side_from_fleet(
+        build_plan,
+        source,
+        proj,
+        lambda: _splittable_build_reads(build_plan, source),
+        workers,
+        budget,
+    )
+    if rows is None:
+        rows = _bounded_build_side(nat, build_plan, source, proj, pred, cfg_json, budget)
+    if rows is None:
         return None
+    if not any(b.num_rows for b in rows):
+        return schema_carrying(rows, build_plan) or None
     if total_retained_bytes(rows) > budget:
         return None
     return rows
@@ -662,7 +700,9 @@ def _project_join_side(side: LogicalPlan, needed: set[str]) -> LogicalPlan:
     return Project(side, tuple(Projection(alias=c, expr=Col(c)) for c in keep))
 
 
-def _join_output_schema(join: Join, lschema: pa.RecordBatch, rschema: pa.RecordBatch) -> pa.Schema:
+def _join_output_schema(
+    join: Join | RangeJoin, lschema: pa.RecordBatch, rschema: pa.RecordBatch
+) -> pa.Schema:
     """The join's output schema, for a result whose every bucket came back empty.
 
     Built from `join.output` against the two sides' probe schemas, so a

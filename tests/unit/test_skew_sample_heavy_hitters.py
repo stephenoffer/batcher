@@ -40,9 +40,9 @@ def test_the_hot_key_is_found_and_reading_stops_at_the_sample(monkeypatch):
     class Recording:
         """The engine, recording how many rows each sub-plan run is handed."""
 
-        def execute_plan(self, ir, sources, cfg):
+        def execute_plan(self, ir, sources, cfg, query_id=None):
             largest_chunk.append(sum(b.num_rows for b in sources[0]))
-            return nat.execute_plan(ir, sources, cfg)
+            return nat.execute_plan(ir, sources, cfg, query_id)
 
         def heavy_hitters(self, *args):
             return nat.heavy_hitters(*args)

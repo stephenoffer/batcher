@@ -486,6 +486,8 @@ class Writer:
         the resumability Ray Data lacks without external bookkeeping. It applies to the
         file sinks only: a `delta`/`iceberg` write is one atomic commit with nothing to
         resume, so ``resume=True`` there raises `PlanError` rather than commit twice.
+        A distributed write records how it divided its input, and a resume repeats that
+        division on any worker count, or raises `PlanError` if the input has changed.
 
         **Correctness precondition (important):** resume identifies done work by file
         *position* (``part-NNNNN``), so it is exactly-once **only when the plan is

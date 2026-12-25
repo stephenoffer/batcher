@@ -190,9 +190,12 @@ impl FlightService for FlightHandler {
 
         // The first message names the ticket (in flight_descriptor.path) and
         // may also carry an initial credit grant in app_metadata.
-        let first = inbound
-            .next()
+        //
+        // Bounded: nothing has been authenticated yet, so a peer that opens the call and sends
+        // nothing would otherwise hold a server task for as long as it kept the socket open.
+        let first = tokio::time::timeout(crate::fetch_idle_timeout(), inbound.next())
             .await
+            .map_err(|_| Status::deadline_exceeded("do_exchange: no opening message"))?
             .ok_or_else(|| Status::invalid_argument("do_exchange: empty request stream"))?
             .map_err(|e| Status::internal(format!("do_exchange: recv error: {e}")))?;
 

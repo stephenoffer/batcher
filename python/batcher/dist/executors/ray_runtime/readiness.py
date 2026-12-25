@@ -472,8 +472,11 @@ def resolve_transport(transport: str, workers: int) -> str:
     Flight (Carbonite) on a genuine multi-node cluster — the disk shuffle writes to
     a driver-local `work_dir` that worker nodes can't reach, so disk is correct only
     on a single node or a configured shared filesystem. Explicit `"flight"`/`"disk"`
-    pass through unchanged.
+    pass through unchanged. A call that leaves it `"auto"` takes `distributed.transport`, which
+    is the only way to choose for a write, since `write` has no `transport` argument.
     """
+    if transport == "auto":
+        transport = active_config().distributed.transport
     if transport == "auto":
         if active_config().distributed.shared_filesystem:
             transport = "disk"

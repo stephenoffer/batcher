@@ -35,8 +35,8 @@ from batcher.dist.executors.aligned.hoist import (
     DRIVER_READ_BYTES,
     hoist_broadcasts,
 )
-from batcher.dist.executors.aligned.local import local_broadcast, resolve_local
-from batcher.dist.executors.aligned.memory_fit import fit_units_to_cluster
+from batcher.dist.executors.aligned.local import local_broadcast, release_held, resolve_local
+from batcher.dist.executors.aligned.memory_fit import fit_units_to_cluster, room_to_prefetch
 from batcher.dist.executors.aligned.reduce import (
     prefer_hash_joins,
     push_top_n,
@@ -64,6 +64,7 @@ from batcher.dist.executors.aligned.units import (
     splits_by_piece,
 )
 from batcher.dist.executors.scan_read import planned_version
+from batcher.io.filesystem import file_cache_setting
 from batcher.io.source import Source
 from batcher.plan.expr_ir import col, lit
 from batcher.plan.logical import Filter, LogicalPlan, Scan
@@ -209,7 +210,7 @@ def run_units_here(calls: list[tuple], held: dict, empties: dict) -> list[tuple]
             inputs, in_bytes = pending.result()
             waited = time.perf_counter() - t0
             more = i + 1 < len(calls)
-            early = more and _room_to_prefetch(in_bytes)
+            early = more and room_to_prefetch(in_bytes)
             if early:
                 pending = prefetch.submit(read_unit, calls[i + 1][1], empties)
             for sid, batches in held.items():
@@ -230,33 +231,19 @@ def run_units_here(calls: list[tuple], held: dict, empties: dict) -> list[tuple]
     return results
 
 
-#: A unit's resident footprint while it is read, as a multiple of its Arrow bytes: the decoded
-#: batches plus the reader's compressed pages and decode buffers in flight.
-_READ_FOOTPRINT = 2
-
-
-def _room_to_prefetch(unit_bytes: int) -> bool:
-    """Whether reading another unit of about `unit_bytes` now keeps the node above its floor.
-
-    Prefetching hides a unit's read behind the engine's run of the one before, and costs a
-    second unit resident beside it. When the node is short, that second unit is what pushes
-    it under: TPC-H q9 at SF1000 ran two tasks per 64 GB node, each holding ~6 GB units, and
-    each grew past 30 GB before the kernel killed it. So the read waits for the current unit to
-    finish when it would not leave the engine's headroom floor (`bc_resource::headroom`) intact.
-    """
-    reading = engine().memory_headroom()
-    if reading is None:
-        return True
-    available, floor = reading
-    return available - _READ_FOOTPRINT * unit_bytes > floor
-
-
 def _run_units(
-    calls: list[tuple], held: dict, empties: dict, unit_cpus: int, slots: int, depth: int = 2
+    calls: list[tuple],
+    held: dict,
+    empties: dict,
+    unit_cpus: int,
+    slots: int,
+    depth: int = 2,
+    max_bytes: int | None = None,
 ) -> list[tuple] | None:
     """Run every unit on the cluster as pipelined Ray tasks; results come back in unit order.
 
-    None when what the units return outgrows `transfer.RESULT_BYTES`, which declines the cut.
+    None when what the units return outgrows `transfer.RESULT_BYTES`, or the `max_bytes` a
+    caller allows, which declines the cut.
 
     On a warm fleet each actor pulls the next units as it finishes some (`pull_units`), so
     a slow node takes fewer; as tasks they are dealt round-robin, so each task's units are
@@ -264,13 +251,15 @@ def _run_units(
     """
     import ray
 
+    from batcher.dist.executors.ray_runtime.policies._faults import runs_elsewhere
     from batcher.dist.fleet import (
         borrow_warm_session_fleet,
         release_session_lease,
         yield_session_fleet,
     )
 
-    held_ref = ray.put(pack_held(held, uuid.uuid4().hex))
+    packed = pack_held(held, uuid.uuid4().hex)
+    held_ref = ray.put(packed)
     # A warm shuffle fleet from an earlier query holds nearly every core of every node, as one
     # engine actor per node. Its actors run the units themselves, two calls each: as plain
     # tasks the units waited ~0.5 s per query for worker leases, and first had to tear the
@@ -280,9 +269,14 @@ def _run_units(
         if actors:
             get_logger("dist").info("aligned: units on %d warm fleet actors", len(actors))
             try:
-                return pull_on_fleet(actors, calls, depth, held_ref, empties)
-            except ray.exceptions.RayError as exc:  # a lost actor: the tasks below still run
+                return pull_on_fleet(actors, calls, depth, held_ref, empties, max_bytes)
+            except ray.exceptions.RayError as exc:
+                if not runs_elsewhere(exc):  # the unit's own failure, not a lost actor
+                    raise
                 get_logger("dist").info("aligned: fleet actors failed (%s); running as tasks", exc)
+                # Held, our own lease keeps the fleet on the cores those tasks wait for.
+                release_session_lease()
+                actors = None
         # No warm fleet: plain tasks, and a fleet that is not warm enough to use is yielded
         # when it is what stands between the units and the cores.
         yield_session_fleet(float(unit_cpus))
@@ -296,9 +290,11 @@ def _run_units(
             lambda _t, units: _aligned_units_task.options(num_cpus=unit_cpus).remote(
                 units, held_ref, empties
             ),
+            max_bytes,
         )
     finally:
         if actors:
+            release_held(actors, packed)
             release_session_lease()
 
 
@@ -309,13 +305,14 @@ def run_cut(
     hub=None,
     metrics_out=None,
     oversized: set[int] | None = None,
+    max_bytes: int | None = None,
 ) -> pa.Table | None:
     """Execute one `cut` over `sources`, or None when the files or broadcasts do not allow it.
 
     Declines before any unit runs when a source's footers do not bound its key, when its
     files do not follow the key closely enough to cut units from, or when a broadcast result
     is too large to hold on every worker; and after, when the units' results would not fit
-    on the driver.
+    on the driver, or pass `max_bytes`.
     """
     from batcher.dist.executors.plan_analysis import _empty_agg_table, empty_result_table
     from batcher.dist.executors.ray_runtime import engine_config_json, record_worker_metrics
@@ -394,6 +391,7 @@ def run_cut(
         sid: planned_version([s for group in by_file[sid].values() for s in group])
         for sid in cut.aligned
     }
+    file_cache = file_cache_setting()
     calls = []
     for unit in units:
         plan = unit_plan(body, cut, unit, sliced)
@@ -409,6 +407,7 @@ def run_cut(
                 "projection": proj,
                 "predicate": pred,
                 "version": versions[sid],
+                "file_cache": file_cache,
             }
         calls.append((json.dumps(plan.to_ir()), descs, agg_spec, cfg_json))
     hoisted = time.perf_counter()
@@ -424,11 +423,11 @@ def run_cut(
     depth = 3 if max((u.nbytes for u in units), default=0) <= _SMALL_UNITS_BYTES else 2
     if fit.memory_bytes is not None:
         depth = min(depth, fit.per_node)  # a warm actor's calls share its node's memory
-    results = _run_units(calls, held, empties, unit_cpus, slots, depth)
+    results = _run_units(calls, held, empties, unit_cpus, slots, depth, max_bytes)
     if results is None:
         get_logger("dist").info(
             "aligned: unit results outgrew the driver budget (%.1f GiB); declined a %s cut over %s",
-            result_budget() / (1 << 30),
+            result_budget(max_bytes) / (1 << 30),
             "partial-aggregate" if cut.aggregate is not None else "row-returning",
             type(cut.body).__name__,
         )

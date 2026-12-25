@@ -25,7 +25,7 @@ import os
 from typing import Any
 
 from batcher._internal.errors import IOError as _IOError
-from batcher.io._backend import _scheme
+from batcher.io._backend import _scheme, split_query
 
 __all__ = ["hive_segment", "normalize_path", "normalize_source_path"]
 
@@ -53,8 +53,11 @@ def hive_segment(name: str) -> tuple[str, str] | None:
             ('dt', '2024-01-01')
             >>> hive_segment("plain") is None
             True
+            >>> hive_segment("s3://bucket/dt=2024-01-01?region=us-east-1")
+            ('dt', '2024-01-01')
     """
-    base = name.rstrip("/").rsplit("/", 1)[-1]
+    # A URI's options (`?region=x`) are `name=value` too, and are not a directory.
+    base = split_query(name)[0].rstrip("/").rsplit("/", 1)[-1]
     if "=" not in base:
         return None
     col, _, val = base.partition("=")

@@ -46,7 +46,7 @@ class _Method:
     def __init__(self, actor: _FakeActor) -> None:
         self.actor = actor
 
-    def remote(self, _local_ir, _part, plan_id=None):
+    def remote(self, _local_ir, _part, _merge_ir, plan_id=None):
         self.actor.calls += 1
         return _Ref(self.actor.payload)
 
@@ -72,6 +72,7 @@ def topn(monkeypatch):
         return ref.payload
 
     fake.get = _get
+    fake.wait = lambda refs, num_returns=1, timeout=None: (list(refs), [])
     monkeypatch.setitem(sys.modules, "ray", fake)
 
     from batcher.dist.executors.ray_runtime.policies._topn import topn_partition
@@ -94,7 +95,7 @@ def test_a_clean_gather_never_retries(topn):
     refs = [_Ref([_Batch(3)]) for _ in range(4)]
     dead: set[int] = set()
 
-    got = topn(refs, 1, actors, "ir", [None] * 4, dead)
+    got = topn(refs, 1, actors, ("ir", "merge"), [None] * 4, dead)
 
     assert [b.num_rows for b in got] == [3]
     assert dead == set()
@@ -104,7 +105,7 @@ def test_a_clean_gather_never_retries(topn):
 def test_empty_batches_are_dropped(topn):
     """The fold concatenates, so zero-row batches are cost without content."""
     refs = [_Ref([_Batch(0), _Batch(5), _Batch(0)])]
-    got = topn(refs, 0, [_FakeActor([])], "ir", [None], set())
+    got = topn(refs, 0, [_FakeActor([])], ("ir", "merge"), [None], set())
     assert [b.num_rows for b in got] == [5]
 
 
@@ -114,7 +115,7 @@ def test_a_lost_worker_is_recomputed_on_a_survivor(topn):
     refs = [_Ref(_loss()), _Ref([_Batch(1)]), _Ref([_Batch(1)])]
     dead: set[int] = set()
 
-    got = topn(refs, 0, actors, "ir", [None] * 3, dead)
+    got = topn(refs, 0, actors, ("ir", "merge"), [None] * 3, dead)
 
     assert [b.num_rows for b in got] == [7], "partition 0 did not come back"
     assert 0 in dead, "the worker that died was not recorded as dead"
@@ -131,7 +132,7 @@ def test_a_deterministic_bug_is_raised_not_retried(topn):
     refs = [_Ref(ZeroDivisionError("bug in a projection")), _Ref([]), _Ref([])]
 
     with pytest.raises(ZeroDivisionError):
-        topn(refs, 0, actors, "ir", [None] * 3, set())
+        topn(refs, 0, actors, ("ir", "merge"), [None] * 3, set())
 
     assert sum(a.calls for a in actors) == 0, "a deterministic bug was retried"
 
@@ -143,7 +144,7 @@ def test_it_skips_workers_already_known_dead(topn):
     refs = [_Ref(_loss()), _Ref([]), _Ref([])]
     dead = {1}  # worker 1 was lost collecting an earlier partition
 
-    got = topn(refs, 0, actors, "ir", [None] * 3, dead)
+    got = topn(refs, 0, actors, ("ir", "merge"), [None] * 3, dead)
 
     assert [b.num_rows for b in got] == [2]
     assert dying.calls == 0, "a worker already known dead was asked to recompute"
@@ -160,7 +161,7 @@ def test_losing_every_worker_reports_a_resource_error(topn, monkeypatch):
     dead: set[int] = set()
 
     with pytest.raises(ResourceError, match="could not be recomputed"):
-        topn(refs, 0, actors, "ir", [None] * 3, dead)
+        topn(refs, 0, actors, ("ir", "merge"), [None] * 3, dead)
 
     assert dead == {0, 1, 2}, "every worker should have been tried and recorded"
 
@@ -179,7 +180,7 @@ def test_the_recomputed_partition_reads_its_own_split(topn):
             actor = self
 
             class _M:
-                def remote(self, local_ir, part, plan_id=None):
+                def remote(self, local_ir, part, merge_ir, plan_id=None):
                     seen.append(part)
                     actor.calls += 1
                     return _Ref(actor.payload)
@@ -189,6 +190,6 @@ def test_the_recomputed_partition_reads_its_own_split(topn):
     actors = [_FakeActor(_loss()), _Recording([_Batch(4)])]
     parts = ["split-for-0", "split-for-1"]
 
-    topn([_Ref(_loss()), _Ref([])], 0, actors, "ir", parts, set())
+    topn([_Ref(_loss()), _Ref([])], 0, actors, ("ir", "merge"), parts, set())
 
     assert seen == ["split-for-0"], f"recomputed the wrong split: {seen}"

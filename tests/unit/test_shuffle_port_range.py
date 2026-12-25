@@ -12,19 +12,19 @@ from __future__ import annotations
 import pytest
 
 from batcher._internal.errors import ConfigError
-from batcher.dist.flight_worker import _shuffle_port_range
+from batcher.dist.fleet.endpoint import parse_port_range
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(("raw", "expected"), [(None, None), ("", None), ("  ", None)])
 def test_unset_range_means_ephemeral(raw, expected):
-    assert _shuffle_port_range(raw) is expected
+    assert parse_port_range(raw) is expected
 
 
 def test_range_is_parsed():
-    assert _shuffle_port_range("40000-40100") == (40000, 40100)
-    assert _shuffle_port_range(" 40000-40100 ") == (40000, 40100)
+    assert parse_port_range("40000-40100") == (40000, 40100)
+    assert parse_port_range(" 40000-40100 ") == (40000, 40100)
 
 
 @pytest.mark.parametrize(
@@ -41,7 +41,7 @@ def test_malformed_range_raises_rather_than_falling_back(raw):
     """A typo must not degrade to an ephemeral port: that port is outside the operator's
     firewall rule, so the shuffle hangs unreachable instead of failing."""
     with pytest.raises(ConfigError):
-        _shuffle_port_range(raw)
+        parse_port_range(raw)
 
 
 def test_server_binds_inside_the_configured_range():

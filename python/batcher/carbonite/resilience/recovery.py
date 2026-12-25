@@ -51,6 +51,23 @@ class RecoveryPolicy:
     max_attempts: int = 3
     backoff_base_s: float = 0.0
 
+    def backoff_s(self, round_idx: int) -> float:
+        """How long to wait before retry `round_idx` (0 for the first).
+
+        Exponential with *equal jitter* (`half + U[0, half]`): at least half the backoff is
+        kept, while a wave of failures that happened together does not retry together.
+
+        Args:
+            round_idx: How many retries came before this one.
+
+        Returns:
+            Seconds to wait, `0.0` when backoff is off.
+        """
+        if self.backoff_base_s <= 0:
+            return 0.0
+        half = min(self.backoff_base_s * (2**round_idx), _MAX_BACKOFF_S) / 2.0
+        return half + random.uniform(0.0, half)
+
 
 class ShuffleRecovery:
     """Runs a shuffle round under recompute-on-failure, policy-bounded.
@@ -111,15 +128,11 @@ class ShuffleRecovery:
                 attempt_budget=self._policy.max_attempts,
                 failed=str(failed),
             )
-            # Exponential backoff before the next round so a flaky network/cluster
-            # is not hammered in a tight recompute→retry loop. Equal jitter
-            # (`half + U[0, half]`) keeps at least half the backoff while decorrelating
-            # a correlated preemption wave's retries, so survivors aren't stampeded by
-            # every lost reducer retrying at the same instant.
-            if self._policy.backoff_base_s > 0:
-                ceiling = min(self._policy.backoff_base_s * (2**round_idx), _MAX_BACKOFF_S)
-                half = ceiling / 2.0
-                time.sleep(half + random.uniform(0.0, half))
+            # Wait before the next round so a flaky network/cluster is not hammered in a
+            # tight recompute→retry loop, nor the survivors stampeded.
+            wait = self._policy.backoff_s(round_idx)
+            if wait > 0:
+                time.sleep(wait)
         events.publish(
             events.RECOVERY,
             name=self._label,

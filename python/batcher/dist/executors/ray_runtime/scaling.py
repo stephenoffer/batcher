@@ -92,7 +92,10 @@ _drain_cache: tuple[float, frozenset[str]] | None = None
 
 
 def _read_draining() -> frozenset[str]:
-    """A TTL-cached read of Ray's drain list; empty on any failure.
+    """The nodes Ray is draining as of now, whatever `topology_scope()` recorded.
+
+    A TTL-cached read of Ray's drain list; empty on any failure. For a caller polling for a
+    notice that arrives mid-query; one that is sizing a stage wants `draining_node_ids`.
 
     Deliberately unlocked: the worst a race does is two threads making the same GCS call and
     one overwriting the other's identical answer. A lock here would serialize every barrier

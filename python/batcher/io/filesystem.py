@@ -39,17 +39,24 @@ from batcher.config.env import env_int, truthy
 # The `FileSystem` protocol and its `pyarrow.fs` adapter live in a sibling module (the
 # interface, separate from this module's job of choosing a backend for a URI); re-exported
 # here because every caller and test imports them by this path.
-from batcher.io._backend import FileSystem, _ArrowFileSystem, _scheme
+from batcher.io._backend import FileSystem, _ArrowFileSystem, _scheme, split_query
 
 # The local-SSD read-through cache lives in a sibling module (its own responsibility);
 # re-exported here since the filesystem is its only caller and tests import it by this path.
-from batcher.io._file_cache import FileBytesCache, get_file_cache
+from batcher.io._file_cache import (
+    FileBytesCache,
+    adopt_file_cache,
+    file_cache_setting,
+    get_file_cache,
+)
 
 __all__ = [
     "FileBytesCache",
     "FileSystem",
     "LocalFileSystem",
+    "adopt_file_cache",
     "canonical_path",
+    "file_cache_setting",
     "get_file_cache",
     "local_path",
     "prune_empty_dirs",
@@ -241,15 +248,21 @@ def resolve_filesystem(
     # precisely the many-small-files tax. The FS is stateless/thread-safe and identical for
     # every object key in the same bucket + config, so it is safe to memoize (the native store
     # cache does the same). The object *path* is dropped from the key so all keys share one FS.
-    base = path.split("?", 1)[0]
-    query = path.split("?", 1)[1] if "?" in path else ""
+    base, query = split_query(path)
+    if not query and scheme in ("http", "https"):
+        # A web URL has no wildcards: its query is part of the address whatever it looks like.
+        base, _, rest = path.partition("?")
+        query = f"?{rest}" if rest else ""
     authority = base.split("://", 1)[1].split("/", 1)[0] if "://" in base else ""
-    reduced = f"{scheme}://{authority}" + (f"?{query}" if query else "")
+    reduced = f"{scheme}://{authority}{query}"
     # A dict is unhashable and would defeat the lru_cache, so it is folded into a hashable
     # tuple rather than dropping the cache — a scan still resolves the FS once, not per
     # split. Sorted so option order never splits the cache.
     options = tuple(sorted(storage_options.items())) if storage_options else ()
-    return _resolve_uri_fs(reduced, options)
+    # Secret references are resolved before the memo, so it is keyed on what they hold now.
+    # Keyed on the reference, a rotated token was never re-read: a long-lived worker went on
+    # using the expired one until it restarted.
+    return _resolve_uri_fs(reduced, tuple(_resolved_options(options)))
 
 
 def _wrap_user_filesystem(path: str, filesystem: Any) -> FileSystem:
@@ -356,7 +369,8 @@ def _resolve_uri_fs(uri: str, options: tuple[tuple[str, object], ...] = ()) -> F
     """Build (once, cached) the `pyarrow.fs` façade for an object-store `uri` reduced to
     `scheme://authority?query` (see `resolve_filesystem`).
 
-    `options` is the caller's `storage_options`, already sorted into a hashable tuple. It
+    `options` is the caller's `storage_options`, sorted into a hashable tuple with any secret
+    references already resolved. It
     reaches the two backends by different routes and that difference is the point: a native
     pyarrow backend is configured through the URI query, while an fsspec backend takes
     **keyword arguments** and would read a folded query as part of the object key. Folding for
@@ -377,8 +391,7 @@ def _resolve_uri_fs(uri: str, options: tuple[tuple[str, object], ...] = ()) -> F
     canonical_scheme = _SCHEME_ALIASES.get(scheme, scheme)
     if canonical_scheme != scheme:
         canonical_uri = f"{canonical_scheme}{uri[len(scheme) :]}"
-    resolved = _resolved_options(options)
-    native_uri = _with_query(canonical_uri, resolved)
+    native_uri = _with_query(canonical_uri, list(options))
     try:
         fs, in_path = pafs.FileSystem.from_uri(native_uri)
     except (ValueError, OSError, pa.ArrowInvalid, pa.ArrowNotImplementedError) as e:
@@ -394,12 +407,16 @@ def _resolve_uri_fs(uri: str, options: tuple[tuple[str, object], ...] = ()) -> F
             # Build it directly rather than refusing: refusing left Ceph-behind-a-proxy and
             # path-style-only deployments with no in-URI escape hatch at all.
             if canonical_scheme == "s3":
-                return _s3_with_options(native_uri)
+                return _s3_with_options(native_uri, scheme=scheme)
             raise IOError(f"unsupported option in {scheme}:// URI: {e}") from e
         # A scheme pyarrow.fs doesn't implement natively → fsspec fallback. The *original*
         # URI, without the options folded in: fsspec takes them as keyword arguments, and a
         # folded query would become part of the object key it asks for.
-        return _fsspec_backed(scheme, uri, dict(resolved))
+        return _fsspec_backed(scheme, uri, dict(options))
+    if canonical_scheme == "s3" and _rebuildable(native_uri):
+        # Rebuilt with the retry budget this engine's fan-out needs (`from_uri` takes none),
+        # in the region `from_uri` just looked up for the bucket.
+        return _s3_with_options(native_uri, scheme=scheme, region=fs.region, ambient=not options)
     path = uri
     # The prefix is `scheme://authority`; compute it from the path with any `?query`
     # (config like endpoint_override) removed, since pyarrow's in_path excludes both.
@@ -424,7 +441,12 @@ def _resolve_uri_fs(uri: str, options: tuple[tuple[str, object], ...] = ()) -> F
     canonical = _SCHEME_ALIASES.get(scheme, scheme)
     is_object_store = canonical in _OBJECT_STORE_SCHEMES
     return _ArrowFileSystem(
-        fs, prefix, atomic_rename=not is_object_store, cacheable=is_object_store, root=root
+        fs,
+        prefix,
+        atomic_rename=not is_object_store,
+        cacheable=is_object_store,
+        root=root,
+        ambient_credentials=not options and "?" not in uri,
     )
 
 
@@ -545,7 +567,23 @@ _S3_STR_OPTS = (
 )
 
 
-def _s3_with_options(uri: str) -> FileSystem:
+def _rebuildable(uri: str) -> bool:
+    """Whether `_s3_with_options` can express everything `from_uri` read for `uri`.
+
+    An endpoint from the environment, or an option only `from_uri` knows, stays with the
+    filesystem it already built: losing either would address a different store.
+    """
+    from urllib.parse import parse_qsl, urlsplit
+
+    known = (*_S3_BOOL_OPTS, *_S3_INT_OPTS, *_S3_STR_OPTS)
+    if os.environ.get("AWS_ENDPOINT_URL") or os.environ.get("AWS_ENDPOINT_URL_S3"):
+        return False
+    return all(key in known for key, _ in parse_qsl(urlsplit(uri).query))
+
+
+def _s3_with_options(
+    uri: str, *, scheme: str = "s3", region: str | None = None, ambient: bool = False
+) -> FileSystem:
     """An `S3FileSystem` built from the URI query, for options `from_uri` will not take.
 
     The on-prem escape hatch: MinIO and Ceph RGW commonly need path-style addressing
@@ -555,11 +593,15 @@ def _s3_with_options(uri: str) -> FileSystem:
     user would debug a connection that quietly used none of their settings.
 
     Every filesystem built here also gets a retry budget sized for the fan-out this engine
-    actually opens (`_S3_DEFAULT_RETRY_ATTEMPTS`), overridable with ``retry_max_attempts``."""
+    actually opens (`_S3_DEFAULT_RETRY_ATTEMPTS`), overridable with ``retry_max_attempts``.
+
+    `scheme` is how the caller spells it (`s3a` paths stay `s3a` paths), and `region` is used
+    when the URI names none. `ambient` says the caller passed no options, so
+    with no query either the filesystem rests on the environment's credentials alone."""
     from urllib.parse import parse_qsl, urlsplit
 
     parts = urlsplit(uri)
-    opts: dict[str, object] = {}
+    opts: dict[str, object] = {"region": region} if region else {}
     attempts = _S3_DEFAULT_RETRY_ATTEMPTS
     for key, value in parse_qsl(parts.query):
         if key == "retry_max_attempts":
@@ -582,7 +624,13 @@ def _s3_with_options(uri: str) -> FileSystem:
         raise IOError(f"cannot open s3:// storage with the given options: {exc}") from exc
     # A directly-constructed S3FileSystem addresses objects as `bucket/key`, so the mapping
     # is the plain `s3://` prefix strip — the same shape `from_uri` produces.
-    return _ArrowFileSystem(fs, "s3://", atomic_rename=False, cacheable=True)
+    return _ArrowFileSystem(
+        fs,
+        f"{scheme}://",
+        atomic_rename=False,
+        cacheable=True,
+        ambient_credentials=ambient and not parts.query,
+    )
 
 
 def _fsspec_backed(scheme: str, path: str, options: dict[str, str] | None = None) -> FileSystem:

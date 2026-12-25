@@ -25,13 +25,17 @@ import threading
 from concurrent import futures
 from typing import TYPE_CHECKING
 
-from batcher._internal.errors import ConfigError
+from batcher._internal.errors import ColumnOverflowError
 from batcher._internal.hardware.cpu import available_cpu_count
 from batcher._internal.logging import get_logger, log_kv, note_suppressed
 from batcher._internal.native import engine
 from batcher.carbonite.transfer import ShuffleTicket
-from batcher.carbonite.transfer.codec import resolve_codec
-from batcher.kyber.cost.fabric import measured_fabric_gbps
+from batcher.dist.fleet.endpoint import (
+    FlightTransport,
+    advertise_host,
+    install_tls,
+    shuffle_port_range,
+)
 
 if TYPE_CHECKING:
     from batcher.config import Config
@@ -125,26 +129,15 @@ def _reduce_work_dir(prefix: str, spill_dir: str | None) -> str:
     Returns:
         A fresh directory the caller owns and removes.
     """
-    import glob
-    import os
-    import shutil
     import tempfile
 
     from batcher._internal.site import local_scratch_root
+    from batcher.carbonite.spill.scratch import owned_dir
 
-    root = spill_dir or local_scratch_root() or tempfile.gettempdir()
-    # The configured root is the driver's, shipped here, and need not exist on this node;
-    # the single-node path (`carbonite.spill.scratch.scratch_dir`) creates it the same way.
-    os.makedirs(root, exist_ok=True)
-    # Named for the owning process, so a directory whose owner is gone can be recognized.
-    # A reducer killed mid-query (a fleet teardown, a lost node) never runs the cleanup
-    # that removes its directory, and on the SF1000 TPC-H suite those orphans, with the
-    # shuffle store's, filled a 145 GB worker disk until no task could start on it.
-    for stale in glob.glob(os.path.join(root, f"{prefix}*_*")):
-        owner = os.path.basename(stale)[len(prefix) :].split("_", 1)[0]
-        if owner.isdigit() and not os.path.exists(f"/proc/{owner}") and os.path.isdir("/proc"):
-            shutil.rmtree(stale, ignore_errors=True)
-    return tempfile.mkdtemp(prefix=f"{prefix}{os.getpid()}_", dir=root)
+    # A reducer killed mid-query (a fleet teardown, a lost node) never removes its directory. On
+    # the SF1000 TPC-H suite those orphans, with the shuffle store's, filled a 145 GB worker
+    # disk until no task could start on it; `owned_dir` clears them.
+    return owned_dir(spill_dir or local_scratch_root() or tempfile.gettempdir(), prefix)
 
 
 def new_plan_id() -> int:
@@ -285,14 +278,24 @@ def _combine_sources(session, gk, aj, sources, replicas=None):
     so it must be built alongside `sources` rather than indexed by worker id. A lost
     source served from a replica costs a re-fetch instead of a recompute round; only
     when every copy is gone does it raise.
+
+    Raises `ColumnOverflowError` when the merged partial would not fit in one batch.
     """
-    nat = engine()
     running, unreachable = session.gather_combine(
         gk, aj, list(sources), finalize=False, replicas=replicas
     )
     if unreachable:
-        raise nat.RetryableShuffleError(f"combiner lost sources {_lost(unreachable)}")
+        raise _combiner_lost(sources, _lost(unreachable))
     return running
+
+
+def _combiner_lost(sources, lost: list[int]) -> Exception:
+    """The error a combiner raises when it could not read `sources[i]` for each `i` in `lost`."""
+    error = engine().RetryableShuffleError(f"combiner lost sources {lost}")
+    # Indices into *this* combiner's list mean nothing to the driver; the tickets say
+    # which mapper's output has to be regenerated.
+    error.tickets = tuple(str(sources[i][1]) for i in lost)
+    return error
 
 
 try:
@@ -359,7 +362,6 @@ try:
             concurrency: int = 1,
             config: Config | None = None,
         ) -> None:
-            nat = engine()
             from batcher.carbonite.transfer import ShuffleSession
             from batcher.config import active_config
 
@@ -385,85 +387,16 @@ try:
 
                 preemption_monitor().start()
 
-            # Apply the driver's Flight transport timeouts in this worker process
-            # (it can't see the driver's config_context): bound the fetch idle gap so
-            # a dead peer is detected, and set keepalive to catch a dropped connection
-            # promptly. A long GC pause under a generous idle window is not misread as
-            # death. 0 keeps the process default.
-            # The cap on this worker's *published* shuffle output — the one large
-            # footprint Carbonite's buffer pool cannot see, since a bucket is held for a
-            # reducer rather than reserved by anyone. Above it the store spills its
-            # largest buckets to local disk and reads them back on fetch, which is
-            # result-preserving. Set before the server is created: each store captures the
-            # cap at construction so its bound cannot shift mid-query.
-            # Its spills land on the same scratch every other spill path uses — the
-            # configured `spill_dir`, else the node's measured local volume — rather than a
-            # tempdir that may be a small RAM-backed tmpfs.
-            from batcher._internal.site import local_scratch_root
-            from batcher.carbonite.policies import shuffle_store_cap
-
-            # The gather's shape and its memory bound: how many concurrent Flight streams
-            # this reducer runs across its peers, and the decoded bytes they may hold
-            # between them. Set here rather than left to the engine default so an operator
-            # can trade the two off in one place, as with every other transport tunable.
-            nat.set_flight_transport_config(
-                idle_timeout_ms,
-                keepalive_ms,
-                connections_per_peer,
-                compression,
-                shuffle_store_cap(cfg),
-                cfg.flow_control.gather_streams,
-                cfg.flow_control.gather_inflight_bytes,
-                cfg.memory.spill_dir or local_scratch_root(),
+            # Before the server is created: each store captures its cap at construction, so
+            # its bound cannot shift mid-query.
+            FlightTransport(idle_timeout_ms, keepalive_ms, connections_per_peer, compression).apply(
+                cfg
             )
-
-            # Shuffle TLS (off unless the operator mounted certs and enabled it). Read
-            # this node's mounted PEM files, install the process-wide *client* TLS for
-            # outbound fetches, and keep the *server* material to hand to the session's
-            # Flight server below. A misconfigured deployment raises here, at worker
-            # startup, rather than at the first cross-node fetch.
-            shuffle_tls = None
-            if tls_config is not None and tls_config.enabled:
-                from batcher.carbonite.transfer.tls import load_shuffle_tls
-
-                shuffle_tls = load_shuffle_tls(tls_config)
-                nat.set_flight_client_tls(
-                    shuffle_tls.ca_pem,
-                    shuffle_tls.server_name,
-                    shuffle_tls.client_cert_pem,
-                    shuffle_tls.client_key_pem,
-                )
+            # Shuffle TLS (off unless the operator mounted certs and enabled it).
+            shuffle_tls = install_tls(tls_config)
 
             self.id = worker_id
-            # The node's routable IP, so this worker's Flight server advertises a
-            # cross-node-reachable address instead of loopback (which a reducer on
-            # another host could never dial). On a single-host cluster this is the
-            # local IP and behaves like before.
-            #
-            # `BATCHER_ADVERTISE_HOST` overrides it for a topology where Ray's view of
-            # the node is not the address peers must dial: a multi-homed host whose
-            # shuffle traffic belongs on a second NIC, or a NAT'd / VPC-peered network
-            # where the reachable address is not the local one. It is read *here*, in the
-            # worker, rather than shipped from the driver, because the right value differs
-            # per node — a single driver-side setting would hand every worker one host and
-            # be wrong everywhere but one. Set it per node (pod spec, node env) and each
-            # worker advertises its own address.
-            #
-            # `prefer_fabric` is the same fix expressed once for the cluster instead of once
-            # per node: each worker resolves *its own* fabric interface address, so one
-            # setting covers a fleet whose nodes each need a different value. It is shipped
-            # from the driver rather than read from config here, because a Ray actor cannot
-            # see the driver's `config_context`. A node with no IPoIB address configured
-            # finds nothing and keeps its Ray address, so a partially-configured fleet
-            # degrades one node at a time instead of advertising an address nobody can dial.
-            import os
-
-            from batcher._internal.hardware.fabric import fabric_interface_address
-
-            advertise_host = os.environ.get("BATCHER_ADVERTISE_HOST") or ""
-            if not advertise_host and prefer_fabric:
-                advertise_host = fabric_interface_address()
-            advertise_host = advertise_host or ray.util.get_node_ip_address()
+            host = advertise_host(prefer_fabric)
             shuffle_token = token or None
             # Opt-in AIMD adaptive credits: the window adjusts to this worker's memory
             # pressure per fetch. Decided on the driver (the worker can't see the
@@ -491,7 +424,7 @@ try:
                         cfg, initial_window=credits, ceiling=credit_ceiling or None
                     ),
                     pressure=PressureMonitor(cfg),
-                    advertise_host=advertise_host,
+                    advertise_host=host,
                     token=shuffle_token,
                     shm=shm,
                     tls=shuffle_tls,
@@ -500,7 +433,7 @@ try:
             else:
                 self.session = ShuffleSession(
                     credits,
-                    advertise_host=advertise_host,
+                    advertise_host=host,
                     token=shuffle_token,
                     shm=shm,
                     tls=shuffle_tls,
@@ -785,6 +718,12 @@ try:
             _use_plan(plan_id)
             return run_units_here(calls, held, empties)
 
+        def forget_held(self, keys: list[str]) -> None:
+            """Drop the broadcasts `aligned_units` kept decoded for a run that is over."""
+            from batcher.dist.executors.aligned.local import forget_held
+
+            forget_held(keys)
+
         @ray.method(concurrency_group="control")
         def node_id(self) -> str:
             """The Ray node this worker's actor landed on — for locality routing and
@@ -807,6 +746,11 @@ try:
                 self.session.clear_plan(plan_id)
             finally:
                 _forget_plan(plan_id)
+
+        def clear_stages(self, plan_id: int, first: int, count: int) -> None:
+            """Evict what this worker published for `count` ticket stages from `first`."""
+            for stage in range(first, first + count):
+                self.session.clear_stage(plan_id, stage)
 
         @ray.method(concurrency_group="control")
         def cancel_plan(self, plan_id: int) -> bool:
@@ -862,6 +806,7 @@ try:
             from batcher.dist.executors.partition_io import (
                 iter_partition_descriptor,
                 native_partial_aggregate,
+                shard_partials,
                 streaming_partial_aggregate,
             )
 
@@ -887,8 +832,10 @@ try:
                 on_metrics=self._metrics.sink(current_plan_id()),
                 query_id=_call_cancel_key(),
             )
-            if partial is None:
-                partial = streaming_partial_aggregate(
+            if partial is not None:
+                partials = [partial]
+            else:
+                partials = streaming_partial_aggregate(
                     nat,
                     map_ir,
                     gk,
@@ -900,10 +847,7 @@ try:
                     on_metrics=self._metrics.sink(current_plan_id()),
                     query_id=_call_cancel_key(),
                 )
-            if n_keys == 0:
-                buckets = [[partial]]
-            else:
-                buckets = nat.partition_batches([partial], list(range(n_keys)), n_reducers)
+            buckets = shard_partials(nat, partials, n_keys, n_reducers)
             # Publish EVERY bucket, empty included: then a reducer's failed fetch can
             # only mean a lost worker, never a legitimately empty bucket — the clean
             # signal the recompute loop keys on. Record each bucket's bytes for
@@ -1012,21 +956,28 @@ try:
                 # (fan-in-bounded) and merge in memory when it fits the envelope, else
                 # grace-partition out of core — the flight arm of "spill, never crash".
                 return self._bounded_reduce(gk, aj, sources, replicas)
-            payload, unreachable = self.session.gather_combine(
-                gk, aj, sources, finalize=True, replicas=replicas
-            )
+            try:
+                payload, unreachable = self.session.gather_combine(
+                    gk, aj, sources, finalize=True, replicas=replicas
+                )
+            except ColumnOverflowError:
+                return self._bounded_reduce(gk, aj, sources, replicas)
             if unreachable:
                 return ("retry", _lost(unreachable))
-            return ("ok", payload)
+            return ("ok", None if payload is None else [payload])
 
-        def _bounded_reduce(self, gk, aj, sources, replicas):
+        def _bounded_reduce(self, gk, aj, sources, replicas, finalize=True):
             """Memory-bounded aggregate reduce: spill each mapper's partial to disk (never
             holding the whole assembled bucket), then merge in memory if it fits the budget
-            or grace-partition out of core if not. Result-identical to `gather_combine`."""
-            import os
+            or grace-partition out of core if not. Result-identical to `gather_combine`.
+
+            Without `finalize` the payload is merged partials, for a combiner to pass on."""
             import shutil
 
-            from batcher.dist.shuffle_io import read_ipc
+            from batcher.dist.executors.partition_io import (
+                combine_partial_files,
+                reduce_partial_files,
+            )
 
             nat = engine()
             budget, sdir, codec = self._reduce_budget()
@@ -1037,42 +988,11 @@ try:
                     return ("retry", _lost(unreachable))
                 if not paths:
                     return ("ok", None)
-                # On-disk IPC is uncompressed here, so its size ≈ the in-memory partials: when
-                # the whole bucket fits the envelope, fold it in memory (bounded, one file at a
-                # time); otherwise grace-partition the merge out of core.
-                on_disk = sum(os.path.getsize(p) for p in paths if os.path.exists(p))
-                if on_disk <= budget:
-                    running = None
-                    for p in paths:
-                        # Drop 0-row partials, not just absent files. An empty bucket is the
-                        # identity for `combine` (mergeable algebra), so folding one in cannot
-                        # change the answer -- but it does put a 0-row batch into the
-                        # concatenation `combine` performs, and a staged empty batch read back
-                        # from `gather_to_files` reaches the bulk string-concat path with an
-                        # offset window it cannot honor:
-                        #
-                        #     panicked at bc-runtime/src/gather.rs:147
-                        #     range start index 18446744073520397944 out of range for slice of
-                        #     length 0
-                        #
-                        # (that index is a negative `i32` offset widened to `usize`.) The
-                        # guard was invisible while a keyed aggregate ran one reducer per
-                        # measured 4M groups, because a shuffle that coarse rarely produces an
-                        # empty bucket at all; flooring the reducer count at the worker count
-                        # makes empty buckets ordinary. Skipping them is right on its own
-                        # terms -- an empty partial is pure work -- and it is not a fix for
-                        # the concat itself, which should not accept the array either.
-                        batch = [b for b in read_ipc(p) if b.num_rows]
-                        if not batch:
-                            continue
-                        merged = batch if running is None else [running, *batch]
-                        running = nat.combine(gk, aj, merged)
-                    result = (
-                        nat.combine_finalize(gk, aj, [running]) if running is not None else None
-                    )
+                if finalize:
+                    out = reduce_partial_files(nat, gk, aj, paths, budget, work, codec)
                 else:
-                    result = nat.combine_finalize_spilling(gk, aj, paths, budget, work, codec)
-                return ("ok", result if (result is not None and result.num_rows) else None)
+                    out = combine_partial_files(nat, gk, aj, paths)
+                return ("ok", out or None)
             finally:
                 shutil.rmtree(work, ignore_errors=True)
 
@@ -1102,9 +1022,7 @@ try:
             )
             if status != "ok":
                 return (status, payload)  # retry: `payload` carries the unreachable mappers
-            return self._publish_result(
-                status, None if payload is None else [payload], reducer_id, result_stage
-            )
+            return self._publish_result(status, payload, reducer_id, result_stage)
 
         def combine_publish(self, gk, aj, sources, out_ticket, replicas=None):
             # One interior node of the combiner tree: merge <= fan_in upstream
@@ -1112,16 +1030,29 @@ try:
             # `replicas` is positional over `sources` (see `_combine_sources`); it is
             # populated only at the leaf level, since a combiner's own output is
             # published on one node and never replicated.
-            running = _combine_sources(self.session, gk, aj, sources, replicas)
-            self.session.publish(out_ticket, [running] if running is not None else [])
+            try:
+                running = _combine_sources(self.session, gk, aj, sources, replicas)
+                partials = [] if running is None else [running]
+            except ColumnOverflowError:
+                partials = self._reduce_overflowed(gk, aj, sources, replicas, finalize=False)
+            self.session.publish(out_ticket, partials)
             return self.session.addr
+
+        def _reduce_overflowed(self, gk, aj, sources, replicas, finalize):
+            """A tree node's batches when they do not fit in one, merged from disk instead."""
+            status, payload = self._bounded_reduce(gk, aj, sources, replicas, finalize)
+            if status != "ok":
+                raise _combiner_lost(sources, payload)
+            return payload or []
 
         def combine_finalize_fetch(self, gk, aj, sources, replicas=None):
             # The tree root for one bucket: merge the last <= fan_in partials and
-            # finalize to output rows.
-            nat = engine()
-            running = _combine_sources(self.session, gk, aj, sources, replicas)
-            return None if running is None else nat.combine_finalize(gk, aj, [running])
+            # finalize to output rows, a list because they may not fit in one batch.
+            try:
+                running = _combine_sources(self.session, gk, aj, sources, replicas)
+            except ColumnOverflowError:
+                return self._reduce_overflowed(gk, aj, sources, replicas, finalize=True)
+            return [] if running is None else [engine().combine_finalize(gk, aj, [running])]
 
         def combine_finalize_publish(
             self, gk, aj, sources, replicas=None, reducer_id=0, result_stage=_RESULT_STAGE
@@ -1143,9 +1074,7 @@ try:
             rather than a wrong answer if it is ever skipped.
             """
             out = self.combine_finalize_fetch(gk, aj, sources, replicas)
-            return self._publish_result(
-                "ok", None if out is None else [out], reducer_id, result_stage
-            )
+            return self._publish_result("ok", out or None, reducer_id, result_stage)
 
         def _gather_and_run(self, plan_ir, addrs, reducer_id, epochs, replicas, stage):
             """Fetch this reducer's bucket from every mapper, concatenate, run `plan_ir`.
@@ -1205,6 +1134,7 @@ try:
             epoch=0,
             plan_id=None,
             skew=None,
+            bloom=None,
         ) -> str:
             _use_plan(plan_id)
             nat = engine()
@@ -1243,6 +1173,7 @@ try:
                 salt_count=salt,
                 replicate=replicate,
                 query_id=_call_cancel_key(),
+                bloom=bloom,
             )
             for r in range(n_buckets):
                 self.session.publish(
@@ -1278,6 +1209,23 @@ try:
                 iter_partition_descriptor(partition),
                 fraction,
                 self._engine_config,
+                _call_cancel_key(),
+            )
+
+        def key_bloom(self, keys_ir, key_names, partition, expected, plan_id=None):
+            """This split's `(row count, bloom over its join keys)` for `partition_io.key_bloom`."""
+            _use_plan(plan_id)
+            from batcher.dist.executors.partition_io import iter_partition_descriptor
+            from batcher.dist.executors.partition_io.key_bloom import partition_key_bloom
+
+            return partition_key_bloom(
+                engine(),
+                keys_ir,
+                key_names,
+                iter_partition_descriptor(partition),
+                expected,
+                self._engine_config,
+                _call_cancel_key(),
             )
 
         def map_publish_join(
@@ -1290,6 +1238,7 @@ try:
             plan_id=None,
             stage_base=0,
             skew=None,
+            bloom=None,
         ) -> str:
             """Publish BOTH sides of one join source partition in a single actor call.
 
@@ -1311,6 +1260,9 @@ try:
             surfaced, three retries later, as a phantom "unreachable worker". One call means
             one `ObjectRef`, so either side's exception propagates to the barrier as the error
             it actually is.
+
+            `bloom`, a filter over every build key, drops the left rows that cannot match
+            before they are published (`partition_io.key_bloom`).
             """
             _use_plan(plan_id)
             hot, salt = skew or ((), 0)
@@ -1324,6 +1276,7 @@ try:
                 epoch,
                 plan_id,
                 (hot, salt, False),
+                bloom,
             )
             return self.map_publish_raw(
                 right[0],
@@ -1540,14 +1493,11 @@ try:
                 # Staging first and deciding after is deliberate, and is what the aggregate
                 # does too — the size is not known until the fetch has happened, and it is the
                 # fetch that has to stay bounded.
-                from batcher.dist.shuffle_io import read_ipc
+                from batcher.dist.shuffle_io import read_ipc_within
 
-                on_disk = sum(
-                    os.path.getsize(p) for p in (*left_paths, *right_paths) if os.path.exists(p)
-                )
-                if on_disk <= budget:
-                    left = [b for p in left_paths for b in read_ipc(p)]
-                    right = [b for p in right_paths for b in read_ipc(p)]
+                sides, _size = read_ipc_within((left_paths, right_paths), budget)
+                if sides is not None:
+                    left, right = sides
                     # Schema-bearing empties so an outer join still null-extends, as the
                     # unbounded path's `relations` does.
                     joined = self._run(join_ir, [left or [left_empty], right or [right_empty]])
@@ -1722,96 +1672,86 @@ try:
 
             if merge_ir is None:  # legacy call: materialize (kept so an older driver still works)
                 return nat.execute_plan(
-                    plan_ir, [read_partition_descriptor(partition)], self._engine_config
+                    plan_ir,
+                    [read_partition_descriptor(partition)],
+                    self._engine_config,
+                    _call_cancel_key(),
                 )
             return streaming_topn(
-                nat, plan_ir, merge_ir, iter_partition_descriptor(partition), self._engine_config
+                nat,
+                plan_ir,
+                merge_ir,
+                iter_partition_descriptor(partition),
+                self._engine_config,
+                query_id=_call_cancel_key(),
             )
 
-        def sample_quantiles(self, map_ir, key_name, probs, partition, plan_id=None):
-            """Sample this split's leading-key distribution as a small quantile grid.
+        def sample_quantiles(self, map_ir, key_name, probs, partition, within=None, plan_id=None):
+            """Sample this split's `key_name` distribution as a small quantile grid.
 
             Each worker samples its *own* split — the input is never read on the
             driver. The grid (a few floats) plus the row count go back; the driver
             merges them into range boundaries. Stateless w.r.t. the shuffle session.
+            `within` narrows the sample to one dominant leading value (`sample_partition`).
             """
             _use_plan(plan_id)
             nat = engine()
-            from batcher.dist.executors.partition_io import (
-                read_partition_descriptor,
-                sample_key_grid,
-            )
+            from batcher.dist.executors.partition_io import read_partition_descriptor
+            from batcher.dist.executors.partition_io.sort_split import sample_partition
 
             rows = nat.execute_plan(
-                map_ir, [read_partition_descriptor(partition)], self._engine_config
+                map_ir,
+                [read_partition_descriptor(partition)],
+                self._engine_config,
+                _call_cancel_key(),
             )
-            n = sum(b.num_rows for b in rows)
-            if n == 0:
-                return ([], 0)
-            return (sample_key_grid(rows, key_name, list(probs)), n)
+            return sample_partition(rows, key_name, probs, within)
 
         def range_publish(
             self,
             map_ir,
-            key_name,
-            boundaries,
-            n_buckets,
-            nulls_first,
-            desc,
+            split,
             partition,
             src=None,
             epoch=0,
             plan_id=None,
             stage_base=0,
-            hot_bucket=-1,
-            subs=0,
             n_mappers=1,
         ) -> str:
-            """Range-partition this split's rows by `boundaries` and publish each bucket.
+            """Range-partition this split's rows as `split` says and publish each bucket.
 
-            Bucket b holds keys in `(boundaries[b-1], boundaries[b]]` so the buckets
-            are globally ordered; equal keys never span a boundary (boundaries are
-            deduplicated on the driver and `searchsorted(side="right")` is used), so
-            the per-bucket sorts concatenate to a globally sorted result. Nulls go to
-            the bucket that lands at the correct end of the *final* (post-`desc`)
-            concatenation, so they sort first/last exactly as single-node would.
+            The buckets are globally ordered, so the per-bucket sorts concatenate to a globally
+            sorted result. Equal keys never span a boundary (boundaries are deduplicated on the
+            driver and `searchsorted(side="right")` is used), and nulls go to the bucket at the
+            correct end of the *final* concatenation, first or last exactly as single-node
+            would put them. See `partition_io.sort_split.SortSplit`.
 
             `epoch` rises on each recompute, so a regenerated bucket is published under a
             fresh ticket and a zombie worker's stale one can never be read.
 
-            `hot_bucket`/`subs` spread one dominant key value across several buckets. A range
-            partition otherwise has to keep equal keys together, so that value pins its whole
-            share on one reducer however wide the shuffle is — the busiest bucket simply
-            stops shrinking as workers are added. Splitting is sound because those rows all
-            tie, and `hot_sub_bucket` lays the pieces out by mapper id so the driver's
-            ordered concatenation still reads them in mapper order. See `plan_hot_split`.
-
-            **Opt-in, and the global window must not opt in.** The split is sound for a
-            consumer that only concatenates its buckets. A ranking window is not one: `rank`
-            and `dense_rank` must give tied rows the same value, which a bucket holding
-            only some of them cannot know. The window path leaves these at their defaults
-            and gets the unsplit partition.
+            **The global window must not pass a split with a `hot_bucket`.** Spreading one key
+            value is sound for a consumer that only concatenates its buckets. A ranking window
+            is not one: `rank` and `dense_rank` must give tied rows the same value, which a
+            bucket holding only some of them cannot know.
             """
             _use_plan(plan_id)
             from batcher.dist.executors.partition_io import (
-                bucketize,
-                hot_sub_bucket,
-                read_partition_descriptor,
-                split_hot_bucket,
+                iter_partition_descriptor,
+                streaming_divide,
             )
 
             src = self.id if src is None else src
-            rows = self._run(map_ir, [read_partition_descriptor(partition)])
-            buckets = bucketize(rows, key_name, boundaries, n_buckets, nulls_first, desc)
-            if hot_bucket >= 0 and subs > 1:
-                buckets = split_hot_bucket(
-                    buckets, hot_bucket, subs, hot_sub_bucket(src, n_mappers, subs, desc)
-                )
-            n_buckets = len(buckets)
+            buckets, _schema = streaming_divide(
+                lambda rows: self._run(map_ir, [rows]),
+                lambda rows: split.divide(rows, src, n_mappers),
+                iter_partition_descriptor(partition),
+                split.n_physical,
+            )
             # Publish EVERY bucket (empty included) so a reducer's failed fetch means
             # a lost worker, not an empty bucket — the recompute loop's clean signal.
-            for r in range(n_buckets):
+            for r in range(split.n_physical):
                 self.session.publish(_ticket(stage_base, src, r, epoch), buckets[r])
+                buckets[r] = []  # the store holds it now
             return self.session.addr
 
         def sort_reduce(
@@ -1862,26 +1802,6 @@ try:
 
 except ImportError:  # pragma: no cover - ray optional
     _FlightWorker = None  # type: ignore
-
-
-def _connections_per_peer(dc) -> int:
-    """How many TCP flows a consumer opens to one peer, floored at the node's rail count.
-
-    A striped fetch can only use as many paths as it has flows: four connections on an
-    eight-rail node leave half the fabric unused however the routing hashes them, because
-    there are not enough flows to hash. The configured value is a floor rather than a
-    ceiling here — it was chosen against a NIC count, not against this node's rails — and a
-    node with no readable rail map keeps exactly the configured number.
-    """
-    from batcher._internal.hardware.fabric.rails import rail_summary
-
-    configured = int(dc.flight_connections_per_peer or 0)
-    try:
-        rails = int(rail_summary().get("loaded_rails", 0))
-    except Exception as exc:  # a transport hint must never fail a worker's startup
-        note_suppressed("dist", "read the node's rail count", exc)
-        return configured
-    return max(configured, rails)
 
 
 def _slot_engine_configs(env, workers: int, cfg_json: str, in_group: bool = True) -> list[str]:
@@ -1950,7 +1870,6 @@ def spawn_flight_workers(workers: int, credits: int, cfg_json: str, plan_id: int
     # driver's config_context) and shipped to every actor, so all servers expect and
     # all clients present the same secret. Never empty: with none configured it is this
     # driver's generated secret, so a fleet's Flight servers are never open by default.
-    import os
 
     from batcher.dist.fleet.auth import shuffle_token
 
@@ -1958,19 +1877,7 @@ def spawn_flight_workers(workers: int, credits: int, cfg_json: str, plan_id: int
     from batcher.config.validation.distributed import require_secure_shuffle
 
     require_secure_shuffle(dc, token)
-    # Flight transport timeouts decided on the driver and shipped to every worker
-    # (which can't see the driver's config_context), in milliseconds for the native
-    # setter. 0 keepalive = off.
-    idle_ms = int(dc.flight_idle_timeout_s * 1000)
-    keepalive_ms = int((dc.flight_keepalive_s or 0) * 1000)
-    connections_per_peer = _connections_per_peer(dc)
-    # `auto` decides the codec against the fabric this node actually has. A compressor that
-    # cannot keep up with the wire is a ceiling below it, so the right answer on a 400 Gb/s
-    # port is usually no compression at all and on a 10 Gb/s VM is the highest ratio available.
-    # An explicitly named codec is never overruled by a measurement.
-    compression = resolve_codec(
-        dc.flight_compression, measured_fabric_gbps(), available_cpu_count()
-    )
+    transport = FlightTransport.from_config(dc)
     # Same-node shared-memory transfer, decided on the driver and shipped to every
     # worker (which can't see the driver's config_context). Gated on the native probe so
     # it is never enabled where no shared directory exists (it would just churn fallbacks).
@@ -1982,12 +1889,7 @@ def spawn_flight_workers(workers: int, credits: int, cfg_json: str, plan_id: int
     # auto-upgrades `resilience` to "spot" on a detected spot node, so a fresh user is
     # protected without setting it by hand.
     preemption = dc.resilience == "spot"
-    # Shuffle listener port range, decided on the driver (the worker can't see the driver's
-    # config_context) and shipped to every actor so the whole fleet binds inside the range
-    # the operator opened in their firewall. Env var overrides config, matching the token.
-    port_range = _shuffle_port_range(os.environ.get("BATCHER_SHUFFLE_PORT_RANGE")) or (
-        tuple(dc.shuffle_port_range) if dc.shuffle_port_range else None
-    )
+    port_range = shuffle_port_range(dc)
     # The AIMD ceiling, computed once here where the driver's config and the metadata hub
     # are both visible, and shipped to every actor as a plain int. `workers` is the channel
     # width: in a hash shuffle every reducer fetches from every mapper. Only the adaptive
@@ -2016,10 +1918,10 @@ def spawn_flight_workers(workers: int, credits: int, cfg_json: str, plan_id: int
             cfgs[i],
             adaptive,
             token,
-            idle_ms,
-            keepalive_ms,
-            connections_per_peer,
-            compression,
+            transport.idle_timeout_ms,
+            transport.keepalive_ms,
+            transport.connections_per_peer,
+            transport.compression,
             plan_id,
             shm,
             preemption,
@@ -2033,25 +1935,3 @@ def spawn_flight_workers(workers: int, credits: int, cfg_json: str, plan_id: int
         for i in range(workers)
     ]
     return actors, pg
-
-
-def _shuffle_port_range(raw: str | None) -> tuple[int, int] | None:
-    """Parse a ``"40000-40100"`` port range, or None when unset.
-
-    A malformed value is a deployment mistake that would otherwise degrade silently to an
-    ephemeral port outside the operator's firewall rule — where the shuffle then hangs
-    unreachable rather than failing. Raise instead."""
-    if not raw or not raw.strip():
-        return None
-    lo, _, hi = raw.strip().partition("-")
-    try:
-        port_range = (int(lo), int(hi))
-    except ValueError as e:
-        raise ConfigError(
-            f"BATCHER_SHUFFLE_PORT_RANGE must look like '40000-40100', got {raw!r}"
-        ) from e
-    if not (0 < port_range[0] <= port_range[1] <= 65535):
-        raise ConfigError(
-            f"BATCHER_SHUFFLE_PORT_RANGE must be an ascending range within 1-65535, got {raw!r}"
-        )
-    return port_range

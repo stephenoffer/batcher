@@ -26,7 +26,7 @@ import os
 import tempfile
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -123,6 +123,9 @@ class DatabricksSink:
     catalog: str | None = None
     db_schema: str | None = None
     mode: str = "append"
+
+    #: Each shard commits as it writes, so writing one again adds its rows again.
+    unretryable_modes: ClassVar[frozenset[str]] = frozenset({"append"})
 
     def __post_init__(self) -> None:
         if self.mode != "append":

@@ -18,7 +18,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["UnitFit", "fit_units", "fit_units_to_cluster"]
+from batcher._internal.native import engine
+
+__all__ = ["UnitFit", "fit_units", "fit_units_to_cluster", "room_to_prefetch"]
 
 #: A unit task's peak memory, as a multiple of its largest unit's projected input bytes: the
 #: unit it computes on, the one it prefetches, and the engine state over the first. Read off
@@ -93,3 +95,24 @@ def fit_units_to_cluster(unit_cpus: int, slots: int, largest_unit: int) -> UnitF
         note_suppressed("dist", "read cluster memory for aligned units", exc)
         nodes = []
     return fit_units(nodes, unit_cpus, slots, largest_unit)
+
+
+#: A unit's resident footprint while it is read, as a multiple of its Arrow bytes: the decoded
+#: batches plus the reader's compressed pages and decode buffers in flight.
+_READ_FOOTPRINT = 2
+
+
+def room_to_prefetch(unit_bytes: int) -> bool:
+    """Whether reading another unit of about `unit_bytes` now keeps the node above its floor.
+
+    Prefetching hides a unit's read behind the engine's run of the one before, and costs a
+    second unit resident beside it. When the node is short, that second unit is what pushes
+    it under: TPC-H q9 at SF1000 ran two tasks per 64 GB node, each holding ~6 GB units, and
+    each grew past 30 GB before the kernel killed it. So the read waits for the current unit to
+    finish when it would not leave the engine's headroom floor (`bc_resource::headroom`) intact.
+    """
+    reading = engine().memory_headroom()
+    if reading is None:
+        return True
+    available, floor = reading
+    return available - _READ_FOOTPRINT * unit_bytes > floor

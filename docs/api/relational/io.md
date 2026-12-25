@@ -127,7 +127,7 @@ These read media and document files as rows of bytes plus metadata, decoding onl
 
 ### Files
 
-These write one file per output partition:
+These write one file per output partition. {doc}`/user-guide/moving-data/writing-data` says how many that is:
 
 | Writer | Writes | Extra |
 | --- | --- | --- |

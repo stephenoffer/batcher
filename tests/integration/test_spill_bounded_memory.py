@@ -1,5 +1,5 @@
 """Out-of-core spill stays correct and leaves no scratch behind — the reliability
-contract for the bounded-memory input tap (`_iter_spill_morsels`).
+contract for the bounded-memory input tap (`iter_spill_chunks`).
 
 These cover the pieces the existing spill suite did not: a source that emits
 thousands of *tiny* batches (so the input tap's coalescing runs) and a single

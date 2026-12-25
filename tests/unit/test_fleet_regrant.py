@@ -64,7 +64,7 @@ def _no_ray(monkeypatch):
     import batcher.dist.flight_worker  # noqa: F401
 
     fake = types.ModuleType("ray")
-    fake.get = list  # type: ignore[attr-defined]
+    fake.get = lambda refs, timeout=None: list(refs)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "ray", fake)
     return fake
 

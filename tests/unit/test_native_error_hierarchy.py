@@ -24,6 +24,7 @@ import pytest
 
 from batcher._internal.errors import (
     BatcherError,
+    ColumnOverflowError,
     ExecutionError,
     FatalShuffleError,
     MemoryBudgetExceededError,
@@ -41,6 +42,7 @@ pytestmark = pytest.mark.unit
 FAMILIES = {
     "QueryCancelledError": (QueryCancelledError, ExecutionError),
     "MemoryBudgetExceededError": (MemoryBudgetExceededError, ResourceError),
+    "ColumnOverflowError": (ColumnOverflowError, ExecutionError),
     "RetryableShuffleError": (RetryableShuffleError, TransportError),
     "FatalShuffleError": (FatalShuffleError, TransportError),
     "PlanTooDeepError": (PlanTooDeepError, PlanError),

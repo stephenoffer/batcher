@@ -216,8 +216,8 @@ def test_native_path_declines_without_a_native_read_target(tmp_path):
         def __init__(self, inner):
             self._inner = inner
 
-        def open(self, path):
-            return self._inner.open(path)
+        def open_partial(self, path):
+            return self._inner.open_partial(path)
 
         def native_read_target(self, path):
             return None

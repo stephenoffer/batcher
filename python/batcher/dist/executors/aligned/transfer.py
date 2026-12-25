@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pyarrow as pa
 
-from batcher._internal.logging import get_logger
+from batcher._internal.logging import get_logger, note_suppressed
 from batcher.config.env import env_int
 
 __all__ = [
@@ -38,8 +38,10 @@ __all__ = [
 RESULT_BYTES = env_int("BATCHER_ALIGNED_RESULT_BYTES", 12 << 30, floor=1 << 20)
 
 
-def result_budget() -> int:
+def result_budget(cap: int | None = None) -> int:
     """Bytes of unit results the driver may gather now: `RESULT_BYTES`, or less if it is short.
+
+    `cap` lowers it further, for a caller with no use for a larger result.
 
     `RESULT_BYTES` is a constant, and the driver is often the cluster's smallest machine: TPC-H
     q22 at SF1000 ran its driver on a 32 GB head node whose cgroup allows ~22 GB, beside an 8 GB
@@ -49,11 +51,12 @@ def result_budget() -> int:
     """
     from batcher._internal.native import engine
 
+    ceiling = RESULT_BYTES if cap is None else min(RESULT_BYTES, cap)
     reading = engine().memory_headroom()
     if reading is None:
-        return RESULT_BYTES
+        return ceiling
     available, floor = reading
-    return min(RESULT_BYTES, max(1 << 20, (available - 2 * floor) // 2))
+    return min(ceiling, max(1 << 20, (available - 2 * floor) // 2))
 
 
 #: Broadcast bytes past which the held inputs travel compressed.
@@ -193,7 +196,9 @@ def unpack_held(held: dict[int, object]) -> dict[int, object]:
         return {sid: _DECODED[v.key] if isinstance(v, Packed) else v for sid, v in held.items()}
 
 
-def gather_units(calls: list[tuple], n_tasks: int, submit) -> list[tuple] | None:
+def gather_units(
+    calls: list[tuple], n_tasks: int, submit, max_bytes: int | None = None
+) -> list[tuple] | None:
     """Deal `calls` round-robin to `n_tasks` submissions and gather them in unit order."""
     n_tasks = max(1, n_tasks)
     submitted = time.time()
@@ -201,7 +206,7 @@ def gather_units(calls: list[tuple], n_tasks: int, submit) -> list[tuple] | None
     for t in range(n_tasks):
         units = list(range(t, len(calls), n_tasks))
         pending[submit(t, [calls[i] for i in units])] = (t, units)
-    return _drain(calls, pending, lambda _worker, _ref: None, submitted)
+    return _drain(calls, pending, lambda _worker, _ref: None, submitted, max_bytes=max_bytes)
 
 
 #: Units per call when pulled: small enough that a slow node takes fewer, large enough that
@@ -212,6 +217,8 @@ _PULL_CHUNK = 2
 _SPECULATE_AFTER_S = 0.2
 #: Seconds between checks for a straggler to copy while nothing lands.
 _IDLE_CHECK_S = 0.1
+#: Seconds between checks for a cancelled query, when there are no stragglers to look for.
+_CANCEL_CHECK_S = 0.5
 
 
 def pull_units(
@@ -220,6 +227,7 @@ def pull_units(
     depth: int,
     submit: Callable[[int, list], object],
     keys: list[object] | None = None,
+    max_bytes: int | None = None,
 ) -> list[tuple] | None:
     """Run `calls` on `workers`, `depth` calls in flight on each; results in unit order.
 
@@ -294,7 +302,7 @@ def pull_units(
         for worker in range(workers):
             if round_ < room[worker]:
                 give(worker)
-    return _drain(calls, pending, landed, submitted, idle)
+    return _drain(calls, pending, landed, submitted, idle, max_bytes)
 
 
 # Losing speculative copies still running, as (worker key, ref), across every run in this
@@ -322,6 +330,7 @@ def _drain(
     refill: Callable[[int, object], None],
     submitted: float,
     idle: Callable[[], None] | None = None,
+    max_bytes: int | None = None,
 ) -> list[tuple] | None:
     """Land `pending` calls as they finish, refilling each worker that frees up.
 
@@ -329,31 +338,40 @@ def _drain(
     `idle()`, given, runs whenever `_IDLE_CHECK_S` passes with nothing landing.
 
     Gathered as they finish, so a result that would not fit on the driver is caught while
-    the rest are still running and they are cancelled, not all landed first.
+    the rest are still running and they are cancelled, not all landed first. A failed unit or
+    a cancelled query cancels the rest the same way.
     """
     import ray
 
+    from batcher.core.runtime import check_cancelled
+
     out: list[tuple] = [()] * len(calls)
     landed = 0
-    budget = result_budget()
-    while pending:
-        timeout = _IDLE_CHECK_S if idle is not None else None
-        done, _ = ray.wait(list(pending), num_returns=1, timeout=timeout)
-        if not done and idle is not None:
-            idle()
-        for ref in done:
-            worker, units = pending.pop(ref)
-            for i, result in zip(units, ray.get(ref), strict=True):
-                out[i] = result
-                landed += sum(b.nbytes for b in result[0])
-            refill(worker, ref)
-        if landed > budget:
-            # Not `force=True`: these are actor calls, which Ray refuses to force-cancel
-            # (`ValueError`), so the decline that was meant to fall back to another executor
-            # failed TPC-H q9 and q10 at SF1000 instead.
-            for ref in pending:
+    budget = result_budget() if max_bytes is None else result_budget(max_bytes)
+    try:
+        while pending:
+            check_cancelled("aligned units")
+            timeout = _IDLE_CHECK_S if idle is not None else _CANCEL_CHECK_S
+            done, _ = ray.wait(list(pending), num_returns=1, timeout=timeout)
+            if not done and idle is not None:
+                idle()
+            for ref in done:
+                worker, units = pending.pop(ref)
+                for i, result in zip(units, ray.get(ref), strict=True):
+                    out[i] = result
+                    landed += sum(b.nbytes for b in result[0])
+                refill(worker, ref)
+            if landed > budget:
+                return None
+    finally:
+        # Empty unless the run ended early. Not `force=True`: these are actor calls, which Ray
+        # refuses to force-cancel (`ValueError`), so the decline that was meant to fall back
+        # to another executor failed TPC-H q9 and q10 at SF1000 instead.
+        for ref in pending:
+            try:
                 ray.cancel(ref)
-            return None
+            except Exception as exc:  # cancelling is cleanup; the outcome is already decided
+                note_suppressed("dist", "cancel an aligned unit", exc)
     # Seconds from submission to each call's first instruction: scheduling, a worker lease
     # and fetching the broadcasts -- the part of a small query that is neither read nor compute.
     return [(rows, m, (*t[:3], t[3] - submitted, *t[4:])) for rows, m, t in out]
@@ -409,7 +427,12 @@ def trace_units(units, timings, hoist_s: float, gather_s: float, unit_cpus: int)
 
 
 def pull_on_fleet(
-    actors: list, calls: list[tuple], depth: int, held_ref: object, empties: dict
+    actors: list,
+    calls: list[tuple],
+    depth: int,
+    held_ref: object,
+    empties: dict,
+    max_bytes: int | None = None,
 ) -> list[tuple] | None:
     """`pull_units` over a warm shuffle fleet, reporting what its workers spent.
 
@@ -430,6 +453,7 @@ def pull_on_fleet(
             depth,
             lambda w, units: actors[w].aligned_units.remote(units, held_ref, empties, plan_id),
             [getattr(a, "_actor_id", i) for i, a in enumerate(actors)],
+            max_bytes,
         )
         done = True
         return results

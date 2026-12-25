@@ -111,6 +111,17 @@ def test_a_packed_broadcast_is_decoded_once_per_process(monkeypatch):
     assert list(transfer._DECODED) == ["run2:4"]
 
 
+def test_a_finished_run_leaves_nothing_decoded(monkeypatch):
+    """Only the named run's broadcasts go: another query's may be in use on the same worker."""
+    from batcher.dist.executors.aligned import local
+
+    monkeypatch.setattr(transfer, "_DECODED", {"run1:4": [], "run2:4": []})
+    monkeypatch.setattr(local, "_RESULTS", {"run1:5": [], "run2:5": []})
+    local.forget_held(["run1:4", "run1:5"])
+    assert list(transfer._DECODED) == ["run2:4"]
+    assert list(local._RESULTS) == ["run2:5"]
+
+
 def test_pulled_units_land_in_order_and_a_slow_worker_takes_fewer(monkeypatch):
     """Three workers, one four times slower: it is handed fewer units, and every unit's
     result lands at its own index."""
@@ -262,7 +273,8 @@ def test_a_subtree_the_plan_shares_is_hoisted_once(monkeypatch):
     assert placeholders == {3}
 
 
-def test_results_past_the_driver_budget_decline_rather_than_raise(monkeypatch):
+@pytest.mark.parametrize(("ceiling", "asked"), [(0, None), (1 << 30, 0)], ids=["driver", "caller"])
+def test_results_past_the_budget_decline_rather_than_raise(monkeypatch, ceiling, asked):
     """The decline cancels the calls still running; they are actor calls, which Ray refuses to
     force-cancel, and TPC-H q9/q10 at SF1000 failed with that `ValueError` instead of falling
     back to another executor."""
@@ -283,9 +295,9 @@ def test_results_past_the_driver_budget_decline_rather_than_raise(monkeypatch):
         cancel=cancel,
     )
     monkeypatch.setitem(sys.modules, "ray", fake)
-    monkeypatch.setattr(transfer, "RESULT_BYTES", 0)
+    monkeypatch.setattr(transfer, "RESULT_BYTES", ceiling)
     pending = {"a": (0, [0]), "b": (1, [1])}
-    out = transfer._drain([(), ()], pending, lambda worker, ref: None, 0.0)
+    out = transfer._drain([(), ()], pending, lambda worker, ref: None, 0.0, max_bytes=asked)
     assert out is None
     assert cancelled == ["b"]
 

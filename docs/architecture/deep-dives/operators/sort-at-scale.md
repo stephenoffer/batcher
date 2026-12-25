@@ -31,6 +31,8 @@ Two terms aren't per-worker constant, and both are bounded:
 - The **boundary merge** is serial on the driver, but the pooled sample is `samples_per_bucket · P`, a function of the bucket count, because `sample_probs` scales each worker's grid down as the fleet grows. The driver sorts a few thousand values however wide the cluster is.
 - The **shuffle** opens `W · P` streams. The bytes total `rows` however they're divided, so this is a connection count, not a data volume.
 
+The map side reads its split 256 MB at a time (`BATCHER_FOLD_CHUNK_BYTES`), maps that chunk, and divides it into the range buckets before reading the next. The chunk is dropped once it's divided, so the map never holds a mapped copy of the whole split beside the buckets. The reader still loads some of the split ahead of the map, and a split small enough for the worker's scan cache stays there for the next query. The window, ASOF, and join shuffles map the same way.
+
 A sort feeding a `write` has no `O(rows)` driver term at all: each shard streams out on the worker that produced it, a chunk at a time. Only `collect()` pulls the relation through the driver.
 
 ## Adapting to the data
@@ -49,7 +51,9 @@ The last row decides whether a distributed sort scales. A range partition must k
 :::{dropdown} Why the split is exact for every key type
 Isolating a hot value needs its immediate successor as a boundary. For a float that's `nextafter`. For a byte key it's the value with a `\x00` appended, and nothing sorts between them: a value above it either has it as a proper prefix, so its next byte is at least `\x00`, or differs inside its bytes and is above both. So the hot-value split works for text and binary keys as well as numbers.
 
-The rearrangement is sound because every row it moves ties on the key, so their relative order is free, subject to one constraint: concatenating the sub-buckets in order must reproduce mapper order, which is what makes a limited sort match single-node. The tests compare the full row multiset, not just the keys, because a skew bug would return the right keys carrying the wrong rows.
+With more than one sort key the hot value's rows don't tie, because the next key orders them. Batcher then samples the second key over those rows alone and cuts the bucket into ranges of it, so `sort("country", "ts")` with one dominant country still spreads over the workers. A value that dominates both keys at once isn't split further.
+
+With a single key, the rearrangement is sound because every row it moves ties on the key, so their relative order is free, subject to one constraint: concatenating the sub-buckets in order must reproduce mapper order, which is what makes a limited sort match single-node. The tests compare the full row multiset, not just the keys, because a skew bug would return the right keys carrying the wrong rows.
 :::
 
 ## See also

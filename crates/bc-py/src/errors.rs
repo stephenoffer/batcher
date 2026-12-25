@@ -96,6 +96,10 @@ pub(crate) fn interp_to_pyerr(e: bc_interp::InterpError) -> PyErr {
         bc_interp::InterpError::MemoryBudgetExceeded { .. } => {
             typed("MemoryBudgetExceededError", msg)
         }
+        // Typed because a distributed reduce can answer it: split the state and go on.
+        bc_interp::InterpError::Runtime(bc_runtime::RuntimeError::ByteOffsetOverflow {
+            ..
+        }) => typed("ColumnOverflowError", msg),
         // Everything else is an operator failing while it ran, which is what
         // `ExecutionError` is for and what it was never used for. A `RuntimeError` here
         // escaped `except bt.BatcherError` -- and the commonest one by far is a value that
@@ -132,6 +136,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "PlanTooDeepError",
         "QueryCancelledError",
         "MemoryBudgetExceededError",
+        "ColumnOverflowError",
     ] {
         if let Ok(cls) = errors.getattr(name) {
             m.add(name, cls)?;

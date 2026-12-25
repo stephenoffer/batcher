@@ -408,7 +408,7 @@ pub(crate) async fn load_metadata_cached(
     // the same version -- and the expensive half, the ranged footer GET and the parse, is
     // served from memory. Serving an unvalidated hit costs correctness instead: the failure is
     // not a stale-looking answer but reading *new* bytes at the *old* row-group offsets.
-    let cached = store::meta_cache().lock().unwrap().get(uri).cloned();
+    let cached = store::meta_cache().lock().unwrap().get(uri);
     if let Some((size, version, amd)) = cached {
         if resolved.remote && store::recently_validated(uri) {
             return Ok((size, version, amd));

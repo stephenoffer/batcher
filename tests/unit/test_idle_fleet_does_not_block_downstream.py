@@ -116,7 +116,7 @@ def test_the_barrier_consults_that_classifier_on_its_task_error_branch():
 
     from batcher.dist.executors.ray_runtime.policies import _barrier
 
-    src = inspect.getsource(_barrier.gather_map_results)
+    src = inspect.getsource(_barrier.iter_map_results)
     assert "is_recoverable_task_failure(exc)" in src, (
         "the RayTaskError branch must consult the shuffle-fault classifier, or a lost peer "
         "during a map task's Flight read fails the whole query"

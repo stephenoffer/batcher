@@ -627,6 +627,11 @@ class DBAPISink:
         """
         return frozenset() if self.staged else _DESTRUCTIVE_MODES
 
+    @property
+    def unretryable_modes(self) -> frozenset[str]:
+        """Modes whose shard may not run twice. None when `staged`: only named stages publish."""
+        return frozenset() if self.staged else _NON_IDEMPOTENT_MODES
+
     def write_partitioned(
         self,
         table: pa.Table,

@@ -316,9 +316,7 @@ express it, and you pass one:
 | `repartition(num_files=N)` | Splits the output into exactly `N` files. |
 | `repartition(target_size_mb=M)` | Sizes each file to about `M` megabytes. |
 
-`max_rows_per_file` is the direct form when you know the row count you want. The two
-`repartition` options are resolved against the data's measured size, so you can ask for a
-file size without knowing the rows per megabyte:
+`max_rows_per_file` is the direct form when you know the row count you want. The two `repartition` options are resolved against the data's measured size, so you can ask for a file size without knowing the rows per megabyte:
 
 ```python
 size_dir = tempfile.mkdtemp()
@@ -328,19 +326,11 @@ print(manifest.num_files)
 # 4
 ```
 
-`target_size_mb` sizes against the in-memory Arrow footprint, so a compressed format
-lands somewhat under the target rather than over it. That is the safe direction: the
-alternative is guessing a compression ratio that changes per column and per codec.
+`target_size_mb` sizes against the in-memory Arrow footprint, so a compressed format lands somewhat under the target rather than over it. That is the safe direction: the alternative is guessing a compression ratio that changes per column and per codec.
 
-`max_rows_per_file` over a file source *streams*: the writer rolls over to a new file as
-each one fills, so the driver holds one batch however large the result is. The other two
-need the whole result, since both are computed from its total size. So a write too large
-for one machine can still be cut into files of a size you choose.
+`max_rows_per_file` over a file source *streams*: the writer rolls over to a new file as each one fills, so the driver holds one batch however large the result is. The other two need the whole result, since both are computed from its total size. So a write too large for one machine can still be cut into files of a size you choose.
 
-All three apply on the distributed path as well. There the layout travels to the worker
-and is resolved against the shard that worker holds, because a streaming distributed
-write never materializes its result on the driver. `num_files` stays a total across the
-whole write, so its budget is divided among the shards rather than applied to each one.
+All three apply on the distributed path as well, where each shard resolves the layout against the rows it holds. `num_files` stays a total across the whole write: at most that many shards run, and they share the budget. A shard whose rows are all filtered out writes nothing, so a selective filter can leave fewer files than you asked for.
 
 ## Confirm a write finished
 
@@ -414,17 +404,23 @@ print(len(glob.glob(os.path.join(part_comp, "dt=*", "*.parquet"))))
 
 ## Distributed writes
 
-For large outputs, write across workers. Each worker writes its own files into the
-target directory, and the returned `WriteManifest` lists what was produced.
+For large outputs, write across workers. The workers write their files straight into the target directory, and the returned `WriteManifest` lists what was produced.
 
 ```python
 # docs: skip
 manifest = ds.write("s3://bucket/events", format="parquet", distributed=True, num_workers=8)
 ```
 
-The distributed path uses the same mergeable execution as a single-node write, so
-the output is identical in content. Distribution changes only how the work is
-scheduled.
+The rows are the same ones a single-node write produces. Distribution changes only how the work is scheduled and how many files hold the result.
+
+### How many files a distributed write leaves
+
+The size of the data decides the file count, not the size of the cluster. Spark, Ray Data, and Daft work the same way.
+
+- A plan with no breaker (`read`, `filter`, `select`, `write`) writes one file for about every 256 MB of uncompressed input. `optimizer.target_bytes_per_task` sets that size. Every worker gets at least one file unless the files would hold less than 4 MB of input each, so a small write leaves one file however many workers there are.
+- A sort, join, `group_by`, or window writes one file per reduce partition. A sorted write is in order across its files, read by name.
+
+A filter that drops most rows leaves files well under the target. Pass `max_rows_per_file`, or use `repartition(num_files=)` or `repartition(target_size_mb=)`, to choose the layout yourself. See [Size the output files](#size-the-output-files).
 
 ### The result does not pass through the driver
 
@@ -455,8 +451,9 @@ answer depends on the shape of the plan:
   next query slow.
 - A breaker-free plan (`read` → `filter` → `write`) streams straight from each worker to
   storage and never reaches the driver at all, which is what keeps a result larger than
-  one node writable. Each worker therefore writes its own file in each partition it sees,
-  so the count is workers times partitions. This is what Spark's `partitionBy` does too.
+  one node writable. Each shard of the input therefore writes its own file in each
+  partition it sees, so the count is up to shards times partitions. This is what Spark's
+  `partitionBy` does too.
 
 When that file count matters more than the streaming, pass `sort_by=` the partition
 columns. The sort is a breaker, so the write takes the first path and lands one file per
@@ -481,7 +478,11 @@ print(bt.read.parquet(sorted_dir).to_pydict()["price"])
 workers to preemption re-runs only the shards that never finished, and leaves the files
 that did. Resume identifies finished work by file position, so it is exactly-once only
 for a deterministic plan. See {py:obj}`ds.write <batcher.Dataset.write>` for the
-precondition in full. It applies to the file sinks only: a Delta or Iceberg write is one atomic commit, so `resume=True` there raises `PlanError` rather than commit the rows twice.
+precondition in full.
+
+The run that resumes doesn't need the same cluster. A distributed file write records how it divided its input in `_batcher_shards.json` beside the data, and a resume repeats that division whatever its own worker count is. Pass `resume=True` on the first run too, so that one command serves for the first attempt and every retry. Batcher raises `PlanError` rather than resume when the finished files would no longer match the shards. That happens when the input files, `partition_by` or the file sizing changed, when the files came from a single-node write or an older version, and when a distributed write is resumed with `distributed=False`.
+
+It applies to the file sinks only: a Delta or Iceberg write is one atomic commit, so `resume=True` there raises `PlanError` rather than commit the rows twice.
 
 ## See also
 

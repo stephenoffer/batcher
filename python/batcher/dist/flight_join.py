@@ -24,7 +24,8 @@ from batcher.dist.executors.partition_io import (
     partition_descriptors,
     source_pushdown,
 )
-from batcher.dist.executors.plan_analysis import empty_result_table
+from batcher.dist.executors.partition_io.key_bloom import build_side_bloom
+from batcher.dist.executors.plan_analysis import _empty_agg_table, empty_result_table
 from batcher.dist.executors.ray_runtime import (
     engine_config_json,
     kill_workers,
@@ -35,6 +36,7 @@ from batcher.dist.executors.ray_runtime import (
 )
 from batcher.dist.executors.ray_runtime.metering import drain_worker_metrics
 from batcher.dist.fleet import acquire_fleet, borrows_session_fleet, release_fleet
+from batcher.dist.fleet.eviction import evict_stages
 from batcher.dist.fleet.plan_id import next_result_stage, next_stage_base
 from batcher.dist.flight_aggregate import _shuffle_credits
 from batcher.dist.flight_broadcast import (
@@ -310,10 +312,12 @@ def _co_partition_join(
             )
             skew = (hot, salt) if salt else None
 
+        bloom = build_side_bloom(nat, actors, join, sources, rsid, workers, fleet_addrs)
+
         def _launch(host: int, src: int):
             left, right = _sides(src)
             return actors[host].map_publish_join.remote(
-                left, right, n_buckets, src, 0, current_plan_id(), stage_base, skew
+                left, right, n_buckets, src, 0, current_plan_id(), stage_base, skew, bloom
             )
 
         mapper_addrs, mapper_dead = map_barrier(
@@ -359,6 +363,7 @@ def _co_partition_join(
             stage_base=stage_base,
             skew=skew,
             placement=placement,
+            bloom=bloom,
         )
         if publish:
             from batcher.dist.fleet import FlightMaterializedSource
@@ -390,13 +395,13 @@ def _co_partition_join(
     # partials (workers × groups rows), not on the full join.
     if combine_partials and fused_agg is not None:
         final = nat.combine_finalize(gk, aj, batches) if batches else None
-        table = pa.Table.from_batches([final]) if final is not None else _empty_fused(fused_agg)
+        table = pa.Table.from_batches([final]) if final is not None else _empty_agg_table(fused_agg)
         return table if not above else _apply_above(above, table)
 
     if batches:
         table = pa.Table.from_batches(batches)
     elif fused_agg is not None:
-        table = _empty_fused(fused_agg)
+        table = _empty_agg_table(fused_agg)
     else:
         table = empty_result_table(join, [o.alias for o in join.output])
     return table if not above else _apply_above(above, table)
@@ -415,12 +420,6 @@ def _side_bytes(source: Source, projection: list[str] | None) -> int:
     except Exception as exc:  # a source that cannot describe itself sizes nothing
         note_suppressed("dist", "size a join side for its map partitions", exc)
         return 0
-
-
-def _empty_fused(fused_agg: Aggregate) -> pa.Table:
-    """The empty result table for a fused post-join aggregate (group keys + aggregates)."""
-    keys = [k.alias for k in fused_agg.group_keys]
-    return empty_result_table(fused_agg, keys + [s.alias for s in fused_agg.aggregates])
 
 
 def _join_reduce_with_recovery(
@@ -442,6 +441,7 @@ def _join_reduce_with_recovery(
     stage_base=0,
     skew=None,
     placement=None,
+    bloom=None,
 ):
     """Run the join reduce under recompute-on-worker-loss recovery.
 
@@ -461,8 +461,10 @@ def _join_reduce_with_recovery(
     replacement plainly while its peers are salted would send the hot key's replacement
     rows to a different reducer than the build rows they must meet — a silently short join
     result, on the recovery path, which no test that never loses a worker would see.
+
+    `bloom` prunes a recomputed source's probe rows as the first map did, so that recovery
+    does not ship what the map was spared.
     """
-    import ray
 
     from batcher.dist.executors.ray_runtime import run_bucket_reduce
 
@@ -507,23 +509,22 @@ def _join_reduce_with_recovery(
             stage_base,
         )
 
-    def republish(target: int, src: int) -> None:
+    def republish(target: int, src: int):
         # Retire before republishing — a replica taken at the old epoch reads back as an
         # empty bucket, not an error. See `dist/shuffle_replication.py::retire_replicas`.
         retire_replicas(replicas, src, target, "join")
         # One call for both sides, as in the map barrier: awaiting only the right side would
         # let a left-side failure pass for a successful republish.
-        addrs[src] = ray.get(
-            actors[target].map_publish_join.remote(
-                (left_ir, left_keys, lparts[src]),
-                (right_ir, right_keys, rparts[src]),
-                n_buckets,
-                src,
-                0,
-                current_plan_id(),
-                stage_base,
-                skew,
-            )
+        return actors[target].map_publish_join.remote(
+            (left_ir, left_keys, lparts[src]),
+            (right_ir, right_keys, rparts[src]),
+            n_buckets,
+            src,
+            0,
+            current_plan_id(),
+            stage_base,
+            skew,
+            bloom,
         )
 
     done = run_bucket_reduce(
@@ -539,6 +540,7 @@ def _join_reduce_with_recovery(
         placement=placement,
     )
     if publish:
+        evict_stages(actors, current_plan_id(), stage_base, 2)  # a stage for each side
         # One `(addr, ticket, rows, schema)` handle per non-empty bucket, still on its worker.
         return [p for p in done.values() if p]
     out = []

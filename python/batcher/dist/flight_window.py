@@ -41,6 +41,7 @@ from batcher.dist.executors.ray_runtime import (
 )
 from batcher.dist.executors.ray_runtime.metering import drain_worker_metrics
 from batcher.dist.fleet import acquire_fleet, borrows_session_fleet, release_fleet
+from batcher.dist.fleet.eviction import evict_stages
 from batcher.dist.fleet.plan_id import next_result_stage, next_stage_base
 from batcher.dist.flight_aggregate import _shuffle_credits
 from batcher.dist.flight_worker import current_plan_id
@@ -334,7 +335,6 @@ def _window_reduce_with_recovery(
     `publish` — the `(addr, ticket, rows, schema)` handles of the buckets left ON their
     workers. `dead` seeds the workers the map barrier already lost.
     """
-    import ray
 
     from batcher.dist.executors.ray_runtime import run_bucket_reduce
 
@@ -351,14 +351,12 @@ def _window_reduce_with_recovery(
             win_json, addrs, bucket, None, replicas, current_plan_id(), stage
         )
 
-    def republish(target: int, src: int) -> None:
+    def republish(target: int, src: int):
         # Retire before republishing — a replica taken at the old epoch reads back as an
         # empty bucket, not an error. See `dist/shuffle_replication.py::retire_replicas`.
         retire_replicas(replicas, src, target, "window")
-        addrs[src] = ray.get(
-            actors[target].map_publish_raw.remote(
-                map_ir, key_names, parts[src], n_buckets, stage, src, 0, current_plan_id()
-            )
+        return actors[target].map_publish_raw.remote(
+            map_ir, key_names, parts[src], n_buckets, stage, src, 0, current_plan_id()
         )
 
     done = run_bucket_reduce(
@@ -374,6 +372,7 @@ def _window_reduce_with_recovery(
         placement=placement,
     )
     if publish:
+        evict_stages(actors, current_plan_id(), stage)
         # One `(addr, ticket, rows, schema)` handle per non-empty bucket, still on its worker.
         return [h for h in done.values() if h]
     out: list[pa.RecordBatch] = []

@@ -198,7 +198,7 @@ pub fn prefetch_row_group(uri: &str, row_group: usize, columns: Option<&[String]
             return;
         }
         let object = crate::split_read::block_cache::object_id(&uri, size, &version);
-        crate::split_read::start_prefetch(&resolved.store, &resolved.path, object, lo..hi);
+        crate::split_read::start_prefetch(&resolved.store, &resolved.path, object, lo..hi, bytes);
     });
 }
 

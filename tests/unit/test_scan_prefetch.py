@@ -12,6 +12,7 @@ import time
 import pyarrow as pa
 import pytest
 
+import batcher as bt
 from batcher.dist.executors import scan_read as pio
 
 pytestmark = pytest.mark.unit
@@ -186,3 +187,40 @@ def test_the_native_reader_is_on_by_default_and_still_switchable(monkeypatch):
     finally:
         monkeypatch.delenv("BATCHER_NATIVE_READER", raising=False)
         importlib.reload(pio)
+
+
+def test_a_window_that_fails_after_the_first_is_read_with_pyarrow(monkeypatch, tmp_path):
+    """One failed read used to fail the task, with an error that hid the cause and was not
+    retried, because the windows already delivered ruled out restarting the scan."""
+    import pyarrow.parquet as pq
+
+    from batcher.io.formats.structured import _parquet_native
+    from batcher.io.splits import RowGroupSplit
+
+    splits = []
+    for f in range(4):
+        path = str(tmp_path / f"f{f}.parquet")
+        table = pa.table({"i": [f * 10 + r for r in range(6)], "unread": ["x"] * 6})
+        pq.write_table(table, path, row_group_size=2)
+        splits.append(RowGroupSplit(path, (0, 1, 2)))
+    predicate = (bt.col("i") >= 3).to_ir()
+    real = _parquet_native.read_row_groups_filtered
+
+    def failing_on(*bad):
+        def read(uri, *args):
+            return None if uri.endswith(bad) else real(uri, *args)
+
+        monkeypatch.setattr(_parquet_native, "read_row_groups_filtered", read)
+        return pio._native_scan_batches(splits, ["i"], predicate)
+
+    # The engine re-applies the filter, so a reader may return more; compare what it keeps.
+    def kept(batches):
+        return [v for b in batches for v in b.column("i").to_pylist() if v >= 3]
+
+    expected = [v for f in range(4) for v in range(f * 10, f * 10 + 6) if v >= 3]
+    assert kept(failing_on("f1.parquet", "f3.parquet")) == expected
+    assert failing_on("f0.parquet") is None, "a failed first read hands over the whole scan"
+
+    (tmp_path / "f2.parquet").unlink()
+    with pytest.raises(FileNotFoundError):  # the cause, not "native unavailable"
+        list(failing_on("f2.parquet"))

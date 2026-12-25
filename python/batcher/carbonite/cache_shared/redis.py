@@ -33,6 +33,11 @@ __all__ = ["RedisSharedCache"]
 #: a bare ``host:port`` — is one this can name precisely.
 _SCHEMES = ("redis://", "rediss://", "unix://")
 
+#: Seconds one Redis read or write may stall. Older clients (redis-py 5) wait without limit
+#: unless told otherwise, so a server that stopped answering hung the query the cache was meant
+#: to speed up; past this it is a miss. A ``socket_timeout`` in the URI overrides it.
+_SOCKET_TIMEOUT_S = 5.0
+
 
 class RedisSharedCache:
     """A `SharedCache` backed by a Redis server (one string per cached result)."""
@@ -67,7 +72,7 @@ class RedisSharedCache:
         )
         # `decode_responses` stays off: the values are Arrow IPC frames, and decoding them
         # as text would corrupt every one of them.
-        self._client: Any = redis.Redis.from_url(uri)
+        self._client: Any = redis.Redis.from_url(uri, socket_timeout=_SOCKET_TIMEOUT_S)
         self._prefix = prefix
 
     def _full(self, key: str) -> str:

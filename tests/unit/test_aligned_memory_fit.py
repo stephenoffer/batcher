@@ -87,7 +87,7 @@ def test_a_unit_task_prefetches_only_while_the_node_keeps_its_floor(monkeypatch)
     Read through the engine's own guard (`memory_headroom`), so the figure and the floor are
     the ones the executors trip on. Unreadable (no reading) keeps the old behaviour: prefetch.
     """
-    from batcher.dist.executors.aligned import run
+    from batcher.dist.executors.aligned import memory_fit
 
     class _Engine:
         reading: tuple[int, int] | None = (40 * _GB, 4 * _GB)
@@ -96,9 +96,9 @@ def test_a_unit_task_prefetches_only_while_the_node_keeps_its_floor(monkeypatch)
             return self.reading
 
     fake = _Engine()
-    monkeypatch.setattr(run, "engine", lambda: fake)
-    assert run._room_to_prefetch(6 * _GB)  # 40 - 2x6 = 28 GB left, well above 4
+    monkeypatch.setattr(memory_fit, "engine", lambda: fake)
+    assert memory_fit.room_to_prefetch(6 * _GB)  # 40 - 2x6 = 28 GB left, well above 4
     fake.reading = (14 * _GB, 4 * _GB)
-    assert not run._room_to_prefetch(6 * _GB)  # 14 - 12 = 2 GB: under the floor
+    assert not memory_fit.room_to_prefetch(6 * _GB)  # 14 - 12 = 2 GB: under the floor
     fake.reading = None
-    assert run._room_to_prefetch(6 * _GB)
+    assert memory_fit.room_to_prefetch(6 * _GB)

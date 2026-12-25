@@ -244,9 +244,9 @@ print(secured.distributed.require_secure_shuffle)
 # True
 ```
 
-With it on, spawning a shuffle fleet with TLS off raises `ConfigError` before any worker starts. It's checked there rather than when the config is set because the same config also runs single-node, where there is no shuffle to secure.
+With it on, spawning a shuffle fleet or a streamed `map_batches` pipeline with TLS off raises `ConfigError` before any worker starts. It's checked there rather than when the config is set because the same config also runs single-node, where there is no shuffle to secure.
 
-A configured token is one secret shared by every fleet that runs under the config. A generated one is shared by every fleet one driver process spawns, lives only in that process's memory, and never appears in the config or any printed view of it. Either way it proves a peer belongs to the fleet, not which principal or query it serves, so it grants no per-query authorization. It's read when the fleet starts, so a rotated token applies to the next fleet and doesn't revoke a running one. A process outside the driver's fleets that fetches shuffle partitions, such as your own Flight client, must present the token, so give it a configured one.
+A configured token is one secret shared by every fleet that runs under the config. A generated one is shared by every fleet one driver process spawns, lives only in that process's memory, and never appears in the config or any printed view of it. Either way it proves a peer belongs to the fleet, not which principal or query it serves, so it grants no per-query authorization. It's read when the fleet starts, so rotating it doesn't revoke a running one. The same goes for certificates: a driver reads replaced files the next time it fetches a stage's result, but a warm fleet keeps the ones it started with, so restart the driver after replacing the CA. A warm fleet is reused only by a query with the same token and TLS settings. When they differ, Batcher replaces the fleet, or raises `ConfigError` if another query is still using it. A process outside the driver's fleets that fetches shuffle partitions, such as your own Flight client, must present the token, so give it a configured one.
 
 ## Turn every switch on at once
 

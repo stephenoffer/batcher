@@ -1,6 +1,159 @@
 # Batcher CPU benchmark results
 
-## Where a distributed query's CPU goes, and how much of it the query reports (2026-12-24, latest)
+## Out-of-core sorts, set operations without a shared disk, and scratch on one (2026-12-24, latest)
+
+Base is `da5f98fa`. The changed build is the uncommitted tree of `perf/cross-node` on `ee95856e`, so what main gained between the two is in the difference as well. The tree has since moved to `d579aa87`, and the test suites named at the end ran there.
+
+### A broadcast filtered out of a large table (`dist4`)
+
+The driver used to read the whole table to find the few rows it broadcasts. The workers now read it. `python benchmarks/scenarios/scaling/broadcast_from_large_table.py --rows 600000000 --workers 4`, answers checked, three runs, seconds.
+
+| | Base (`prodjob_1klwybswhh9i9xih5dw1nmf46t`) | With the change (`prodjob_cm81uwx5yfg7gy4hsui2skwdv6`) |
+|---|---|---|
+| Left join, counted, `flight` | 7.1 / 0.3 / 0.2 | 2.8 / 3.1 / 2.1 |
+| Inner join, written, `flight` | 27.8 / 0.2 / 0.2 | 8.0 / 1.3 / 1.3 |
+| Left join, counted, `disk` | 9.8 / 34.3 / 34.4 | 3.1 / 3.2 / 1.7 |
+| Inner join, written, `disk` | 30.2 / 2.8 / 2.7 | 7.7 / 1.3 / 1.4 |
+
+The first run is 2.5 to 3.9 times faster, and `disk` repeats no longer wait 34 s. On `flight` the early repeats are slower. The base read the table on the driver, which then held it, and ran the join on a fleet that held the other side. The new route runs each key range as a plain Ray task, in whichever process is free, and that process may not have read those files before. In a run of eight the repeats vary between 0.2 s and 3.1 s and mostly shorten as the processes fill their caches (`prodjob_gknv61eaigibq131g6r7tv75dc`). Starting a fleet for a repeated query was tried and did not help at this size (`prodjob_yvigrdetdmquv47wahh492m4p8`), so it was left out.
+
+### Dropping probe rows before a shuffle join (`dist4`)
+
+500M probe rows joined to 100M build rows, of which a filter keeps a tenth. `python benchmarks/scenarios/scaling/pruned_shuffle_join.py --rows 500000000 --workers 4 --runs 3 --aligned off`, answers checked, three runs, seconds. `--aligned off` measures the shuffle; over Parquet this query normally runs without one.
+
+| | `--bloom off` | `--bloom auto`, before | `--bloom auto`, now |
+|---|---|---|---|
+| Filtered build, `flight` | 25.6 / 6.8 / 6.9 | 27.8 / 6.8 / 6.8 | 21.2 / 3.2 / 3.1 |
+| Filtered build, `disk` | 74.5 / 49.1 / 50.6 | not measured | 33.1 / 12.0 / 13.8 |
+| Whole build, `flight` | 9.9 / 7.3 / 7.4 | 10.4 / 7.6 / 7.5 | 9.6 / 7.2 / 7.3 |
+| Whole build, `disk` | 85.1 / 78.1 / 79.2 | not measured | 81.2 / 79.2 / 78.0 |
+
+`off` is `prodjob_az8kkc6nawq5ipzgefeuvmfgyv` and `prodjob_5wm6xi6pfea271hzxhzmcdcmk1`, `before` is `prodjob_cxh8q1xcp6n8df5y2tt7kn6sr2`, and `now` is `prodjob_m4jaiafm8cabsx5ppkn9vfqdye` and `prodjob_mb1n1amsmpilza5viscgzlxm8r`. Two things were wrong. `auto` never built the filter here, because every file's range overlapped the predicate and it took that to mean the predicate kept every row. And the filter ran on one core and parsed all of its 16 MB again for each chunk, so forcing it on took 15 s on `flight` where shipping every row took 6.8 s (`prodjob_y2hak7epmvzql283yf8mz47csv`).
+
+### A disk-shuffle stage behind an idle fleet (`dist4`)
+
+A stage of plain tasks waited for the warm fleet's idle timer, about 30 s, before it had any cores. It now releases a fleet nobody is using. Ten distributed tests that hit the wait took 123.5 s on the base (`prodjob_rfkgxbwgsa7jez8cmanm4379l9`) and 67.5 s with the change (`prodjob_rp7kxfw2kv2fjb1328izc3uual`). The slowest one took 34 to 43 s before and 14.8 s after.
+
+That release first asked whether one core was free. A fleet leaves about one free on each node, so a stage whose tasks ask for eight still waited. It now asks for what the stage's tasks do. A group-by of 30,000 rows over the disk shuffle with eight workers, run after two Flight queries, took 31.3 s before that (`prodjob_nialpsj7ykpr8zfdt2b3eusxku`) and 3.0 s after (`prodjob_r7yc7py6qt3ja753xe48l1t3cr`). On the base, a `distributed.transport` set in the config was ignored, so the same test there ran over Flight and is no comparison.
+
+### A file cache set on the driver (`dist4`)
+
+`memory.file_cache_dir` did nothing for a distributed Parquet scan: no worker held a file afterwards (`prodjob_2xyamrguzzzqxh1x2ytjv8ngn3`). The setting now travels with the read. The query groups TPC-H `lineitem` at sf10, one 271 MiB file on S3, with four workers. It ran four times with the cache off and then four times with it on, summing a different column each time so that no result could be reused. Seconds.
+
+| Cache on | Times | Held by the nodes afterwards |
+|---|---|---|
+| Copied 1 MiB at a time (`prodjob_tyynbg63eaxftynula78issp63`) | 9.7 / 0.6 / 0.4 / 0.3 | one file, 271 MiB |
+| Copied in eight 8 MiB ranges at once (`prodjob_1y53ks3k4mjzi9aw28qdmi1lrz`) | 1.1 / 0.6 / 0.5 / 0.4 | one file, 271 MiB |
+
+With the cache off, the runs after the cold start took 0.35 to 0.41 s in the second job, because the workers also keep decoded columns in memory. At this size the cache is no faster than that. What it saves is reading the object store again once those columns are gone, and this run did not measure that.
+
+### A sort and a window that do not fit in memory (`single32`)
+
+Both read the input back from disk in 8 MiB pieces and wrote one small batch per bucket for each. They now read chunks of a sixteenth of the memory budget, 8 GiB here. `python benchmarks/scenarios/scaling/out_of_core_breakers.py --rows 200000000` checks every answer before it reports a time. Two runs, seconds.
+
+| | Base (`prodjob_d5ic3gux66yu31dldukzzxc18e`) | With the change (`prodjob_md18quxv4xvl2nfyt17shzwtzg`) |
+|---|---:|---:|
+| Sort | 248.5 / 250.8 | 22.1 / 24.0 |
+| Window | 25.8 / 26.1 | 12.6 / 11.9 |
+
+The sort gains more because it also wrote its buckets 16,384 rows at a time.
+
+### Set operations and small-build joins (`dist4`)
+
+`python benchmarks/scenarios/scaling/driver_free_reduces.py --rows 200000000 --workers 4 --runs 8`, four m6id.4xlarge workers. Each query returns one row with a known value, which is checked. The first run, then the median of the other seven, in seconds.
+
+| Flight transport | Base (`prodjob_1pifqbg7n38mgt64zddnfuiew2`) | With the change (`prodjob_hz651ytdne63dykqkgbspb6hdn`) |
+|---|---|---:|
+| Grouped union, aggregated again | fails: "did not stage here" | 14.9 / 0.4 |
+| Union distinct, counted | fails in seven runs of eight; 12.1 in the other | 1.5 / 1.3 |
+| Intersect, counted | fails: "did not stage here" | 1.6 / 1.5 |
+| Inequality join | 2.0 / 1.3 | 0.9 / 0.8 |
+| Left join to an empty build | 1.1 / 0.4 | 1.0 / 0.5 |
+
+An earlier build of the same tree took 2.2 s on the inequality join and 2.9 s on union distinct (`prodjob_pwvhimv8pp1ntqayaergu4k2gz`). Once the join had run, its row count was known, so `count(*)` became a constant over `LIMIT 1`, and that one row was fetched by a Ray task that often had to start a worker process first: 1.3 s, against 0.14 s in a process already running. A `LIMIT` that reads no column is now answered from the row count on the driver.
+
+The base's union distinct went through the disk shuffle on a directory the four nodes share. A reducer decided that another machine's process was dead by looking for its id in its own process table, and deleted its live spill files. The next read took the missing file for an empty partition and failed with `concat requires input of at least one array`, or the open failed with `No such file or directory`. Scratch names now say which machine and container own them, and only that one may clean them up. With `--transport disk` the changed build answers all five shapes (`prodjob_uazwwlytrp4ef9yi27q7bmnlhs`); the base fails union distinct there in both runs (`prodjob_gzmirpg1h1fl47k6hjlsc577g5`).
+
+### The test suites on the changed tree
+
+The distributed suites ran on `dist4` and passed: 82 (`prodjob_41vdr9e3lfrmytc4ked74gn48d`), 169 (`prodjob_lmsvcdrqincec5h5czxmcag2g1`), 146 (`prodjob_am97teyvlrquk5f81q634pifwy`), 113 (`prodjob_1i47an4hmq4ey858zaz9ayryxq`) and the runtime join filter's 20 (`prodjob_gqlr4b3xhz3f4smpb63qdnv5w5`). `test_spill_bounded_memory.py` ran apart, with its files on a local disk, because one test there has a 1 KiB budget and takes about 40 minutes on the shared network disk. It takes 33 s on a local one, the same as on the base (`prodjob_61fwdgdtr4vivmaj6w2xw7tbhp`, `prodjob_y6zayylqe4g95xqurd7gcxgy1n`).
+
+The unit, IO and differential suites have failures in this job environment, and every one of them also fails without the change. The IO suite last ran before the final change to the shuffle barrier (`prodjob_q8eqsc8rdkfekgb3r4n21szg6p`). The differential suites ran before that change, the one to the file cache's copy and the one to how fetched bytes are counted. The unit suites ran before the last of these. The tests of five Rust crates ran on the final tree, 1,563 passed (`prodjob_5xzwdzwqu8glcmt6k27tid4krq`, `prodjob_lfyxwj2dlrb72i4r8rmidpnb4i`).
+
+## Cross-node review: a skewed multi-key sort, and a resume on another cluster size (2026-12-24)
+
+Base is `da5f98fa`. The runs uploaded the uncommitted tree of `perf/cross-node` on top of it.
+
+### The files a distributed write leaves (`dist4`)
+
+A write used to leave one file per worker, whatever the data's size. It now leaves one per 256 MiB of uncompressed input. `python benchmarks/scenarios/scaling/write_layout.py --rows 300000000 --workers 4` copies a Parquet dataset and checks the row count and a checksum before it reports a time.
+
+| | First run, s | Second run, s | Files | File size, MiB |
+|---|---:|---:|---:|---|
+| Base (`prodjob_pr5hdkphq8qrxvd7cheg6wkrql`) | 23.4 | 12.7 | 4 | 492 to 493 |
+| With the change (`prodjob_dtydam3uw9mi2lss6lqthguetu`) | 21.3 | 8.7 | 24 | 81 to 82 |
+
+One job each, so read the direction and not the last digit. `test_distributed_write_layout.py` ran in the same jobs: 9 of 12 cases fail on the base and all 12 pass with the change. The failures include a sorted write whose files were out of order, and `repartition(num_files=1)` leaving four files. The other write suites passed on four nodes (`prodjob_ixw2ktwva96a2r76zpzws2ki8l`, 116 passed, 11 skipped), and so did the wider distributed suites (`prodjob_fwkyhm4fee2zd7265aujz3gqpb`, 406 passed, 2 skipped).
+
+### A sort whose first key is mostly one value (`dist8`, `prodjob_5q2kx8tefce6fjgjxyyenpk46a`)
+
+A range shuffle on the first key sent every row of a dominant value to one reducer, so adding workers did not help. The hot value is now divided on the second key. `python benchmarks/scenarios/scaling/skewed_sort.py --rows 100000000 --rungs 1,4,8`, eight m5d.4xlarge workers (16 vCPU, 64 GB) under an m6i.2xlarge head that schedules nothing. `off` turns the division off in the same build. Each cell is the wall of run 0 / run 1, then the reduce phase of run 0 / run 1, in ms. The script checks row order before it reports a time.
+
+| Workers | Wall, off | Wall, on | Reduce, off | Reduce, on |
+|---:|---:|---:|---:|---:|
+| 1 | 24316 / 23217 | 14957 / 10522 | 14708 / 20777 | 6158 / 6986 |
+| 4 | 17290 / 14226 | 6898 / 4000 | 13530 / 10528 | 3055 / 3037 |
+| 8 | 11879 / 8976 | 5085 / 2696 | 9024 / 8520 | 2277 / 2192 |
+
+At eight workers the second run is 3.3x faster. Two runs a cell, one job, so read the size of the effect and not the last digit. The job itself ended FAILED: its second step named a test file that does not exist. The sort suite ran separately: `test_distributed_skewed_sort.py`, 55 passed on `dist8` (`prodjob_nav89zdcxuw59n14dkzs74fsiu`) and 55 passed on `single32` (`prodjob_a752wzbiq7yytllenbh8ncnsfu`). A sort dominated by one value in both keys is not divided further.
+
+### `write(resume=True)` on a different worker count (`single16`)
+
+`test_resume_write_other_cluster.py` writes with 4 workers, removes one part file, and resumes with 2 or 7. On the base every case fails: rows are lost or stored twice, and the write reports success (`prodjob_f9161l2za2byth3c1p8cj3hi1m`, 9 failed). With the shard record they pass on four nodes (`prodjob_lswpgptynbmsxakp868w2u622j`, `dist4`: 16 passed with the TLS-on-the-wire suite beside them, then 47 passed and 3 skipped in the write and streaming suites).
+
+### A database append whose worker dies after committing (`single16`)
+
+`test_append_shard_runs_once.py` ends a worker right after its commit. On the base 5 of 8 cases fail, because the shard is run again and its rows are stored twice, or a refused overwrite goes through (`prodjob_ttz2nibtuacdq4wn21avvzt52i`). With the change all 8 pass (`prodjob_quz6kmbmx69e5a39a5456vlcan`).
+
+### A group-by whose string keys pass 2 GiB on one worker (`single32`)
+
+`python benchmarks/scenarios/scaling/wide_string_groups.py --rows 60000000 --workers 1`, 60M distinct keys of about 40 bytes. The script checks the row count and a checksum before it reports a time.
+
+| Shuffle | Base (`prodjob_c9hp3ijyp3xdh23nw84ieqax5n`) | With the change (`prodjob_4iufldbdyr8scg6txs229qf74w`) |
+|---|---|---:|
+| `flight` | fails: a Utf8 column reached 2287596858 or 2448888890 bytes | 20.9 s |
+| `disk` | fails: a Utf8 column reached 2287596858 or 2448888890 bytes | 64.2 s |
+
+One run each, so the times say that it finishes and little more.
+
+A combiner tree and a reduce with no memory envelope went through a different merge, which failed the same way. They are covered by the same script on four nodes (`dist4`), after a rebase onto `ee95856e`. `--one-reducer` sends every key to one worker through a tree.
+
+| Run, 60M keys, 4 workers | Base | With the change (`prodjob_e8zkhh1yhaat7hmky1da9xjms6`) |
+|---|---|---:|
+| `--one-reducer`, `flight` | fails: a Utf8 column reached 2448888890 bytes (`prodjob_ijucr6267ihyks8tthjdmr1j7l`) | 50.0 s |
+| `--one-reducer`, `disk` | not run | 66.5 s |
+| default reducers, `flight` | not run | 9.5 s |
+
+The first version of this fix was still running after about 70 minutes on the `flight` row (`prodjob_du6du718nvz5nx3kri7r3ewfnf`, stopped by hand). It merged every small fetched batch into the running partial on its own. Batches are now gathered until they weigh as much as the partial, and that change to `folds.py` is what separates the two runs. No stack was taken from the stuck one.
+
+### Buckets left on the workers after a stage (`dist4`)
+
+`test_finished_shuffle_is_freed.py` keeps a stage's result on four workers and counts the buckets they still hold. With the map output freed at the end of the stage, only the 4 result buckets remain, for an aggregate, sort, join and window: 8 passed. With `evict_stages` made a no-op in the same job, all 8 fail, and the five counts in the log are 20 or 36 (`prodjob_cm8tex3u9teetmemphbt6nzkj3`).
+
+The wider distributed suites ran on four nodes too: 404 passed, 2 skipped, 2 failed (`prodjob_e8zkhh1yhaat7hmky1da9xjms6`). Both failures were the join cases of that new file, whose query never reached the shuffle join. The corrected query is what the 8 passes above ran.
+
+### Memory of one sort map task (`single16`)
+
+`python benchmarks/scenarios/scaling/shuffle_map_memory.py --rows 160000000` runs one map task three times, each in a fresh process. The buckets it writes are 4883 MiB.
+
+| | Peak memory, MiB | Wall, s |
+|---|---|---|
+| Before (`prodjob_8rbguqbfymhcpxdnazhu9pwsiz`) | 21367 / 21362 / 20974 | 6.95 / 15.87 / 11.76 |
+| After (`prodjob_cefw3asw7jdwu3d1e78j2vs6d9`) | 15202 / 15358 / 15413 | 6.23 / 16.15 / 11.25 |
+
+About 28% less, in the same time. It is still three times the buckets. A local trace shows memory jumping before the first chunk is mapped, which points at the reader and not the map. Nothing has separated read-ahead, the scan cache and the allocator. "Before" is the tree as it stood before the rebase, so upstream changes are in the difference too.
+
+## Where a distributed query's CPU goes, and how much of it the query reports (2026-12-24)
 
 `benchmarks/cluster/cpu_attribution.py` reads every process's CPU clock on every node while a query runs and adds it up by the Ray task or actor the process was running. A query should report what its workers used. Three rounds each on `dist4` (four 16-CPU workers) over 200M rows; the figure is the round that started the fewest new workers:
 
@@ -66,6 +219,7 @@ python benchmarks/cluster/anyscale/submit.py --name fidelity --shape dist4 \
   --step "sh python -c \"import batcher as bt; from batcher import col; bt.range(200_000_000).select(a=col('value'), b=(col('value') % 977).cast('float64')).write.parquet('/mnt/cluster_storage/batcher_util_probe')\"" \
   --step "sh python benchmarks/cluster/cpu_metrics_fidelity.py"
 ```
+
 
 ## D2 on eight nodes: the shuffle window learns from its receivers, and a driver's contention cut stops narrowing every worker (2026-12-23)
 

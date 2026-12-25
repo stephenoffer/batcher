@@ -21,12 +21,13 @@ from __future__ import annotations
 import atexit
 import contextlib
 import contextvars
+import functools
 import logging
-import os
 import threading
 import time
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pyarrow as pa
 
@@ -51,6 +52,7 @@ from batcher.dist.executors.ray_runtime import (
     release_placement,
 )
 from batcher.dist.executors.ray_runtime.task_cost import ProcessCost, billed, collect_actor_costs
+from batcher.dist.fleet.endpoint import FlightEndpoint
 from batcher.io.source import Source
 from batcher.plan.ir_specs import agg_spec_json
 from batcher.plan.logical import LogicalPlan, MapBatches, preserves_source_row_count
@@ -863,7 +865,7 @@ def _emptiest_actor(actors, slots: dict):
     return actor if slots[actor] > 0 else None
 
 
-def _run_partition(actor, partition, idx: int):
+def _run_partition(actor, partition, idx: int, cfg_json: str | None = None):
     """Dispatch one partition to `actor` and return its `ObjectRef` — the pool's default.
 
     The pool drivers take this as a parameter rather than calling `actor.run` directly so a
@@ -871,8 +873,25 @@ def _run_partition(actor, partition, idx: int):
     scheduling, autoscaling and preemption recovery. Without the seam that route had no way
     to reach an actor pool at all, so an accelerator stage under an aggregate fell back to
     stateless tasks that reserve no device and rebuild the model once per partition.
+
+    `cfg_json` is the driver's engine config. It travels with the call and not with the actor,
+    because a warm actor outlives the query, and the settings, it was built under.
     """
-    return actor.run.remote(partition, idx)
+    return actor.run.remote(partition, idx, cfg_json)
+
+
+def _next_finished(inflight: dict):
+    """The next of a pool's calls to finish, raising instead if the query is cancelled."""
+    import ray
+
+    from batcher.core.runtime import check_cancelled
+    from batcher.dist.executors.ray_runtime.policies._barrier import _CANCEL_POLL_S
+
+    while True:
+        check_cancelled("inference stage")
+        ready, _ = ray.wait(list(inflight), num_returns=1, timeout=_CANCEL_POLL_S)
+        if ready:
+            return ready[0]
 
 
 def _pipeline_actor_pool(actors, partitions, depth: int, launch=_run_partition) -> list:
@@ -892,6 +911,8 @@ def _pipeline_actor_pool(actors, partitions, depth: int, launch=_run_partition) 
     results: list = [None] * n
     if not actors or n == 0:
         return results
+    from batcher.dist.executors.ray_runtime.policies._stall import _cancel_inflight
+
     slots = {a: max(1, depth) for a in actors}
     inflight: dict = {}  # ref -> (actor, idx)
     pending = deque(range(n))
@@ -905,14 +926,19 @@ def _pipeline_actor_pool(actors, partitions, depth: int, launch=_run_partition) 
             inflight[launch(actor, parts[idx], idx)] = (actor, idx)
             slots[actor] -= 1
 
-    _assign()
-    while inflight:
-        ready, _ = ray.wait(list(inflight), num_returns=1)
-        ref = ready[0]
-        actor, idx = inflight.pop(ref)
-        results[idx] = ray.get(ref)
-        slots[actor] += 1
+    try:
         _assign()
+        while inflight:
+            ref = _next_finished(inflight)
+            actor, idx = inflight.pop(ref)
+            results[idx] = ray.get(ref)
+            slots[actor] += 1
+            _assign()
+    except BaseException:
+        # These actors outlive the stage, so what it had queued would run ahead of the next
+        # query's work for nobody.
+        _cancel_inflight(ray, inflight)
+        raise
     return results
 
 
@@ -955,10 +981,13 @@ def _run_scoped_pool(
     from ray.exceptions import RayError
 
     from batcher.dist.executors.ray_runtime import recovery_policy
+    from batcher.dist.executors.ray_runtime.policies._faults import runs_elsewhere
 
     try:
         return _run_resident_pool(plan0, partitions, opts, hi, scope, devices, launch)
-    except RayError:
+    except RayError as exc:
+        if not runs_elsewhere(exc):  # the function's own error, not a lost pool
+            raise
         _evict_scoped_pool(plan0, scope)
         return _drive_actor_pool(plan0, partitions, opts, lo, hi, recovery_policy(), launch=launch)
 
@@ -978,11 +1007,14 @@ def _run_warm_pool(plan0, partitions, opts, lo, hi, devices: int = 0, launch=_ru
     from ray.exceptions import RayError
 
     from batcher.dist.executors.ray_runtime import recovery_policy
+    from batcher.dist.executors.ray_runtime.policies._faults import runs_elsewhere
 
     with _inference_pool_in_use():
         try:
             return _run_resident_pool(plan0, partitions, opts, hi, _SESSION_POOLS, devices, launch)
-        except RayError:
+        except RayError as exc:
+            if not runs_elsewhere(exc):  # the function's own error, not a lost pool
+                raise
             _evict_session_pool(plan0)
             return _drive_actor_pool(
                 plan0, partitions, opts, lo, hi, recovery_policy(), launch=launch
@@ -1245,6 +1277,9 @@ def _run_pool_stage(
     cold_devices = _cold_start_devices(hub, plan, concurrency, num_gpus)
     if cold_devices:
         lo = hi = max(1, cold_devices)
+    # An actor reserves no core (`_gpu_options`), so its grant says nothing about its width:
+    # the pool's actors divide the fleet between them, as a CPU aggregate pool's do.
+    launch = functools.partial(launch, cfg_json=engine_config_json(_agg_actor_width(hi)))
     # Pick the pool lifetime: an explicit `resident_inference_pools()` scope (query
     # lifetime) wins; else the SESSION-warm registry when `warm_inference_pools` is on
     # (model loads once per session, reused across `collect()`s — the 2x win on repeated
@@ -1258,9 +1293,11 @@ def _run_pool_stage(
         # A writing stage builds its actors with the sink bound in, so it cannot borrow a
         # pool from the session-warm / resident registries (those actors were built to
         # RETURN batches). Use the per-call pool, which also carries preemption recovery.
-        results, gpu_util, gpu_vram = _drive_actor_pool(
-            plan0, partitions, opts, lo, hi, recovery_policy(), write_spec, launch
-        )
+        with _write_attempts(write_spec) as (policy, once):
+            once_opts = {**opts, "max_task_retries": 0} if once else opts
+            results, gpu_util, gpu_vram = _drive_actor_pool(
+                plan0, partitions, once_opts, lo, hi, policy, write_spec, launch
+            )
     elif scope is not None:
         results, gpu_util, gpu_vram = _run_scoped_pool(
             plan0, partitions, opts, lo, hi, scope, cold_devices, launch
@@ -1275,6 +1312,102 @@ def _run_pool_stage(
         )
     _record_gpu_feedback(hub, plan, gpu_util, gpu_vram, _actors_per_device(hi, num_gpus))
     return results
+
+
+def _spec_sink(write_spec: dict):
+    """The sink a `write_spec` names, built as each worker builds it."""
+    from batcher.io.sink import SINKS
+
+    return SINKS.get(write_spec["fmt"])(**(write_spec.get("sink_kwargs") or {}))
+
+
+def _write_attempts(write_spec: dict | None):
+    """`write.shard_attempts` for a stage that writes, the configured recovery for one that maps."""
+    from batcher.dist.executors.ray_runtime import recovery_policy
+    from batcher.dist.executors.write import shard_attempts
+
+    if write_spec is None:
+        return contextlib.nullcontext((recovery_policy(), False))
+    return shard_attempts(_spec_sink(write_spec), write_spec["path"])
+
+
+@contextlib.contextmanager
+def _map_launcher(
+    plan, plan0, partitions, opts: dict, env, hub=None, write_spec=None, once: bool = False
+) -> Iterator[tuple[Callable[[int], Any], float]]:
+    """How a stage of stateless map tasks submits each partition.
+
+    Args:
+        plan: The pipeline, which weighs how heavy a row is.
+        plan0: The same pipeline over the worker's single input.
+        partitions: One descriptor per task.
+        opts: The stage's accelerator options (`_gpu_options`).
+        env: The scheduling envelope, if any.
+        hub: The metadata hub, for the learned CPU share.
+        write_spec: The sink bound into each task, if the stage writes.
+        once: Whether Ray must not run a task again by itself.
+
+    Yields:
+        `(launch, task_cpus)`: submit partition `idx`, and the smallest CPU share of any task.
+    """
+    from batcher.dist.executors.write import ONE_RUN
+
+    # Skew-aware adaptive CPU: each stateless task requests a CPU share sized to its
+    # own partition's data (x the plan's compute weight) — fractional for a tiny
+    # partition (packed many-per-core), several cores for a large one. A heavier
+    # (skewed) partition therefore gets proportionally more CPU than its peers.
+    shares = _adaptive_task_cpus(partitions, plan, hub)
+    # A held shuffle fleet reserves the cluster's whole CPU capacity, and these tasks
+    # are submitted outside it — so they are unplaceable, not merely slow.
+    with _placeable_scheduling(max(shares) if shares else 1.0) as placeable:
+        # Resolve SPREAD vs Ray's locality-aware DEFAULT against the live cluster: SPREAD
+        # only where these right-sized (often sub-node) tasks would otherwise pack onto one
+        # node and idle the rest, DEFAULT (restoring argument locality) when packing isn't a
+        # risk or the cluster is large enough that DEFAULT's balancing suffices. On a
+        # heterogeneous cluster this also keeps a CPU-only map fleet off GPU nodes.
+        # `placeable` is empty unless the cluster is full, and then it *replaces* the
+        # SPREAD/DEFAULT choice below: a strategy that cannot be scheduled is not a
+        # placement preference to be balanced against, it is the whole question.
+        if placeable:
+            # Ray checks a task's WHOLE request against a SINGLE bundle, so a share sized to a
+            # node does not merely queue inside an envelope-sized fleet, it raises at submit:
+            # `Cannot schedule _map_udf_task ... {'CPU': 16.0} cannot fit into any bundles ...
+            # [{'CPU': 8.0}, ...]`. The query fails rather than running slowly, which is the
+            # opposite of what this fallback is for. `fleet_task_headroom` is the CPU those
+            # bundles actually keep unclaimed for these tasks, so it is the ceiling.
+            shares = _clamped_to_fleet_bundles(shares, placeable)
+        sched = placeable or _map_scheduling_options(env, shares)
+        plan_ref = _shared_arg(plan0)
+        cfg_for = _engine_config_cache()
+
+        def _launch(idx):
+            # Intra-task workers = this task's own CPU share (>=1); cluster-wide
+            # parallelism is the many tasks, not a full-width pool inside each one.
+            workers = max(1, round(shares[idx]))
+            # Ship the DRIVER's engine config, with the engine's rayon width pinned to this
+            # task's own CPU grant. Every other distributed operator does this; the map path
+            # did not, so a worker fell back to its own `active_config()` — whose
+            # `parallelism: 0` means "use every core on this box". Dozens of concurrent map
+            # tasks on a 16-core node each opened a 16-thread pool: hundreds of threads
+            # thrashing 16 cores, and the session config (morsel size, memory budget)
+            # silently ignored on every distributed scan.
+            # The skew-adaptive share is the CPU-only task's grant. An *accelerator* task's
+            # grant comes from `opts` instead (zero — see `_gpu_options`), so `opts` is
+            # applied after it rather than before: spelling the share last overrode the
+            # accelerator zero and put a custom-resource stage (a TPU/Trainium task, which
+            # takes this branch because it wants no actor pool) back behind the CPU
+            # reservation the zero exists to escape.
+            retries = ONE_RUN if once else {}
+            task = {"num_cpus": shares[idx], **opts, **sched, **retries}
+            return _map_udf_task.options(**task).remote(
+                plan_ref, partitions[idx], workers, cfg_for(shares[idx]), write_spec, idx
+            )
+
+        # `task_cpus` is the smallest share any of these tasks asks for, so the
+        # submit-ahead window counts tasks rather than cores. A stage of many small
+        # partitions runs several tasks per core, and a cores-derived window would cap
+        # its concurrency at a fraction of what the cluster can hold.
+        yield _launch, min(shares) if shares else 1.0
 
 
 def _distributed_map(
@@ -1334,6 +1467,7 @@ def _distributed_map(
         else _adaptive_partition_count(sources[sid], plan, workers, hub)
     )
     proj, pred = _scan_pushdown(plan0)
+
     # The partition count goes in as `max_partitions`, NOT as the worker count, and the two
     # are not interchangeable: `_scan_splits` coalesces adjacent row-groups to
     # `_SPLIT_TARGET_BYTES` only while the result still holds `workers x _SCAN_PREFETCH`
@@ -1343,16 +1477,32 @@ def _distributed_map(
     # column, and this same idiom — planned **2,494**, i.e. twice the object-store requests
     # for the same bytes. `partition_descriptors` takes `max(workers, min(max_partitions,
     # len(splits)))`, so the descriptor count is unchanged; only the split *shape* is.
-    partitions = partition_descriptors(
-        sources[sid],
-        workers,
-        projection=proj,
-        predicate=pred,
-        preserve_order=preserve_order,
-        cluster_by=cluster_by,
-        max_partitions=n_parts,
-    )
-    if write_spec is not None:
+    def _partition(fanout: int, most: int | None) -> list[dict]:
+        return partition_descriptors(
+            sources[sid],
+            fanout,
+            projection=proj,
+            predicate=pred,
+            preserve_order=preserve_order,
+            cluster_by=cluster_by,
+            max_partitions=most,
+        )
+
+    from batcher.dist.executors.write import plan_write_shards
+
+    if write_spec is None:
+        partitions = _partition(workers, n_parts)
+    else:
+        partitions = plan_write_shards(
+            _partition,
+            workers,
+            n_parts,
+            sink=_spec_sink(write_spec),
+            path=write_spec["path"],
+            partition_by=write_spec.get("partition_by"),
+            layout=write_spec.get("layout"),
+            resume=bool(write_spec.get("resume")),
+        )
         # A `num_files` layout names a total across the whole write, so each shard needs to
         # know how many shards it is one of before it can take its share of that budget.
         # Only knowable here, where the partition count is decided.
@@ -1374,61 +1524,15 @@ def _distributed_map(
             write_spec=write_spec,
         )
     else:
-        # Skew-aware adaptive CPU: each stateless task requests a CPU share sized to its
-        # own partition's data (x the plan's compute weight) — fractional for a tiny
-        # partition (packed many-per-core), several cores for a large one. A heavier
-        # (skewed) partition therefore gets proportionally more CPU than its peers.
-        shares = _adaptive_task_cpus(partitions, plan, hub)
-        # A held shuffle fleet reserves the cluster's whole CPU capacity, and these tasks
-        # are submitted outside it — so they are unplaceable, not merely slow.
-        with _placeable_scheduling(max(shares) if shares else 1.0) as placeable:
-            # Resolve SPREAD vs Ray's locality-aware DEFAULT against the live cluster: SPREAD
-            # only where these right-sized (often sub-node) tasks would otherwise pack onto one
-            # node and idle the rest, DEFAULT (restoring argument locality) when packing isn't a
-            # risk or the cluster is large enough that DEFAULT's balancing suffices. On a
-            # heterogeneous cluster this also keeps a CPU-only map fleet off GPU nodes.
-            # `placeable` is empty unless the cluster is full, and then it *replaces* the
-            # SPREAD/DEFAULT choice below: a strategy that cannot be scheduled is not a
-            # placement preference to be balanced against, it is the whole question.
-            if placeable:
-                # Ray checks a task's WHOLE request against a SINGLE bundle, so a share sized to a
-                # node does not merely queue inside an envelope-sized fleet, it raises at submit:
-                # `Cannot schedule _map_udf_task ... {'CPU': 16.0} cannot fit into any bundles ...
-                # [{'CPU': 8.0}, ...]`. The query fails rather than running slowly, which is the
-                # opposite of what this fallback is for. `fleet_task_headroom` is the CPU those
-                # bundles actually keep unclaimed for these tasks, so it is the ceiling.
-                shares = _clamped_to_fleet_bundles(shares, placeable)
-            sched = placeable or _map_scheduling_options(env, shares)
-            plan_ref = _shared_arg(plan0)
-            cfg_for = _engine_config_cache()
-
-            def _launch(idx):
-                # Intra-task workers = this task's own CPU share (>=1); cluster-wide
-                # parallelism is the many tasks, not a full-width pool inside each one.
-                workers = max(1, round(shares[idx]))
-                # Ship the DRIVER's engine config, with the engine's rayon width pinned to this
-                # task's own CPU grant. Every other distributed operator does this; the map path
-                # did not, so a worker fell back to its own `active_config()` — whose
-                # `parallelism: 0` means "use every core on this box". Dozens of concurrent map
-                # tasks on a 16-core node each opened a 16-thread pool: hundreds of threads
-                # thrashing 16 cores, and the session config (morsel size, memory budget)
-                # silently ignored on every distributed scan.
-                # The skew-adaptive share is the CPU-only task's grant. An *accelerator* task's
-                # grant comes from `opts` instead (zero — see `_gpu_options`), so `opts` is
-                # applied after it rather than before: spelling the share last overrode the
-                # accelerator zero and put a custom-resource stage (a TPU/Trainium task, which
-                # takes this branch because it wants no actor pool) back behind the CPU
-                # reservation the zero exists to escape.
-                return _map_udf_task.options(**{"num_cpus": shares[idx], **opts, **sched}).remote(
-                    plan_ref, partitions[idx], workers, cfg_for(shares[idx]), write_spec, idx
-                )
-
-            # `task_cpus` is the smallest share any of these tasks asks for, so the
-            # submit-ahead window counts tasks rather than cores. A stage of many small
-            # partitions runs several tasks per core, and a cores-derived window would cap
-            # its concurrency at a fraction of what the cluster can hold.
+        with (
+            _write_attempts(write_spec) as (policy, once),
+            _map_launcher(plan, plan0, partitions, opts, env, hub, write_spec, once) as (
+                launch,
+                task_cpus,
+            ),
+        ):
             results = gather_map_results(
-                _launch, len(partitions), task_cpus=min(shares) if shares else 1.0, stage="map"
+                launch, len(partitions), policy=policy, task_cpus=task_cpus, stage="map"
             )
 
     if write_spec is not None:
@@ -2211,39 +2315,56 @@ def _filled_to_the_fleet(wants: list[float], node_cores: float, learned: float) 
     return [w * scale for w in wants]
 
 
-def stream_distributed_map(plan: LogicalPlan, sources: list[Source], workers: int):
+def stream_distributed_map(plan: LogicalPlan, sources: list[Source], workers: int, hub=None):
     """Yield a breaker-free scan/filter/project pipeline's output one partition at a time.
 
-    Like `_distributed_map`'s stateless-task path, but each worker's output is yielded
-    *as it completes* (`ray.wait`) instead of all being collected into one driver table —
-    so a huge distributed scan's *result* streams back with the driver holding only one
-    partition's output at a time. For pure breaker-free relational pipelines (no
-    `map_batches` ⇒ no actor pool / GPU state); the caller guarantees that shape.
+    `_distributed_map`'s stateless-task path, sized and submitted the same way, except that
+    each partition is yielded as it completes and no more tasks are outstanding than the
+    cluster runs at once. A caller that reads slowly holds the scan back, so what waits in the
+    object store is bounded by the cluster and not by the scan. Closing the generator cancels
+    the rest. The caller guarantees the shape: no `map_batches`, so no actor pool.
+
+    Args:
+        plan: The pipeline.
+        sources: The query's sources; `plan` scans one.
+        workers: The fan-out, as `_distributed_map` takes it.
+        hub: The metadata hub, for learned sizing.
+
+    Yields:
+        Record batches, in the order their partitions finish.
     """
-    import ray
+    from batcher.dist.executors.ray_runtime import iter_map_results
+    from batcher.dist.executors.ray_runtime.policies import _pending_window
 
     _ensure_ray(workers)
     plan0, sid = _relabel_single_source(plan)
     num_gpus, _wants_pool, _concurrency, accelerator_type, resources = _map_resources(plan)
-    from batcher.dist.executors.ray_runtime import current_envelope
-
     env = current_envelope()
     if env is not None and env.accelerator_type is not None:
         accelerator_type = env.accelerator_type
 
     proj, pred = _scan_pushdown(plan0)
-    partitions = partition_descriptors(sources[sid], workers, projection=proj, predicate=pred)
+    partitions = partition_descriptors(
+        sources[sid],
+        workers,
+        projection=proj,
+        predicate=pred,
+        max_partitions=_adaptive_partition_count(sources[sid], plan, workers, hub),
+    )
     opts = _gpu_options(num_gpus, accelerator_type, resources)
-    task = _map_udf_task.options(**opts) if opts else _map_udf_task
-    plan_ref = _shared_arg(plan0)  # one object-store copy for the stage — see `_shared_arg`
-    pending = [task.remote(plan_ref, p) for p in partitions]
-    # Collect one finished partition at a time so the driver holds a single partition's
-    # output, not the whole result — the bounded-memory way to pull a large scan.
-    while pending:
-        done, pending = ray.wait(pending, num_returns=1)
-        out = ray.get(done[0])
-        if out:
-            yield from out
+    with _map_launcher(plan, plan0, partitions, opts, env, hub) as (launch, task_cpus):
+        at_once = max(1, int(_cluster_cores() / task_cpus))
+        results = iter_map_results(
+            launch,
+            len(partitions),
+            max_pending=min(at_once, _pending_window(task_cpus)),
+            task_cpus=task_cpus,
+            stage="scan",
+        )
+        with contextlib.closing(results):
+            for _idx, out in results:
+                if out:
+                    yield from out
 
 
 def _record_gpu_feedback(
@@ -2527,8 +2648,7 @@ def _drive_actor_pool(
                 _release_and_kill([victim])
             if not inflight:
                 continue
-            ready, _ = ray.wait(list(inflight), num_returns=1)
-            ref = ready[0]
+            ref = _next_finished(inflight)
             actor, idx = inflight.pop(ref)
             try:
                 results[idx] = ray.get(ref)
@@ -2693,17 +2813,20 @@ class _MapActor:
         plan0: LogicalPlan,
         write_spec: dict | None = None,
         cpu_workers: int | None = None,
-        shuffle_token: str | None = None,
+        endpoint: FlightEndpoint | None = None,
     ) -> None:
         self._cost = ProcessCost()
+        # A streamed stage's consumer fetches its morsels from the stage above (`run_split`),
+        # presenting that server's secret and trusting its certificate. Set up before the
+        # model loads, so a bad certificate mount is reported without waiting for one.
+        self._endpoint = endpoint or FlightEndpoint()
+        self._endpoint.connect()
         # Build the (class) UDFs locally, once — the model load happens here. The pool's
         # size is the parallelism, so each actor runs its UDF serially (workers=1) rather
         # than spawning a full-width intra-actor pool that would oversubscribe the node.
         with self._cost.call():
             self._plan = _with_inference_workers(_prebuild_factories(plan0), cpu_workers)
         self._write_spec = write_spec
-        # Presented by `run_split` to the upstream stage's auth-gated Flight server.
-        self._shuffle_token = shuffle_token
         self._gpu_vram_max: float | None = None
         # Far enough in the past that the first call always samples.
         self._gpu_vram_at = float("-inf")
@@ -2739,7 +2862,7 @@ class _MapActor:
         return self._cost.take()
 
     @billed
-    def run(self, partition: dict, idx: int = 0):
+    def run(self, partition: dict, idx: int = 0, cfg_json: str | None = None):
         from batcher import core
         from batcher.ml.gpu import sample_gpu_vram_fraction
 
@@ -2751,7 +2874,7 @@ class _MapActor:
         if source is None:
             return None
         self._util.begin_call()
-        out = core.execute_with_udfs(self._plan, [source])
+        out = core.execute_with_udfs(self._plan, [source], engine_config=cfg_json)
         self._util.end_call()
         # VRAM stays a PEAK: it is a capacity constraint, and the largest footprint the run
         # ever reached is what the next run must fit. Utilization is a rate, so it is a mean.
@@ -2771,16 +2894,19 @@ class _MapActor:
 
         Lets the streaming driver hand a morsel to a consumer on the *producer's* node, so
         the fetch below stays on loopback instead of crossing the cluster network. Matches
-        `host_of(addr)` by construction — both are this node's advertised IP — so the two
-        sides of that comparison cannot drift apart.
+        `host_of(addr)` by construction — both are `FlightEndpoint.host` — so the two sides of
+        that comparison cannot drift apart.
         """
-
-        import ray
-
-        return os.environ.get("BATCHER_ADVERTISE_HOST") or ray.util.get_node_ip_address()
+        return self._endpoint.host()
 
     @billed
-    def run_agg(self, partition: dict, group_keys_json: str, aggregates_json: str):
+    def run_agg(
+        self,
+        partition: dict,
+        group_keys_json: str,
+        aggregates_json: str,
+        cfg_json: str | None = None,
+    ):
         """Map this partition through the UDF prefix and PARTIAL-aggregate it here.
 
         The actor-resident twin of `_map_agg_task`, and the reason it exists is the scan
@@ -2808,7 +2934,7 @@ class _MapActor:
         source = _lazy_partition_source(partition)
         if source is None:
             return None
-        out = core.execute_with_udfs(self._plan, [source])
+        out = core.execute_with_udfs(self._plan, [source], engine_config=cfg_json)
         if not out or sum(b.num_rows for b in out) == 0:
             return None
         return nat.partial_aggregate(group_keys_json, aggregates_json, out)
@@ -2836,7 +2962,9 @@ class _MapActor:
         # full connection handshake ahead of each morsel it was supposed to be overlapping
         # with the previous one's forward pass. `server.fetch`'s own docstring names the
         # pooled client as the form for repeated fetches; this was the repeated fetch.
-        rows = process_client().fetch(addr, str(ticket), token=self._shuffle_token)
+        # `required`: the driver only names a morsel that was published, so one that is not there
+        # was lost, and reading it as empty would drop its rows.
+        rows = process_client().fetch(addr, str(ticket), token=self._endpoint.token, required=True)
         if not rows:
             return None
         with self._compute:
@@ -3007,10 +3135,9 @@ def _write_udf_output(batches: list, write_spec: dict, idx: int) -> tuple[list, 
     say what they are for the cost of returning a schema object.
     """
     from batcher.dist.executors.write import write_partitioned_shard
-    from batcher.io.sink import SINKS
 
     table = pa.Table.from_batches(batches)
-    sink = SINKS.get(write_spec["fmt"])(**(write_spec.get("sink_kwargs") or {}))
+    sink = _spec_sink(write_spec)
     layout = write_spec.get("layout")
     if layout is not None:
         layout = layout.for_shard(idx, int(write_spec.get("shards", 1)))
@@ -3074,7 +3201,14 @@ def _map_udf_task(
     return out
 
 
-def _map_agg_task(plan0, partition, group_keys_json, aggregates_json, workers: int = 1):
+def _map_agg_task(
+    plan0,
+    partition,
+    group_keys_json,
+    aggregates_json,
+    workers: int = 1,
+    cfg_json: str | None = None,
+):
     """Run the map/UDF prefix on a partition, then PARTIAL-aggregate its output.
 
     The map (the expensive UDF) runs on the worker over its own partition, and only the
@@ -3089,7 +3223,9 @@ def _map_agg_task(plan0, partition, group_keys_json, aggregates_json, workers: i
     rows = read_partition_descriptor(partition)
     if not rows:
         return None
-    out = core.execute_with_udfs(_with_map_workers(plan0, workers), [InMemorySource(rows)])
+    out = core.execute_with_udfs(
+        _with_map_workers(plan0, workers), [InMemorySource(rows)], engine_config=cfg_json
+    )
     if not out or sum(b.num_rows for b in out) == 0:
         return None
     return nat.partial_aggregate(group_keys_json, aggregates_json, out)
@@ -3194,9 +3330,13 @@ def _gather_with_pool_recovery(gather, actor_launch, task_launch, map_plan, acto
         return gather(task_launch)
     from ray.exceptions import RayError
 
+    from batcher.dist.executors.ray_runtime.policies._faults import runs_elsewhere
+
     try:
         return gather(actor_launch)
     except RayError as exc:
+        if not runs_elsewhere(exc):  # the function's own error, not a lost pool
+            raise
         # WARNING rather than the `note_suppressed` DEBUG the other best-effort paths use:
         # nothing was suppressed here, the stage was *recomputed*, and a user looking at why
         # one query took twice as long as the last needs that in the log.
@@ -3266,9 +3406,9 @@ def _accelerator_map_aggregate(agg, sources, sid, map_plan, gk, aj, workers):
         sources[sid], workers, projection=proj, predicate=pred, max_partitions=n_parts
     )
 
-    def _launch(actor, partition, _idx):
+    def _launch(actor, partition, _idx, cfg_json=None):
         """Dispatch the partition to the actor's *aggregating* entry point."""
-        return actor.run_agg.remote(partition, gk, aj)
+        return actor.run_agg.remote(partition, gk, aj, cfg_json)
 
     partials = _run_pool_stage(
         agg.input,
@@ -3366,17 +3506,20 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     accel_opts = _gpu_options(accel_gpus, accel_type, accel_res)
     # One object-store copy of the map prefix for the whole stage — see `_shared_arg`.
     plan_ref = _shared_arg(map_plan)
+    cfg_for = _engine_config_cache()
 
     def _task_launch(idx):
         task_workers = max(1, round(shares[idx]))
         options = {"num_cpus": shares[idx], **accel_opts, **sched}
         return _map_agg_task.options(**options).remote(
-            plan_ref, partitions[idx], gk, aj, task_workers
+            plan_ref, partitions[idx], gk, aj, task_workers, cfg_for(shares[idx])
         )
 
     def _actor_launch(idx):
         """Partition `idx` always goes to the same actor — the point of the pool."""
-        return actors[idx % len(actors)].run_agg.remote(partitions[idx], gk, aj)
+        return actors[idx % len(actors)].run_agg.remote(
+            partitions[idx], gk, aj, cfg_for(_agg_actor_width(len(actors)))
+        )
 
     # Fold each partition's partial into a running state **as it lands**, rather than
     # holding all of them and folding after the barrier. `combine` is associative and

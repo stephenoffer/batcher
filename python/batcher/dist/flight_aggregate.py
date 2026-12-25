@@ -9,6 +9,10 @@ from every mapper over credit-bounded Flight streaming. Only addresses + tickets
 Ray object, and the heavy shuffle never touches the object store. This is the
 true multi-node data plane the architecture calls for; it runs cross-process on
 one host (Ray local mode) exactly as it would cross-node.
+
+The map side takes one sub-plan per *branch* (`shuffle_branches`), as the disk path does: an
+aggregate over a `UNION ALL` maps every branch into this one shuffle, so each map partition
+carries its own sub-plan (`_map_stage`).
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from batcher.dist.executor import (
     _relabel_single_source,
 )
 from batcher.dist.executors.partition_io import consumer_pushdown, partition_descriptors
+from batcher.dist.executors.plan_analysis import aggregate_branches
 from batcher.dist.executors.ray_runtime import (
     engine_config_json,
     gather_in_windows,
@@ -38,6 +43,7 @@ from batcher.dist.executors.ray_runtime import (
     release_placement,
     shuffle_partitions,
 )
+from batcher.dist.fleet.eviction import evict_stages
 from batcher.dist.fleet.plan_id import next_result_stage, next_stage_base
 from batcher.dist.flight_worker import _ticket, current_plan_id
 from batcher.dist.reduction import chunks, fold_width
@@ -129,8 +135,7 @@ def execute_aggregate_flight(
     _ensure_ray(workers)
 
     gk, aj = agg_spec_json(agg)
-    map_plan, sid = _relabel_single_source(agg.input)
-    map_ir = json.dumps(map_plan.to_ir())
+    branches = aggregate_branches(agg)  # refuse a bad shape before taking a fleet
     n_keys = len(agg.group_keys)
 
     # Carbonite grants the credit window once on the driver and the locality-aware
@@ -161,36 +166,7 @@ def execute_aggregate_flight(
 
     keep_actors = failed = False  # a FlightMaterializedSource owns them / the stage raised
     try:
-        # Push the map prefix's projection + predicate into the per-worker read, so each
-        # mapper reads ONLY the columns/rows its plan needs straight from object storage —
-        # not the whole (wide) source. Without this a worker reads every column and the
-        # `map_ir` project discards the surplus *after* paying to fetch it: TPC-H lineitem
-        # has 16 columns but this agg needs 3, so the un-pushed read moved ~5x the bytes
-        # and dominated the scan (sf10 map barrier 18s → ~4s). Mirrors single-node
-        # projection/predicate pushdown; the `map_ir` filter re-checks, so pushdown is safe.
-        # `map_plan`'s scan was relabeled to source 0, so key the analysis on 0, not on the
-        # source's original index: a staged plan whose input is an intermediate (source id >
-        # 0) missed the lookup and silently read every column.
-        # Ask about the aggregate *over* the prefix, not the prefix alone. The prefix of a
-        # plain `group_by(k).agg(sum(v))` is a bare `Scan`, and a bare scan requires every
-        # column it has — so the projection came back as the source's full schema and the
-        # pruning described above silently did nothing for the commonest aggregate shape (it
-        # bit only when the user's own filter/project happened to sit in the prefix).
-        # `consumer_pushdown` re-parents the aggregate so Kyber's analysis sees what the
-        # reducers actually read.
-        projection, predicate = consumer_pushdown(agg, map_plan)
-        # More map partitions than workers when the source has the splits to fill them, so
-        # the task unit is a fraction of a node's share rather than all of it: a slow worker
-        # takes fewer partitions and a dead one loses less. `len(partitions)` — not
-        # `workers` — is the source count from here on.
-        partitions = partition_descriptors(
-            sources[sid],
-            workers,
-            projection=projection,
-            predicate=predicate,
-            worker_addrs=fleet_addrs,
-            max_partitions=map_partitions(workers),
-        )
+        map_irs, partitions = _map_stage(agg, branches, sources, workers, fleet_addrs)
         n_sources = len(partitions)
         # Filled in by the barrier: with the assignment dynamic, which sources a worker's
         # death loses is no longer "the one with its id".
@@ -221,7 +197,7 @@ def execute_aggregate_flight(
         addrs, dead = map_barrier(
             n_sources,
             lambda host, src: actors[host].map_publish.remote(
-                map_ir,
+                map_irs[src],
                 gk,
                 aj,
                 partitions[src],
@@ -256,7 +232,7 @@ def execute_aggregate_flight(
         # Locality-aware reducer placement (opt-in): host each reducer where its bucket
         # concentrates, so its fetches become same-node hits. None ⇒ default round-robin.
         reducer_hosts = _locality_reducer_hosts(actors, n_reducers, workers, fleet_addrs)
-        reduce_args = (actors, addrs, partitions, map_ir, gk, aj, n_keys, n_reducers, workers)
+        reduce_args = (actors, addrs, partitions, map_irs, gk, aj, n_keys, n_reducers, workers)
         # Keyed on WORKERS, not on the leaf count, and that distinction only became visible
         # when the map stage was allowed to over-partition. What the tree bounds is how many
         # *peers* a node reads from, and several sources on one worker are one peer serving
@@ -279,7 +255,7 @@ def execute_aggregate_flight(
                 actors,
                 addrs,
                 partitions,
-                map_ir,
+                map_irs,
                 gk,
                 aj,
                 n_keys,
@@ -305,6 +281,7 @@ def execute_aggregate_flight(
         if on_actors:
             from batcher.dist.fleet import FlightMaterializedSource
 
+            evict_stages(actors, current_plan_id(), stage_base, _TREE_STAGE_BLOCK)
             schema = out[0][3] if out else _empty_agg_table(agg).schema
             keep_actors = True  # the source owns them now
             # A borrowed fleet outlives this stage and is freed once by the adaptive
@@ -356,6 +333,46 @@ def execute_aggregate_flight(
     return table if not above else _apply_above(above, table)
 
 
+def _map_stage(
+    agg: Aggregate,
+    branches: list[LogicalPlan],
+    sources: list[Source],
+    workers: int,
+    fleet_addrs: list[str] | None,
+) -> tuple[list[str], list[dict]]:
+    """The map stage of `agg`: each partition's sub-plan IR, and the partition, index-aligned.
+
+    A plain aggregate has one branch, so every partition carries the same IR. A `UNION ALL`
+    contributes each branch's partitions of that branch's own source, under that branch's IR.
+
+    More partitions than workers when a source has the splits to fill them, so the task unit is
+    a fraction of a node's share: a slow worker takes fewer and a dead one loses less. The
+    returned length, not `workers`, is the shuffle's source count.
+    """
+    map_irs: list[str] = []
+    partitions: list[dict] = []
+    for branch in branches:
+        map_plan, sid = _relabel_single_source(branch)
+        # Push the prefix's projection + predicate into each worker's read. Un-pushed, a worker
+        # reads every column and `map_ir` discards the surplus after paying to fetch it (TPC-H
+        # sf10 map barrier: 18 s, against ~4 s pushed). `consumer_pushdown` asks about the
+        # aggregate *over* the prefix, because a bare-`Scan` prefix requires every column. The
+        # scan was relabeled to source 0, which is what the analysis is keyed on, and `map_ir`
+        # re-checks the filter, so pushdown is safe.
+        projection, predicate = consumer_pushdown(agg, map_plan)
+        parts = partition_descriptors(
+            sources[sid],
+            workers,
+            projection=projection,
+            predicate=predicate,
+            worker_addrs=fleet_addrs,
+            max_partitions=map_partitions(workers),
+        )
+        map_irs.extend([json.dumps(map_plan.to_ir())] * len(parts))
+        partitions.extend(parts)
+    return map_irs, partitions
+
+
 def _locality_reducer_hosts(actors, n_reducers, workers, fleet_addrs=None):
     """Host-actor index per reducer, placing each where its bucket's bytes concentrate
     (locality-aware scheduling), or ``None`` to keep the default round-robin.
@@ -396,15 +413,18 @@ def _locality_reducer_hosts(actors, n_reducers, workers, fleet_addrs=None):
 
     from batcher.carbonite.transfer.lifecycle import host_of
     from batcher.carbonite.transfer.placement import assign_reducer_hosts, reducer_affinity
+    from batcher.dist.fleet.liveness import PROBE_TIMEOUT_S
 
     try:
         if fleet_addrs and len(fleet_addrs) >= workers and all(fleet_addrs[:workers]):
             nodes = [host_of(a) for a in fleet_addrs[:workers]]
         else:
-            nodes = ray.get([actors[i].node_id.remote() for i in range(workers)])
+            asked = [actors[i].node_id.remote() for i in range(workers)]
+            nodes = ray.get(asked, timeout=PROBE_TIMEOUT_S)
         if len(set(nodes)) <= 1:
             return _default()  # one node: every fetch is same-node already
-        per_mapper = ray.get([actors[i].published_bucket_bytes.remote() for i in range(workers)])
+        asked = [actors[i].published_bucket_bytes.remote() for i in range(workers)]
+        per_mapper = ray.get(asked, timeout=PROBE_TIMEOUT_S)
     except Exception as exc:  # locality is best-effort; a probe failure keeps default placement
         note_suppressed("dist", "probe reducer host locality", exc)
         return _default()
@@ -425,7 +445,7 @@ def _reduce_with_recovery(
     actors,
     mapper_addrs,
     partitions,
-    map_ir,
+    map_irs,
     gk,
     aj,
     n_keys,
@@ -448,8 +468,6 @@ def _reduce_with_recovery(
     bucket left published on its host actor's Flight server. `dead` seeds the workers the
     map barrier already lost, so no reducer is scheduled onto an actor that is gone.
     """
-    import ray
-
     from batcher._internal.errors import ResourceError
     from batcher.carbonite.resilience import (
         ShuffleLineage,
@@ -463,7 +481,12 @@ def _reduce_with_recovery(
         recovery_policy,
         speculation_policy,
     )
-    from batcher.dist.executors.ray_runtime.reduce import RELAUNCH, check_complete
+    from batcher.dist.executors.ray_runtime.reduce import (
+        RELAUNCH,
+        check_complete,
+        live_picker,
+        regenerate_sources,
+    )
 
     dead: set[int] = set(dead or ())
     # Per-source lineage: a recompute `reincarnate()`s the source to the next epoch,
@@ -475,11 +498,7 @@ def _reduce_with_recovery(
     def _epochs() -> dict[int, int]:
         return {src: lin.epoch for src, lin in lineage.items()}
 
-    def _pick_live(avoid: set[int]) -> int:
-        for i in range(workers):
-            if i not in dead and i not in avoid:
-                return i
-        raise ResourceError("no surviving worker to recover the shuffle on")
+    _pick_live = live_picker("aggregate", workers, dead)
 
     # Where each source's latest map output lives. Identity until a recompute relocates a
     # source, after which the source id and its host are different numbers — and it is the
@@ -552,7 +571,19 @@ def _reduce_with_recovery(
             # `blame_host_for_reduce_failure`.
             return ("__dead__", blame_host_for_reduce_failure(exc, ref_host.get(ref)))
 
-        results = gather_with_backups(refs, _relaunch, speculation_policy(), on_failure=_on_failure)
+        def _doomed() -> frozenset[int]:
+            # Reducers on a worker being reclaimed: back them up now, not once they look slow.
+            hosts = draining_workers(actors, workers)
+            return frozenset(i for i, ref in enumerate(refs) if ref_host.get(ref) in hosts)
+
+        results = gather_with_backups(
+            refs,
+            _relaunch,
+            speculation_policy(),
+            on_failure=_on_failure,
+            doomed_slots=_doomed,
+            stage="shuffle.reduce",
+        )
         for r, (status, payload) in zip(pending, results, strict=True):
             if status == "ok":
                 done[r] = payload  # complete + deterministic → cache, never re-run
@@ -571,40 +602,55 @@ def _reduce_with_recovery(
             # map output, or the failure had no host to blame). An empty `failed` is the
             # loop's "complete" signal, so relaunch rather than return without its groups.
             failed.add(RELAUNCH)
-        return [p for p in done.values() if p is not None], failed
+        finished = [p for p in done.values() if p is not None]
+        # A published bucket is one handle, a fetched one the batches it came to.
+        return finished if materialize else [b for bucket in finished for b in bucket], failed
+
+    # The epoch a source is being regenerated at, until that copy is served. Reducers ask for
+    # `lineage`'s epoch, and a ticket nobody published reads back as an EMPTY bucket: advanced
+    # at launch, a migration that then failed left them asking the old address for the new
+    # epoch, and the source's rows were dropped without an error.
+    upcoming: dict[int, ShuffleLineage] = {}
+
+    def regenerate(target: int, src: int):
+        # Retire this source's replicas BEFORE reincarnating it: a stale replica holds the
+        # old epoch's ticket, which reads back as an EMPTY bucket rather than an error, so
+        # falling back to it would silently drop this mapper's rows. See the epoch invariant
+        # in `dist/shuffle_replication.py`.
+        retire_replicas(replicas, src, placement.host_of(src), "aggregate")
+        latest = upcoming.get(src) or lineage.get(src) or ShuffleLineage(0, src)
+        upcoming[src] = latest.reincarnate()
+        return actors[target].map_publish.remote(
+            map_irs[src],
+            gk,
+            aj,
+            partitions[src],
+            n_keys,
+            n_reducers,
+            src,
+            upcoming[src].epoch,
+            current_plan_id(),
+            stage_base,
+        )
 
     def recompute(failed_srcs):
-        for src in failed_srcs:
-            if src == RELAUNCH:
-                continue  # nothing to regenerate; the next attempt relaunches the reducer
-            # The HOST holding `src` is what died — which is `src` itself only until this
-            # source has been relocated once. Marking `src` unconditionally would re-mark an
-            # already-dead worker and leave the real one live for `_pick_live`/`_host_for`
-            # to hand out again, spending the recovery budget on a host that cannot answer.
-            host = placement.host_of(src)
-            dead.add(host)
-            # Retire this source's replicas BEFORE reincarnating it: a stale replica holds
-            # the old epoch's ticket, which reads back as an EMPTY bucket rather than an
-            # error, so falling back to it would silently drop this mapper's rows. See the
-            # epoch invariant in `dist/shuffle_replication.py`.
-            retire_replicas(replicas, src, host, "aggregate")
-            lineage[src] = lineage.get(src, ShuffleLineage(0, src)).reincarnate()
-            target = _pick_live({host})
-            placement.relocate(src, target)  # it lives here now, not on `src`
-            mapper_addrs[src] = ray.get(
-                actors[target].map_publish.remote(
-                    map_ir,
-                    gk,
-                    aj,
-                    partitions[src],
-                    n_keys,
-                    n_reducers,
-                    src,
-                    lineage[src].epoch,
-                    current_plan_id(),
-                    stage_base,
-                )
-            )
+        # `RELAUNCH` names no source: the next attempt just relaunches the reducer.
+        srcs = {src for src in failed_srcs if src != RELAUNCH}
+        # The HOST holding a source is what died, and that is the source's own number only
+        # until it has been relocated once. Marking the source id would re-mark an
+        # already-dead worker and leave the real one live for `_host_for` to hand out again.
+        dead.update(placement.host_of(src) for src in srcs)
+        regenerate_sources(
+            srcs,
+            regenerate,
+            mapper_addrs,
+            kind="aggregate",
+            workers=workers,
+            lost=dead,
+            placement=placement,
+            leaving=draining_workers(actors, workers),
+            on_moved=lambda src: lineage.__setitem__(src, upcoming[src]),
+        )
 
     # Proactive spot-preemption migration: move any draining worker's mapper output to
     # a survivor *before* it is reclaimed, so a known-imminent loss costs no recovery
@@ -779,14 +825,14 @@ def _tree_reduce(
         list(range(n_reducers)),
         workers,
     )
-    return [b for b in finals if b is not None and b.num_rows > 0]
+    return [b for batches in finals for b in batches if b.num_rows > 0]
 
 
 def _tree_reduce_with_recovery(
     actors,
     leaf_addrs,
     partitions,
-    map_ir,
+    map_irs,
     gk,
     aj,
     n_keys,
@@ -817,9 +863,11 @@ def _tree_reduce_with_recovery(
 
     from batcher.carbonite.resilience import ShuffleRecovery, SourcePlacement
     from batcher.dist.executors.ray_runtime import (
+        draining_workers,
         is_recoverable_task_failure,
         recovery_policy,
     )
+    from batcher.dist.executors.ray_runtime.reduce import RELAUNCH, regenerate_sources
 
     dead: set[int] = set(dead or ())
     placement = SourcePlacement(workers) if placement is None else placement
@@ -835,6 +883,24 @@ def _tree_reduce_with_recovery(
                 ray.get(ref)
             except ray.exceptions.RayActorError:
                 dead.add(i)  # actor i is gone; its leaf partition (i) must be remade
+
+    def _sources_lost(exc) -> set[int]:
+        """The sources to regenerate before the next attempt, or `{RELAUNCH}` for none.
+
+        Two losses look alike from the driver. A dead worker took every leaf it held. A
+        worker that is alive but cannot serve one bucket (an unreadable spill file) lost only
+        what the failing combiner named, and pinging finds nobody dead: retrying without
+        regenerating those leaves asked for the same bucket until the attempts ran out.
+        """
+        before = set(dead)
+        _detect_dead()
+        lost = {src for host in dead - before for src in placement.sources_on(host)}
+        # A lost interior partial needs nothing: the next attempt rebuilds every level.
+        for ticket in getattr(getattr(exc, "cause", None), "tickets", ()):
+            _plan, stage, src, _dst, _epoch = str(ticket).split("/")
+            if int(stage) == stage_base:
+                lost.add(int(src))
+        return lost or {RELAUNCH}
 
     def attempt():
         try:
@@ -862,41 +928,40 @@ def _tree_reduce_with_recovery(
             # outright on the flat path.
             if not is_recoverable_task_failure(exc):
                 raise
-            before = set(dead)
-            _detect_dead()
-            return None, (dead - before or {-1})  # -1: force a retry even if nothing new
-        except ray.exceptions.RayActorError:
-            before = set(dead)
-            _detect_dead()
-            return None, (dead - before or {-1})  # -1: force a retry even if nothing new
+            return None, _sources_lost(exc)
+        except ray.exceptions.RayActorError as exc:
+            return None, _sources_lost(exc)
+
+    def regenerate(target: int, src: int):
+        # Retire this source's replicas before republishing it — the same epoch invariant the
+        # flat path enforces (see `dist/shuffle_replication.py`): a stale replica's ticket
+        # reads back as an EMPTY bucket, not an error, so falling back to it would silently
+        # drop this mapper's rows. The tree republishes at the leaf, so the recomputed
+        # primary is the only valid copy.
+        retire_replicas(replicas, src, placement.host_of(src), "aggregate")
+        return actors[target].map_publish.remote(
+            map_irs[src],
+            gk,
+            aj,
+            partitions[src],
+            n_keys,
+            n_reducers,
+            src,
+            0,
+            current_plan_id(),
+            stage_base,
+        )
 
     def recompute(failed):
-        # `failed` carries the WORKERS just discovered dead; what has to be regenerated is
-        # every source each of them was holding.
-        hosts = [h for h in failed if isinstance(h, int) and h >= 0]
-        lost = {src for host in hosts for src in placement.sources_on(host)}
-        for src in sorted(lost):
-            # Retire this source's replicas before republishing it — the same epoch
-            # invariant the flat path enforces (see `dist/shuffle_replication.py`): a
-            # stale replica's ticket reads back as an EMPTY bucket, not an error, so
-            # falling back to it would silently drop this mapper's rows. The tree
-            # republishes at the leaf, so the recomputed primary is the only valid copy.
-            retire_replicas(replicas, src, placement.host_of(src), "aggregate")
-            target = next(j for j in range(workers) if j not in dead)
-            placement.relocate(src, target)
-            leaf_addrs[src] = ray.get(
-                actors[target].map_publish.remote(
-                    map_ir,
-                    gk,
-                    aj,
-                    partitions[src],
-                    n_keys,
-                    n_reducers,
-                    src,
-                    0,
-                    current_plan_id(),
-                    stage_base,
-                )
-            )
+        regenerate_sources(
+            {src for src in failed if src != RELAUNCH},
+            regenerate,
+            leaf_addrs,
+            kind="aggregate",
+            workers=workers,
+            lost=dead,
+            placement=placement,
+            leaving=draining_workers(actors, workers),
+        )
 
     return ShuffleRecovery(recovery_policy(), label="aggregate").run(attempt, recompute)

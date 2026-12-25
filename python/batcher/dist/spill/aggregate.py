@@ -267,7 +267,7 @@ def spill_collect(
     # state to partition and nothing here can help it. The caller falls back to the
     # in-memory path, which resolves the whole input — for a selective filter that is a
     # poor trade (measured: `scan -> filter` returning ONE row from 1.5M resolved the whole
-    # input), but running the row-wise plan chunk-by-chunk over `_iter_spill_morsels`
+    # input), but running the row-wise plan chunk-by-chunk in 8 MiB pieces
     # instead was tried and is *worse*: 644 MB of growth against 532 MB on a 6M-row parquet
     # scan, because the per-chunk `execute_plan` dispatches and the morsel re-chunking cost
     # more than one pass does. The bound for this shape has to come from a streaming source

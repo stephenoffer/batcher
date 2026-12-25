@@ -149,6 +149,8 @@ for batch in q.iter_batches(distributed=True, num_workers=4):
     print(batch.num_rows)  # one reducer bucket at a time
 ```
 
+A plan with no breaker, such as a scan with a filter or a `map_batches`, has no buckets to read, so its partitions are streamed as they finish. At most one task per cluster core runs ahead of the reader, which keeps a slow consumer from filling the object store. Closing the iterator early, or cancelling the query, cancels the tasks still running.
+
 A sort's buckets are *ranges* of the leading key, listed in range order, so reading them in sequence is the sorted relation with no merge. A `Filter` or `Project` above a sort runs inside each reducer. Any other operator above a breaker is applied to the assembled result on the driver, as is a sort whose `limit` is too large for the shuffle-free top-N (up to 1,000,000 rows).
 
 ## Practical limits

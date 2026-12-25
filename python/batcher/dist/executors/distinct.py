@@ -157,7 +157,6 @@ def _distributed_distinct_on(
     # a name list alone would make the empty distributed result null-typed where the
     # single-node one is not. See `keyed_shuffle.keyed_row_shuffle`.
     out_schema = empty_result_table(distinct, cols).schema
-    key_indices = [cols.index(k) for k in distinct.keys]
     inner, source_id = _relabel_single_source(distinct.input)
     # The mapper runs the dedup over its partition; `_relabel_single_source` rewrote the scan
     # beneath it, so rebuilding the node around the relabeled input keeps the pre-reduction and
@@ -183,11 +182,13 @@ def _distributed_distinct_on(
         )
     return keyed_row_shuffle(
         above,
+        operator=distinct,
         map_plan=map_plan,
         reduce_ir=reduce_ir,
-        key_indices=key_indices,
+        key_names=list(distinct.keys),
         out_schema=out_schema,
-        source=sources[source_id],
+        sources=sources,
+        source_id=source_id,
         workers=workers,
         hub=hub,
         tag="dedup",

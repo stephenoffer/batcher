@@ -73,8 +73,15 @@ def draining_workers(actors, workers: int) -> set[int]:
     if active_config().distributed.resilience == "spot":
         import ray
 
+        from batcher.dist.fleet.liveness import PROBE_TIMEOUT_S
+
         refs = [actors[i].is_draining.remote() for i in range(workers)]
+        # One wait for the whole fleet, not one per worker. A worker that has not answered is
+        # left where it is: silence is not a preemption notice, and the next poll asks again.
+        answered = set(ray.wait(refs, num_returns=len(refs), timeout=PROBE_TIMEOUT_S)[0])
         for i, ref in enumerate(refs):
+            if ref not in answered:
+                continue
             try:
                 if ray.get(ref):
                     out.add(i)
@@ -131,7 +138,10 @@ def _worker_node_ids(actors, workers: int) -> list[str]:
     cached = _node_id_cache
     if cached is not None and cached[0] == key:
         return cached[1]
-    nodes = ray.get([actors[i].node_id.remote() for i in range(workers)])
+    from batcher.dist.fleet.liveness import PROBE_TIMEOUT_S
+
+    refs = [actors[i].node_id.remote() for i in range(workers)]
+    nodes = ray.get(refs, timeout=PROBE_TIMEOUT_S)
     _node_id_cache = (key, nodes)
     return nodes
 
@@ -150,11 +160,16 @@ def _nodes_draining(actors, workers: int) -> set[int]:
     draining, which is the overwhelmingly common case — so a healthy cluster pays one
     TTL-cached GCS read. When something *is* draining the node ids come from a per-fleet
     memo rather than a fresh round trip per worker (see `_worker_node_ids`).
+
+    Reads the drain list itself, not `draining_node_ids`: that one answers from the topology
+    snapshot taken when scheduling began, which is right for sizing a fleet and useless here.
+    The whole query runs inside one snapshot, so a node that began draining mid-shuffle was
+    never seen and its loss was always waited for.
     """
     try:
-        from batcher.dist.executors.ray_runtime.scaling import draining_node_ids
+        from batcher.dist.executors.ray_runtime.scaling import _read_draining
 
-        draining = draining_node_ids()
+        draining = _read_draining()
         if not draining:
             return set()
         nodes = _worker_node_ids(actors, workers)

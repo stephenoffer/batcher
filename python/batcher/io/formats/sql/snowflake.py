@@ -273,6 +273,8 @@ class SnowflakeSink:
 
     #: Modes that discard rows another shard wrote, so a multi-shard write refuses them.
     destructive_modes: ClassVar[frozenset[str]] = frozenset({"overwrite"})
+    #: Each shard commits as it writes, so writing one again adds its rows again.
+    unretryable_modes: ClassVar[frozenset[str]] = frozenset({"append"})
 
     def write(self, table: pa.Table, path: str) -> WrittenFile:
         """Ingest `table` into the Snowflake table named by `path`, staged through ``write_pandas``.

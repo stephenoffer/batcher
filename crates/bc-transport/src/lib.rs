@@ -122,12 +122,15 @@ mod tls;
 mod tls_test_certs;
 
 pub use client_pool::ClientPool;
-pub use exchange::{classify, group_name, FetchFault, ShuffleExchange};
+pub use exchange::{classify, group_name, FetchFault, FetchTiming, ShuffleExchange};
 pub use peers::{
     fleet_bdp_bytes, fleet_flow_totals, fleet_starved_ratio, peer_transfers, record_fetch,
     record_retry, reset_peer_transfers, slowest_peer, PeerTransfer,
 };
-pub use shared::{clear_plan_shared, clear_shared, fetch_shared, publish_shared, shm_available};
+pub use shared::{
+    clear_plan_shared, clear_shared, clear_stage_shared, fetch_shared, publish_shared,
+    shm_available,
+};
 pub use ticket::ShuffleTicket;
 pub use tls::{TlsClientConfig, TlsIdentity, TlsServerConfig};
 
@@ -173,6 +176,14 @@ pub const H2_STREAM_WINDOW: u32 = 16 * 1024 * 1024;
 /// window-bound.
 pub const H2_CONNECTION_WINDOW: u32 = 128 * 1024 * 1024;
 
+/// Longest a fetch waits for a connection to a peer (the idle timeout, if that is shorter).
+///
+/// Without a bound the wait is the kernel's: a host that is gone and answers nothing, which is
+/// what a terminated spot node looks like, holds each attempt for the SYN retry limit, about
+/// two minutes on Linux. A connection inside a cluster takes milliseconds and one across
+/// regions well under a second, so ten leaves room for a busy accept queue.
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// `err` and every error beneath it, joined by `": "` -- the detail a terse `Display` hides.
 fn source_chain(err: &(dyn std::error::Error + 'static)) -> String {
     let mut out = err.to_string();
@@ -215,6 +226,12 @@ pub enum TransportError {
     /// be recomputed and re-fetched) rather than a fatal protocol error.
     #[error("fetch idle timeout after {0:?} waiting on peer")]
     IdleTimeout(std::time::Duration),
+    /// A connection to the peer could not be established within [`CONNECT_TIMEOUT`], or
+    /// another fetch waiting for the same connection just found that out.
+    ///
+    /// Retryable, like [`Self::Transport`]: the string says which peer and why.
+    #[error("peer unreachable: {0}")]
+    Unreachable(String),
     /// Address parsing / IO error.
     #[error("io error: {0}")]
     Io(String),
@@ -713,6 +730,9 @@ impl FlightClient {
             .initial_stream_window_size(Some(crate::H2_STREAM_WINDOW))
             .initial_connection_window_size(Some(crate::H2_CONNECTION_WINDOW))
             .tcp_nodelay(true);
+        // Also set on the endpoint, so a channel tonic redials by itself is bounded too.
+        let limit = CONNECT_TIMEOUT.min(crate::fetch_idle_timeout());
+        endpoint = endpoint.connect_timeout(limit);
         if let Some(cfg) = client_tls {
             tls::check_pem("peer CA", &cfg.ca_pem)?;
             endpoint = endpoint
@@ -727,7 +747,14 @@ impl FlightClient {
                 .keep_alive_while_idle(true)
                 .http2_keep_alive_interval(interval);
         }
-        Ok(endpoint.connect().await?)
+        // The endpoint's own bound covers TCP only; this one covers the TLS and HTTP/2
+        // handshakes behind it, which a hung peer can stall just as long.
+        match tokio::time::timeout(limit, endpoint.connect()).await {
+            Ok(channel) => Ok(channel?),
+            Err(_) => Err(TransportError::Unreachable(format!(
+                "{addr}: no connection within {limit:?}"
+            ))),
+        }
     }
 
     /// Connect and present `token` (if any) on every `DoGet`, as an `authorization:
@@ -1563,6 +1590,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(whole.len() as i64, N);
+    }
+
+    /// A striped fetch redials a stale connection, as an un-striped one does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_striped_fetch_survives_a_peer_that_restarted_on_its_port() {
+        let ticket = ShuffleTicket::from_string("7/0/0/0/0").unwrap();
+        let serve = |bind: String| async move {
+            let server = FlightServer::new();
+            server
+                .register("7/0/0/0/0", vec![batch_b(); 8])
+                .await
+                .unwrap();
+            server.serve_on(&bind).await
+        };
+        let (addr, first) = serve("127.0.0.1:0".to_string()).await.unwrap();
+        let addr = addr.to_string();
+        let pool = ClientPool::new();
+        let fetch = || pool.fetch_secured_striped(&addr, &ticket, 4, None, 4);
+        assert_eq!(fetch().await.unwrap().len(), 8);
+
+        drop(first);
+        // The port frees once the aborted server task is dropped.
+        let mut second = None;
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            if let Ok((_, handle)) = serve(addr.clone()).await {
+                second = Some(handle);
+                break;
+            }
+        }
+        let _second = second.expect("the port was never released");
+        assert_eq!(
+            fetch().await.unwrap().len(),
+            8,
+            "the restarted peer was not redialed"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

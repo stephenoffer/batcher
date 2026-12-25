@@ -39,6 +39,7 @@ __all__ = [
     "BackendError",
     "BatcherError",
     "ColumnNotFoundError",
+    "ColumnOverflowError",
     "CommitError",
     "CompileError",
     "ConfigError",
@@ -779,6 +780,21 @@ class QueryCancelledError(ExecutionError):
 
             >>> from batcher._internal.errors import ExecutionError, QueryCancelledError
             >>> issubclass(QueryCancelledError, ExecutionError)
+            True
+    """
+
+
+class ColumnOverflowError(ExecutionError):
+    """An operator built a string or binary column past the 2 GiB its 32-bit offsets address.
+
+    Casting the column to `large_string` or `large_binary` gives it 64-bit offsets. A
+    distributed aggregate catches this and splits its state instead.
+
+    Examples:
+        .. doctest::
+
+            >>> from batcher._internal.errors import ColumnOverflowError, ExecutionError
+            >>> issubclass(ColumnOverflowError, ExecutionError)
             True
     """
 

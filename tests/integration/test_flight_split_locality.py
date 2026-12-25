@@ -71,6 +71,32 @@ def test_the_local_read_returns_exactly_what_the_network_read_returns():
         assert [b.to_pydict() for b in local] == [b.to_pydict() for b in remote]
 
 
+def test_a_worker_reads_another_workers_bucket_under_adaptive_credits():
+    """The adaptive window learns from each remote read, and names the query it learned for.
+
+    A same-node read never gets that far: shared memory or the local store answers it first.
+    """
+    from batcher.carbonite.memory.pressure import PressureMonitor
+    from batcher.carbonite.policies import AIMDFlowControl
+    from batcher.config import active_config
+
+    cfg = active_config()
+    ticket = ShuffleTicket(4, 0, 0, 0)
+    batches = _bucket()
+    with ShuffleSession() as holder:
+        holder.publish(ticket, batches)
+        split = _split(holder, ticket, batches)
+        with (
+            ShuffleSession(
+                2, flow_control=AIMDFlowControl(cfg), pressure=PressureMonitor(cfg)
+            ) as reader,
+            pytest.MonkeyPatch.context() as patch,
+        ):
+            patch.setattr("batcher.carbonite.transfer.lifecycle.local_session", lambda _a: reader)
+            out = split.read()
+        assert [b.to_pydict() for b in out] == [b.to_pydict() for b in batches]
+
+
 def test_a_projected_read_is_projected_on_both_paths():
     ticket = ShuffleTicket(3, 0, 0, 0)
     batches = _bucket()

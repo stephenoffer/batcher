@@ -67,10 +67,11 @@ def shared_cache() -> SharedResultCache | None:
     uri = mem.shared_cache_uri
     if not uri:
         return None
-    if _cache is not None and _cache_uri == uri:
+    # `_cache` is None here for a store that would not open, which is an answer to remember.
+    if _cache_uri == uri:
         return _cache
     with _lock:
-        if _cache is not None and _cache_uri == uri:
+        if _cache_uri == uri:
             return _cache
         if _cache is not None:
             _cache.close()

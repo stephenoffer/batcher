@@ -35,7 +35,7 @@ fn sole_scratch_dir(root: &std::path::Path) -> std::path::PathBuf {
     entries.pop().expect("one entry")
 }
 
-/// The counter suffix of a `bc-spill-{pid}-{seq}` directory name.
+/// The counter suffix of a `bc-spill-{owner}-{seq}` directory name.
 fn seq_of(dir: &std::path::Path) -> u64 {
     dir.file_name()
         .and_then(|n| n.to_str())
@@ -60,9 +60,9 @@ fn a_planted_symlink_cannot_capture_spilled_rows() {
 
     // Plant symlinks over the next few names the counter will hand out, all pointing into a
     // directory the "attacker" can read.
-    let pid = std::process::id();
+    let owner = bc_arrow::owner_tag();
     for seq in next_seq..next_seq + 3 {
-        std::os::unix::fs::symlink(&attacker, root.join(format!("bc-spill-{pid}-{seq}")))
+        std::os::unix::fs::symlink(&attacker, root.join(format!("bc-spill-{owner}-{seq}")))
             .expect("plant symlink");
     }
 

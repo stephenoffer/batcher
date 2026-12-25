@@ -14,14 +14,18 @@ import os
 
 import pyarrow as pa
 
-from batcher._internal.hardware import l3_cache_bytes
 from batcher._internal.native import engine
 from batcher.dist.executors.partition_io import (
     _apply_above,
     _partition_source,
     source_pushdown,
 )
-from batcher.dist.executors.plan_analysis import _relabel_single_source, empty_result_table
+from batcher.dist.executors.partition_io.folds import _byte_chunks
+from batcher.dist.executors.partition_io.key_bloom import expected_build_keys
+from batcher.dist.executors.plan_analysis import (
+    _relabel_single_source,
+    empty_result_table,
+)
 from batcher.dist.executors.ray_runtime import (
     _ensure_ray,
     _rmtree,
@@ -34,7 +38,6 @@ from batcher.plan.distribution import BROADCAST_SAFE_JOINS
 from batcher.plan.execution import join_attempts
 from batcher.plan.ir_specs import binary_task_ir
 from batcher.plan.logical import Aggregate, Join, LogicalPlan
-from batcher.plan.types import retained_bytes, total_retained_bytes
 
 # Join types for which broadcasting the right (build) side and range-splitting the
 # left (probe) side is correct. Read from `plan.distribution` rather than restated,
@@ -43,60 +46,6 @@ from batcher.plan.types import retained_bytes, total_retained_bytes
 # RIGHT/FULL keep the co-partition shuffle even when the planner marked them
 # broadcast (every strategy yields the same relation).
 _BROADCAST_SAFE = BROADCAST_SAFE_JOINS
-
-# Join types where the probe (left) side may be pruned by a bloom over the build
-# (right) side's keys: a probe row with no matching build key contributes nothing
-# (inner) or is excluded anyway (left-semi), so dropping it early changes nothing.
-_BLOOM_SAFE = frozenset({"inner", "semi"})
-
-# Fixed bloom capacity so every build-side mapper's bloom shares dimensions (a
-# requirement to merge them). ~1M keys at 1% false positives ≈ 1.2 MB shipped to the
-# probe mappers; a larger build side just raises the false-positive rate (still
-# correct, only less pruning).
-_BLOOM_EXPECTED_ITEMS = 1 << 20
-
-# `"auto"` bloom engagement thresholds. The bloom pays off when the probe (left) side
-# is much larger than the build (right) side — a selective fact⋈dimension — and the
-# probe is big enough to repay building + shipping the bloom. Below these it is pure
-# overhead, so `"auto"` keeps the plain shuffle.
-_BLOOM_AUTO_PROBE_RATIO = 4.0  # probe rows ≥ 4× build rows
-_BLOOM_AUTO_MIN_PROBE_ROWS = 1 << 20  # ~1M probe rows before a bloom is worth building
-
-
-def _bloom_engaged(policy: bool | str, join: Join, sources: list[Source]) -> bool:
-    """Resolve the `runtime_bloom_join` policy to a concrete on/off for this join.
-
-    ``True``/``False`` force it; ``"auto"`` (the default) defers to a cardinality
-    estimate so the bloom engages only where it pays — no user tuning.
-    """
-    if policy is True or policy is False:
-        return policy
-    return _bloom_beneficial(join, sources)
-
-
-def _bloom_beneficial(join: Join, sources: list[Source]) -> bool:
-    """Whether a runtime bloom is estimated to pay off for this shuffle join.
-
-    The bloom prunes the probe (left) side using the build (right) side's keys, so it
-    wins when the probe is much larger than the build (`_BLOOM_AUTO_PROBE_RATIO`) and
-    large enough to repay building it (`_BLOOM_AUTO_MIN_PROBE_ROWS`). Best-effort and
-    result-neutral: an unknown estimate reads as "not beneficial" (keep the plain
-    shuffle), and being wrong only trades performance, never correctness.
-    """
-    from batcher.config import active_config
-    from batcher.kyber.cardinality import CardinalityEstimator
-
-    try:
-        est = CardinalityEstimator(sources, {}, active_config().optimizer.cardinality)
-        probe = est.estimate(join.left).rows
-        build = est.estimate(join.right).rows
-    except Exception:
-        return False
-    return (
-        build > 0
-        and probe >= build * _BLOOM_AUTO_PROBE_RATIO
-        and probe >= _BLOOM_AUTO_MIN_PROBE_ROWS
-    )
 
 
 def salting_is_safe(join: Join, reducer_ir: str | None) -> bool:
@@ -240,7 +189,6 @@ def _shuffle_join(
 
         from batcher.dist.executors.ray_runtime import (
             gather_with_backups,
-            runtime_bloom_join,
             skew_join_salt,
             speculation_policy,
         )
@@ -279,21 +227,10 @@ def _shuffle_join(
                 _detect,
             )
 
-        # Runtime bloom reduction: build a bloom over the (smaller) build/right side's
-        # keys and prune the probe/left side before its shuffle. Inner/semi (where
-        # dropping a non-matching probe row is a no-op). Multi-key safe — the bloom is
-        # built and probed over the row-encoded key *tuple* (the shared `key_rows`
-        # encoding in `bc_py::bloom`), so composite keys prune exactly as single keys do;
-        # corresponding left/right key order makes the encodings align. The engage
-        # decision is the cardinality-driven `"auto"` policy by default (True/False force
-        # it) — so a selective fact⋈dimension gets the bloom with no user tuning while a
-        # balanced join keeps the plain shuffle.
-        use_bloom = (
-            join.join_type in _BLOOM_SAFE
-            and bool(join.left_keys)
-            and len(join.left_keys) == len(join.right_keys)
-            and _bloom_engaged(runtime_bloom_join(), join, sources)
-        )
+        # Prune the probe side by a bloom over the build side's keys (`key_bloom`). Safe for
+        # several keys: it is built and probed over the row-encoded key *tuple* (the shared
+        # `key_rows` encoding in `bc_py::bloom`), whose order is the same on both sides.
+        bloom_keys = expected_build_keys(join, sources)
 
         # Map tasks are pure functions of their partition → straggler-backup-safe.
         def _left_map_for(i: int, bloom_bytes=None):
@@ -327,10 +264,10 @@ def _shuffle_join(
                 True,
                 None,
                 build_bloom,
-                _BLOOM_EXPECTED_ITEMS,
+                bloom_keys or 0,
             )
 
-        if use_bloom:
+        if bloom_keys is not None:
             nat = engine()
             # Build side first, so its merged bloom is ready to prune the probe side.
             right_results = gather_with_backups(
@@ -441,11 +378,10 @@ def _broadcast_join(
 ):
     """Broadcast the small (right/build) side of an equi-join, or `None` when it will not fit.
 
-    `None` sends the caller to the shuffle join, which also covers the empty build side, so
-    left/anti semantics over an empty right stay correct without a hand-built empty schema.
-    The caller makes that fallback rather than this function, so the declined broadcast is
-    recorded as an attempt of its own. `materialize` reaches both paths, so which one ran is
-    not something the caller has to know to keep its result off the driver.
+    `None` sends the caller to the shuffle join. The caller makes that fallback rather than this
+    function, so the declined broadcast is recorded as an attempt of its own. `materialize`
+    reaches both paths, so which one ran is not something the caller has to know to keep its
+    result off the driver.
     """
     return broadcast_probe_join(
         above,
@@ -460,20 +396,6 @@ def _broadcast_join(
     )
 
 
-def _schema_carrying(batches: list[pa.RecordBatch], plan: LogicalPlan) -> list[pa.RecordBatch]:
-    """A zero-row build side that still states its schema, or `[]` when nothing can.
-
-    The engine may return no batch at all for an empty side, and an IPC file needs one to
-    take its schema from; the plan's own type analysis answers for exactly that case.
-    """
-    if batches:
-        return [batches[0].slice(0, 0)]
-    schema = plan.available_schema()
-    if schema is None:
-        return []
-    return [pa.RecordBatch.from_pylist([], schema=schema.arrow)]
-
-
 def broadcast_probe_join(
     above: list[LogicalPlan],
     node: LogicalPlan,
@@ -484,7 +406,6 @@ def broadcast_probe_join(
     workers: int,
     hub=None,
     materialize: bool = True,
-    empty_build: bool = False,
 ):
     """Broadcast the small (right/build) side to every worker and split the big
     (left/probe) side — no shuffle of either side's keys.
@@ -501,8 +422,9 @@ def broadcast_probe_join(
     Nothing here reads the join *condition*, only the `reducer_ir` the caller supplies —
     which is what lets the equi-join and the inequality (`RangeJoin`) path share it. Their
     only real difference is what to do when the build side does not fit, so that decision
-    is the caller's: this returns **None** when the right side is empty or exceeds the
-    broadcast budget, rather than picking a fallback the caller may not have.
+    is the caller's: this returns **None** when the right side exceeds the broadcast budget,
+    rather than picking a fallback the caller may not have. An empty right side is broadcast as
+    a zero-row batch carrying its schema, since left/anti still owe every left row.
 
     Args:
         above: Operators stacked above the join, re-applied to the result.
@@ -513,10 +435,6 @@ def broadcast_probe_join(
         sources: The bound sources for the whole plan.
         workers: Probe-task fan-out.
         hub: Optional metadata hub for worker metrics.
-        empty_build: Broadcast an empty build side (as a zero-row batch carrying its
-            schema) instead of returning None for it. For a caller with no fallback, such
-            as the range join: an empty right side is the cheapest broadcast there is, and
-            left/anti still owe every left row.
         materialize: When False (and nothing is stacked `above`), keep each probe task's
             output where it was written and return a `MaterializedSource` over those files
             instead of concatenating them on the driver. Each probe task already writes one
@@ -527,11 +445,10 @@ def broadcast_probe_join(
 
     Returns:
         The joined table, a `MaterializedSource` when `materialize=False`, or None if the
-        build side is empty or too large to broadcast.
+        build side is too large to broadcast.
     """
     nat = engine()
     from batcher.dist.shuffle_io import read_ipc, write_ipc
-    from batcher.io.source import read_source
 
     _ensure_ray(workers)
     cfg_json = engine_config_json()
@@ -539,7 +456,6 @@ def broadcast_probe_join(
     left_plan, left_sid = _relabel_single_source(left)
     right_plan, right_sid = _relabel_single_source(right)
     left_ir = json.dumps(left_plan.to_ir())
-    right_ir = json.dumps(right_plan.to_ir())
     join_ir = json.dumps(reducer_ir)
     # Asked of the JOIN, keyed by each side's own source id: a side's prefix asked alone
     # requires every column it has, because what narrows the read is the join's pruned
@@ -547,29 +463,19 @@ def broadcast_probe_join(
     left_proj, left_pred = source_pushdown(node, left_sid)
     right_proj, right_pred = source_pushdown(node, right_sid)
 
-    # Materialize the build side once on the driver, then fall back to a shuffle join if
-    # it is empty OR its *actual* size exceeds the broadcast threshold — a runtime guard
-    # against a planner under-estimate that would OOM by replicating an over-large side.
-    from batcher.config import active_config
+    # The Flight route's guard and reader: the *actual* size decides, whatever the planner
+    # estimated, and an oversized side is refused without being read whole.
+    from batcher.dist.flight_broadcast import materialize_build_side
 
-    right_in = read_source(sources[right_sid], right_proj, right_pred)
-    right_full = nat.execute_plan(right_ir, [right_in], cfg_json)
-    # Measured on what the build side *retains*, not what it addresses: a batch cut by
-    # offset from a larger one pins the parent, so `nbytes` here would pass a side well
-    # over the threshold and then replicate it to every worker — the exact OOM this guard
-    # exists to prevent, reached through the guard.
-    if empty_build and sum(b.num_rows for b in right_full) == 0:
-        right_full = _schema_carrying(right_full, right)
-    if (
-        not right_full
-        or (sum(b.num_rows for b in right_full) == 0 and not empty_build)
-        or total_retained_bytes(right_full)
-        # `workers`, so the runtime guard asks the same question the planner did. Left at
-        # the single-node default it would re-decline, on measurement, the very broadcasts
-        # the planner widened the threshold to admit — and silently, as a fallback.
-        > active_config().optimizer.resolved_broadcast_max_bytes(l3_cache_bytes(), workers)
-    ):
+    right_full = materialize_build_side(
+        nat, right_plan, sources[right_sid], cfg_json, workers, (right_proj, right_pred)
+    )
+    if right_full is None:
         return None
+    if node.join_type in ("inner", "semi") and not any(b.num_rows for b in right_full):
+        # Nothing to match, and these types owe no unmatched rows: the probe is never read.
+        result = empty_result_table(node, node.available_columns())
+        return result if not above else _apply_above(above, result)
 
     from batcher.dist.shuffle_io import distributed_work_dir
 
@@ -711,26 +617,6 @@ def _stream_broadcast_join(
     return out_path if writer.num_rows else None
 
 
-def _byte_chunks(batches, target_bytes: int):
-    """Group an iterable of batches into lists of about `target_bytes` each.
-
-    Always at least one batch per chunk, so a streaming consumer bounds its working set.
-    Shared by the disk broadcast join and the Flight broadcast join's probe side.
-
-    Sized by retained bytes: the bound is on memory held, and a batch that windows a
-    larger parent holds the parent whatever `nbytes` reports."""
-    chunk: list = []
-    size = 0
-    for b in batches:
-        chunk.append(b)
-        size += retained_bytes(b)
-        if size >= target_bytes:
-            yield chunk
-            chunk, size = [], 0
-    if chunk:
-        yield chunk
-
-
 def _detect_hot_keys(parts, subplan_ir, key_name, fraction, cfg_json) -> tuple[set[str], float]:
     """Detect the hot values of `key_name` across a side's partitions (Misra-Gries).
 
@@ -786,35 +672,35 @@ def _join_map_task(
 ):
 
     nat = engine()
-    from batcher.dist.executors.partition_io import read_partition
+    from batcher.dist.executors.partition_io import iter_partition, streaming_map_buckets
     from batcher.dist.shuffle_io import write_shuffle_buckets
 
-    rows = nat.execute_plan(subplan_ir, [read_partition(part_path)], engine_config)
-    schema = rows[0].schema
-    key_idx = [schema.get_field_index(k) for k in key_names]
-    # Runtime bloom reduction: drop probe rows whose key can't be on the build side
-    # before bucketing/shuffling. A superset filter (no false negatives) → the joined
-    # relation is unchanged, only the rows written shrink.
-    if bloom_bytes is not None:
-        rows = nat.bloom_filter_batches(rows, key_idx, bloom_bytes)
-        # Fully pruned by the bloom → this probe partition matches nothing. Skip
-        # partitioning, writing, and shuffling its (empty) buckets entirely; the
-        # reduce tolerates a mapper that produced no buckets.
-        if not any(b.num_rows for b in rows):
-            return []
-    # Salted shuffle for a single hot join key; otherwise the plain co-partition.
-    if salt_count > 0 and hot_keys and len(key_idx) == 1:
-        buckets = nat.salted_partition_batches(
-            rows, key_idx, n_buckets, list(hot_keys), salt_count, replicate
-        )
-    else:
-        buckets = nat.partition_batches(rows, key_idx, n_buckets)
+    # The bloom drops probe rows whose key can't be on the build side before they are written.
+    # It has no false negatives, so the joined relation is unchanged.
+    buckets = streaming_map_buckets(
+        nat,
+        subplan_ir,
+        key_names,
+        iter_partition(part_path),
+        n_buckets,
+        engine_config,
+        hot_keys=hot_keys,
+        salt_count=salt_count,
+        replicate=replicate,
+        bloom=bloom_bytes,
+    )
+    # Fully pruned by the bloom: nothing here matches, so write and shuffle nothing. The
+    # reduce tolerates a mapper that produced no buckets.
+    if bloom_bytes is not None and not any(b.num_rows for bucket in buckets for b in bucket):
+        return []
 
     paths = write_shuffle_buckets(buckets, work_dir, f"{side}_m", mapper_id)
     # The build side returns a bloom over its keys alongside its buckets, so the
-    # driver can merge them and prune the probe side. Built over the full materialized
-    # side (pre-bucketing); all mappers size identically so the blooms merge.
+    # driver can merge them and prune the probe side. All mappers size identically so the
+    # blooms merge.
     if build_bloom:
+        rows = [b for bucket in buckets for b in bucket]
+        key_idx = [rows[0].schema.get_field_index(k) for k in key_names]
         return paths, nat.build_key_bloom(rows, key_idx, bloom_expected)
     return paths
 
@@ -824,16 +710,16 @@ def _join_reduce_task(join_ir, left_paths, right_paths, work_dir, reducer_id, en
     import os as _os
 
     from batcher.dist.executors.ray_runtime import execute_metered
-    from batcher.dist.shuffle_io import read_ipc, reduce_envelope, write_ipc
+    from batcher.dist.shuffle_io import read_ipc_within, reduce_envelope, write_ipc
 
     # When the two co-partitioned buckets together exceed the spill budget, reduce them
     # out-of-core — re-partition into sub-buckets on disk and join one pair at a time —
     # so a large or skewed bucket never has to fit in memory at once. Small buckets keep
     # the direct in-memory join (no spill overhead).
     budget = reduce_envelope(engine_config).budget
-    total = sum(_safe_file_size(p) for p in (*left_paths, *right_paths))
+    sides, total = read_ipc_within((left_paths, right_paths), budget)
     path = _os.path.join(work_dir, f"join_reduce_{reducer_id}.arrow")
-    if budget and total > budget:
+    if sides is None:
         from batcher.dist.shuffle_io import IpcWriter
         from batcher.dist.spill_breakers import iter_join_paths_spilling
 
@@ -858,12 +744,7 @@ def _join_reduce_task(join_ir, left_paths, right_paths, work_dir, reducer_id, en
         # The out-of-core branch joins sub-bucket pairs internally; it reports no metrics.
         return (path, writer.num_rows, "") if writer.num_rows else (None, 0, "")
     else:
-        left: list = []
-        for p in left_paths:
-            left.extend(read_ipc(p))
-        right: list = []
-        for p in right_paths:
-            right.extend(read_ipc(p))
+        left, right = sides
         # An inner equi-join needs rows on BOTH sides; a reducer whose co-partitioned
         # bucket is empty on one side (a key present in only one input — routine under
         # skew or a high reducer count) produces no rows, so it contributes nothing to
@@ -887,12 +768,3 @@ def _join_reduce_task(join_ir, left_paths, right_paths, work_dir, reducer_id, en
         return (None, 0, metrics_json)
     write_ipc(result, path)
     return (path, rows, metrics_json)
-
-
-def _safe_file_size(path: str) -> int:
-    import os as _os
-
-    try:
-        return _os.path.getsize(path)
-    except OSError:
-        return 0

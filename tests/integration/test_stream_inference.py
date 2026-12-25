@@ -374,6 +374,72 @@ def test_streamed_recovers_from_producer_preemption():
         ctx.__exit__(None, None, None)
 
 
+@ray.remote
+class _KillsItsUpstream:
+    """A real consumer, except that its first call finds the producer it reads from dead."""
+
+    def __init__(self, plan, victim) -> None:
+        self._plan, self._victim = plan, victim
+
+    def run_split(self, addr, ticket):
+        import time
+
+        from batcher import core
+        from batcher.carbonite.transfer.lifecycle import process_client
+        from batcher.io.source import InMemorySource
+
+        if self._victim is not None:
+            ray.kill(self._victim)
+            self._victim = None
+            time.sleep(1.0)  # the kill is asynchronous; let its Flight server go
+        rows = process_client().fetch(addr, str(ticket), required=True)
+        return core.execute_with_udfs(self._plan, [InMemorySource(rows)])
+
+    def gpu_stats(self):
+        return None
+
+
+def test_streamed_recovers_a_producer_that_dies_with_nothing_in_flight():
+    """Every morsel is published, so the loss shows only as the reader's failed fetch."""
+    from batcher.dist.flight_worker import new_plan_id
+    from batcher.dist.streaming.pipeline import run_streamed
+    from batcher.dist.streaming.producers import ProducerActor
+
+    rows, credits = 6, 16
+    ctx, cpu_stage, gpu_stage, partitions = _stage_setup(rows, credits)
+    producer = ProducerActor.remote(cpu_stage.sub_plan, credits)
+    consumer = _KillsItsUpstream.remote(gpu_stage.sub_plan, producer)
+    alive = {producer, consumer}
+    spawned: list[str] = []
+
+    def spawn(name, make):
+        def _spawn():
+            spawned.append(name)
+            return make()
+
+        return _spawn
+
+    try:
+        results = run_streamed(
+            [[producer], [consumer]],
+            partitions,
+            new_plan_id(),
+            credits,
+            spawn=[
+                spawn("producer", lambda: ProducerActor.remote(cpu_stage.sub_plan, credits)),
+                spawn("consumer", lambda: _KillsItsUpstream.remote(gpu_stage.sub_plan, None)),
+            ],
+            alive=alive,
+        )
+        assert _collect_ys(results) == [i * 2 + 1 for i in range(rows)]
+        assert spawned == ["producer"]
+    finally:
+        for actor in alive:
+            with contextlib.suppress(Exception):
+                ray.kill(actor)
+        ctx.__exit__(None, None, None)
+
+
 class _Rerank:
     """A second load-once model, so a chain has two pool stages rather than one.
 

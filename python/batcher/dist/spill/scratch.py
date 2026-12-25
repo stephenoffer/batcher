@@ -15,7 +15,7 @@ import pyarrow as pa
 from batcher.carbonite.spill.scratch import make_store, scratch_dir
 from batcher.io.source import Source, iter_source
 from batcher.plan.logical import LogicalPlan
-from batcher.plan.types import logical_bytes, one_batch
+from batcher.plan.types import logical_bytes
 
 #: The scratch-directory and store construction both this path and the result cache's
 #: disk tier need, defined once in `carbonite.spill.scratch`. Aliased under the private
@@ -26,31 +26,17 @@ _work_dir = scratch_dir
 _make_store = make_store
 
 
-# Byte target the out-of-core partition phase feeds the engine at once. A source's
-# batch size is not the engine's to trust: it can be far too large (`from_arrow` of a
-# whole table, a fat parquet row group) or far too small (a streaming reader, a
-# per-file scan, an exploded/filtered upstream emitting thousands of tiny batches).
-# Both hurt.
-#
-#   * Too large: the parallel partial-aggregate builds per-thread hash tables over the
-#     entire batch's cardinality, so peak memory scales with the batch, not the morsel
-#     — a high-cardinality group-by peaked ~2.6x higher on one 20M-row batch than on
-#     the same rows normalized here.
-#   * Too small: the partition phase makes one engine dispatch per batch, and a batch
-#     far under a morsel-group can't fill the cores — 256-row batches ran ~30x slower
-#     than 256K-row batches through the identical spill.
-#
-# Normalizing every source to ~this target (split the over-large, coalesce runs of the
-# under-large) caps the partition phase's working set *and* keeps each chunk wide
-# enough to fan across all cores — so out-of-core throughput no longer depends on how
-# the source happened to chunk its output.
+# The smallest chunk an out-of-core partition phase feeds the engine at once, whatever the
+# memory budget (`spill_chunk_bytes`). A source's batch size is not the engine's to trust: a
+# batch of the whole input makes peak memory scale with the input, and 256-row batches ran ~30x
+# slower than 256K-row ones through the identical spill, one engine dispatch at a time.
 _SPILL_INPUT_CHUNK_BYTES = 8 << 20  # 8 MiB
 
 
 def map_projection(plan: LogicalPlan, source_id: int) -> list[str] | None:
     """The columns `source_id` must produce for `plan` — Kyber's answer, for a spill phase.
 
-    Every out-of-core partition phase reads its source through `_iter_spill_morsels`, and
+    Every out-of-core partition phase reads its source through `iter_spill_chunks`, and
     every one of them read it *whole*: the `projection` parameter existed and no call site
     ever passed one. Out-of-core is exactly where that costs the most, because the source
     read is the dominant IO of a spilling aggregate, join, sort, or window, and a column the
@@ -97,64 +83,6 @@ def map_predicate(plan: LogicalPlan, source_id: int) -> dict | None:
     return required_predicates_per_source(plan).get(source_id)
 
 
-def _iter_spill_morsels(
-    source: Source, projection: list[str] | None = None, predicate: dict | None = None
-):
-    """Yield `source`'s batches normalized to ~``_SPILL_INPUT_CHUNK_BYTES``.
-
-    Over-large batches are split into zero-copy `slice` views (bounded without a
-    copy); runs of small batches are coalesced into one chunk so the partition phase
-    always processes an efficiently-sized, all-cores-wide morsel-group regardless of
-    the source's batching. This is the single input tap every out-of-core partition
-    phase (aggregate/join/sort/window) reads through; coalescing/splitting only
-    reshapes the row stream, so every spill result is byte-identical.
-    """
-    pending: list[pa.RecordBatch] = []
-    pending_bytes = 0
-
-    def _flush() -> pa.RecordBatch | None:
-        nonlocal pending_bytes
-        if not pending:
-            return None
-        # One buffered batch needs no copy; a run is compacted into a single 0-offset
-        # batch so the engine sees one contiguous chunk, not a chain of tiny ones.
-        # `one_batch` is the shared compaction: it keeps every row and raises rather than
-        # returning a prefix when a flush genuinely exceeds the 32-bit offset limit, which
-        # a spilled multimodal or embedding column can.
-        out = one_batch(pending)
-        pending.clear()
-        pending_bytes = 0
-        return out
-
-    for batch in iter_source(source, projection, predicate):
-        n = batch.num_rows
-        if n == 0:
-            continue
-        # `logical_bytes`, not `batch.nbytes`: this is the single tap every out-of-core
-        # phase reads through, so the one helper keeps the figure consistent (before
-        # pyarrow 24, the floor, a bare `nbytes` raised on the Arrow view layouts here).
-        nbytes = logical_bytes(batch)
-        if nbytes >= _SPILL_INPUT_CHUNK_BYTES:
-            # Emit any buffered small batches first (order-preserving), then split.
-            buffered = _flush()
-            if buffered is not None:
-                yield buffered
-            if n == 1:
-                yield batch
-            else:
-                rows = max(1, (_SPILL_INPUT_CHUNK_BYTES * n) // nbytes)
-                for off in range(0, n, rows):
-                    yield batch.slice(off, min(rows, n - off))
-        else:
-            pending.append(batch)
-            pending_bytes += nbytes
-            if pending_bytes >= _SPILL_INPUT_CHUNK_BYTES:
-                yield _flush()
-    tail = _flush()
-    if tail is not None:
-        yield tail
-
-
 # Cap on simultaneously-open spill files: the partition phase holds one writer per
 # non-empty bucket open at once, so an unbounded `num_partitions` would exhaust the
 # process file-descriptor limit at scale. Capping keeps FDs bounded; a bigger
@@ -168,11 +96,12 @@ def _fd_safe(n_buckets: int) -> int:
 
 
 def spill_chunk_bytes() -> int:
-    """Decoded bytes a *folding* partition phase reads per chunk: 1/16 of the envelope.
+    """Decoded bytes an out-of-core partition phase reads per chunk: 1/16 of the envelope.
 
-    A phase that folds each chunk straight into partial state (the out-of-core aggregate) is
-    bounded by the chunk plus the partials, not by the input, so its chunk can be far larger
-    than `_SPILL_INPUT_CHUNK_BYTES` -- and must be, because that 8 MiB morsel is one engine
+    A phase is bounded by the chunk plus what it holds between chunks, not by the input, so its
+    chunk can be far larger than `_SPILL_INPUT_CHUNK_BYTES` -- and must be. A partitioner
+    returns one batch per bucket for whatever it is given, so a small chunk makes every spill
+    write a few KB. A small chunk is also one engine
     call per quarter-million rows: TPC-H sf100 `lineitem` took 2,448 calls, each too small to
     fill the cores, with the read serialized in front of every one. A sixteenth of the budget
     keeps two chunks (the one folding and the one prefetching) well inside it; the clamp keeps
@@ -197,7 +126,9 @@ def iter_spill_chunks(
     A source that can read itself a group of files at a time (`iter_chunks`, Parquet) does,
     through its concurrent native reader; any other source's stream is grouped into lists as
     it arrives. The batches are never concatenated -- the engine takes a list of morsels, so
-    compacting them would be a copy of the whole input for nothing.
+    compacting them would be a copy of the whole input for nothing -- and one larger than the
+    target is cut into zero-copy slices, so a table held as a single batch still spills in
+    pieces.
 
     The next chunk is read on a background thread while the caller folds the current one, so
     reading and computing overlap instead of alternating. Both the native reader and the
@@ -208,25 +139,36 @@ def iter_spill_chunks(
     if callable(chunked):
         chunks = chunked(projection, predicate, target_bytes)
     else:
-        chunks = _grouped(iter_source(source, projection, predicate), target_bytes)
+        chunks = grouped(iter_source(source, projection, predicate), target_bytes)
     yield from _prefetched(chunks)
 
 
-def _grouped(
-    batches: Iterator[pa.RecordBatch], target_bytes: int
-) -> Iterator[list[pa.RecordBatch]]:
+def grouped(batches: Iterator[pa.RecordBatch], target_bytes: int) -> Iterator[list[pa.RecordBatch]]:
+    """`batches`, in order, as lists of at most `target_bytes` (or of one larger row)."""
     pending: list[pa.RecordBatch] = []
     pending_bytes = 0
     for batch in batches:
-        if batch.num_rows == 0:
-            continue
-        pending.append(batch)
-        pending_bytes += logical_bytes(batch)
-        if pending_bytes >= target_bytes:
-            yield pending
-            pending, pending_bytes = [], 0
+        for piece in _sliced(batch, target_bytes):
+            nbytes = logical_bytes(piece)
+            if pending and pending_bytes + nbytes > target_bytes:
+                yield pending
+                pending, pending_bytes = [], 0
+            pending.append(piece)
+            pending_bytes += nbytes
     if pending:
         yield pending
+
+
+def _sliced(batch: pa.RecordBatch, target_bytes: int) -> Iterator[pa.RecordBatch]:
+    """`batch` as zero-copy views of about `target_bytes`, itself if it is no larger."""
+    nbytes = logical_bytes(batch)
+    if nbytes <= target_bytes:
+        if batch.num_rows:
+            yield batch
+        return
+    rows = max(1, target_bytes * batch.num_rows // nbytes)
+    for off in range(0, batch.num_rows, rows):
+        yield batch.slice(off, rows)
 
 
 def _prefetched(chunks: Iterator[list[pa.RecordBatch]]) -> Iterator[list[pa.RecordBatch]]:

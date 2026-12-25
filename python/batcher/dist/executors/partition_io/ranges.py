@@ -513,6 +513,30 @@ def split_hot_bucket(parts: list, hot_bucket: int, subs: int, sub: int) -> list:
     return out
 
 
+# Every integer up to here has a double of its own; past it, neighbours share one.
+_EXACT_INTEGER_LIMIT = 2**53
+# Decimal digits a double always tells apart.
+_EXACT_DECIMAL_DIGITS = 15
+
+
+def _isolates_exactly(hot: object, key_type: pa.DataType | None) -> bool:
+    """Whether a bucket isolating `hot` can hold no other key.
+
+    Numeric keys are sampled and routed as doubles. Above 2**53 several integers share one, so
+    a run of distinct ids or nanosecond timestamps looks like a single dominant value. Dividing
+    that bucket as if its rows tied returned them out of order.
+    """
+    if isinstance(hot, (str, bytes, bytearray)):
+        return True
+    if key_type is None:
+        return False
+    if pa.types.is_floating(key_type):
+        return True
+    if pa.types.is_decimal(key_type):
+        return key_type.precision <= _EXACT_DECIMAL_DIGITS
+    return abs(hot) < _EXACT_INTEGER_LIMIT
+
+
 def plan_hot_split(
     grids,
     boundaries: list,
@@ -520,7 +544,8 @@ def plan_hot_split(
     nulls_first: bool,
     descending: bool,
     *,
-    single_key: bool = True,
+    key_type: pa.DataType | None,
+    by_next_key: bool = False,
 ):
     """Decide whether one dominant key should be spread across several buckets, and how.
 
@@ -538,27 +563,22 @@ def plan_hot_split(
     order. Nothing about the relation changes: the same rows come back, in the same key
     order, with ties in the same order as before.
 
-    **That argument holds only when the leading key is the whole sort key**, which is what
-    `single_key` records. Rows sharing the hot value tie on the *leading* key; they do not
-    necessarily tie on the sort. Spread across sub-buckets and concatenated in mapper order,
-    rows a secondary key would have ordered come back in mapper order instead — the relation
-    is mis-sorted, not merely tie-broken differently. Measured on TPC-H q7
-    (`ORDER BY supp_nation, cust_nation, l_year`, whose leading key holds two values over
-    millions of rows and is therefore always hot): single-node returns the four rows in key
-    order, and the distributed run returned `(GERMANY, FRANCE, 1996)` before
-    `(GERMANY, FRANCE, 1995)`. The suite reported it as
-    `not ordered by 'l_year' ASC: row 2 is 1996 before 1995`, and it was `OK` single-node —
-    a distributed-only wrong answer on a query that asked for an order.
+    **That argument holds only when the leading key is the whole sort key.** Rows sharing the
+    hot value tie on the *leading* key; they do not necessarily tie on the sort. Concatenated in
+    mapper order, rows a secondary key would have ordered come back in mapper order instead,
+    which mis-sorts the relation: TPC-H q7 (`ORDER BY supp_nation, cust_nation, l_year`)
+    returned `(GERMANY, FRANCE, 1996)` before `(GERMANY, FRANCE, 1995)`. So a sort with more
+    keys passes `by_next_key`, and its caller divides the hot bucket by the second key instead
+    of by mapper (`sort_split.plan_sort_split`).
 
-    So a multi-key sort keeps the unsplit partition and pays the imbalance, exactly as a
-    descending one does below: a slower sort beats a wrong one, and nothing in the result
-    tells the caller it was wrong.
+    **It also needs the bucket to hold one value and not several that round to it.** See
+    `_isolates_exactly`; a key type that cannot promise that is declined, however skewed.
 
-    Declined for a **descending** sort (see the comment on that branch — the layout is not
-    yet right on the Flight reduce), on a key whose boundaries carry a NaN (no total order to
-    isolate a value within), and when the hot value would share its bucket with the nulls,
-    which the caller routes to whichever end its concatenation puts first — splitting that
-    bucket would scatter the nulls through the result.
+    Declined for a **descending** sort divided by mapper (see the comment on that branch — the
+    layout is not yet right on the Flight reduce), on a key whose boundaries carry a NaN (no
+    total order to isolate a value within), and when the hot value would share its bucket with
+    the nulls, which the caller routes to whichever end its concatenation puts first —
+    splitting that bucket would scatter the nulls through the result.
 
     Args:
         grids: The `(sampled_values, row_count)` pairs the samplers returned.
@@ -566,8 +586,8 @@ def plan_hot_split(
         n_buckets: The bucket count the caller sized the shuffle for.
         nulls_first: Whether nulls sort before non-nulls.
         descending: Whether the driver concatenates buckets high to low.
-        single_key: Whether the sort has exactly one key. The split is only order-preserving
-            when it does; see above.
+        key_type: The leading key's Arrow type, or None when it is not known.
+        by_next_key: Whether the caller divides the hot bucket by the sort's second key.
 
     Returns:
         `(boundaries, logical_buckets, hot_bucket, subs)`, or `None` to partition as usual.
@@ -584,13 +604,15 @@ def plan_hot_split(
     # could not explain. The disk path agrees under the same test; a split that were correct
     # on one transport and not the other would be worse than none. So a descending sort keeps
     # the unsplit partition and pays the imbalance, which costs time and never an answer.
-    if descending:
-        return None
-    # A secondary key orders rows that the hot split would hand back in mapper order.
-    if not single_key:
+    #
+    # Dividing by the next key has no such ties to lay out: rows equal on both keys share a
+    # bucket, in the order the unsplit shuffle gives them.
+    if descending and not by_next_key:
         return None
     hot = hot_key_share(grids)
-    if hot is None or hot[1] * max(1, n_buckets) < _HOT_SPLIT_OVERLOAD:
+    if hot is None or not _isolates_exactly(hot[0], key_type):
+        return None
+    if hot[1] * max(1, n_buckets) < _HOT_SPLIT_OVERLOAD:
         return None
     # Decline on a key that carries NaN. Isolation has to re-sort the boundary list to place
     # the hot value, and NaN has no total order — every comparison against it is false, so

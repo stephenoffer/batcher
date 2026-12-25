@@ -12,10 +12,13 @@ join left to the residual.
 from __future__ import annotations
 
 import dataclasses
-from concurrent.futures import ThreadPoolExecutor
+import json
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import pyarrow as pa
 
+from batcher._internal.concurrency import bound_to_context
 from batcher._internal.logging import get_logger
 from batcher.config.env import env_int
 from batcher.dist.executors.aligned.analysis import AlignedCut
@@ -24,8 +27,15 @@ from batcher.dist.executors.aligned.units import projected_bytes
 from batcher.io.source import Source
 from batcher.plan.logical import LogicalPlan, Scan
 from batcher.plan.schema import SchemaRef
+from batcher.plan.types import total_retained_bytes
 
-__all__ = ["BROADCAST_BYTES", "DRIVER_READ_BYTES", "evaluate_broadcast", "hoist_broadcasts"]
+__all__ = [
+    "BROADCAST_BYTES",
+    "DRIVER_READ_BYTES",
+    "build_side_from_fleet",
+    "evaluate_broadcast",
+    "hoist_broadcasts",
+]
 
 #: Bytes a broadcast result may reach: every worker holds it and every unit joins over it.
 BROADCAST_BYTES = env_int("BATCHER_ALIGNED_BROADCAST_BYTES", 3 << 30, floor=1 << 20)
@@ -123,13 +133,15 @@ def hoist_broadcasts(
     if not found:
         return node
     on_nodes = [on_node_schema(n, scanned, sources, BROADCAST_BYTES) for n, scanned in found]
+    # Bound to the caller's context: a pool thread starts without it, so the broadcasts ran
+    # under the default `Config` and went on running after the query was cancelled.
     with ThreadPoolExecutor(max_workers=len(found)) as pool:
-        tables = list(
-            pool.map(
-                lambda f: f[2] or evaluate_broadcast(f[0], f[1], sources, workers),
-                [(*f, schema) for f, schema in zip(found, on_nodes, strict=True)],
-            )
-        )
+        results = [
+            schema
+            or pool.submit(bound_to_context(evaluate_broadcast, n, scanned, sources, workers))
+            for (n, scanned), schema in zip(found, on_nodes, strict=True)
+        ]
+        tables = [r.result() if isinstance(r, Future) else r for r in results]
     too_big = [
         scanned
         for (_, scanned), t in zip(found, tables, strict=True)
@@ -161,3 +173,54 @@ def hoist_broadcasts(
         return with_children(n, [swap(k) for k in kids]) if kids else n
 
     return swap(node)
+
+
+def build_side_from_fleet(
+    build_plan,
+    source: Source,
+    projection,
+    list_splits: Callable[[], list | None],
+    workers: int,
+    budget: int,
+) -> list[pa.RecordBatch] | None:
+    """The build side read and filtered by the workers, or None to read it on the driver.
+
+    A broadcast build is small by its *output*. What it is filtered from can be a fact table,
+    and the driver, often the smallest machine in the cluster, read that alone while every
+    worker waited. Past the size a nested broadcast is moved at the workers read it, one
+    row group to a unit, and only the surviving rows travel. The units are cancelled once
+    those pass `budget`; the driver's own bounded read then settles whether the side fits.
+
+    What comes back is kept in the driver's scan cache, as its own read of the side would be:
+    a dashboard joining the same filtered table again then reads nothing. The plan is part of
+    the key, because these rows are its output rather than the scan's. `list_splits` names the
+    files read, which is what the entry is versioned by; None leaves the rows unkept.
+    """
+    from batcher.dist.executors.aligned.route import scan_plan
+    from batcher.dist.executors.aligned.run import run_cut
+    from batcher.dist.executors.scan_read import (
+        _scan_cache_get,
+        _scan_cache_key,
+        _scan_cache_put,
+        planned_version,
+    )
+
+    if (projected_bytes(source, projection) or 0) <= _NESTED_BROADCAST_BYTES:
+        return None
+    splits = list_splits()
+    version = planned_version(splits) if splits else None
+    key = version and _scan_cache_key(splits, projection, json.dumps(build_plan.to_ir()), version)
+    kept = _scan_cache_get(key) if key else None
+    if kept is not None:
+        return kept
+    # Only now: planning the units reads every file's key ranges.
+    plan = scan_plan(build_plan, [source])
+    if plan is None:
+        return None
+    table = run_cut(plan.cuts[0], [source], workers, max_bytes=budget)
+    if table is None:
+        return None
+    rows = table.to_batches()
+    if key:
+        _scan_cache_put(key, rows, total_retained_bytes(rows))
+    return rows

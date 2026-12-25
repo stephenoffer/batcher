@@ -26,11 +26,13 @@ import pyarrow as pa
 
 from batcher._internal.errors import ExecutionError
 from batcher._internal.logging import note_suppressed
+from batcher._internal.paths import open_private
 from batcher.dist.executors.partition_io.assignment import (
     assign_clustered_splits,
     assign_splits,
     has_affinity,
 )
+from batcher.dist.executors.partition_io.shard_sizing import shard_count
 from batcher.dist.executors.ray_runtime.capacity import fleet_worker_cpus
 from batcher.dist.executors.scan_read import (
     _SCAN_PREFETCH,
@@ -38,6 +40,7 @@ from batcher.dist.executors.scan_read import (
     _read_split_batches,
     planned_version,
 )
+from batcher.io.filesystem import adopt_file_cache, file_cache_setting
 from batcher.io.source import InMemorySource, Source
 from batcher.io.splits import Split, WholeSourceSplit
 from batcher.plan.logical import LogicalPlan, Scan
@@ -207,6 +210,17 @@ def _scan_splits(
     return plan_splits(source, predicate=predicate, projection=projection)
 
 
+def _input_bytes(source: Source, splits: list[Split], projection: list[str] | None) -> int | None:
+    """Bytes a scan of `projection` reads, from the planned splits or else the file listing."""
+    from batcher.dist.executors.aligned.units import projected_bytes
+    from batcher.io.source.readahead import projected_rg_bytes
+
+    if splits and all(getattr(s, "nbytes", None) for s in splits):
+        per_group = projected_rg_bytes(splits, projection)
+        return int((per_group or 0) * sum(len(s.row_groups) for s in splits))
+    return projected_bytes(source, projection)
+
+
 def _slice_rows_evenly(batches: list[pa.RecordBatch], workers: int) -> list[list[pa.RecordBatch]]:
     """Split an ordered batch list into `workers` groups of near-equal total row count.
 
@@ -355,6 +369,7 @@ def _partition_source(
         "predicate": predicate,
         "on_read_error": on_read_error,
         "version": planned_version(splits),
+        "file_cache": file_cache_setting(),
     }
     schema = source.schema()
     paths = []
@@ -364,7 +379,7 @@ def _partition_source(
     for i, group in enumerate(assignment):
         if group:
             path = os.path.join(work_dir, f"{tag}_part_{i}.splits")
-            with open(path, "wb") as fh:
+            with open_private(path) as fh:  # a split can carry its holder's shuffle secret
                 pickle.dump({"splits": group, **meta}, fh)
         else:
             # Empty group: a schema-only IPC partition keeps map tasks uniform.
@@ -421,6 +436,7 @@ def partition_descriptors(
     worker_addrs: list[str] | None = None,
     max_partitions: int | None = None,
     cluster_by: tuple[str, ...] | None = None,
+    shard_bytes: int | None = None,
 ) -> list[dict]:
     """Partition a source into `workers` in-memory descriptors — no shared filesystem.
 
@@ -463,6 +479,11 @@ def partition_descriptors(
     already driver-resident, so cutting them finer buys neither a smaller recovery unit
     (the driver still holds them) nor a smaller read (there is no read).
 
+    `shard_bytes` sizes the partitions by the data instead, for a write, where each one becomes
+    a file: about that many input bytes per partition, and fewer than `workers` for a small
+    input (`shard_count`). It is ignored when `max_partitions` is given or the source cannot
+    say how large it is.
+
     Read back with `read_partition_descriptor`.
     """
     splits = _scan_splits(source, workers, predicate, projection)
@@ -503,6 +524,10 @@ def partition_descriptors(
     n_parts = workers
     if max_partitions is not None and not (worker_addrs and has_affinity(splits)):
         n_parts = max(workers, min(max_partitions, len(splits)))
+    elif max_partitions is None and shard_bytes is not None:
+        total = _input_bytes(source, splits, projection)
+        if total:
+            n_parts = min(shard_count(total, workers, shard_bytes), len(splits))
     if cluster_by is not None:
         from batcher.io.splits import declared_clustering
 
@@ -522,7 +547,7 @@ def partition_descriptors(
             worker_addrs=worker_addrs,
             capacities=fleet_worker_cpus(n_parts),
         )
-    version = planned_version(splits)
+    version, file_cache = planned_version(splits), file_cache_setting()
     for group in assigned:
         if group:
             descriptors.append(
@@ -531,6 +556,7 @@ def partition_descriptors(
                     "projection": projection,
                     "predicate": predicate,
                     "version": version,
+                    "file_cache": file_cache,
                 }
             )
         else:
@@ -591,6 +617,7 @@ def read_partition_descriptor(desc: dict) -> list[pa.RecordBatch]:
     schema-only batch so downstream native operators always have a schema.
     """
     if "splits" in desc:
+        adopt_file_cache(desc.get("file_cache"))
         projection, predicate, splits = desc["projection"], desc["predicate"], desc["splits"]
         out = list(_read_split_batches(splits, projection, predicate, version=desc.get("version")))
         if not out and splits:
@@ -607,6 +634,7 @@ def iter_partition_descriptor(desc: dict):
     `read_partition_descriptor`, so the map side can aggregate a partition without
     holding it whole. Same split/empty-schema handling."""
     if "splits" in desc:
+        adopt_file_cache(desc.get("file_cache"))
         projection, predicate, splits = desc["projection"], desc["predicate"], desc["splits"]
         emitted = False
         for b in _read_split_batches(splits, projection, predicate, version=desc.get("version")):
@@ -643,6 +671,7 @@ def read_partition(path: str) -> list[pa.RecordBatch]:
     if path.endswith(".splits"):
         with open(path, "rb") as fh:
             manifest = pickle.load(fh)
+        adopt_file_cache(manifest.get("file_cache"))
         projection = manifest["projection"]
         predicate = manifest["predicate"]
         splits = manifest["splits"]
@@ -667,6 +696,7 @@ def iter_partition(path: str):
     if path.endswith(".splits"):
         with open(path, "rb") as fh:
             manifest = pickle.load(fh)
+        adopt_file_cache(manifest.get("file_cache"))
         projection, predicate, splits = (
             manifest["projection"],
             manifest["predicate"],

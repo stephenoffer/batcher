@@ -29,6 +29,8 @@ class _LocalFS:
     def open(self, path):
         return open(path, "rb")
 
+    open_partial = open
+
 
 def _colliding_table() -> pa.Table:
     """A top-level `a` of 1..3 beside a struct `s` whose field is also named `a`, 1000..3000."""

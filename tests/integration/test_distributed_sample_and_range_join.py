@@ -219,9 +219,6 @@ def test_oversized_build_side_refuses_rather_than_replicating(split_source, band
     and the plan stayed an ordinary cross join that distributes fine. The test then asked
     for a refusal no range join was there to give.
     """
-    import batcher.dist.executors.join as dj
-
-    monkeypatch.setattr(dj, "l3_cache_bytes", lambda: 1)
     # `active_config()`, not `bt.config()`: `batcher.config` is the config *package*, so the
     # call raised `TypeError: 'module' object is not callable` and this test had never once
     # reached the assertion it exists for. It is the only `bt.config(` in the tree.
@@ -263,6 +260,39 @@ def test_an_empty_build_side_is_an_answer_not_a_refusal(split_source, cluster_sc
     assert single.num_rows == 0
     assert dist.num_rows == 0
     assert dist.schema.names == single.schema.names
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("shape", ["bare", "grouped", "global", "above_aggregate", "empty"])
+def test_a_range_join_needs_no_shared_scratch_over_flight(split_source, bands, shape, monkeypatch):
+    """The range join ran only over driver-written files, which another node cannot open.
+
+    With no shared mount it failed on a multi-node cluster whatever the transport. An
+    aggregate above it was computed on the driver over the whole collected join.
+    """
+    import batcher.dist.executors.join as dj
+
+    def forbidden(*_a, **_k):
+        raise AssertionError("the range join took the disk path under transport='flight'")
+
+    monkeypatch.setattr(dj, "broadcast_probe_join", forbidden)
+    lo = bt.col("lo") + 10**9 if shape == "empty" else bt.col("lo")
+    ds = (
+        bt.read.parquet(split_source)
+        .join(bt.read.parquet(bands).with_columns(lo=lo), how="cross")
+        .filter(bt.col("x") > bt.col("lo"))
+    )
+    if shape in ("grouped", "above_aggregate"):
+        ds = ds.group_by("tier").agg(n=bt.count(), s=bt.col("x").sum())
+    if shape == "above_aggregate":
+        ds = ds.filter(bt.col("n") > 10).select("tier", "s")
+    if shape in ("global", "empty"):
+        ds = ds.agg(n=bt.count(), s=bt.col("x").sum())
+    single = ds.collect(distributed=False)
+    dist = ds.collect(distributed=True, num_workers=WORKERS, transport="flight")
+    assert single.num_rows > 0
+    assert dist.schema == single.schema
+    assert _sorted_rows(dist) == _sorted_rows(single)
 
 
 # --- distributed UNION streams branch by branch --------------------------------

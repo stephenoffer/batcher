@@ -75,7 +75,7 @@ def test_an_uncancelled_plan_folds_on_every_path(partition, plan_id):
     nat = engine()
     assert native_partial_aggregate(nat, map_ir, gk, aj, part, "", query_id=key) is not None
     rows = iter_partition_descriptor(part)
-    assert streaming_partial_aggregate(nat, map_ir, gk, aj, rows, "", query_id=key).num_rows
+    assert streaming_partial_aggregate(nat, map_ir, gk, aj, rows, "", query_id=key)[0].num_rows
     buckets = streaming_map_buckets(
         nat, map_ir, ["k"], iter_partition_descriptor(part), 2, "", query_id=key
     )
@@ -112,6 +112,32 @@ def test_a_cancel_that_arrives_before_the_call_still_stops_it(partition, plan_id
         native_partial_aggregate(
             engine(), map_ir, gk, aj, part, "", query_id=flight_worker._call_cancel_key()
         )
+
+
+@pytest.fixture
+def worker():
+    pytest.importorskip("ray", reason="the worker is a Ray actor class")
+    cls = flight_worker._FlightWorker.__ray_metadata__.modified_class
+    worker = cls.__new__(cls)
+    worker._engine_config = ""
+    return worker
+
+
+_ONE_PASS = {
+    "top-n": lambda w, ir, part, pid: w.local_topn(ir, part, ir, plan_id=pid),
+    "sort sample": lambda w, ir, part, pid: w.sample_quantiles(ir, "k", [0.5], part, plan_id=pid),
+    "skew sample": lambda w, ir, part, pid: w.heavy_hitters(ir, "k", part, 0.01, plan_id=pid),
+}
+
+
+@pytest.mark.parametrize("call", _ONE_PASS.values(), ids=_ONE_PASS)
+def test_a_cancelled_plan_stops_a_pass_that_shuffles_nothing(call, worker, partition, plan_id):
+    """These ran their whole partition to the end after the query was cancelled."""
+    map_ir, _gk, _aj, part = partition
+    assert call(worker, map_ir, part, plan_id)
+    _cancelled_key(plan_id)
+    with pytest.raises(QueryCancelledError):
+        call(worker, map_ir, part, plan_id)
 
 
 def test_clearing_the_plan_closes_its_registration(plan_id):

@@ -219,6 +219,25 @@ A binary key distributes like any other. `collect(distributed=True)` range-parti
 
 That holds even when the key is badly skewed. A range partition keeps equal keys together, so one dominant value would otherwise pin its whole share on a single worker no matter how many you add. The engine detects that from the sample and gives the value a bucket of its own, spread across several workers. You do not configure it, and it does not change the result.
 
+A sort on several keys gets the same treatment. When the first key is mostly one value, its rows are divided by the second key:
+
+```python
+import batcher as bt
+
+# Nine events in ten come from one country.
+events = bt.from_pydict(
+    {
+        "country": ["us"] * 9 + ["fr"],
+        "ts": [5, 3, 9, 1, 7, 2, 8, 6, 4, 10],
+    }
+)
+ordered = events.sort("country", "ts").to_pydict()
+print(ordered["country"][0], ordered["ts"][1:4])
+# fr [1, 2, 3]
+```
+
+On a cluster the `us` rows go to several workers as ranges of `ts`, not to one worker as a block.
+
 [`examples/relational/sorting_binary_keys.py`](https://github.com/stephenoffer/batcher/blob/main/examples/relational/sorting_binary_keys.py) works all of this end to end, including null placement and the fixed-layout record shape.
 
 ## Sorting large results: spill

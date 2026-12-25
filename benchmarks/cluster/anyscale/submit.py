@@ -112,15 +112,15 @@ EXCLUDE_TOP = {"docs", "paper", "packaging", "examples"}
 INCLUDE_DOT_TOP = {".cargo"}
 
 
-def stage(dest: Path, with_examples: bool) -> None:
-    """Copy tracked and untracked-unignored files of the worktree into `dest`."""
+def stage(dest: Path, also: set[str]) -> None:
+    """Copy the worktree's unignored files into `dest`, and the excluded directories in `also`."""
     out = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=ROOT,
         check=True,
         capture_output=True,
     ).stdout.decode()
-    skip = EXCLUDE_TOP - ({"examples"} if with_examples else set())
+    skip = EXCLUDE_TOP - also
     for rel in filter(None, out.split("\0")):
         top = rel.split("/", 1)[0]
         src = ROOT / rel
@@ -142,6 +142,7 @@ def main() -> None:
     p.add_argument("--pip", default="", help="extra pip requirements, space separated")
     p.add_argument("--timeout-h", type=float, default=6.0)
     p.add_argument("--examples", action="store_true", help="also upload examples/")
+    p.add_argument("--docs", action="store_true", help="also upload docs/")
     p.add_argument("--dry-run", action="store_true", help="write the config and print it")
     args = p.parse_args()
 
@@ -160,7 +161,7 @@ def main() -> None:
     env.update(kv.split("=", 1) for kv in args.env)
 
     work = Path(tempfile.mkdtemp(prefix="bt-job-"))
-    stage(work, args.examples)
+    stage(work, {top for top in ("docs", "examples") if getattr(args, top)})
     config = {
         "name": f"bt-{run_name}",
         "image_uri": GPU_IMAGE if args.shape.startswith("gpu") else CPU_IMAGE,

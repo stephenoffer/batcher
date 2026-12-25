@@ -259,6 +259,8 @@ class LanceSink:
     #: distributed writer refuses a multi-shard Lance write before any shard runs, rather
     #: than letting shard 0 commit while the others raise.
     destructive_modes: frozenset[str] = frozenset({"create", "append", "overwrite"})
+    #: Each shard commits as it writes, so writing one again adds its rows again.
+    unretryable_modes: frozenset[str] = frozenset({"append"})
 
     def __init__(self, mode: str = "create") -> None:
         self.mode = mode

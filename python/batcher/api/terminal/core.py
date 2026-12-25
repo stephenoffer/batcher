@@ -1181,6 +1181,7 @@ def _write(
     is the whole result — ran the read, the transform, and the write on the driver alone.
     """
     from batcher.api.security._write import authorize_write
+    from batcher.io.base._layout import claim_unsharded
     from batcher.io.sink import SINKS, table_sink_kwargs
     from batcher.plan.logical import is_streamable
 
@@ -1328,6 +1329,8 @@ def _write(
             resume=resume,
             auto_compact=auto_compact,
         )
+
+    claim_unsharded(sink, path, resume)
 
     # Streaming single-node write: a breaker-free plan over a lazy source
     # (read→filter→project→write) streams batch-by-batch into one file, so the driver

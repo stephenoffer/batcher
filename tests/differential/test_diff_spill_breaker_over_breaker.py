@@ -21,12 +21,13 @@ no error, while the same query uncapped returned 4. A query whose answer changes
 was short of memory is the worst failure this path can have: the envelope is the thing that
 differs between a laptop and a cluster node.
 
-**These fixtures must exceed 8 MiB, and that is the whole reason they are large.**
-`_iter_spill_morsels` coalesces a source's batches into ~`_SPILL_INPUT_CHUNK_BYTES`
-(8 MiB) chunks, so a small fixture is mapped as *one* chunk — one partial, which is
-trivially the complete answer, and the bug is invisible. Measured: the same shape over a
-40 x 1,000-row table passed unfixed, and over a 30 MiB one returned 28 rows for 7 —
-both for the sort and for the join.
+**These fixtures must exceed one input chunk, and that is the whole reason they are large.**
+`iter_spill_chunks` reads a source a sixteenth of the memory budget at a time, and at least
+`_SPILL_INPUT_CHUNK_BYTES` (8 MiB), so `_spill_route` pins a budget that makes it 8 MiB. A
+small fixture, or a chunk sized from this machine's memory, is mapped as *one* chunk — one
+partial, which is trivially the complete answer, and the bug is invisible. Measured: the
+same shape over a 40 x 1,000-row table passed unfixed, and over a 30 MiB one returned 28
+rows for 7 — both for the sort and for the join.
 """
 
 from __future__ import annotations
@@ -71,12 +72,17 @@ def _spill_route(ds) -> pa.Table | None:
     """
     from batcher import core, kyber
     from batcher.api.orchestration import auto_num_partitions
-    from batcher.dist.spill import spill_collect
+    from batcher.config import Config, MemoryConfig, config_context
+    from batcher.dist.spill import _SPILL_INPUT_CHUNK_BYTES, spill_collect
+    from batcher.dist.spill.scratch import spill_chunk_bytes
 
     hub = core.default_hub()
     plan, sources = ds._plan, ds._sources
     optimized = kyber.optimize_logical(plan, sources=sources, hub=hub)
-    return spill_collect(optimized, sources, auto_num_partitions(plan, sources, hub))
+    parts = auto_num_partitions(plan, sources, hub)
+    with config_context(Config().replace(memory=MemoryConfig(max_memory_bytes=128 << 20))):
+        assert spill_chunk_bytes() == _SPILL_INPUT_CHUNK_BYTES
+        return spill_collect(optimized, sources, parts)
 
 
 def test_a_sort_over_a_spilled_aggregate_matches_duckdb(duck, wide_table):

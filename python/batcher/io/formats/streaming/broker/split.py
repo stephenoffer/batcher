@@ -54,6 +54,10 @@ class BrokerSplit:
     partition: int
     poll_size: int
     poll_bytes: int = BrokerSource.DEFAULT_POLL_BYTES
+    #: This partition's share of the trigger's row cap, `None` when nothing caps it. Kept apart
+    #: from `poll_size` because it changes between triggers, while the consumer that has to
+    #: honour it is reused across them.
+    admission: int | None = None
     #: Whether this partition's reader produces the `headers` column. It has to travel with
     #: the split: a worker that rebuilt the source without it would return a batch one
     #: column narrower than its siblings, and the epoch's concat would fail on the schema.
@@ -75,7 +79,7 @@ class BrokerSplit:
         from batcher.io.formats.base import SOURCES
 
         cls = SOURCES.get(self.format_name)
-        return cls(
+        source = cls(
             self.topic,
             poll_size=self.poll_size,
             poll_bytes=self.poll_bytes,
@@ -84,6 +88,8 @@ class BrokerSplit:
             **self.codecs,
             **self.options,
         )
+        source.set_admission_limit(self.admission)
+        return source
 
     def schema(self) -> pa.Schema:
         # Asked of the rebuilt reader rather than of `broker_schema` directly: a split with
@@ -173,6 +179,7 @@ class BrokerSplit:
                 # Recovery here is driven by the driver's write-ahead log via `seek`, never by
                 # the broker's own cursor, so releasing early cannot skip a row.
                 source._commit_delivered()
+                source.set_admission_limit(self.admission)  # this trigger's, not the last one's
                 _EPOCH_READERS[key] = cached  # re-insert: most-recently-used goes last
                 return source
             with suppress(Exception):

@@ -10,13 +10,16 @@
 use arrow::array::{
     Array, ArrayRef, BooleanArray, Int64Array, LargeStringArray, RecordBatch, StringArray,
 };
+use arrow::buffer::BooleanBuffer;
 use arrow::compute::filter_record_batch;
 use arrow::datatypes::DataType;
 use arrow::row::{RowConverter, SortField};
 use arrow_pyarrow::PyArrowType;
-use bc_sketches::{BloomFilter, Mergeable};
+use bc_sketches::{hash_one, BloomFilter, Mergeable};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedBytes;
+use rayon::prelude::*;
 
 use crate::{to_pyerr, unwrap_batches};
 
@@ -120,6 +123,15 @@ fn key_rows(batch: &RecordBatch, key_indices: &[usize]) -> PyResult<arrow::row::
     converter.convert_columns(&cols).map_err(to_pyerr)
 }
 
+/// The filter hash of every row's key, in row order.
+fn key_hashes(batch: &RecordBatch, key_indices: &[usize]) -> PyResult<Vec<u64>> {
+    if batch.num_rows() == 0 {
+        return Ok(Vec::new());
+    }
+    let rows = key_rows(batch, key_indices)?;
+    Ok(rows.iter().map(|row| hash_one(&row)).collect())
+}
+
 /// Build a serialized bloom filter over the `key_indices` columns of `batches`.
 ///
 /// The distributed join builds this over the *small* side's join keys and ships it
@@ -127,41 +139,56 @@ fn key_rows(batch: &RecordBatch, key_indices: &[usize]) -> PyResult<arrow::row::
 /// non-matching rows before they are shuffled. `expected_items` sizes the filter (a
 /// ~1% false-positive rate); an overshoot only leaks a few extra rows, never drops a
 /// match. Returns the bytes of `BloomFilter::to_bytes`.
+///
+/// Keys are encoded and hashed on every core, off the GIL; only setting the bits is serial,
+/// since a filter per thread would cost more to merge than the adds do.
 #[pyfunction]
 pub fn build_key_bloom(
+    py: Python<'_>,
     batches: Vec<PyArrowType<RecordBatch>>,
     key_indices: Vec<usize>,
     expected_items: u64,
 ) -> PyResult<Vec<u8>> {
     let batches = unwrap_batches(batches)?;
-    let mut bloom = BloomFilter::with_params(expected_items, 0.01);
-    for batch in &batches {
-        if batch.num_rows() == 0 {
-            continue;
+    py.detach(|| {
+        let _active = bc_interp::ActiveExecution::enter();
+        let mut bloom = BloomFilter::with_params(expected_items, 0.01);
+        // A window of batches at a time, so what is held is a few hashes a core and not one
+        // for every key of a build side.
+        for window in batches.chunks(4 * rayon::current_num_threads()) {
+            let hashes: Vec<Vec<u64>> = window
+                .par_iter()
+                .map(|batch| key_hashes(batch, &key_indices))
+                .collect::<PyResult<_>>()?;
+            for hash in hashes.into_iter().flatten() {
+                bloom.add_hash(hash);
+            }
         }
-        let rows = key_rows(batch, &key_indices)?;
-        for i in 0..batch.num_rows() {
-            bloom.add(&rows.row(i));
-        }
-    }
-    Ok(bloom.to_bytes())
+        Ok(bloom.to_bytes())
+    })
 }
 
 /// Merge serialized bloom filters (built per-partition) into one — the bloom of the
 /// union of their key sets. All must share dimensions (same `expected_items`). Empty
 /// input or all-unparseable → `None`.
 #[pyfunction]
-pub fn merge_blooms(blooms: Vec<Vec<u8>>) -> PyResult<Option<Vec<u8>>> {
-    let mut acc: Option<BloomFilter> = None;
-    for bytes in &blooms {
-        let bloom = BloomFilter::from_bytes(bytes)
-            .ok_or_else(|| PyRuntimeError::new_err("malformed bloom-filter bytes"))?;
-        match acc {
-            None => acc = Some(bloom),
-            Some(ref mut a) => a.merge(&bloom),
+pub fn merge_blooms(py: Python<'_>, blooms: Vec<PyBackedBytes>) -> PyResult<Option<Vec<u8>>> {
+    py.detach(|| {
+        let mut acc: Option<BloomFilter> = None;
+        for bytes in &blooms {
+            let bloom = parse(bytes)?;
+            match acc {
+                None => acc = Some(bloom),
+                Some(ref mut a) => a.merge(&bloom),
+            }
         }
-    }
-    Ok(acc.map(|b| b.to_bytes()))
+        Ok(acc.map(|b| b.to_bytes()))
+    })
+}
+
+fn parse(bytes: &[u8]) -> PyResult<BloomFilter> {
+    BloomFilter::from_bytes(bytes)
+        .ok_or_else(|| PyRuntimeError::new_err("malformed bloom-filter bytes"))
 }
 
 /// Keep only the rows of `batches` whose `key_indices` key may be in `bloom_bytes`.
@@ -171,27 +198,34 @@ pub fn merge_blooms(blooms: Vec<Vec<u8>>) -> PyResult<Option<Vec<u8>>> {
 /// rows shuffled shrink. Empty/unparseable blooms are an error (the caller decides
 /// whether to filter at all). Keys must be encoded the same way they were built
 /// (same column types), which an equi-join guarantees.
+///
+/// Batches are tested on every core, off the GIL, and come back in the order they were given.
+/// This runs over every probe row a join reads: on one core, a filter that dropped nine rows
+/// in ten of 500M still cost more than shuffling them all.
 #[pyfunction]
 pub fn bloom_filter_batches(
+    py: Python<'_>,
     batches: Vec<PyArrowType<RecordBatch>>,
     key_indices: Vec<usize>,
-    bloom_bytes: Vec<u8>,
+    bloom_bytes: PyBackedBytes,
 ) -> PyResult<Vec<PyArrowType<RecordBatch>>> {
-    let bloom = BloomFilter::from_bytes(&bloom_bytes)
-        .ok_or_else(|| PyRuntimeError::new_err("malformed bloom-filter bytes"))?;
     let batches = unwrap_batches(batches)?;
-    let mut out = Vec::with_capacity(batches.len());
-    for batch in &batches {
-        if batch.num_rows() == 0 {
-            out.push(PyArrowType(batch.clone()));
-            continue;
-        }
-        let rows = key_rows(batch, &key_indices)?;
-        let mask: BooleanArray = (0..batch.num_rows())
-            .map(|i| Some(bloom.contains(&rows.row(i))))
-            .collect();
-        let filtered = filter_record_batch(batch, &mask).map_err(to_pyerr)?;
-        out.push(PyArrowType(filtered));
-    }
-    Ok(out)
+    py.detach(|| {
+        let _active = bc_interp::ActiveExecution::enter();
+        let bloom = parse(&bloom_bytes)?;
+        batches
+            .par_iter()
+            .map(|batch| {
+                if batch.num_rows() == 0 {
+                    return Ok(PyArrowType(batch.clone()));
+                }
+                let hashes = key_hashes(batch, &key_indices)?;
+                let keep =
+                    BooleanBuffer::collect_bool(hashes.len(), |i| bloom.contains_hash(hashes[i]));
+                filter_record_batch(batch, &BooleanArray::new(keep, None))
+                    .map(PyArrowType)
+                    .map_err(to_pyerr)
+            })
+            .collect()
+    })
 }

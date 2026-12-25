@@ -20,9 +20,8 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::PyErr;
 use tokio::task::JoinSet;
 
-use crate::errors::transport_to_pyerr;
+use crate::errors::{interp_to_pyerr, transport_to_pyerr};
 use crate::flight::FlightShuffleServer;
-use crate::to_pyerr;
 
 /// A reducer fetch failure that must surface as a Python exception once the GIL is
 /// re-acquired (a `PyErr` cannot be built while the GIL is released inside the runtime).
@@ -39,7 +38,7 @@ impl GatherErr {
     pub(crate) fn into_pyerr(self) -> PyErr {
         match self {
             GatherErr::Fatal(e) => transport_to_pyerr(e),
-            GatherErr::Combine(e) => to_pyerr(e),
+            GatherErr::Combine(e) => interp_to_pyerr(e),
             GatherErr::Join(m) => PyRuntimeError::new_err(m),
         }
     }
@@ -196,11 +195,14 @@ pub(crate) async fn drive(
                 Err(e) => local_fault = Some(e.to_string()),
             }
         }
-        let remote: Vec<String> = candidates
+        let mut remote: Vec<String> = candidates
             .iter()
             .filter(|c| **c != own_addr)
             .map(|c| (*c).to_string())
             .collect();
+        // A copy on this node is a shared-memory read or a loopback hop, so it goes first
+        // wherever it sits in the list. The sort is stable: the primary still leads the rest.
+        remote.sort_by_key(|c| host_of(c) != own_host);
         if remote.is_empty() {
             // The only copy was local and it is gone. Every shuffle mapper publishes every
             // bucket, empty ones included, so this is lost data, not an empty bucket: report
@@ -237,8 +239,11 @@ pub(crate) async fn drive(
     let group_bytes = bc_transport::stream_bytes_for(target * peers);
 
     // Results come back through a channel because `on_batches` folds into one running state
-    // and must stay on this task; the fetches themselves run concurrently.
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Fetched>(peers * target + 1);
+    // and must stay on this task; the fetches themselves run concurrently. One slot, because
+    // each stream already holds one finished group while it waits to hand it over: a slot per
+    // stream let a fold slower than the network queue a second budget's worth of batches.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Fetched>(1);
+    let gone = Arc::new(GonePeers::default());
     let mut set: JoinSet<()> = JoinSet::new();
     for (addr, mut work) in by_peer {
         let streams = target.min(work.len()).max(1);
@@ -262,7 +267,7 @@ pub(crate) async fn drive(
                 sizes.clone(),
                 tx.clone(),
             );
-            let own_host = own_host.clone();
+            let (own_host, gone) = (own_host.clone(), gone.clone());
             set.spawn(async move {
                 let mut queue = mine.into_iter().collect::<std::collections::VecDeque<_>>();
                 while !queue.is_empty() {
@@ -275,8 +280,8 @@ pub(crate) async fn drive(
                         credits,
                         token.as_deref(),
                         stripe,
-                        shm,
-                        &own_host,
+                        shm && host_of(&addr) == own_host,
+                        &gone,
                     )
                     .await;
                     let got = match out {
@@ -286,11 +291,7 @@ pub(crate) async fn drive(
                             return;
                         }
                     };
-                    let bytes: u64 = got
-                        .batches
-                        .iter()
-                        .map(|b| b.get_array_memory_size() as u64)
-                        .sum();
+                    let bytes: u64 = got.batches.iter().map(bc_arrow::batch_slice_bytes).sum();
                     let delivered = (group.len() - got.lost.len()) as u64;
                     if delivered > 0 {
                         sizes.observe(bytes, delivered);
@@ -323,6 +324,36 @@ pub(crate) async fn drive(
     }
     unreachable.sort_unstable();
     Ok(unreachable)
+}
+
+/// Peers this gather has already waited out, with the fault that proved it.
+///
+/// A host that is gone and answers nothing costs a full timeout to discover, and the walk
+/// below used to pay it once per bucket: hundreds of buckets on one lost node held a reducer
+/// for as many timeouts before the driver could start recomputing. The verdict lasts for this
+/// gather only, so the retry the driver sends asks again.
+#[derive(Default)]
+struct GonePeers(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl GonePeers {
+    /// Remember `addr` if `err` means the peer itself could not be reached. A fault on one
+    /// stream (a reset, a missing or lost bucket) says nothing about the peer's next answer.
+    fn note(&self, addr: &str, err: &TransportError) {
+        if matches!(
+            err,
+            TransportError::Transport(_)
+                | TransportError::Unreachable(_)
+                | TransportError::IdleTimeout(_)
+        ) {
+            let mut peers = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            peers.insert(addr.to_string(), err.to_string());
+        }
+    }
+
+    fn why(&self, addr: &str) -> Option<String> {
+        let peers = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        peers.get(addr).cloned()
+    }
 }
 
 /// What one grouped fetch produced: the buckets that arrived, and the sources that did not.
@@ -359,47 +390,55 @@ async fn fetch_group(
     credits: u32,
     token: Option<&str>,
     stripe: u32,
-    shm: bool,
-    own_host: &str,
+    same_host_shm: bool,
+    gone: &GonePeers,
 ) -> Result<GroupOutcome, TransportError> {
     let mut out = GroupOutcome {
         batches: Vec::new(),
         lost: Vec::new(),
     };
+    let mut wanted: Vec<&RemoteSource> = group.iter().collect();
     // Same node, different process: a zero-copy shared-memory mmap read beats a loopback
-    // Flight hop by ~20x, and it is per bucket rather than per stream — so a same-host peer
-    // reads bucket by bucket and never groups. Falling back to Flight on a miss is benign and
-    // result-preserving: the producer may not have mirrored this bucket (shm off, or skipped
-    // under memory pressure).
-    let same_host = shm && host_of(addr) == own_host;
-    if !same_host && group.len() > 1 {
-        let tickets: Vec<ShuffleTicket> = group.iter().map(|s| s.ticket).collect();
+    // Flight hop by ~20x. A miss is benign: the producer may not have mirrored this bucket
+    // (shm off, or skipped under memory pressure), so the misses go on to Flight, grouped
+    // like any other peer's buckets.
+    if same_host_shm {
+        let addr = addr.to_string();
+        let tickets: Vec<String> = group.iter().map(|s| s.ticket.to_string()).collect();
+        // Blocking file I/O and decode, so off the async reactor: once for the whole group.
+        let found = tokio::task::spawn_blocking(move || {
+            let read = |t: &String| bc_transport::fetch_shared(&addr, t).ok().flatten();
+            tickets.iter().map(read).collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let mut found = found.into_iter();
+        wanted.retain(|_| match found.next().flatten() {
+            Some(batches) => {
+                out.batches.extend(batches);
+                false
+            }
+            None => true,
+        });
+    }
+    if wanted.len() > 1 && gone.why(addr).is_none() {
+        let tickets: Vec<ShuffleTicket> = wanted.iter().map(|s| s.ticket).collect();
         match pool
             .fetch_secured_group_striped(addr, &tickets, credits, token, stripe)
             .await
         {
             Ok(batches) => {
-                out.batches = batches;
+                out.batches.extend(batches);
                 return Ok(out);
             }
             Err(e) if matches!(classify(&e), FetchFault::Fatal) => return Err(e),
             // Retryable: fall through to the per-bucket walk, which is what knows about
             // replicas and about which *source* to report.
-            Err(_) => {}
+            Err(e) => gone.note(addr, &e),
         }
     }
-    for src in group {
-        if same_host {
-            let (a, t) = (addr.to_string(), src.ticket.to_string());
-            // An shm read is blocking file I/O + decode → off the async reactor.
-            if let Ok(Ok(Some(batches))) =
-                tokio::task::spawn_blocking(move || bc_transport::fetch_shared(&a, &t)).await
-            {
-                out.batches.extend(batches);
-                continue;
-            }
-        }
-        match fetch_one(pool, src, credits, token, stripe).await {
+    for src in wanted {
+        match fetch_one(pool, src, credits, token, stripe, gone).await {
             Ok(batches) => out.batches.extend(batches),
             Err(OneFault::Fatal(e)) => return Err(e),
             Err(OneFault::Lost(msg)) => out.lost.push((src.idx, msg)),
@@ -415,19 +454,25 @@ async fn fetch_one(
     credits: u32,
     token: Option<&str>,
     stripe: u32,
+    gone: &GonePeers,
 ) -> Result<Vec<RecordBatch>, OneFault> {
-    let mut last: Option<TransportError> = None;
+    let mut last = String::from("no copy of this bucket has an address");
     for addr in &src.candidates {
+        if let Some(why) = gone.why(addr) {
+            last = why;
+            continue;
+        }
         match pool
             .fetch_secured_striped(addr, &src.ticket, credits, token, stripe)
             .await
         {
             Ok(batches) => return Ok(batches),
             Err(e) if matches!(classify(&e), FetchFault::Fatal) => return Err(OneFault::Fatal(e)),
-            Err(e) => last = Some(e),
+            Err(e) => {
+                gone.note(addr, &e);
+                last = e.to_string();
+            }
         }
     }
-    Err(OneFault::Lost(
-        last.expect("candidates is non-empty").to_string(),
-    ))
+    Err(OneFault::Lost(last))
 }

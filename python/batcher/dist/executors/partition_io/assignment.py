@@ -26,7 +26,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
-from batcher._internal.mathx import ceil_div
 from batcher.config.env import env_int
 
 __all__ = [
@@ -129,23 +128,23 @@ def _contiguous(splits: list[S], workers: int) -> list[list[S]]:
     """Group splits into `workers` contiguous, source-ordered runs (order preserved).
 
     Unlike `_balance` (which reorders splits largest-first for even load), group 0 holds the
-    source's first splits, group 1 the next, and so on — each a contiguous near-equal-count
-    run. Callers whose correctness needs the concatenation of per-partition results to
-    reproduce the source's global row order (distributed `LIMIT` / `with_row_index`) require
-    this: a `_balance` assignment puts non-adjacent splits in one partition, so a per-partition
-    prefix interleaves rows from different parts of the source.
+    source's first splits, group 1 the next, and so on — each a contiguous run of near-equal
+    weight. A split goes to the group its midpoint falls in, so equal splits spread over every
+    group: eight over seven workers fill seven groups, not four pairs. Callers whose
+    correctness needs the concatenation of per-partition results to reproduce the source's
+    global row order (distributed `LIMIT` / `with_row_index`) require this: a `_balance`
+    assignment puts non-adjacent splits in one partition, so a per-partition prefix
+    interleaves rows from different parts of the source.
     """
     groups: list[list[S]] = [[] for _ in range(workers)]
     if workers <= 0 or not splits:
         return groups
     weights = _byte_weights(splits) or split_weights(splits)
-    target = max(1, ceil_div(sum(weights), workers))  # ceil per group
-    w, load = 0, 0
+    total, before = max(1, sum(weights)), 0
     for s, weight in zip(splits, weights, strict=True):
-        groups[w].append(s)
-        load += weight
-        if load >= target and w < workers - 1:
-            w, load = w + 1, 0
+        middle = (2 * before + weight) * workers // (2 * total)
+        groups[min(middle, workers - 1)].append(s)
+        before += weight
     return groups
 
 

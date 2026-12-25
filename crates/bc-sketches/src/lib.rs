@@ -73,7 +73,7 @@ pub(crate) const SEED: bc_arrow::PortableBuildHasher =
     bc_arrow::PortableBuildHasher::with_seed(0x534B_4554_4348_4553);
 
 /// Hash one value with the shared deterministic seed.
-pub(crate) fn hash_one<T: Hash + ?Sized>(value: &T) -> u64 {
+pub fn hash_one<T: Hash + ?Sized>(value: &T) -> u64 {
     SEED.hash_one(value)
 }
 

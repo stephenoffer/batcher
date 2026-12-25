@@ -50,7 +50,7 @@ fn ensure_crypto_provider() {
 /// engine already takes this position elsewhere: an inline `hmac_sha256` key raises a
 /// `SecurityWarning` precisely because it would reach "any plan log / profile / explain
 /// output". A private key deserves at least that much.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TlsIdentity {
     /// PEM-encoded certificate chain (leaf first).
     pub cert_pem: String,
@@ -130,7 +130,10 @@ impl TlsServerConfig {
 }
 
 /// Client-side TLS for fetching from a peer's Flight server.
-#[derive(Clone, Debug)]
+///
+/// Compared by content, so connections pooled under one set of certificates are never reused
+/// for another.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TlsClientConfig {
     /// PEM CA bundle the peer's server certificate must chain to.
     pub ca_pem: String,

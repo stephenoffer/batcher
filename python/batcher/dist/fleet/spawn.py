@@ -108,6 +108,7 @@ def _tell_workers_about_node_peers(actors, addrs) -> None:
     import ray
 
     from batcher.carbonite.transfer.lifecycle import host_of
+    from batcher.dist.fleet.liveness import PROBE_TIMEOUT_S
 
     try:
         seen: dict[str, int] = {}
@@ -118,7 +119,8 @@ def _tell_workers_about_node_peers(actors, addrs) -> None:
             [
                 actor.set_shm_peers.remote(seen.get(host, 0) > 1)
                 for actor, host in zip(actors, hosts, strict=True)
-            ]
+            ],
+            timeout=PROBE_TIMEOUT_S,
         )
     except Exception as exc:
         note_suppressed("dist", "tell the fleet whether its workers share nodes", exc)

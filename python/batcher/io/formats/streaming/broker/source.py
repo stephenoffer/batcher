@@ -7,6 +7,7 @@ primitives: discover the partitions and poll a batch of messages.
 
 from __future__ import annotations
 
+import dataclasses
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -126,6 +127,8 @@ class BrokerSource(ABC):
         "_resume_from",
         "_schema",
         "_should_stop",
+        "_trigger_bytes",
+        "_trigger_rows",
         "_value_codec",
         "poll_bytes",
         "topic",
@@ -237,6 +240,10 @@ class BrokerSource(ABC):
         # What the operator asked for. The live `poll_size` below holds it under whatever the
         # rate controller has narrowed this trigger to — see `set_admission_limit`.
         self._configured_poll_size = poll_size
+        # The two caps the caller stated for the whole trigger. A trigger read by several
+        # workers shares them out (`admit`); the per-poll defaults are not totals and are not.
+        self._trigger_rows = max_offsets_per_trigger
+        self._trigger_bytes = max_bytes_per_trigger
         self._admission_limit: int | None = None
         self.poll_bytes = self.DEFAULT_POLL_BYTES if poll_bytes is None else poll_bytes
         self._options = options
@@ -589,19 +596,45 @@ class BrokerSource(ABC):
         """One :class:`BrokerSplit` per partition/shard (offset-locator only)."""
         from batcher.io.formats.streaming.broker.split import BrokerSplit
 
-        return [
+        partitions = self._discover_partitions()
+        poll_bytes = self.poll_bytes
+        if self._trigger_bytes is not None:
+            poll_bytes = max(1, self._trigger_bytes // max(1, len(partitions)))
+        splits = [
             BrokerSplit(
                 format_name=self.format_name,
                 topic=self.topic,
                 partition=p,
-                poll_size=self.poll_size,
-                poll_bytes=self.poll_bytes,
+                poll_size=self._configured_poll_size,
+                poll_bytes=poll_bytes,
                 include_headers=self._include_headers,
                 codecs=dict(self._codec_config),
                 options={**self._options, **self._split_options()},
             )
-            for p in self._discover_partitions()
+            for p in partitions
         ]
+        return self.admit(splits)
+
+    def admit(self, splits: list[Split]) -> list[Split]:
+        """`splits`, each holding its share of the rows this trigger may take.
+
+        A trigger's cap is a total: `max_offsets_per_trigger` and the rate controller both
+        count the rows of a whole micro-batch. One process polling every partition honours it
+        with one poll. Spread over workers, each partition is polled separately, so handing
+        each the full cap admitted it once per partition.
+
+        Separate from `splits` so that a driver can reuse the splits it already has, which cost
+        a round trip to the broker to list, and still apply the cap the controller set since.
+
+        Args:
+            splits: This source's splits, from `splits`.
+
+        Returns:
+            The same splits in the same order, uncapped when neither cap is set.
+        """
+        caps = [c for c in (self._trigger_rows, self._admission_limit) if c is not None]
+        share = max(1, min(caps) // max(1, len(splits))) if caps else None
+        return [dataclasses.replace(s, admission=share) for s in splits]
 
     def _make_batch(
         self, messages: list[BrokerMessage], projection: list[str] | None = None

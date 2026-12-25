@@ -13,10 +13,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
 from batcher.carbonite.transfer import ShuffleTicket
+
+if TYPE_CHECKING:
+    from batcher.config.config import ShuffleTlsConfig
 
 __all__ = ["FlightFetchSplit", "FlightMaterializedSource"]
 
@@ -33,13 +37,15 @@ class FlightFetchSplit:
     [`FlightMaterializedSource`] advertises (each next-stage worker fetches its bucket
     straight from the holding actor, never through the driver). `schema_` is carried
     so an empty bucket still yields a schema. `token` is the holder's shuffle secret, which
-    the read presents wherever it runs; it is kept out of `repr` and equality."""
+    the read presents wherever it runs; it is kept out of `repr` and equality. `tls` names the
+    certificates the holder's server is trusted by, for a reader that has not loaded them."""
 
     addr: str
     ticket: ShuffleTicket
     rows: int
     schema_: pa.Schema
     token: str | None = field(default=None, repr=False, compare=False)
+    tls: ShuffleTlsConfig | None = field(default=None, repr=False, compare=False)
 
     def schema(self) -> pa.Schema:
         return self.schema_
@@ -55,6 +61,7 @@ class FlightFetchSplit:
 
     def read(self, projection: list[str] | None = None) -> list[pa.RecordBatch]:
         from batcher.carbonite.transfer.lifecycle import local_session, process_client
+        from batcher.carbonite.transfer.tls import client_tls
 
         # Fetch through this process's shuffle session when it has one, so the transfer
         # mode is *selected* rather than assumed to be remote: a next-stage worker reading
@@ -64,9 +71,14 @@ class FlightFetchSplit:
         # made every cross-stage read a loopback gRPC round-trip, serializing bytes that
         # were already in the reader's heap. The split's own token goes with it, since a
         # session of another fleet (a streaming stage actor) would present the wrong one.
+        # So do its TLS settings: without them the fetch would follow whatever this process was
+        # last set up for, and dialing in plaintext would put that token on the wire.
+        tls = None if self.tls is None else client_tls(self.tls)
         session = local_session(self.addr)
         if session is not None:
-            batches = session.fetch(self.addr, str(self.ticket), required=True, token=self.token)
+            batches = session.fetch(
+                self.addr, self.ticket, required=True, token=self.token, tls=tls
+            )
         else:
             # No session in this process: the driver collecting an intermediate itself, or a
             # plain Ray task (a distributed write) reading one bucket. It presents the token
@@ -74,7 +86,7 @@ class FlightFetchSplit:
             # Pooled, so an adaptive stage re-reading this intermediate reuses the channel
             # it already has to the holding actor rather than dialling it again per read.
             batches = process_client().fetch(
-                self.addr, str(self.ticket), token=self.token, required=True
+                self.addr, str(self.ticket), token=self.token, required=True, tls=tls
             )
         if projection is not None:
             batches = [b.select(projection) for b in batches]
@@ -108,7 +120,7 @@ class FlightMaterializedSource:
     here with the buckets and `cleanup()` hands it back, at the point the reader is done —
     the same moment the actors would have been torn down on the owned path."""
 
-    __slots__ = ("_actors", "_handles", "_pg", "_schema", "_session_lease", "_token")
+    __slots__ = ("_actors", "_handles", "_pg", "_schema", "_session_lease", "_tls", "_token")
     bounded = True
 
     #: This relation exists for one query and cannot be named by another. Its splits are
@@ -124,16 +136,19 @@ class FlightMaterializedSource:
         self._actors = actors
         self._pg = pg
         self._session_lease = session_lease
-        # The secret the holding fleet demands, read here on the driver that spawned it so
-        # every split can carry it to a reader with no shuffle session (`FlightFetchSplit`).
+        # The secret the holding fleet demands and the certificates it serves with, read here on
+        # the driver that spawned it so every split can carry them to a reader with no shuffle
+        # session (`FlightFetchSplit`).
         from batcher.config import active_config
         from batcher.dist.fleet.auth import shuffle_token
 
-        self._token = shuffle_token(active_config().distributed)
+        dc = active_config().distributed
+        self._token = shuffle_token(dc)
+        self._tls = dc.tls
 
     def _split(self, handle) -> FlightFetchSplit:
         addr, ticket, rows = handle
-        return FlightFetchSplit(addr, ticket, rows, self._schema, self._token)
+        return FlightFetchSplit(addr, ticket, rows, self._schema, self._token, self._tls)
 
     def _release_buckets(self) -> None:
         """Tell each holding worker to drop the buckets this intermediate advertised.

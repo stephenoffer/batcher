@@ -32,6 +32,7 @@ sitting on the stage below.
 from __future__ import annotations
 
 import contextlib
+import itertools
 from collections import Counter, deque
 
 import ray
@@ -40,9 +41,11 @@ from batcher.dist.streaming.consumers import take_consumer
 from batcher.dist.streaming.pipeline.recovery import (
     _grow_stage,
     _lose_producer,
+    _on_probe,
     _probe,
     _probe_addrs,
     _replace_actor,
+    is_below,
 )
 
 __all__ = ["run_streamed"]
@@ -89,21 +92,10 @@ class _Morsels:
     still being recomputed).
     """
 
-    __slots__ = ("_by_path", "_ids")
+    __slots__ = ("_by_path",)
 
     def __init__(self) -> None:
         self._by_path: dict[tuple, dict] = {}
-        # A stable small integer per path, because a Flight ticket's fields are integers. The
-        # mapping persists for the whole run, so a replayed ancestor is re-issued the *same*
-        # id and therefore republishes under the same tickets — the idempotence the module
-        # docstring depends on.
-        self._ids: dict[tuple, int] = {}
-
-    def id_of(self, path: tuple) -> int:
-        """A stable integer naming `path`, minted once and reused on every replay."""
-        if path not in self._ids:
-            self._ids[path] = len(self._ids)
-        return self._ids[path]
 
     def add(self, path: tuple, *, holder, ticket, parent: tuple | None) -> None:
         self._by_path[path] = {
@@ -122,8 +114,9 @@ class _Morsels:
     def paths_held_by(self, actor) -> list[tuple]:
         return [p for p, rec in self._by_path.items() if rec["holder"] is actor]
 
-    def paths_under_partition(self, pidx: int) -> list[tuple]:
-        return [p for p in self._by_path if p and p[0] == pidx]
+    def paths_below(self, prefix: tuple) -> list[tuple]:
+        """Every path derived from `prefix`, excluding `prefix` itself."""
+        return [p for p in self._by_path if is_below(p, prefix)]
 
     def __contains__(self, path: tuple) -> bool:
         return path in self._by_path
@@ -189,6 +182,7 @@ def run_streamed(
     open_inflight: dict = {}
     publish_inflight: dict = {}
     work_inflight: dict = {}
+    probe_inflight: dict = {}
     results: dict = {}
 
     ctx = _Context(
@@ -197,6 +191,11 @@ def run_streamed(
         alive=alive,
         free=free,
         hosts=hosts,
+        # A fresh integer per hand-off, because a Flight ticket's fields are integers. A replay
+        # gets its own, so a superseded copy's tickets can be released without touching the
+        # live copy's even when one actor published both. Results are keyed by path.
+        handoffs=itertools.count(),
+        probes=probe_inflight,
         ready=ready,
         morsels=morsels,
         outstanding=outstanding,
@@ -227,7 +226,7 @@ def run_streamed(
         # take and grow the pool for work that was never queued.
         _rescale_stages(ctx)
 
-        waitset = [*open_inflight, *publish_inflight, *work_inflight]
+        waitset = [*open_inflight, *publish_inflight, *work_inflight, *probe_inflight]
         if not waitset:
             _assert_not_stalled(ctx)
             break
@@ -236,8 +235,10 @@ def run_streamed(
                 _on_open(ctx, open_inflight, ref, loss_errors)
             elif ref in publish_inflight:
                 _on_publish(ctx, publish_inflight, ref, loss_errors)
-            else:
+            elif ref in work_inflight:
                 _on_work(ctx, work_inflight, ref, loss_errors)
+            else:
+                _on_probe(ctx, probe_inflight, ref, loss_errors)
     return results
 
 
@@ -278,6 +279,7 @@ class _Context:
         "depth",
         "floors",
         "free",
+        "handoffs",
         "hosts",
         "last",
         "max_attempts",
@@ -287,6 +289,7 @@ class _Context:
         "pending_parts",
         "plan_id",
         "pools",
+        "probes",
         "ready",
         "results",
         "spawn",
@@ -408,12 +411,16 @@ def _dispatch(ctx: _Context, work_inflight: dict) -> None:
             if actor is None:
                 break  # no free actor with window headroom; try again next iteration
             ctx.ready[k].popleft()
+            handoff = next(ctx.handoffs)
             ref = (
                 actor.run_split.remote(addr, ticket)
                 if k == ctx.last
-                else actor.consume.remote(addr, ticket, ctx.plan_id, k, ctx.morsels.id_of(path))
+                else actor.consume.remote(addr, ticket, ctx.plan_id, k, handoff)
             )
-            work_inflight[ref] = (k, actor, holder, path, addr, ticket, attempts)
+            entry = (addr, ticket, holder, path, attempts)
+            # The record itself, not only its path: a replay registers a new one under the same
+            # path, which is how a result that was overtaken by a recovery is told apart.
+            work_inflight[ref] = (k, actor, ctx.morsels.get(path), handoff, entry)
 
 
 def _rescale_stages(ctx: _Context) -> None:
@@ -527,46 +534,81 @@ def _on_publish(ctx: _Context, publish_inflight: dict, ref, loss_errors) -> None
 
 
 def _on_work(ctx: _Context, work_inflight: dict, ref, loss_errors) -> None:
-    k, actor, holder, path, addr, ticket, attempts = work_inflight.pop(ref)
+    from ray.exceptions import RayTaskError
+
+    k, actor, record, handoff, entry = work_inflight.pop(ref)
+    addr, ticket, holder, path, attempts = entry
     try:
         out = ray.get(ref)
     except loss_errors as exc:
         if not _recoverable(exc):
             raise
-        _replace_actor(ctx, actor, k)
-        # The morsel is still published on its holder, so re-dispatch it — unless the holder
-        # itself is gone, in which case its own ancestor is already being replayed and this
-        # morsel will come back under the same path.
-        if holder not in ctx.dead and (path in ctx.morsels):
-            if attempts + 1 > ctx.max_attempts:
-                raise exc
-            ctx.ready[k].append((addr, ticket, holder, path, attempts + 1))
+        raised = isinstance(exc, RayTaskError)
+        if raised:
+            # The call failed and the actor did not: replacing it would reload its model, and
+            # on a full cluster wait forever for the device it is still holding.
+            _free_slot(ctx, k, actor)
+        else:
+            _replace_actor(ctx, actor, k)
+        if ctx.morsels.get(path) is not record:
+            return  # its ancestor is already being replayed, and will bring this path back
+        if attempts + 1 > ctx.max_attempts:
+            raise
+        retry = (addr, ticket, holder, path, attempts + 1)
+        if raised:
+            # A holder that died with nothing in flight reports it here and nowhere else, as
+            # its reader's failed fetch, so ask before sending another reader to it.
+            ctx.probes[holder.__ray_ready__.remote()] = (k, record, retry)
+        else:
+            ctx.ready[k].append(retry)
         return
-    ctx.free[k].append(actor)
+    _free_slot(ctx, k, actor)
+    if ctx.morsels.get(path) is not record:
+        _discard_children(ctx, k, actor, handoff, out)
+        return
     if k == ctx.last:
         ctx.results[path] = out
         _settle(ctx, path)
+        return
+    if actor in ctx.dead:
+        # It published and then died before this was read: the output went with it.
+        ctx.ready[k].append(entry)
         return
     published = int(out or 0)
     if published == 0:
         _settle(ctx, path)  # this stage produced nothing from it, so nothing depends on it
         return
-    record = ctx.morsels.get(path)
-    if record is None:
-        return  # the morsel was voided while this call was in flight
     record["pending"] = published
-    _publish_children(ctx, k, actor, path, published)
+    _publish_children(ctx, k, actor, path, handoff, published)
 
 
-def _publish_children(ctx: _Context, k: int, actor, path: tuple, published: int) -> None:
+def _free_slot(ctx: _Context, k: int, actor) -> None:
+    """Give a stage-`k` actor its slot back, unless it was lost while the call was out."""
+    if actor not in ctx.dead:
+        ctx.free[k].append(actor)
+
+
+def _discard_children(ctx: _Context, k: int, actor, handoff: int, out) -> None:
+    """Release what a superseded call published: the replay's copy is the one being read."""
+    from batcher.carbonite.transfer import ShuffleTicket
+
+    if k == ctx.last or actor in ctx.dead:
+        return
+    for i in range(int(out or 0)):
+        with contextlib.suppress(Exception):
+            actor.release.remote(ShuffleTicket(ctx.plan_id, k, handoff, i))
+
+
+def _publish_children(
+    ctx: _Context, k: int, actor, path: tuple, handoff: int, published: int
+) -> None:
     """Register the morsels a relay just published and queue them for the stage above."""
     from batcher.carbonite.transfer import ShuffleTicket
 
-    morsel_id = ctx.morsels.id_of(path)
     addr = ctx.addr_of.get(actor)
     for i in range(published):
         child = (*path, i)
-        ticket = ShuffleTicket(ctx.plan_id, k, morsel_id, i)
+        ticket = ShuffleTicket(ctx.plan_id, k, handoff, i)
         ctx.morsels.add(child, holder=actor, ticket=ticket, parent=path)
         ctx.outstanding[actor] = ctx.outstanding.get(actor, 0) + 1
         ctx.ready[k + 1].append((addr, ticket, actor, child, 0))

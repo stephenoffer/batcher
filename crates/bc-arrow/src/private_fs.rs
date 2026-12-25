@@ -102,6 +102,56 @@ pub fn verify_private_dir(dir: &Path) -> bool {
     }
 }
 
+/// The name of this process as the owner of a scratch artifact: `{scope}-{pid}`.
+///
+/// `scope` identifies the pid namespace the pid means something in: this boot of this host, and
+/// this container on it. A scratch root is routinely a mount several machines share, and a bare
+/// pid there names a different process on each of them. Contains one `-` and no `_`.
+#[must_use]
+pub fn owner_tag() -> String {
+    format!(
+        "{}-{}",
+        pid_scope().unwrap_or("unknown"),
+        std::process::id()
+    )
+}
+
+/// Whether the process an [`owner_tag`] names has certainly exited, so its scratch may go.
+///
+/// Only a tag from this process's own pid namespace can be answered for. Every other answer --
+/// another machine, another container, an unreadable scope, a platform without `/proc`, a pid
+/// since reused -- is `false`: a stray directory costs disk, and deleting a live one costs a
+/// running query its rows.
+#[must_use]
+pub fn owner_is_gone(tag: &str) -> bool {
+    pid_scope().is_some_and(|scope| gone_in(tag, scope, |pid| !pid_exists(pid)))
+}
+
+/// [`owner_is_gone`] with this process's scope and the pid check supplied.
+fn gone_in(tag: &str, scope: &str, exited: impl Fn(u32) -> bool) -> bool {
+    tag.split_once('-')
+        .filter(|(owner, _)| *owner == scope)
+        .and_then(|(_, pid)| pid.parse().ok())
+        .is_some_and(exited)
+}
+
+fn pid_exists(pid: u32) -> bool {
+    Path::new("/proc").join(pid.to_string()).exists()
+}
+
+/// A digest of the boot id and the pid namespace, or `None` where Linux's `/proc` is absent.
+fn pid_scope() -> Option<&'static str> {
+    static SCOPE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SCOPE
+        .get_or_init(|| {
+            let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+            let namespace = std::fs::read_link("/proc/self/ns/pid").ok()?;
+            let seed = format!("{}{}", boot.trim(), namespace.display());
+            Some(format!("{:016x}", crate::xxhash64(seed.as_bytes(), 0)))
+        })
+        .as_deref()
+}
+
 #[cfg(unix)]
 fn effective_uid() -> u32 {
     // SAFETY: `geteuid` takes no arguments, touches no memory, and cannot fail.
@@ -188,6 +238,19 @@ mod tests {
             .write_all(b"ab")
             .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"ab");
+    }
+
+    /// A pid is a claim about one machine. Under a shared scratch root, reading another
+    /// machine's as this one's deleted the spill files of queries still running there.
+    #[test]
+    fn only_an_exited_process_of_this_scope_is_gone() {
+        let exited = |pid: u32| pid == 7;
+        assert!(gone_in("aa-7", "aa", exited));
+        assert!(!gone_in("aa-8", "aa", exited), "a live process");
+        for foreign in ["bb-7", "7", "aa", "aa-", "aa-x", "aa-7-0", "unknown-7"] {
+            assert!(!gone_in(foreign, "aa", exited), "{foreign} was judged gone");
+        }
+        assert!(!owner_is_gone(&owner_tag()), "this process is running");
     }
 
     #[test]

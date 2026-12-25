@@ -289,3 +289,59 @@ def test_the_name_list_matches_the_builders(tables):
     silently stop being checked while every remaining test still passed.
     """
     assert sorted(_SHAPE_NAMES) == sorted(_shapes(*tables))
+
+
+def _constant_over_limit(path: str, n: int, offset: int = 0):
+    return bt.read.parquet(path).limit(n, offset=offset).select(c=bt.lit(7))
+
+
+@pytest.mark.usefixtures("no_ray")
+@pytest.mark.parametrize(
+    ("n", "offset"), [(1, 0), (5, 0), (3, 14), (100, 0), (2, 16), (0, 0)], ids=str
+)
+def test_a_limit_that_reads_no_column_sends_no_task(tables, n, offset):
+    """The result is a constant repeated, so the row count answers it (16 rows here)."""
+    from batcher.dist import executor as dist_executor
+
+    ds = _constant_over_limit(tables[0], n, offset)
+    got = dist_executor._dispatch(ds._plan, ds._sources, 2, "disk")
+    want = ds.collect(distributed=False)
+    assert got.schema == want.schema
+    assert got.column("c").to_pylist() == [7] * max(0, min(n, 16 - offset))
+    assert got.equals(want)
+
+
+@pytest.mark.usefixtures("no_ray")
+def test_the_operators_above_a_constant_limit_still_run(tables):
+    from batcher.dist import executor as dist_executor
+
+    ds = _constant_over_limit(tables[0], 4).with_row_index("i").filter(bt.col("i") > 1)
+    got = dist_executor._dispatch(ds._plan, ds._sources, 2, "disk")
+    assert got.equals(ds.collect(distributed=False))
+    assert got.column("i").to_pylist() == [2, 3]
+
+
+@pytest.mark.usefixtures("no_ray")
+def test_a_limit_that_reads_a_column_is_still_distributed(tables):
+    """Controls: a value of the source, or a filter over one, has to be read."""
+    source = bt.read.parquet(tables[0])
+    reads_value = source.limit(2).select(c=bt.lit(7), v=bt.col("v"))
+    reads_in_filter = source.filter(bt.col("v") > 1).limit(2).select(c=bt.lit(7))
+    for ds in (reads_value, reads_in_filter):
+        assert _route(ds) == ("routed", "_distributed_map")
+
+
+@pytest.mark.usefixtures("no_ray")
+def test_skipping_unreadable_files_still_reads_them(tables):
+    """Under `on_read_error="skip"` a file may yield fewer rows than its source counts."""
+    import dataclasses
+
+    from batcher.config import active_config, set_config
+
+    before = active_config()
+    distributed = dataclasses.replace(before.distributed, on_read_error="skip")
+    set_config(dataclasses.replace(before, distributed=distributed))
+    try:
+        assert _route(_constant_over_limit(tables[0], 2)) == ("routed", "_distributed_map")
+    finally:
+        set_config(before)

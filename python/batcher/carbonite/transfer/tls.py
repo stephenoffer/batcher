@@ -11,13 +11,19 @@ loader lives here rather than in the neutral config layer, which must not do fil
 
 from __future__ import annotations
 
+import functools
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from batcher._internal.errors import ConfigError
 from batcher.config.config import ShuffleTlsConfig
 
-__all__ = ["ShuffleTlsMaterial", "load_shuffle_tls"]
+__all__ = ["ClientTls", "ShuffleTlsMaterial", "client_tls", "load_shuffle_tls"]
+
+#: What a client dials one peer with: the CA it trusts, the name it verifies, and its own
+#: certificate and key under mTLS. An empty CA is plaintext.
+ClientTls = tuple[str, str, str | None, str | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,4 +89,44 @@ def load_shuffle_tls(cfg: ShuffleTlsConfig) -> ShuffleTlsMaterial | None:
         client_cert_pem=client_cert,
         client_key_pem=client_key,
         server_name=cfg.server_name,
+    )
+
+
+def client_tls(cfg: ShuffleTlsConfig) -> ClientTls:
+    """How a reader set up for no fleet, or for another one, dials a server secured by `cfg`.
+
+    Args:
+        cfg: The TLS config of the fleet holding the data.
+
+    Returns:
+        The client's settings, read again only when a certificate file has changed, so a
+        long-lived driver picks up a rotated one.
+
+    Raises:
+        ConfigError: If a referenced PEM file is missing or not PEM-encoded.
+    """
+    if not cfg.enabled:
+        return ("", "", None, None)
+    paths = (cfg.ca_cert_path, cfg.client_cert_path, cfg.client_key_path)
+    return _read_client_tls(paths, cfg.server_name, tuple(_version(p) for p in paths))
+
+
+def _version(path: str) -> tuple[int, int] | None:
+    """What changes when the file at `path` is replaced; None when there is no such file."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None  # reading it says why
+    return stat.st_mtime_ns, stat.st_size
+
+
+# Once per version of the files: a reader asks before every bucket it fetches.
+@functools.lru_cache(maxsize=8)
+def _read_client_tls(paths: tuple[str, str, str], server_name: str, _versions) -> ClientTls:
+    ca, cert, key = paths
+    return (
+        _read("ca_cert_path", ca),
+        server_name,
+        _read("client_cert_path", cert) if cert else None,
+        _read("client_key_path", key) if cert else None,
     )

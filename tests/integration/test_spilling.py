@@ -196,8 +196,8 @@ def test_streaming_partial_aggregate_matches_whole_partition(group):
 
     # chunk_bytes=1 forces a fold per batch (six chunks); the finalized result must equal
     # the single-node aggregate over the whole table.
-    partial = streaming_partial_aggregate(nat, map_ir, gk, aj, iter(batches), cfg, 1)
-    streamed = pa.Table.from_batches([nat.combine_finalize(gk, aj, [partial])])
+    partials = streaming_partial_aggregate(nat, map_ir, gk, aj, iter(batches), cfg, 1)
+    streamed = pa.Table.from_batches([nat.combine_finalize(gk, aj, partials)])
     single = grouped.agg(s=col("v").sum(), n=count(), mx=col("v").max()).collect()
     assert _norm(streamed) == _norm(single)
 

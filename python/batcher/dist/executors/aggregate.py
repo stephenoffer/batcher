@@ -19,7 +19,6 @@ import json
 
 import pyarrow as pa
 
-from batcher._internal.errors import PlanError
 from batcher._internal.native import engine
 from batcher.dist.executors.partition_io import (
     _apply_above,
@@ -29,7 +28,7 @@ from batcher.dist.executors.partition_io import (
 from batcher.dist.executors.plan_analysis import (
     _empty_agg_table,
     _relabel_single_source,
-    shuffle_branches,
+    aggregate_branches,
 )
 from batcher.dist.executors.ray_runtime import (
     _ensure_ray,
@@ -66,12 +65,7 @@ def _distributed_aggregate(
     cfg_json = engine_config_json()  # driver config → shipped to workers
 
     group_keys_json, aggregates_json = agg_spec_json(agg)
-    branches = shuffle_branches(agg.input)
-    if branches is None:
-        raise PlanError(
-            "the distributed aggregate shuffle needs a breaker-free single-source map "
-            f"prefix (or a UNION ALL of them), got {type(agg.input).__name__}"
-        )
+    branches = aggregate_branches(agg)
     n_keys = len(agg.group_keys)
     # Global aggregate (no keys) cannot shuffle by key → a single reducer.
     n_reducers = 1 if n_keys == 0 else shuffle_partitions(workers)
@@ -157,7 +151,7 @@ def _distributed_aggregate(
         )  # [(path, rows)]
         # Recorded only now the reduce has finished: the mappers of a stage whose reduce
         # failed are survivors, and learning from them alone fits the model below the failure.
-        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
+        record_worker_metrics(hub, (m for _paths, docs in map_results for m in docs), metrics_out)
 
         # Keep the result partitioned on disk for the next adaptive stage: hand back
         # a MaterializedSource over the reducer IPC files (exact row count from the
@@ -199,25 +193,28 @@ def _map_task(
     mapper_id,
     engine_config,
 ):
-    import os as _os
+    from batcher.dist.executors.partition_io import (
+        iter_partition,
+        shard_partials,
+        streaming_partial_aggregate,
+    )
+    from batcher.dist.shuffle_io import write_shuffle_buckets
 
     nat = engine()
-    from batcher.dist.executors.partition_io import read_partition
-    from batcher.dist.executors.ray_runtime import execute_metered
-    from batcher.dist.shuffle_io import write_ipc, write_shuffle_buckets
-
-    # Metered: the worker measures its sub-plan's per-operator runtime facts and
+    # The worker measures its sub-plan's per-operator runtime facts, a document per chunk, and
     # ships them back so the driver can feed the cost-model calibration loop.
-    rows, metrics_json = execute_metered(map_ir, [read_partition(part_path)], engine_config)
-    partial = nat.partial_aggregate(group_keys_json, aggregates_json, rows)
-
-    if n_keys == 0:
-        path = _os.path.join(work_dir, f"m{mapper_id}_r0.arrow")
-        write_ipc([partial], path)
-        return [path], metrics_json
-
-    buckets = nat.partition_batches([partial], list(range(n_keys)), n_reducers)
-    return write_shuffle_buckets(buckets, work_dir, "m", mapper_id), metrics_json
+    metrics: list[str] = []
+    partials = streaming_partial_aggregate(
+        nat,
+        map_ir,
+        group_keys_json,
+        aggregates_json,
+        iter_partition(part_path),
+        engine_config,
+        on_metrics=metrics.append,
+    )
+    buckets = shard_partials(nat, partials, n_keys, n_reducers)
+    return write_shuffle_buckets(buckets, work_dir, "m", mapper_id), metrics
 
 
 # How many times the fan-in the mapper count must reach before the combiner tree engages.
@@ -253,24 +250,21 @@ def _combine_task(
     import os as _os
 
     nat = engine()
-    from batcher.dist.shuffle_io import read_ipc, reduce_envelope, write_ipc
+    from batcher.dist.executors.partition_io import fold_partial_files
+    from batcher.dist.shuffle_io import reduce_envelope, write_ipc
 
     budget = reduce_envelope(engine_config).budget
     if budget > 0:
         on_disk = sum(_os.path.getsize(p) for p in input_paths if _os.path.exists(p))
-        # On-disk bytes are a floor for the in-memory state (IPC never expands), so a
-        # chunk under the envelope is safe to merge and the common case pays one stat
-        # per input for that certainty.
+        # On-disk bytes are a floor for the in-memory state, so a chunk over the envelope is
+        # declined unread. One under it may still outgrow it, since scratch can be compressed;
+        # the fold weighs what it holds and gives up then.
         if on_disk > budget:
             return list(input_paths)
 
-    running = None
-    for path in input_paths:
-        batch = read_ipc(path)
-        if not batch:
-            continue
-        merged = batch if running is None else [running, *batch]
-        running = nat.combine(group_keys_json, aggregates_json, merged)
+    running, whole = fold_partial_files(nat, group_keys_json, aggregates_json, input_paths, budget)
+    if not whole:
+        return list(input_paths)  # too much to hold: the reduce splits it instead
     if running is None:
         return []
     return [write_ipc([running], _os.path.join(work_dir, out_name))]
@@ -405,39 +399,21 @@ def _reduce_task(
     common case keeps the fast in-memory fold and pays nothing."""
     import os as _os
 
-    nat = engine()
-    from batcher.dist.shuffle_io import read_ipc, reduce_envelope, write_ipc
+    from batcher.dist.executors.partition_io import reduce_partial_files
+    from batcher.dist.shuffle_io import reduce_envelope, write_ipc
 
     envelope = reduce_envelope(engine_config)
-    if envelope.budget > 0:
-        on_disk = sum(_os.path.getsize(p) for p in input_paths if _os.path.exists(p))
-        if on_disk > envelope.budget:
-            result = nat.combine_finalize_spilling(
-                group_keys_json,
-                aggregates_json,
-                list(input_paths),
-                envelope.budget,
-                envelope.spill_dir or work_dir,
-                envelope.compression,
-            )
-            if result.num_rows == 0:
-                return (None, 0)
-            path = _os.path.join(work_dir, f"reduce_{reducer_id}.arrow")
-            write_ipc([result], path)
-            return (path, result.num_rows)
-
-    running = None
-    for path in input_paths:
-        batch = read_ipc(path)
-        if not batch:
-            continue
-        merged = batch if running is None else [running, *batch]
-        running = nat.combine(group_keys_json, aggregates_json, merged)
-    if running is None:
-        return (None, 0)
-    result = nat.combine_finalize(group_keys_json, aggregates_json, [running])
-    if result.num_rows == 0:
+    result = reduce_partial_files(
+        engine(),
+        group_keys_json,
+        aggregates_json,
+        input_paths,
+        envelope.budget,
+        envelope.spill_dir or work_dir,
+        envelope.compression,
+    )
+    if not result:
         return (None, 0)
     path = _os.path.join(work_dir, f"reduce_{reducer_id}.arrow")
-    write_ipc([result], path)
-    return (path, result.num_rows)
+    write_ipc(result, path)
+    return (path, sum(b.num_rows for b in result))

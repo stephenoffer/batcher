@@ -21,6 +21,7 @@ from __future__ import annotations
 import threading
 
 from batcher.dist.executors.ray_runtime.task_cost import ProcessCost, billed
+from batcher.dist.fleet.endpoint import FlightEndpoint
 from batcher.plan.logical import LogicalPlan
 
 __all__ = ["RelayActor"]
@@ -43,20 +44,18 @@ try:
             plan0: LogicalPlan,
             credits: int,
             target_rows: int = 0,
-            token: str | None = None,
+            endpoint: FlightEndpoint | None = None,
         ) -> None:
-            from batcher.carbonite.transfer import ShuffleSession
             from batcher.dist.executors.map import _prebuild_factories, _sustained_utilization
 
             self._cost = ProcessCost()
             with self._cost.call():
                 self._plan = _prebuild_factories(plan0)
             self._target_rows = max(0, int(target_rows))
-            host = ray.util.get_node_ip_address()
             # Demanded by this relay's server and presented to the upstream one: one driver
             # secret for every Flight endpoint of the pipeline (`dist.fleet.auth`).
-            self._token = token
-            self.session = ShuffleSession(credits, advertise_host=host, token=token)
+            self._endpoint = endpoint or FlightEndpoint()
+            self.session = self._endpoint.serve(credits)
             self._peak = 0
             # The same utilization window the terminal consumer keeps, because a relay can be
             # a GPU stage too — a chain with two models has one in a relay and one at the end,
@@ -72,9 +71,7 @@ try:
 
         def node_host(self) -> str:
             """The node this relay runs on, so the driver can hand it morsels from nearby."""
-            import os
-
-            return os.environ.get("BATCHER_ADVERTISE_HOST") or ray.util.get_node_ip_address()
+            return self._endpoint.host()
 
         def gpu_stats(self) -> float | None:
             """This relay's sustained GPU utilization, drained — the same probe `_MapActor` has."""
@@ -90,16 +87,15 @@ try:
 
             The published tickets are **derived**, not passed in: output `i` of this hand-off is
             published under `(plan_id, stage_id, morsel, i)`, so the driver can name every child
-            from the count alone. That is what makes a re-run after a lost actor idempotent —
-            the same upstream morsel replayed through a fresh relay publishes the same tickets
-            and produces the same keys, so the driver's results overwrite rather than duplicate.
+            from the count alone. A replay is a new hand-off with tickets of its own; what makes it
+            idempotent is that the driver files its output under the same morsel paths.
 
             Args:
                 up_addr: The upstream stage's Flight address.
                 up_ticket: The upstream morsel's ticket.
                 plan_id: The query's plan id.
                 stage_id: This stage's index, which scopes the tickets it publishes.
-                morsel: The driver's stable id for the upstream morsel being consumed.
+                morsel: The driver's id for this hand-off, unique to it.
 
             Returns:
                 How many morsels were published — `0` when this stage produced no rows, which
@@ -113,7 +109,11 @@ try:
 
             # The pooled client, for the same reason `_MapActor.run_split` uses it: this is a
             # per-morsel fetch, and the one-shot form opens a fresh gRPC channel each time.
-            rows = process_client().fetch(up_addr, str(up_ticket), token=self._token)
+            # `required`: the driver only names a morsel that was published, so one that is not
+            # there was lost, and reading it as empty would drop its rows.
+            rows = process_client().fetch(
+                up_addr, str(up_ticket), token=self._endpoint.token, required=True
+            )
             if not rows:
                 return 0
             # Fetched outside the lock, so the next morsel's fetch overlaps this one's stage

@@ -115,7 +115,7 @@ def test_the_actor_pool_draws_on_the_query_budget(monkeypatch):
             self.run = _Remote(self._run)
             self.gpu_stats = _Remote(lambda: None)
 
-        def _run(self, part, idx=0):
+        def _run(self, part, idx=0, cfg_json=None):
             lost.append(part)
             raise RayError("actor preempted")
 

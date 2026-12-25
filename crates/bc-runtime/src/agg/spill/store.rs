@@ -375,10 +375,11 @@ static SWEPT_ROOTS: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>>
 /// likelier to be killed in turn. Left alone this ratchets a node into a state where every
 /// large query fails for space while the data that filled the disk belongs to no one.
 ///
-/// A directory is only removed when the pid embedded in its name is not a live process, so a
-/// concurrently spilling sibling — the case the pid is in the name for — is never touched. A
-/// reused pid makes the check say "alive" and the directory is kept, which is the safe way
-/// to be wrong. Best-effort throughout: this is cleanup, and no failure of it may fail a
+/// A directory is only removed when [`bc_arrow::owner_is_gone`] says so: the owner in its name
+/// ran on this machine, in this container, and has exited. The root may be a mount every
+/// machine shares -- a disk shuffle with no `spill_dir` set puts its reducers' scratch there --
+/// and judging another machine's pid by this one's process table deleted the partitions of
+/// reducers still running. Best-effort throughout: this is cleanup, and no failure of it may fail a
 /// query.
 fn sweep_orphaned_scratch(root: &std::path::Path) {
     {
@@ -401,36 +402,18 @@ fn sweep_orphaned_scratch(root: &std::path::Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(pid) = orphan_pid(name) else {
-            continue;
-        };
-        if !process_is_alive(pid) {
+        if scratch_owner(name).is_some_and(bc_arrow::owner_is_gone) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
 
-/// The pid embedded in a `bc-spill-{pid}-{seq}` directory name, or `None` for any other
-/// name — the sweep must never touch a directory it did not create.
-fn orphan_pid(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix("bc-spill-")?;
-    let (pid, seq) = rest.split_once('-')?;
-    // Both halves must parse, so a directory merely *starting* with the prefix is skipped.
+/// The owner in a `bc-spill-{owner}-{seq}` directory name, or `None` for any other name --
+/// the sweep must never touch a directory it did not create.
+fn scratch_owner(name: &str) -> Option<&str> {
+    let (owner, seq) = name.strip_prefix("bc-spill-")?.rsplit_once('-')?;
     seq.parse::<u64>().ok()?;
-    pid.parse().ok()
-}
-
-/// Whether `pid` is a live process on this host.
-///
-/// Read from `/proc`, which is exact on Linux — where the OOM killer this exists for lives —
-/// and unavailable elsewhere. Anything that cannot answer says "alive", so a platform
-/// without `/proc` simply never sweeps rather than deleting scratch that is in use.
-fn process_is_alive(pid: u32) -> bool {
-    if cfg!(target_os = "linux") {
-        std::path::Path::new(&format!("/proc/{pid}")).exists()
-    } else {
-        true
-    }
+    Some(owner)
 }
 
 /// Turn a spill write failure into [`RuntimeError::SpillOutOfSpace`] when the filesystem (or
@@ -523,7 +506,7 @@ impl DiskSpillStore {
     /// write the shared spill root can do this, and it leaves no trace in the query.
     ///
     /// Failing closed on a name clash would be a reliability regression on its own — pid
-    /// reuse can leave a stale `bc-spill-{pid}-{seq}` from a killed process — so a clash
+    /// reuse can leave a stale `bc-spill-{owner}-{seq}` from a killed process — so a clash
     /// advances the counter and retries instead. The counter is process-wide and monotonic,
     /// so this terminates immediately in practice; the bound is only there so a root that
     /// rejects every create (a full or read-only filesystem) surfaces its real error rather
@@ -533,7 +516,7 @@ impl DiskSpillStore {
         let mut last_err = None;
         for _ in 0..ATTEMPTS {
             let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = root.join(format!("bc-spill-{}-{seq}", std::process::id()));
+            let dir = root.join(format!("bc-spill-{}-{seq}", bc_arrow::owner_tag()));
             match std::fs::create_dir(&dir) {
                 Ok(()) => return Ok(dir),
                 // Someone (or a previous incarnation of this pid) already holds the name.
@@ -560,7 +543,7 @@ impl DiskSpillStore {
 
     /// Create `partitions` empty spill files whose IPC streams use `codec`.
     ///
-    /// The store carves out its own `bc-spill-{pid}-{seq}` directory under `root`
+    /// The store carves out its own `bc-spill-{owner}-{seq}` directory under `root`
     /// (created if absent) so its `part-*.arrow` files never collide with — and its
     /// drop never deletes — another concurrent store's files. This is what lets the
     /// distributed reducers spill safely when many worker processes share one spill
@@ -737,6 +720,8 @@ impl SpillStore for DiskSpillStore {
         // is anything to read.
         self.close_partition(partition)?;
         if !self.paths[partition].exists() {
+            // Never written is an empty partition; written and since vanished is lost rows.
+            self.verify_rows(partition, 0)?;
             return Ok(Vec::new());
         }
         let file = File::open(&self.paths[partition])?;
@@ -753,7 +738,7 @@ impl SpillStore for DiskSpillStore {
     fn child(&self, partitions: usize) -> Result<Box<dyn SpillStore>, RuntimeError> {
         // Nest the recursive re-partition under this store's private directory (itself
         // removed on drop), inheriting the codec. `with_codec` adds its own unique
-        // `bc-spill-{pid}-{seq}` subdir, so siblings never collide.
+        // `bc-spill-{owner}-{seq}` subdir, so siblings never collide.
         Ok(Box::new(DiskSpillStore::with_codec(
             self.dir.clone(),
             partitions,
@@ -891,21 +876,20 @@ mod tests {
     /// must recognize exactly what it creates and nothing that merely resembles it.
     #[test]
     fn only_this_stores_own_scratch_names_are_sweepable() {
-        assert_eq!(orphan_pid("bc-spill-1234-0"), Some(1234));
-        assert_eq!(orphan_pid("bc-spill-1-99999"), Some(1));
+        assert_eq!(scratch_owner("bc-spill-ab12-1234-0"), Some("ab12-1234"));
+        assert_eq!(scratch_owner("bc-spill-ab12-1-99999"), Some("ab12-1"));
 
         for name in [
             "someone-elses-data",
             "bc-spill",
             "bc-spill-",
-            "bc-spill-1234",         // no counter
-            "bc-spill-abc-0",        // pid is not a number
-            "bc-spill-1234-abc",     // counter is not a number
-            "bc-spill-1234-0-extra", // trailing junk
-            "not-bc-spill-1234-0",   // prefix is not at the start
+            "bc-spill-1234",              // no counter
+            "bc-spill-ab12-1234-abc",     // counter is not a number
+            "bc-spill-ab12-1234-0-extra", // trailing junk
+            "not-bc-spill-ab12-1234-0",   // prefix is not at the start
             "../escape",
         ] {
-            assert_eq!(orphan_pid(name), None, "{name} would have been swept");
+            assert_eq!(scratch_owner(name), None, "{name} would have been swept");
         }
     }
 }

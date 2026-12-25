@@ -206,11 +206,13 @@ fn prefetch_error(e: Arc<str>) -> ParquetError {
 
 /// Fetch `range` of the object in the background and park it for the reader that will want it
 /// ([`prefetch`]): split into concurrent pieces like any remote read, on the shared runtime.
+/// `wanted` is how much of the range that reader will ask for; the rest is gap.
 pub(crate) fn start_prefetch(
     store: &Arc<dyn ObjectStore>,
     path: &Path,
     object: Arc<str>,
     range: Range<u64>,
+    wanted: u64,
 ) {
     let store = Arc::clone(store);
     let path = path.clone();
@@ -223,7 +225,7 @@ pub(crate) fn start_prefetch(
     }
     .boxed()
     .shared();
-    if prefetch::park(object, range, bytes.clone()) {
+    if prefetch::park(object, range, wanted, bytes.clone()) {
         // A shared future only runs when polled; drive it now so the bytes are on their way.
         tokio::spawn(async move {
             let _ = bytes.await;

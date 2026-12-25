@@ -187,7 +187,10 @@ class DistributedRunner:
             return list(self._source.splits())
         now = time.monotonic()
         if self._split_cache is not None and now < self._split_cache[0]:
-            return self._split_cache[1]
+            # Where the partitions are is worth remembering. How many rows this trigger may
+            # take from them is not: a rate controller changes it between triggers.
+            admit = getattr(self._source, "admit", None)
+            return admit(self._split_cache[1]) if admit else self._split_cache[1]
         splits = list(self._source.splits())
         self._split_cache = (now + _SPLIT_REFRESH_SECONDS, splits)
         return splits

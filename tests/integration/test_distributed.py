@@ -1827,27 +1827,13 @@ def test_distributed_sample_matches_single_node(cluster_tmp_path, transport):
         assert rowset(single_n) == rowset(dist_n)
 
 
-def test_an_aggregate_over_a_union_cannot_feed_a_join_or_another_aggregate(cluster_tmp_path):
-    """`union -> group_by` runs, but its result cannot feed a join or a second aggregate.
+def test_an_aggregate_over_a_union_feeds_a_join_and_another_aggregate(cluster_tmp_path):
+    """`union -> group_by` can feed another pipeline breaker, and gives single-node's answer.
 
-    The controls matter more than the assertions here, because three plausible readings of
-    this gap are all wrong and each one is ruled out below:
-
-    * it is not about the join being outer -- a `distinct` over the same union feeds a LEFT
-      join fine, and the refused join below is INNER;
-    * it is not about a breaker over a union -- `distinct` over a union feeds a `group_by`;
-    * it is not about two-level aggregation -- `group_by -> group_by` over a plain scan runs.
-
-    What all the refused shapes share is an aggregate whose input contains a `union`, feeding
-    another pipeline breaker. Feeding a filter, a sort or a `distinct` is fine, and
-    materializing the aggregate first (`bt.from_arrow(...collect())`) clears it, which is the
-    workaround where the intermediate is small enough to pass through the driver.
-
-    `batcher.graph` used to hit this in `degree_distribution`, `triangle_count`,
-    `clustering_coefficient`, `k_core`, `summarize` and the link-prediction scores. They now
-    count edge endpoints with an `explode` over a two-element array instead of a `union`, or
-    materialize a per-node table before joining it; `tests/integration/test_graph_distributed.py`
-    holds them to single-node's answer.
+    Both shapes were refused with a `PlanError`: the aggregate over the union was not a point
+    the staging loop could cut at. The first group are the neighbours that always ran, one
+    ingredient of the shape each. Each case is compared, because a partial group fed to the
+    second breaker returns wrong counts rather than an error.
     """
     import pyarrow.parquet as pq
 
@@ -1858,36 +1844,28 @@ def test_an_aggregate_over_a_union_cannot_feed_a_join_or_another_aggregate(clust
     path = str(cluster_tmp_path / "au.parquet")
     pq.write_table(t, path, row_group_size=500)
     e = bt.read.parquet(path)
-
-    def run(ds):
-        return ds.collect(distributed=True, num_workers=4, transport="disk")
-
     unioned = e.select(k=col("a")).union(e.select(k=col("b")))
+    counted = unioned.group_by("k").agg(m=count())
     scan_side = e.select(k=col("a"), z=col("b"))
 
-    # Controls: each is one ingredient of the refused shape, and each one runs.
-    run(unioned.group_by("k").agg(m=count()))
-    run(e.group_by("a").agg(m=count()).group_by("m").agg(c=count()))
-    run(unioned.distinct().group_by("k").agg(c=count()))
-    run(
-        unioned.distinct().join(
+    cases = {
+        "aggregate over a union": counted,
+        "aggregate over an aggregate": e.group_by("a").agg(m=count()).group_by("m").agg(c=count()),
+        "distinct union into an aggregate": unioned.distinct().group_by("k").agg(c=count()),
+        "distinct union into a left join": unioned.distinct().join(
             e.group_by("a").agg(m=count()).select(k=col("a")), on="k", how="left"
-        )
-    )
-    run(unioned.group_by("k").agg(m=count()).filter(col("m") > 0).sort("k"))
-
-    # The aggregate over the union feeds a join only stage by stage, so with staging off
-    # the one-shot dispatcher refuses -- and says which of the two it is.
-    with pytest.raises(PlanError, match="runs this plan shape stage by stage"):
-        run(unioned.group_by("k").agg(m=count()).join(scan_side, on="k"))
-
-    # ...and the same for a second aggregate beneath the first.
-    with pytest.raises(PlanError, match="runs this plan shape stage by stage"):
-        run(unioned.group_by("k").agg(m=count()).group_by("m").agg(c=count()))
-
-    # Materializing between the two clears it, which is the documented workaround.
-    staged = bt.from_arrow(unioned.group_by("k").agg(m=count()).collect())
-    run(staged.group_by("m").agg(c=count()))
+        ),
+        "aggregate over a union, sorted": counted.filter(col("m") > 0).sort("k"),
+        # The two that were refused.
+        "aggregate over a union into a join": counted.join(scan_side, on="k"),
+        "aggregate over a union into an aggregate": counted.group_by("m").agg(c=count()),
+    }
+    for name, ds in cases.items():
+        single = ds.collect(distributed=False)
+        dist = ds.collect(distributed=True, num_workers=4, transport="disk")
+        assert dist.schema.names == single.schema.names, name
+        assert sorted(map(str, dist.to_pylist())) == sorted(map(str, single.to_pylist())), name
+        assert single.num_rows > 0, name
 
 
 def test_positional_splits_are_identical_distributed():

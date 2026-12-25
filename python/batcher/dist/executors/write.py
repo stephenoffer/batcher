@@ -22,16 +22,24 @@ Three entry points:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pyarrow as pa
 
 from batcher._internal.mathx import ceil_div
 from batcher._internal.native import engine
+from batcher.carbonite.resilience import RecoveryPolicy
+from batcher.config import active_config
 from batcher.dist.executors.partition_io import _compacted_table_for_shipping
-from batcher.io.base._layout import FileLayout
+from batcher.dist.executors.partition_io.shard_sizing import (
+    collected_shards,
+    shard_bytes,
+    shards_within,
+)
+from batcher.io.base._layout import FileLayout, ShardRecord, names_files_by_shard
 from batcher.io.manifest import WriteManifest, WrittenFile
 from batcher.io.source import Source
 from batcher.plan.logical import LogicalPlan
@@ -60,7 +68,6 @@ def _write_task_cpus() -> float:
     Returns:
         Cores to request per shard task; `1.0` when there is no envelope to read.
     """
-    from batcher.config import active_config
     from batcher.dist.executors.ray_runtime import current_envelope
 
     env = current_envelope()
@@ -137,6 +144,8 @@ def _distributed_write(
     from batcher.dist.executors.ray_runtime import _ensure_ray, gather_map_results
 
     _ensure_ray(workers)
+    if partition_by is None:
+        workers = collected_shards(sink, table, workers, layout)
     shards = _write_shards(table, partition_by, workers)
     _refuse_destructive_shards(sink, path, len(shards))
     layout = layout or FileLayout()
@@ -148,8 +157,11 @@ def _distributed_write(
     # accommodation, and leaving the submission untouched there keeps the ordinary path
     # exactly as it was rather than routing it through a second Ray object per shard.
     task_cpus = _write_task_cpus()
-    with _write_task_scheduling(task_cpus) as scheduling:
-        shard = _write_shard.options(**scheduling)
+    with (
+        _write_task_scheduling(task_cpus) as scheduling,
+        shard_attempts(sink, path) as (policy, once),
+    ):
+        shard = _write_shard.options(**scheduling, **(ONE_RUN if once else {}))
         results: list[list[WrittenFile]] = gather_map_results(
             lambda idx: shard.remote(
                 sink,
@@ -161,9 +173,69 @@ def _distributed_write(
                 resume,
             ),
             len(shards),
+            policy=policy,
             task_cpus=task_cpus,
         )
     return WriteManifest(tuple(f for shard_files in results for f in shard_files))
+
+
+#: Ray task options for a shard Ray may not run again by itself.
+ONE_RUN = {"max_retries": 0, "retry_exceptions": False}
+
+
+def appends_in_place(sink: Any) -> bool:
+    """Whether running one of `sink`'s shards twice could store its rows twice.
+
+    Args:
+        sink: The sink the shards write with.
+
+    Returns:
+        True for a table sink in a mode it lists in `unretryable_modes`.
+    """
+    return getattr(sink, "mode", None) in getattr(sink, "unretryable_modes", frozenset())
+
+
+@contextlib.contextmanager
+def shard_attempts(sink: Any, path: str) -> Iterator[tuple[RecoveryPolicy, bool]]:
+    """How often a write's shards may run: as recovery is configured, or once each.
+
+    A lost shard is normally run again, which is safe for a `part-<shard>` file or a keyed
+    write. An append commits inside the shard, and a worker lost afterwards looks the same as
+    one lost before, so running it again duplicated its rows whenever it was the former.
+
+    Args:
+        sink: The sink the shards write with.
+        path: The destination, named in the error.
+
+    Yields:
+        The policy to gather the shards under, and whether Ray's own retries must be off too.
+
+    Raises:
+        BackendError: If a worker is lost while appending.
+    """
+    from batcher.dist.executors.ray_runtime.policies import recovery_policy
+
+    if not appends_in_place(sink):
+        yield recovery_policy(), False
+        return
+    from ray.exceptions import RayError, RayTaskError
+
+    from batcher._internal.errors import BackendError
+
+    try:
+        yield RecoveryPolicy(max_attempts=0), True
+    except RayTaskError:
+        raise  # the shard itself failed, and says why
+    except RayError as exc:
+        staged = (
+            " Pass staged=True to publish all shards at once." if hasattr(sink, "staged") else ""
+        )
+        raise BackendError(
+            f"a worker was lost while appending to {path!r}, and whether its shard had already "
+            "committed is unknown. It was not run again, because that could store its rows "
+            "twice. Other shards may have committed too, so check the table before re-running."
+            f"{staged}"
+        ) from exc
 
 
 def _refuse_destructive_shards(sink: Any, path: str, shards: int) -> None:
@@ -364,7 +436,8 @@ def _distributed_write_partitioned(
     `FlightMaterializedSource` over buckets still resident on the fleet. Either advertises
     one `Split` per bucket, so this is the ordinary streaming distributed write with a
     scan of that intermediate as its plan — each worker reads one bucket and writes it,
-    and only `WrittenFile` locators come back.
+    and only `WrittenFile` locators come back. The reducer count is already sized to the
+    data, so each bucket is a file, and a sort's ranges stay in order across the files.
 
     That is the whole point: collecting a `GROUP BY`, `ORDER BY`, `JOIN`, `DISTINCT` or
     window onto the driver in full and re-sharding it from there before a write would make
@@ -399,6 +472,7 @@ def _distributed_write_partitioned(
         workers,
         layout=layout,
         resume=resume,
+        max_shards=len(result.splits()),
     )
 
 
@@ -413,6 +487,7 @@ def _distributed_write_plan(
     *,
     layout: FileLayout | None = None,
     resume: bool = False,
+    max_shards: int | None = None,
 ) -> WriteManifest:
     """Streaming distributed write for a breaker-free single-source plan.
 
@@ -421,6 +496,9 @@ def _distributed_write_plan(
     `WrittenFile` manifests return to the driver, so the full result never
     materializes there and no shared filesystem is required (the input partition is
     a split-manifest the worker reads from storage, or a shipped batch list).
+
+    Each shard becomes a file, so shards are sized by the data (`shard_bytes`) unless
+    `max_shards` states the count. They are contiguous, so the files keep the source's order.
     """
     from batcher import core
     from batcher.dist.executors.map import _distributed_map
@@ -458,18 +536,38 @@ def _distributed_write_plan(
     map_ir = json.dumps(map_plan.to_ir())
     projection, predicate = source_pushdown(map_plan, 0)
 
-    parts = partition_descriptors(sources[sid], workers, projection=projection, predicate=predicate)
     from batcher.io.sink import SINKS
 
-    _refuse_destructive_shards(SINKS.get(fmt)(**(sink_kwargs or {})), path, len(parts))
+    sink = SINKS.get(fmt)(**(sink_kwargs or {}))
+    parts = plan_write_shards(
+        lambda n, most: partition_descriptors(
+            sources[sid],
+            n,
+            projection=projection,
+            predicate=predicate,
+            max_partitions=most,
+            preserve_order=True,
+            shard_bytes=shard_bytes(sink, layout),
+        ),
+        workers,
+        max_shards,
+        sink=sink,
+        path=path,
+        partition_by=partition_by,
+        layout=layout,
+        resume=resume,
+    )
     # Recover a preempted write-shard onto a survivor; the worker recomputes its
     # partition from the durable split descriptor and rewrites its `part-{idx}` file
     # (deterministic name ⇒ idempotent overwrite, no orphaned partial output).
     shard_layout = layout or FileLayout()
     # See `_distributed_write` above: untouched submission when nothing is in the way.
     task_cpus = _write_task_cpus()
-    with _write_task_scheduling(task_cpus) as scheduling:
-        shard = _write_plan_shard.options(**scheduling)
+    with (
+        _write_task_scheduling(task_cpus) as scheduling,
+        shard_attempts(sink, path) as (policy, once),
+    ):
+        shard = _write_plan_shard.options(**scheduling, **(ONE_RUN if once else {}))
         results: list[list[WrittenFile]] = gather_map_results(
             lambda idx: shard.remote(
                 map_ir,
@@ -484,9 +582,70 @@ def _distributed_write_plan(
                 resume,
             ),
             len(parts),
+            policy=policy,
             task_cpus=task_cpus,
         )
     return WriteManifest(tuple(f for shard_files in results for f in shard_files))
+
+
+def plan_write_shards(
+    partition: Callable[[int, int | None], list[dict]],
+    workers: int,
+    max_partitions: int | None,
+    *,
+    sink: Any,
+    path: str,
+    partition_by: list[str] | None,
+    layout: FileLayout | None,
+    resume: bool,
+) -> list[dict]:
+    """Divide a write's input into shards, the same way again when it resumes.
+
+    Args:
+        partition: Plans the shards for a worker count and a partition ceiling.
+        workers: The worker count this run would use.
+        max_partitions: The partition ceiling this run would use.
+        sink: The sink the shards write with. Only one naming files by shard is recorded.
+        path: The write's destination.
+        partition_by: Hive partition columns, which place a shard's files.
+        layout: The caller's file-sizing request, which numbers them.
+        resume: Whether shards whose file exists are to be skipped.
+
+    Returns:
+        One partition descriptor per shard.
+
+    Raises:
+        PlanError: If this resumes a write whose shards can no longer be reproduced.
+        BackendError: If the shards of a table write would discard one another's rows.
+    """
+    if layout is not None and layout.num_files is not None:
+        # Every shard writes at least one file, so more shards than files would overshoot.
+        workers, max_partitions = min(workers, layout.num_files), layout.num_files
+    if not names_files_by_shard(sink):
+        parts = shards_within(layout, partition(workers, max_partitions))
+        _refuse_destructive_shards(sink, path, len(parts))
+        return parts
+    earlier = ShardRecord.load(sink, path) if resume else None
+    if earlier is not None:
+        workers, max_partitions = earlier.workers, earlier.max_partitions
+    parts = shards_within(layout, partition(workers, max_partitions))
+    inputs = [
+        [s.identity() for s in p["splits"]] if "splits" in p else [b.num_rows for b in p["batches"]]
+        for p in parts
+    ]
+    described = repr((inputs, partition_by, layout or FileLayout(), sink.suffix))
+    record = ShardRecord(workers, max_partitions, hashlib.sha256(described.encode()).hexdigest())
+    if earlier is None:
+        record.save(sink, path)
+    elif earlier != record:
+        from batcher._internal.errors import PlanError
+
+        raise PlanError(
+            f"write(resume=True): the input or the file layout has changed since the write to "
+            f"{path!r} began, so its finished files no longer match this run's shards and "
+            "skipping them would drop or repeat rows. Write to a fresh path without resume."
+        )
+    return parts
 
 
 def _write_plan_shard(
@@ -516,9 +675,9 @@ def _write_plan_shard(
     * `partition_by`, which fans rows out by key. Streaming it would emit a file per
       partition *per chunk*, turning one file per key into hundreds of small ones — the
       small-files problem `_write_shards` exists to avoid, recreated inside the shard.
-    * `num_files`, which names a total and so cannot be resolved before the rows are
-      counted. `target_bytes_per_file` is estimated from the first chunk's bytes-per-row
-      instead, since it asks for a size rather than a count.
+    * a `num_files` share above one, which cannot be cut before the rows are counted.
+      `target_bytes_per_file` is estimated from the first chunk's bytes-per-row instead,
+      since it asks for a size rather than a count.
 
     A **table** sink materializes for a third reason, and takes an entirely different exit:
     it has no files at all. See `_write_table_shard`.
@@ -533,7 +692,7 @@ def _write_plan_shard(
     sink = SINKS.get(fmt)(**(sink_kwargs or {}))
     if not hasattr(sink, "write_stream_shard"):
         return _write_table_shard(sink, nat, map_ir, partition, engine_config, path, idx)
-    if partition_by or (layout is not None and layout.num_files is not None):
+    if partition_by or (layout is not None and (layout.num_files or 1) > 1):
         batches = read_partition_descriptor(partition)
         out = nat.execute_plan(map_ir, [batches], engine_config) if batches else []
         if not out or sum(b.num_rows for b in out) == 0:

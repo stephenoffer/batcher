@@ -22,6 +22,7 @@ from __future__ import annotations
 import itertools
 
 import numpy as np
+import pyarrow as pa
 import pytest
 
 from batcher.dist.executors.partition_io import (
@@ -38,6 +39,8 @@ from batcher.dist.executors.partition_io.ranges import (
 )
 
 pytestmark = pytest.mark.unit
+
+INT = pa.int64()
 
 
 def _skewed(n_parts=24, per=25_000, share=0.40, hot=777, seed=3):
@@ -188,31 +191,33 @@ def test_a_descending_sort_is_not_split(nulls_first):
     parts = _skewed()
     grids = _grids(parts, sample_probs(16, len(parts)))
     boundaries = merge_boundaries(grids, 16)
-    assert plan_hot_split(grids, boundaries, 16, nulls_first, True) is None
-    assert plan_hot_split(grids, boundaries, 16, nulls_first, False) is not None
+    assert plan_hot_split(grids, boundaries, 16, nulls_first, True, key_type=INT) is None
+    assert plan_hot_split(grids, boundaries, 16, nulls_first, False, key_type=INT) is not None
 
 
-@pytest.mark.parametrize("nulls_first", [False, True])
-def test_a_multi_key_sort_is_not_split(nulls_first):
-    """A hot value's rows tie on the LEADING key, which is not the same as tying on the sort.
-
-    The split spreads them across sub-buckets and the driver concatenates those in mapper
-    order, so a secondary key that would have ordered them is overruled by which mapper read
-    the row. That is a mis-sorted relation, not a different tie-break.
-
-    Found on TPC-H q7 (`ORDER BY supp_nation, cust_nation, l_year`): its leading key holds
-    two values over millions of rows, so it is always hot, and the distributed run returned
-    `(GERMANY, FRANCE, 1996)` before `(GERMANY, FRANCE, 1995)` while the single-node run was
-    correct. Pinned here because the split is otherwise entirely reasonable and the failure
-    is invisible to any assertion on the row multiset.
-    """
-    parts = _skewed()
-    grids = _grids(parts, sample_probs(16, len(parts)))
-    boundaries = merge_boundaries(grids, 16)
-    assert plan_hot_split(grids, boundaries, 16, nulls_first, False, single_key=False) is None
-    # The control: the same skew, one key, still splits — so this test can tell the guard
-    # from a split that simply stopped happening.
-    assert plan_hot_split(grids, boundaries, 16, nulls_first, False, single_key=True) is not None
+@pytest.mark.parametrize(
+    ("key_type", "value", "split"),
+    [
+        (pa.int64(), 777.0, True),
+        (pa.int64(), 1e18, False),
+        (pa.uint64(), 2.0**53, False),
+        (pa.timestamp("ns"), 1.7e18, False),
+        (pa.timestamp("us"), 1.7e15, True),
+        (pa.float64(), 1e18, True),
+        (pa.decimal128(12, 2), 777.0, True),
+        (pa.decimal128(30, 2), 777.0, False),
+        (None, 777.0, False),
+    ],
+)
+def test_a_value_that_may_stand_for_several_keys_is_not_split(key_type, value, split):
+    """Keys are routed as doubles. Where neighbouring keys share one, the "dominant value" is
+    several, and handing them out by mapper returns them out of order."""
+    grids = [([value] * 60, 1000)] * 8
+    for by_next_key in (False, True):
+        plan = plan_hot_split(
+            grids, [], 8, False, False, key_type=key_type, by_next_key=by_next_key
+        )
+        assert (plan is not None) is split
 
 
 def test_the_engine_sorts_ties_stably_in_both_directions():
@@ -260,7 +265,7 @@ def test_every_mapper_contributes_its_hot_rows_exactly_once():
 def test_a_skewed_key_is_planned_for_a_split():
     parts = _skewed()
     grids = _grids(parts, sample_probs(16, len(parts)))
-    plan = plan_hot_split(grids, merge_boundaries(grids, 16), 16, False, False)
+    plan = plan_hot_split(grids, merge_boundaries(grids, 16), 16, False, False, key_type=INT)
     assert plan is not None
     _boundaries, logical, hot_bucket, subs = plan
     assert logical >= 16
@@ -273,7 +278,7 @@ def test_a_key_that_barely_overloads_is_left_alone():
     to decline — a shuffle must not pay for a skew it does not have."""
     parts = _skewed(share=0.05)
     grids = _grids(parts, sample_probs(8, len(parts)))
-    assert plan_hot_split(grids, merge_boundaries(grids, 8), 8, False, False) is None
+    assert plan_hot_split(grids, merge_boundaries(grids, 8), 8, False, False, key_type=INT) is None
 
 
 @pytest.mark.parametrize("descending", [False, True])
@@ -286,7 +291,9 @@ def test_the_hot_bucket_is_never_the_one_the_nulls_ride(descending, nulls_first)
     because the guard that would otherwise catch it is unreachable and so unprovable."""
     parts = _skewed()
     grids = _grids(parts, sample_probs(16, len(parts)))
-    plan = plan_hot_split(grids, merge_boundaries(grids, 16), 16, nulls_first, descending)
+    plan = plan_hot_split(
+        grids, merge_boundaries(grids, 16), 16, nulls_first, descending, key_type=INT
+    )
     if descending:  # not split at all; the layout question below does not arise
         assert plan is None
         return
@@ -305,7 +312,7 @@ def _busiest(parts, keys, workers, split):
     probs = sample_probs(workers, workers)
     grids = _grids(np.array_split(keys, workers), probs)
     boundaries = merge_boundaries(grids, workers)
-    plan = plan_hot_split(grids, boundaries, workers, False, False) if split else None
+    plan = plan_hot_split(grids, boundaries, workers, False, False, key_type=INT) if split else None
     if plan is None:
         edges = np.asarray(boundaries, dtype=float)
         return np.bincount(np.searchsorted(edges, keys, side="right"), minlength=workers).max()
@@ -364,7 +371,7 @@ def test_a_skewed_lexical_key_keeps_scaling_as_the_cluster_grows(kind):
     for buckets in (8, 16, 32):
         grids = [(sample_key_grid([batch], "k", sample_probs(buckets, 1)), rows)]
         bounds = merge_boundaries(grids, buckets)
-        split = plan_hot_split(grids, bounds, buckets, False, False)
+        split = plan_hot_split(grids, bounds, buckets, False, False, key_type=dtype)
         assert split is not None, f"a {share:.0%} share over {buckets} buckets must be split"
         widened, logical, hot_bucket, subs = split
         sizes = [
@@ -391,10 +398,10 @@ def test_the_split_declines_on_a_key_that_carries_nan():
     parts = _skewed()
     grids = _grids(parts, sample_probs(16, len(parts)))
     boundaries = merge_boundaries(grids, 16)
-    assert plan_hot_split(grids, boundaries, 16, False, False) is not None
+    assert plan_hot_split(grids, boundaries, 16, False, False, key_type=INT) is not None
 
     with_nan = [*boundaries, float("nan")]
-    assert plan_hot_split(grids, with_nan, 16, False, False) is None
+    assert plan_hot_split(grids, with_nan, 16, False, False, key_type=INT) is None
 
 
 def test_isolation_is_never_asked_to_order_a_nan():
@@ -403,7 +410,7 @@ def test_isolation_is_never_asked_to_order_a_nan():
     a strictly increasing list, which is what `searchsorted` requires."""
     parts = _skewed()
     grids = _grids(parts, sample_probs(16, len(parts)))
-    plan = plan_hot_split(grids, merge_boundaries(grids, 16), 16, False, False)
+    plan = plan_hot_split(grids, merge_boundaries(grids, 16), 16, False, False, key_type=INT)
     assert plan is not None
     boundaries, _logical, _hot, _subs = plan
     assert all(b < c for b, c in itertools.pairwise(boundaries))

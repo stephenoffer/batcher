@@ -523,6 +523,9 @@ class BulkSink(ABC):
     #: Modes that discard rows the write itself did not supply.
     destructive_modes: frozenset[str] = frozenset({"overwrite"})
 
+    #: Modes that add the rows again when a request or a whole shard is sent again.
+    unretryable_modes: frozenset[str] = frozenset({"append"})
+
     __slots__ = ("_conn_kwargs", "key_field", "mode")
 
     def __init_subclass__(cls, **kwargs: Any) -> None:

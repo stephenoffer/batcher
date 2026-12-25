@@ -191,6 +191,8 @@ class ClickHouseSink:
 
     #: Modes that discard rows another shard wrote, so a multi-shard write refuses them.
     destructive_modes: ClassVar[frozenset[str]] = frozenset({"overwrite"})
+    #: Each shard commits as it writes, so writing one again adds its rows again.
+    unretryable_modes: ClassVar[frozenset[str]] = frozenset({"append"})
 
     def __post_init__(self) -> None:
         if self.mode not in ("append", "overwrite"):

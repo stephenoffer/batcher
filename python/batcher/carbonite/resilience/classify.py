@@ -465,6 +465,11 @@ def failure_class(exc: BaseException) -> str:
     """
     for cur in _chain(exc):
         name = type(cur).__name__
+        # Ray reports a reclaimed spot node as the same `ActorDiedError` as a crash and says
+        # which it was in this property. By type alone every preemption counted against the
+        # health of its worker.
+        if getattr(cur, "preempted", False) is True:
+            return "preemption"
         if name in _BY_TYPE:
             return _BY_TYPE[name]
         if getattr(cur, "errno", None) in _STORAGE_ERRNOS:

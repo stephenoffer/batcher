@@ -148,6 +148,8 @@ print(a.except_(b).sort("id").to_pydict())
 # {'id': [1, 2]}
 ```
 
+All three run on a cluster without a shared directory, and the inputs stay on the workers when each one is a read with filters and projections and their column types match. Cast the columns to one type first if they don't, because Batcher otherwise gathers the inputs on the driver to widen them.
+
 ## Near-duplicates: same text, different bytes
 
 Exact dedup does nothing to a crawl where the same article appears under three headers, or a product feed where a supplier re-sends a row with a trailing space. That is a similarity problem, and `ds.ml.drop_near_duplicates(column, threshold=...)` solves it with MinHash and LSH. It shingles the text, signs each document, and only compares documents that collide in a hash band.

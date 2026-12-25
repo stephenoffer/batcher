@@ -3368,7 +3368,7 @@ at 19x on the shape it was built on, silently inert on the shape users write.
 
 ### 27c. A spilled query never pushed a predicate
 
-Every out-of-core phase reads through `dist/spill/scratch.py::_iter_spill_morsels`, which took a
+Every out-of-core phase reads through `dist/spill/scratch.py::iter_spill_chunks`, which took a
 projection and no predicate. So `collect(spill=True)` decoded every row group that `collect()`
 pruned, on exactly the queries that spill because their inputs are large. `map_predicate` now
 sits beside `map_projection` for aggregate, join, sort and window. A 5%-selective clustered

@@ -30,6 +30,25 @@ def test_a_breaker_beneath_an_asof_join_is_found():
     assert isinstance(found, Aggregate)
 
 
+def test_an_aggregate_that_absorbs_its_union_is_a_cut_point():
+    """Rejecting the union alone left `intersect(...).agg(count)` with nothing to cut at all."""
+    from batcher.dist import fused_union_ids
+
+    left, right = (bt.from_arrow(pa.table({"k": [1, 2, i]})) for i in (3, 4))
+    plan = left.intersect(right).agg(n=bt.count())._plan
+    fused = fused_union_ids(plan)
+    assert len(fused) == 1
+
+    def accept(node):
+        return id(node) not in fused
+
+    assert lowest_breaker(plan, accept) is None
+    found = lowest_breaker(plan, accept, absorbed=fused)
+    assert isinstance(found, Aggregate)
+    assert found is not plan
+    assert id(found.input) in fused
+
+
 def test_replace_splices_through_an_asof_join():
     plan = _asof_over_an_aggregate()
     target = next(n for n in walk(plan) if isinstance(n, Aggregate))

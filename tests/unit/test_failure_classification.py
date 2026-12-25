@@ -349,3 +349,25 @@ def test_an_unavailable_actor_is_not_a_dead_one():
     for name in ("network", "worker_lost"):
         assert c.CATEGORIES[name].retryable
         assert not c.CATEGORIES[name].must_move
+
+
+@pytest.mark.parametrize(("preempted", "category"), [(True, "preemption"), (False, "worker_lost")])
+def test_a_reclaimed_spot_worker_is_not_a_fault_of_its_node(preempted, category):
+    """Ray raises one `ActorDiedError` for both, so the type alone blamed every preemption."""
+    pytest.importorskip("ray", reason="ray not installed")
+    from ray.core.generated.common_pb2 import ActorDiedErrorContext
+    from ray.exceptions import ActorDiedError
+
+    from batcher.carbonite.resilience import FaultLedger, classify_failure
+
+    cause = ActorDiedErrorContext(actor_id=b"0" * 16, error_message="its node has died")
+    if preempted:
+        info = cause.node_death_info
+        info.reason = type(info).AUTOSCALER_DRAIN_PREEMPTED
+    failure = classify_failure(ActorDiedError(cause))
+    assert failure.name == category
+    ledger = FaultLedger()
+    ledger.observe(tuple("abcd"))
+    for _ in range(20):
+        ledger.record_failure("a", failure.name)
+    assert ledger.is_blocked("a") is not preempted

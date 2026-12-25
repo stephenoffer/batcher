@@ -32,13 +32,14 @@ import json
 
 import pyarrow as pa
 
+from batcher.carbonite.resilience import SourcePlacement
 from batcher.dist.executor import _apply_above, _ensure_ray, _relabel_single_source
 from batcher.dist.executors.partition_io import (
-    merge_boundaries,
     partition_descriptors,
     sample_probs,
     stage_pushdown,
 )
+from batcher.dist.executors.partition_io.sort_split import SortSplit, sampled_cut
 from batcher.dist.executors.plan_analysis import empty_result_table
 from batcher.dist.executors.ray_runtime import (
     buckets_for_envelope,
@@ -58,13 +59,7 @@ from batcher.dist.global_window.offsets import (
     inject_window_helpers,
 )
 from batcher.dist.shuffle_replication import replicate_shuffle_output, retire_replicas
-from batcher.dist.sort_boundaries import (
-    load_learned_grids,
-    persist_grids,
-    sort_grid_kind,
-    sort_key_identity,
-    sort_shape_key,
-)
+from batcher.dist.sort_boundaries import key_sample_stage
 from batcher.io.source import Source
 from batcher.plan.ir_specs import unary_task_ir
 from batcher.plan.logical import LogicalPlan, Window
@@ -95,8 +90,7 @@ def execute_global_window_flight(
     cfg_json = engine_config_json()  # driver config → shipped to worker actors
 
     key = window.order_keys[0]  # caller guarantees a plain-column LEADING order key
-    key_name = key.expr.name
-    desc, nulls_first = key.descending, key.nulls_first
+    desc = key.descending
 
     map_plan, sid = _relabel_single_source(window.input)
     map_ir = json.dumps(map_plan.to_ir())
@@ -140,49 +134,38 @@ def execute_global_window_flight(
         stage_base = next_stage_base(1)
         dead: set[int] = set()
 
-        # SAMPLE: each worker samples its own split's order-key distribution, so the input is
-        # never read on the driver. A learned grid for this shape skips the pass entirely; it
-        # is safe even when stale, because boundaries decide only which bucket a row lands in
-        # and the offset algebra is correct for any monotone boundary list.
-        # WHICH relation and WHICH type: a bare-scan `map_ir` is a positional source id with
-        # no schema, so every single-source sort in the process hashed alike and shared one
-        # grid — a wrong-typed one raises in the range partitioner, and a wrong-relation one
-        # silently puts the whole input in a single bucket. See
-        # `dist/sort_boundaries.sort_shape_key`. `expect_strings` re-checks on load, so an
-        # entry written under the old colliding digest re-samples instead of raising.
-        key_kind = sort_grid_kind(sources[sid], key_name)
-        shape_key = sort_shape_key(map_ir, key_name, sort_key_identity(sources[sid], key_name))
-        grids = load_learned_grids(shape_key, key_kind)
-        if grids is None:
-            # Sized against the bucket count, as the sort's is: a boundary is placed to
-            # within `1/g` of a sampler's rows, so cutting more buckets than there are
-            # samplers needs a finer grid to keep the ranges even. Precision affects only
-            # balance -- any monotone boundary list keeps equal keys together, which is all
-            # the offset algebra needs.
-            probs = sample_probs(n_buckets, workers)
+        # SAMPLE: each worker samples its own split's order-key distribution, unless this shape
+        # was sampled before, so the input is never read on the driver.
+        def sample(columns, ranges, within):
+            nonlocal dead
+            sample_ir, sample_parts = key_sample_stage(map_plan, columns, parts)
+            probs = sample_probs(ranges, workers)
             grids, dead = map_barrier(
                 workers,
                 lambda host, src: actors[host].sample_quantiles.remote(
-                    map_ir, key_name, probs, parts[src], plan_id=current_plan_id()
+                    sample_ir,
+                    columns[-1],
+                    probs,
+                    sample_parts[src],
+                    within,
+                    plan_id=current_plan_id(),
                 ),
                 dead=dead,
             )
-            persist_grids(shape_key, grids)
-        # Cut into exactly `n_buckets` ranges: `shuffle_partitions` can trim the reducer count
-        # below `workers`, and boundaries sized for `workers` would route rows past the last
-        # bucket and panic the range partitioner.
-        boundaries = merge_boundaries(grids, n_buckets)
+            return grids
 
+        cut, _grids, _learned = sampled_cut(key, map_ir, sources[sid], n_buckets, sample)
+        split = SortSplit(cut)  # never spread a value: tied rows must share a bucket
+
+        # Where each source's output lands. A map that lost its worker is published by another,
+        # and recovery told nothing would condemn the wrong worker for it later.
+        placement = SourcePlacement(workers)
         # MAP: range-partition each split by the boundaries and publish each bucket.
         mapper_addrs, dead = map_barrier(
             workers,
             lambda host, src: actors[host].range_publish.remote(
                 map_ir,
-                key_name,
-                boundaries,
-                n_buckets,
-                nulls_first,
-                desc,
+                split,
                 parts[src],
                 src,
                 0,
@@ -190,6 +173,7 @@ def execute_global_window_flight(
                 stage_base,
             ),
             dead=dead,
+            placement=placement,
         )
 
         # Placed HERE, as soon as the buckets exist and before anything can take a worker
@@ -206,16 +190,13 @@ def execute_global_window_flight(
             mapper_addrs,
             parts,
             map_ir,
-            key_name,
-            boundaries,
+            split,
             win_json,
-            nulls_first,
-            desc,
-            n_buckets,
             workers,
             dead=dead,
             replicas=replicas,
             stage_base=stage_base,
+            placement=placement,
         )
     except BaseException:
         failed = True  # what the survivors measured is not learned; see the drain
@@ -247,16 +228,13 @@ def _window_reduce_with_recovery(
     addrs,
     parts,
     map_ir,
-    key_name,
-    boundaries,
+    split,
     win_json,
-    nulls_first,
-    desc,
-    n_buckets,
     workers,
     dead=None,
     replicas=None,
     stage_base=0,
+    placement=None,
 ):
     """Run the per-bucket window reduce under recompute-on-worker-loss recovery.
 
@@ -266,7 +244,6 @@ def _window_reduce_with_recovery(
     copy is gone drives a recompute of that worker's range bucket onto a survivor, then a
     retry — matching the sort's range shuffle exactly.
     """
-    import ray
 
     from batcher.dist.executors.ray_runtime import run_bucket_reduce
 
@@ -277,29 +254,23 @@ def _window_reduce_with_recovery(
             win_json, addrs, bucket, None, replicas, current_plan_id(), stage_base
         )
 
-    def republish(target: int, src: int) -> None:
+    def republish(target: int, src: int):
         # Retire before republishing — a replica taken at the old epoch reads back as an
         # empty bucket, not an error. See `dist/shuffle_replication.py::retire_replicas`.
         retire_replicas(replicas, src, target, "global_window")
-        addrs[src] = ray.get(
-            actors[target].range_publish.remote(
-                map_ir,
-                key_name,
-                boundaries,
-                n_buckets,
-                nulls_first,
-                desc,
-                parts[src],
-                src,
-                0,
-                current_plan_id(),
-                stage_base,
-            )
+        return actors[target].range_publish.remote(
+            map_ir,
+            split,
+            parts[src],
+            src,
+            0,
+            current_plan_id(),
+            stage_base,
         )
 
     done = run_bucket_reduce(
         kind="global_window",
-        n_buckets=n_buckets,
+        n_buckets=split.n_physical,
         workers=workers,
         actors=actors,
         remote_reduce=remote_reduce,
@@ -307,6 +278,7 @@ def _window_reduce_with_recovery(
         dead=dead,
         mapper_addrs=addrs,
         replicas=replicas,
+        placement=placement,
     )
     # Keyed by bucket so the driver offsets ranges in key order; an "ok" reduce over an empty
     # range returns None, coerced to [] so the walk never sees a hole.

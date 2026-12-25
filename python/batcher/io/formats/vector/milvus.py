@@ -237,7 +237,6 @@ class MilvusSink(VectorSink):
     }
     default_batch_size = 1_000
     supported_modes = ("upsert", "append", "delete")
-    unretryable_modes = frozenset({"append"})
 
     __slots__ = ("_fields", "partition", "vector_field")
 

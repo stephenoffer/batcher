@@ -76,7 +76,7 @@ def _read_footers(fs: Any, files: list[str], pq: Any) -> list[Any]:
 
     def _handle(_fs: Any, path: str) -> Any:
         try:
-            with _fs.open(path) as fh:
+            with _fs.open_partial(path) as fh:
                 return pq.ParquetFile(fh).metadata
         except Exception:
             return None

@@ -291,3 +291,29 @@ def test_the_shared_size_guard_stays_under_what_a_backend_accepts():
     from batcher.carbonite.cache_shared.store import _MAX_SHARED_BYTES
 
     assert 0 < _MAX_SHARED_BYTES < 512 << 20
+
+
+def test_a_store_that_will_not_open_is_tried_once(monkeypatch):
+    """A broken shared cache costs one attempt, not one per query."""
+    import dataclasses
+
+    from batcher.carbonite.cache_shared import factory
+    from batcher.config import active_config, config_context
+
+    opened = []
+
+    def refuse(uri):
+        opened.append(uri)
+        raise RuntimeError("locked by another process")
+
+    monkeypatch.setattr(factory, "_backend", refuse)
+    cfg = active_config()
+    factory.reset_shared_cache()
+    try:
+        for uri in ("rocksdb:///a", "rocksdb:///a", "rocksdb:///b"):
+            memory = dataclasses.replace(cfg.memory, shared_cache_uri=uri)
+            with config_context(dataclasses.replace(cfg, memory=memory)):
+                assert factory.shared_cache() is None
+    finally:
+        factory.reset_shared_cache()
+    assert opened == ["rocksdb:///a", "rocksdb:///b"], "a new URI is still tried"

@@ -10,6 +10,8 @@ depending on each other.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from batcher.plan.logical import (
     Aggregate,
     Distinct,
@@ -61,7 +63,12 @@ def joins(node: LogicalPlan) -> list[Join]:
     return out
 
 
-def lowest_breaker(node: LogicalPlan, accept=None, breakers: tuple[type, ...] = BREAKERS):
+def lowest_breaker(
+    node: LogicalPlan,
+    accept=None,
+    breakers: tuple[type, ...] = BREAKERS,
+    absorbed: Collection[int] = (),
+):
     """A breaker whose inputs are all breaker-free (so it can run now).
 
     `accept`, when given, filters *which* runnable breaker qualifies. A rejected
@@ -70,12 +77,17 @@ def lowest_breaker(node: LogicalPlan, accept=None, breakers: tuple[type, ...] = 
     breaker costs a materialization and buys a measurement, so a breaker whose size is
     already known exactly is worth executing inline, fused with its neighbours, rather
     than on its own. `breakers` names the node types that count as a cut point.
+
+    `absorbed` holds the `id()` of breakers the node above them runs as part of itself, such as
+    a union an aggregate maps into its own shuffle. They do not hold that node back.
     """
     for child in children(node):
-        found = lowest_breaker(child, accept, breakers)
+        found = lowest_breaker(child, accept, breakers, absorbed)
         if found is not None:
             return found
-    runnable = isinstance(node, breakers) and all(is_streamable(c) for c in children(node))
+    runnable = isinstance(node, breakers) and all(
+        is_streamable(c) or id(c) in absorbed for c in children(node)
+    )
     if runnable and (accept is None or accept(node)):
         return node
     return None

@@ -220,3 +220,27 @@ fn a_cut_at_a_message_boundary_is_caught_by_the_row_count_alone() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A spill file deleted from under its store is lost rows, not an empty partition.
+///
+/// `drain` always said so and `read` did not, so a grace aggregate that lost some of its
+/// partitions dropped their groups, and one that lost them all failed inside `concat`.
+#[test]
+fn a_written_partition_whose_file_vanished_fails_the_read() {
+    let root = std::env::temp_dir().join(format!("bc-spill-vanished-{}", std::process::id()));
+    let mut store = DiskSpillStore::new(root.clone(), 2).expect("spill store");
+    store.append(0, &batch(10)).expect("append");
+    for dir in std::fs::read_dir(&root).expect("root").flatten() {
+        std::fs::remove_dir_all(dir.path()).expect("delete the scratch directory");
+    }
+
+    let err = store
+        .read(0)
+        .expect_err("ten written rows read back as none");
+    assert!(
+        matches!(err, RuntimeError::SpillTruncated { got_rows: 0, .. }),
+        "{err}"
+    );
+    assert!(store.read(1).expect("never written").is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

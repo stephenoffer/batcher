@@ -28,12 +28,11 @@ from batcher.carbonite.resilience import SourcePlacement
 from batcher.dist.adaptive_sizing import row_shuffle_reducer_count
 from batcher.dist.executor import _apply_above, _ensure_ray, _relabel_single_source
 from batcher.dist.executors.partition_io import (
-    merge_boundaries,
     partition_descriptors,
-    plan_hot_split,
     sample_probs,
     stage_pushdown,
 )
+from batcher.dist.executors.partition_io.sort_split import plan_sort_split
 from batcher.dist.executors.plan_analysis import (
     empty_result_table,
     stack_above_ir,
@@ -49,17 +48,12 @@ from batcher.dist.executors.ray_runtime import (
 )
 from batcher.dist.executors.ray_runtime.metering import drain_worker_metrics
 from batcher.dist.fleet import acquire_fleet, borrows_session_fleet, release_fleet
+from batcher.dist.fleet.eviction import evict_stages
 from batcher.dist.fleet.plan_id import next_result_stage, next_stage_base
 from batcher.dist.flight_aggregate import _shuffle_credits
 from batcher.dist.flight_worker import current_plan_id
 from batcher.dist.shuffle_replication import replicate_shuffle_output, retire_replicas
-from batcher.dist.sort_boundaries import (
-    load_learned_grids,
-    persist_grids,
-    sort_grid_kind,
-    sort_key_identity,
-    sort_shape_key,
-)
+from batcher.dist.sort_boundaries import key_sample_stage
 from batcher.io.source import Source
 from batcher.plan.ir_specs import task_scan_ir
 from batcher.plan.logical import LogicalPlan, Sort
@@ -162,7 +156,7 @@ def execute_topn_flight(
             worker_addrs=fleet_addrs,
         )
         merged: list = []
-        for arrived in topn_partitions(actors, local_ir, parts, current_plan_id()):
+        for arrived in topn_partitions(actors, (local_ir, merge_ir), parts, current_plan_id()):
             if arrived:
                 merged = list(nat.execute_plan(merge_ir, [merged + arrived], cfg_json))
     except BaseException:
@@ -176,7 +170,7 @@ def execute_topn_flight(
     if merged:
         table = pa.Table.from_batches(merged)
     else:
-        table = pa.table({k.expr.name: [] for k in sort.keys})
+        table = empty_result_table(sort, sort.available_columns())
     return table if not above else _apply_above(above, table)
 
 
@@ -215,8 +209,7 @@ def execute_sort_flight(
     cfg_json = engine_config_json()  # driver config → shipped to worker actors
 
     key = sort.keys[0]  # caller guarantees a plain-column leading key
-    key_name = key.expr.name
-    desc, nulls_first = key.descending, key.nulls_first
+    desc = key.descending
     map_plan, sid = _relabel_single_source(sort.input)
     map_ir = json.dumps(map_plan.to_ir())
     # Row-local work above an unlimited sort runs inside each reducer over its range bucket,
@@ -297,65 +290,31 @@ def execute_sort_flight(
         # join's buckets. See `fleet.plan_id.next_stage_base`.
         stage_base = next_stage_base(1)
 
-        # SAMPLE: each worker samples its own split's leading-key distribution.
-        #
-        # Skipped outright when this sort shape has been sampled before. The barrier
-        # executes the entire mapped prefix — scan, pushed predicate, projection — over
-        # every split to produce a few dozen floats per worker, and `range_publish` below
-        # then executes that same prefix a second time to do the actual partitioning. A
-        # learned grid removes the first of those two passes. It is safe even when stale:
-        # boundaries decide only which reducer a row lands on, and the ordered concat is
-        # correct for any monotone boundary list (see this module's header and
-        # `dist/sort_boundaries.py`), so a grid that no longer fits the data costs balance
-        # and never a row.
+        # SAMPLE: each worker samples its own split's keys, unless this sort's shape has been
+        # sampled before. `plan_sort_split` turns the grids into the cut.
         _s = _t.perf_counter()
-        # WHICH relation and WHICH type: a bare-scan `map_ir` is a positional source id with
-        # no schema, so every single-source sort in the process hashed alike and shared one
-        # grid — a wrong-typed one raises in the range partitioner, and a wrong-relation one
-        # silently puts the whole input in a single bucket. See
-        # `dist/sort_boundaries.sort_shape_key`. `expect_strings` re-checks on load, so an
-        # entry written under the old colliding digest re-samples instead of raising.
-        key_kind = sort_grid_kind(sources[sid], key_name)
-        shape_key = sort_shape_key(map_ir, key_name, sort_key_identity(sources[sid], key_name))
-        grids = load_learned_grids(shape_key, key_kind)
-        learned = grids is not None
-        if not learned:
-            # The grid is sized against the *bucket* count rather than fixed: `n_buckets`
-            # runs well above the source count on a volume-sized shuffle, and a grid that
-            # resolves a boundary only to a fraction of a bucket overloads the unluckiest
-            # reducer by that much while every other one waits on it. See `sample_probs`.
-            probs = sample_probs(n_buckets, n_sources)
+
+        def sample(columns, ranges, within):
+            nonlocal dead
+            sample_ir, sample_parts = key_sample_stage(map_plan, columns, parts)
+            probs = sample_probs(ranges, n_sources)
             grids, dead = map_barrier(
                 n_sources,
                 lambda host, src: actors[host].sample_quantiles.remote(
-                    map_ir, key_name, probs, parts[src], plan_id=current_plan_id()
+                    sample_ir,
+                    columns[-1],
+                    probs,
+                    sample_parts[src],
+                    within,
+                    plan_id=current_plan_id(),
                 ),
                 dead=dead,
                 workers=workers,
             )
-            persist_grids(shape_key, grids)
-        # Cut into exactly `n_buckets` ranges: `shuffle_partitions` can trim the reducer
-        # count below `workers` (the `max_shuffle_partitions` cap / learned fan-out), and
-        # `merge_boundaries(grids, workers)` would emit up to `workers-1` boundaries — more
-        # than `n_buckets-1` — routing rows past the last bucket and panicking the range
-        # partitioner. Size the boundaries by the actual bucket count. This is also why the
-        # *grids* are what persist rather than the boundaries: the bucket count moves
-        # between runs, so a stored boundary list would be the wrong length.
-        boundaries = merge_boundaries(grids, n_buckets)
-        # A range partition must keep equal keys together, so one dominant value pins its
-        # whole share on a single reducer however wide the shuffle is — the busiest bucket
-        # stops shrinking as workers are added. `plan_hot_split` gives that value a bucket of
-        # its own and spreads it over `subs` of them, one per contiguous run of mappers,
-        # which is sound precisely because those rows tie *on the whole sort key* — which is
-        # only so when there is one key, hence `single_key`. `None` leaves everything as it was.
-        split = plan_hot_split(
-            grids, boundaries, n_buckets, nulls_first, desc, single_key=len(sort.keys) == 1
-        )
-        if split is not None:
-            boundaries, n_buckets, hot_bucket, subs = split
-            n_physical = n_buckets + subs - 1
-        else:
-            hot_bucket, subs, n_physical = -1, 0, n_buckets
+            return grids
+
+        split, learned = plan_sort_split(sort, map_ir, sources[sid], n_buckets, sample)
+        n_physical = split.n_physical
         _phase("sample", _t.perf_counter() - _s, buckets=n_physical, learned=learned)
 
         # MAP: range-partition each split by the boundaries and publish raw rows.
@@ -363,20 +322,7 @@ def execute_sort_flight(
         mapper_addrs, dead = map_barrier(
             n_sources,
             lambda host, src: actors[host].range_publish.remote(
-                map_ir,
-                key_name,
-                boundaries,
-                n_buckets,
-                nulls_first,
-                desc,
-                parts[src],
-                src,
-                0,
-                current_plan_id(),
-                stage_base,
-                hot_bucket,
-                subs,
-                n_sources,
+                map_ir, split, parts[src], src, 0, current_plan_id(), stage_base, n_sources
             ),
             dead=dead,
             workers=workers,
@@ -403,20 +349,13 @@ def execute_sort_flight(
             mapper_addrs,
             parts,
             map_ir,
-            key_name,
-            boundaries,
+            split,
             sort_ir,
-            nulls_first,
-            desc,
-            n_buckets,
             workers,
             dead=dead,
             replicas=replicas,
             stage_base=stage_base,
             placement=placement,
-            hot_bucket=hot_bucket,
-            subs=subs,
-            n_physical=n_physical,
             publish=publish,
         )
         _phase("reduce_gather_sort", _t.perf_counter() - _s)
@@ -479,20 +418,13 @@ def _sort_reduce_with_recovery(
     addrs,
     parts,
     map_ir,
-    key_name,
-    boundaries,
+    split,
     sort_ir,
-    nulls_first,
-    desc,
-    n_buckets,
     workers,
     dead=None,
     replicas=None,
     stage_base=0,
     placement=None,
-    hot_bucket=-1,
-    subs=0,
-    n_physical=None,
     publish=False,
 ):
     """Run the sort reduce under recompute-on-worker-loss recovery.
@@ -504,7 +436,6 @@ def _sort_reduce_with_recovery(
     `replicas` survivor; only a source whose every copy is gone drives a recompute of that
     worker's range bucket from its on-disk source partition onto a survivor, then a retry.
     """
-    import ray
 
     from batcher.dist.executors.ray_runtime import run_bucket_reduce
 
@@ -528,33 +459,17 @@ def _sort_reduce_with_recovery(
             sort_ir, addrs, bucket, None, replicas, current_plan_id(), stage_base
         )
 
-    def republish(target: int, src: int) -> None:
+    def republish(target: int, src: int):
         # Retire before republishing — a replica taken at the old epoch reads back as an
         # empty bucket, not an error. See `dist/shuffle_replication.py::retire_replicas`.
         retire_replicas(replicas, src, target, "sort")
-        addrs[src] = ray.get(
-            actors[target].range_publish.remote(
-                map_ir,
-                key_name,
-                boundaries,
-                n_buckets,
-                nulls_first,
-                desc,
-                parts[src],
-                src,
-                0,
-                current_plan_id(),
-                stage_base,
-                hot_bucket,
-                subs,
-                len(parts),
-            )
+        return actors[target].range_publish.remote(
+            map_ir, split, parts[src], src, 0, current_plan_id(), stage_base, len(parts)
         )
 
-    n_physical = n_buckets if n_physical is None else n_physical
     done = run_bucket_reduce(
         kind="sort",
-        n_buckets=n_physical,
+        n_buckets=split.n_physical,
         workers=workers,
         actors=actors,
         remote_reduce=remote_reduce,
@@ -565,6 +480,7 @@ def _sort_reduce_with_recovery(
         placement=placement,
     )
     if publish:
+        evict_stages(actors, current_plan_id(), stage_base)
         # Keyed by bucket so the caller orders the handles by range; an empty range
         # published nothing and is dropped rather than coerced to an empty handle.
         return {bucket: payload for bucket, payload in done.items() if payload}

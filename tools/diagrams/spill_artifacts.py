@@ -3,15 +3,15 @@
 including the end that `Drop` does not reach.
 
 Source of truth: `crates/bc-runtime/src/agg/spill/store.rs` — `DiskSpillStore`
-(`claim_scratch_dir`, the `bc-spill-{pid}-{seq}` name, `part-{i}.arrow`, the lazily
+(`claim_scratch_dir`, the `bc-spill-{owner}-{seq}` name, `part-{i}.arrow`, the lazily
 opened writers, `rows_per_partition` / `verify_rows`, `sweep_orphaned_scratch`,
-`orphan_pid`, `process_is_alive`, `restrict_to_owner`, `SpillCodec::classify`) and
+`scratch_owner`, `restrict_to_owner`, `SpillCodec::classify`) and
 `python/batcher/carbonite/spill/scratch.py::scratch_dir` for where the root comes
 from.
 
 Two details the picture keeps because the code is careful about them: the directory
 mode is best-effort, so it is drawn as an intent rather than a guarantee; and the
-sweep only removes directories whose embedded pid is not a live process, which is
+sweep only removes directories whose owner ran on this machine and has exited, which is
 what keeps a concurrently spilling sibling safe.
 """
 
@@ -27,7 +27,7 @@ body = [
     label(72, 84, "&lt;spill root&gt;/"),
     note(72, 104, "memory.spill_dir, else the node's local scratch"),
     '<rect x="80" y="118" width="372" height="90" rx="8" class="band-blue" stroke-width="1.4"/>',
-    label(96, 142, "bc-spill-{pid}-{seq}/"),
+    label(96, 142, "bc-spill-{owner}-{seq}/"),
     note(96, 160, "one per store, owner-only where the filesystem allows"),
     note(96, 184, "part-0.arrow     part-1.arrow     ...     part-N.arrow"),
     note(96, 202, "one Arrow IPC stream each"),
@@ -55,7 +55,7 @@ body = [
     card(48, 458, 400, 72, "SIGKILL leaves it behind", "the OOM killer picks the spilling process"),
     arrow(448, 494, 540, 494, "amber"),
     label(494, 482, "swept by", anchor="middle"),
-    card(540, 458, 372, 72, "orphan sweep", "removes only directories whose pid is dead"),
+    card(540, 458, 372, 72, "orphan sweep", "removes only this machine's exited owners"),
     note(
         48,
         560,

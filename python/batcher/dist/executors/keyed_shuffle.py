@@ -25,7 +25,7 @@ import json
 import pyarrow as pa
 
 from batcher._internal.native import engine
-from batcher.dist.executors.partition_io import _apply_above, _partition_source
+from batcher.dist.executors.partition_io import _apply_above, _partition_source, stage_pushdown
 from batcher.dist.executors.ray_runtime import (
     _ensure_ray,
     _rmtree,
@@ -58,24 +58,29 @@ def scan_rooted_ir(node: LogicalPlan) -> str:
 def keyed_row_shuffle(
     above: list[LogicalPlan],
     *,
+    operator: LogicalPlan,
     map_plan: LogicalPlan,
     reduce_ir: str,
-    key_indices: list[int],
+    key_names: list[str],
     out_schema: pa.Schema,
-    source: Source,
+    sources: list[Source],
+    source_id: int,
     workers: int,
     hub=None,
     tag: str,
     metrics_out=None,
     materialize: bool = True,
 ):
-    """Hash-shuffle `map_plan`'s rows by `key_indices`, run `reduce_ir` per bucket, collect.
+    """Hash-shuffle `map_plan`'s rows by `key_names`, run `reduce_ir` per bucket, collect.
 
     Args:
         above: Operators that sit above the shuffled one; run single-node on the result.
+        operator: The operator being distributed, over its original input. With `above`, it
+            decides which source columns the map has to read.
         map_plan: The per-partition map plan, already relabeled to read source 0.
         reduce_ir: The reducer's plan, rooted on a scan of its bucket (`scan_rooted_ir`).
-        key_indices: Column positions of the shuffle key in `map_plan`'s output.
+        key_names: The shuffle key's columns in `map_plan`'s output. Names, because the read is
+            narrowed to the columns the stage needs and a position would shift with it.
         out_schema: The operator's output schema, carrying its real column *types*. A
             shuffle where every bucket came back empty has no batch to take a schema from,
             and this is what it returns instead. A list of *names* would build the empty
@@ -84,7 +89,8 @@ def keyed_row_shuffle(
             types on exactly the empty case, which is where such a divergence hides
             longest: a downstream concat, typed projection or `write.parquet` then breaks
             only when the filter happened to match nothing.
-        source: The source to partition across mappers.
+        sources: The query's sources.
+        source_id: Which of them to partition across mappers.
         workers: How many workers to spread the map phase over.
         hub: Metadata hub the workers' measured operator metrics are recorded into.
         tag: Short name for this operator, used in scratch filenames and metrics.
@@ -116,7 +122,11 @@ def keyed_row_shuffle(
     work_dir = distributed_work_dir(f"batcher_{tag}shuffle_")
     keep_dir = False  # set when a MaterializedSource takes ownership of work_dir
     try:
-        partitions = _partition_source(source, workers, work_dir)
+        # Read only what the whole stage needs, as the Flight transport does.
+        projection, predicate = stage_pushdown(above, operator, source_id)
+        partitions = _partition_source(
+            sources[source_id], workers, work_dir, projection=projection, predicate=predicate
+        )
         pol = speculation_policy()
 
         # Each task is a pure function of its partition file, so a straggler can be backed
@@ -125,7 +135,7 @@ def keyed_row_shuffle(
         def _map_for(mid: int):
             return _map_task.remote(
                 map_ir,
-                json.dumps(key_indices),
+                key_names,
                 partitions[mid],
                 n_reducers,
                 work_dir,
@@ -150,7 +160,7 @@ def keyed_row_shuffle(
         # The reduce runs the operator over a whole key partition — the breaker whose
         # measured time and peak bytes the cost model and memory model are fit from. Neither
         # phase is recorded until both have finished: a failed reduce's mappers are survivors.
-        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
+        record_worker_metrics(hub, (m for _paths, docs in map_results for m in docs), metrics_out)
         record_worker_metrics(hub, (m for _p, _n, m in reduce_results), metrics_out)
 
         if not materialize and not above:
@@ -179,17 +189,19 @@ def keyed_row_shuffle(
     return table if not above else _apply_above(above, table)
 
 
-def _map_task(
-    map_ir, key_indices_json, part_path, n_reducers, work_dir, mapper_id, engine_config, tag
-):
+def _map_task(map_ir, key_names, part_path, n_reducers, work_dir, mapper_id, engine_config, tag):
     nat = engine()
-    from batcher.dist.executors.partition_io import read_partition
-    from batcher.dist.executors.ray_runtime import execute_metered
+    from batcher.dist.executors.partition_io import iter_partition, streaming_divide
+    from batcher.dist.executors.ray_runtime.metering import metered_runner
     from batcher.dist.shuffle_io import write_shuffle_buckets
 
-    rows, metrics_json = execute_metered(map_ir, [read_partition(part_path)], engine_config)
-    buckets = nat.partition_batches(rows, json.loads(key_indices_json), n_reducers)
-    return write_shuffle_buckets(buckets, work_dir, f"{tag}m", mapper_id), metrics_json
+    def divide(rows):
+        keys = [rows[0].schema.get_field_index(name) for name in key_names]
+        return nat.partition_batches(rows, keys, n_reducers)
+
+    run, metrics = metered_runner(map_ir, engine_config)
+    buckets, _schema = streaming_divide(run, divide, iter_partition(part_path), n_reducers)
+    return write_shuffle_buckets(buckets, work_dir, f"{tag}m", mapper_id), metrics
 
 
 def _reduce_task(reduce_ir, input_paths, work_dir, reducer_id, engine_config, tag):

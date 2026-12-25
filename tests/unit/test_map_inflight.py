@@ -32,7 +32,7 @@ class _Remote:
 
 class _FakeActor:
     def __init__(self) -> None:
-        self.run = _Remote(lambda part, idx=0: [f"out-{part}"])
+        self.run = _Remote(lambda part, idx=0, cfg_json=None: [f"out-{part}"])
         self.gpu_stats = _Remote(lambda: 0.4)
 
 
@@ -131,7 +131,7 @@ def test_drive_pool_reclaims_all_refs_of_a_dead_actor(monkeypatch):
             self.run = _Remote(self._run)
             self.gpu_stats = _Remote(lambda: 0.3)
 
-        def _run(self, part, idx=0):
+        def _run(self, part, idx=0, cfg_json=None):
             runs[part] += 1
             if self.idx == 0:  # the first actor is preempted: every in-flight call dies
                 raise RayError("actor 0 preempted")
@@ -167,7 +167,7 @@ def test_drive_pool_reraises_deterministic_error_at_depth(monkeypatch):
 
     class _BugActor:
         def __init__(self) -> None:
-            self.run = _Remote(lambda part, idx=0: _raise(RayTaskError("UDF bug")))
+            self.run = _Remote(lambda part, idx=0, cfg_json=None: _raise(RayTaskError("UDF bug")))
             self.gpu_stats = _Remote(lambda: None)
 
     class _FakeMapActor:

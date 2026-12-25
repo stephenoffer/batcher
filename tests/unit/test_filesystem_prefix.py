@@ -14,6 +14,7 @@ container/key, which is why these tests assert the exact mapped path, not just i
 
 from __future__ import annotations
 
+import pyarrow.fs as pafs
 import pytest
 
 from batcher.io import filesystem as fsmod
@@ -28,6 +29,7 @@ def test_object_store_prefix_survives_trailing_slash(monkeypatch, trailing):
 
     class _FakeS3:
         type_name = "s3"
+        region = "us-east-1"
 
     # `pyarrow.fs.FileSystem` is an immutable C type, so patch the module's reference to
     # it. Mirror pyarrow: `from_uri` returns the fs and the in_path (everything after
@@ -182,3 +184,47 @@ def test_scheme_aliases_take_the_native_backend(alias):
     assert type(fs._fs).__name__ == native
     assert fs._p(uri) == "bucket/d/x.parquet"
     assert fs._uri("bucket/d/x.parquet") == uri
+
+
+@pytest.mark.parametrize("scheme", ["s3", "s3a"])
+def test_a_plain_s3_uri_gets_the_engines_retry_budget(monkeypatch, scheme):
+    """The budget sized for this engine's fan-out applies to every S3 path, not a rare one.
+
+    It was only reached when `from_uri` rejected an option, so an ordinary ``s3://`` read kept
+    pyarrow's default and a throttled wide scan failed.
+    """
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
+
+    class _FakeFS:
+        @staticmethod
+        def from_uri(_uri):
+            return pafs.S3FileSystem(region="eu-west-1"), "b"
+
+    monkeypatch.setattr(fsmod.pafs, "FileSystem", _FakeFS)
+    attempts = []
+    real = pafs.AwsStandardS3RetryStrategy
+    monkeypatch.setattr(
+        fsmod.pafs,
+        "AwsStandardS3RetryStrategy",
+        lambda max_attempts: (attempts.append(max_attempts), real(max_attempts=max_attempts))[1],
+    )
+    fsmod._resolve_uri_fs.cache_clear()
+    fs = fsmod.resolve_filesystem(f"{scheme}://b/key")
+    fsmod._resolve_uri_fs.cache_clear()
+
+    assert attempts == [fsmod._S3_DEFAULT_RETRY_ATTEMPTS]
+    assert fs._fs.region == "eu-west-1", "the region looked up for the bucket was lost"
+    assert fs._p(f"{scheme}://b/key") == "b/key"
+    assert fs._uri("b/key") == f"{scheme}://b/key"
+
+
+def test_a_rotated_secret_reaches_the_next_read(tmp_path, monkeypatch):
+    """A secret reference is re-read, so a worker does not keep an expired token for life."""
+    token = tmp_path / "token"
+    seen = []
+    monkeypatch.setattr(fsmod, "_resolve_uri_fs", lambda _uri, options: seen.append(dict(options)))
+    for value in ("first", "second"):
+        token.write_text(value)
+        fsmod.resolve_filesystem("s3://b/k", storage_options={"session_token": f"file:{token}"})
+    assert [s["session_token"] for s in seen] == ["first", "second"]

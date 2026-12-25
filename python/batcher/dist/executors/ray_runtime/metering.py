@@ -46,6 +46,7 @@ __all__ = [
     "drain_worker_metrics",
     "execute_chunked_metered",
     "execute_metered",
+    "metered_runner",
     "record_worker_metrics",
 ]
 
@@ -78,6 +79,24 @@ def execute_metered(
         return nat.execute_plan(plan_ir, sources, engine_config, query_id), ""
     batches, metrics_json = metered(plan_ir, sources, engine_config, query_id)
     return batches, _stamped_with_this_worker(metrics_json)
+
+
+def metered_runner(plan_ir: str, engine_config: str) -> tuple[Callable, list[str]]:
+    """`execute_metered` for a plan run once per chunk of a partition.
+
+    Returns:
+        A function from one chunk's batches to the plan's output over them, and the list its
+        `ExecMetrics` documents are added to, one a chunk.
+    """
+    documents: list[str] = []
+
+    def run(rows: list[pa.RecordBatch]) -> list[pa.RecordBatch]:
+        out, document = execute_metered(plan_ir, [rows], engine_config)
+        if document:
+            documents.append(document)
+        return out
+
+    return run, documents
 
 
 def execute_chunked_metered(

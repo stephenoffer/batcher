@@ -42,7 +42,7 @@ class _FakeActor:
     def __init__(self, opts: dict | None = None) -> None:
         self.opts = dict(opts or {})
         self.killed = False
-        self.run = _Remote(lambda part, idx=0: [f"out-{part}"])
+        self.run = _Remote(lambda part, idx=0, cfg_json=None: [f"out-{part}"])
         self.gpu_stats = _Remote(lambda: 0.4)
 
 

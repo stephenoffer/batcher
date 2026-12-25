@@ -13,7 +13,6 @@ from batcher.config import active_config
 from batcher.dist.executor import _relabel_single_source, _single_source
 from batcher.dist.spill import (
     _fd_safe,
-    _iter_spill_morsels,
     map_predicate,
     map_projection,
 )
@@ -28,6 +27,7 @@ from batcher.dist.spill.buckets import (
     spill_scratch,
     split_salt,
 )
+from batcher.dist.spill.scratch import iter_spill_chunks, spill_chunk_bytes
 from batcher.io.source import Source
 from batcher.plan.expr_ir import Col
 from batcher.plan.ir_specs import unary_task_ir
@@ -119,10 +119,10 @@ def stream_spilling_window(
 
     with spill_scratch("batcher_win_spill_", spill_dir) as store:
         writers = BucketWriters(store, "win_bucket")
-        for batch in _iter_spill_morsels(
-            source, map_projection(window, sid), map_predicate(window, sid)
+        for chunk in iter_spill_chunks(
+            source, map_projection(window, sid), map_predicate(window, sid), spill_chunk_bytes()
         ):
-            rows = nat.execute_plan(map_ir, [[batch]], cfg_json)
+            rows = nat.execute_plan(map_ir, [chunk], cfg_json)
             if rows:
                 writers.add(nat.partition_batches(rows, pk_indices, n_buckets))
         handles = writers.close_dense(n_buckets)

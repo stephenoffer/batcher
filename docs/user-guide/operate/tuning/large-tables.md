@@ -112,7 +112,7 @@ Above the ceiling the same call reports an estimated `row_count` with `exact_row
 A shuffle divides its input twice: into *map partitions*, which are the unit of scheduling
 and of recovery, and into *hash buckets*, which are the unit a reducer holds at once.
 
-The bucket count decides whether a large query fits in memory, because a join, sort or window holds one bucket at a time. Batcher sizes buckets from the volume being exchanged: measured for a shape that has run before, estimated from source statistics on a first run, and never below one bucket per worker. Any bucket count returns the same rows.
+The bucket count decides whether a large query fits in memory, because a join, sort or window holds one bucket at a time. Batcher sizes buckets from the volume being exchanged: measured for a shape that has run before, estimated from source statistics on a first run, and never below one bucket per worker. Any bucket count returns the same rows. Whether a bucket fits is judged by its size in memory, so a bucket of repetitive text that compresses to a small shuffle file still spills when it would decode past the worker's budget.
 
 ### Why more buckets don't flood the scheduler
 

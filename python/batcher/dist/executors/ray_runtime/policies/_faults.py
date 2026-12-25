@@ -197,6 +197,21 @@ def _is_transient_udf_error(exc: BaseException) -> bool:
     return is_retryable(exc)
 
 
+def runs_elsewhere(exc: BaseException) -> bool:
+    """Whether work that failed with `exc` could succeed if it were run again elsewhere.
+
+    Ray raises a task's own error as a `RayError`, the same family as a dead actor, so a caller
+    with a second way to run the work must ask before it takes the first way to be broken.
+
+    Args:
+        exc: The failure.
+
+    Returns:
+        True for a lost worker or a passing condition; False for a failure it would repeat.
+    """
+    return is_worker_loss(exc) or _is_transient_udf_error(exc)
+
+
 def check_results_trusted(exc: BaseException) -> None:
     """Raise instead of retrying when a failure means data already computed is wrong.
 
@@ -361,7 +376,7 @@ def runtime_bloom_join() -> bool | str:
     When engaged, a shuffle join prunes the probe side by a bloom built over the build
     side's keys before shuffling. Always correct; a network-volume optimization for
     selective joins. ``"auto"`` (the default) defers the per-join decision to a
-    cardinality estimate (see `dist.executors.join._bloom_beneficial`); ``True``/
+    cardinality estimate (see `partition_io.key_bloom.expected_build_keys`); ``True``/
     ``False`` force it on/off (see `DistributedConfig.runtime_bloom_join`)."""
     return active_config().distributed.runtime_bloom_join
 

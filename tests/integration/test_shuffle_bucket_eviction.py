@@ -71,6 +71,21 @@ class TestPlanScopedEviction:
         finally:
             session.clear()
 
+    def test_clear_stage_frees_one_stage(self) -> None:
+        """Stage 1 is a prefix of stage 10, and neither may take the other."""
+        session = ShuffleSession()
+        try:
+            for stage in (0, 1, 10):
+                _publish(session, plan=7, stage=stage, src=0, dst=0)
+            _publish(session, plan=71, stage=1, src=0, dst=0)
+            session.clear_stage(7, 1)
+            assert session.partition_count == 3
+            sources = [(session.addr, ShuffleTicket(7, 1, 0, 0, 0))]
+            _rows, lost = session.gather_concat(sources)
+            assert [src for src, _why in lost] == [0], "a reducer must not read it as empty"
+        finally:
+            session.clear()
+
     def test_evicting_an_unknown_plan_is_harmless(self) -> None:
         # Teardown runs in a `finally` on every query, including ones that published
         # nothing. It must never raise there.

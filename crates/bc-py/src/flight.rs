@@ -405,6 +405,16 @@ impl FlightShuffleServer {
         });
     }
 
+    /// Evict every partition of one ticket stage of `plan_id`, once its reduce has finished.
+    fn clear_stage(&self, py: Python<'_>, plan_id: u64, stage: u64) {
+        let addr = self.addr.clone();
+        py.detach(|| {
+            shared_runtime().block_on(self.exchange.clear_stage(plan_id, stage));
+            self.spiller.reconcile();
+            bc_transport::clear_stage_shared(&addr, plan_id, stage);
+        });
+    }
+
     /// Evict every published partition on this server.
     fn clear(&self, py: Python<'_>) {
         py.detach(|| {
@@ -565,9 +575,24 @@ pub(crate) fn set_flight_client_tls(
     client_cert_pem: Option<String>,
     client_key_pem: Option<String>,
 ) -> PyResult<()> {
+    bc_transport::set_client_tls(client_tls(
+        ca_pem,
+        server_name,
+        client_cert_pem,
+        client_key_pem,
+    )?);
+    Ok(())
+}
+
+/// The client TLS these PEM strings describe, or `None` (plaintext) for an empty `ca_pem`.
+fn client_tls(
+    ca_pem: &str,
+    server_name: &str,
+    client_cert_pem: Option<String>,
+    client_key_pem: Option<String>,
+) -> PyResult<Option<bc_transport::TlsClientConfig>> {
     if ca_pem.is_empty() {
-        bc_transport::set_client_tls(None);
-        return Ok(());
+        return Ok(None);
     }
     let mut cfg = bc_transport::TlsClientConfig::new(ca_pem, server_name);
     match (client_cert_pem, client_key_pem) {
@@ -581,8 +606,7 @@ pub(crate) fn set_flight_client_tls(
             ))
         }
     }
-    bc_transport::set_client_tls(Some(cfg));
-    Ok(())
+    Ok(Some(cfg))
 }
 
 /// Whether a same-node shared-memory transfer directory is usable on this host (so the
@@ -695,7 +719,11 @@ impl ShuffleClient {
     /// `required=True` is for a ticket the caller knows was published (a replica copy, a
     /// stage-output handle): absence raises a retryable shuffle error instead of reading as
     /// an empty partition.
-    #[pyo3(signature = (addr, ticket, credits=bc_transport::DEFAULT_CREDITS, token=None, required=false))]
+    ///
+    /// `tls` is `(ca_pem, server_name, client_cert_pem, client_key_pem)` for this peer alone,
+    /// an empty `ca_pem` meaning plaintext. `None` follows `set_flight_client_tls`.
+    #[pyo3(signature = (addr, ticket, credits=bc_transport::DEFAULT_CREDITS, token=None, required=false, tls=None))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn fetch(
         &self,
         py: Python<'_>,
@@ -704,15 +732,23 @@ impl ShuffleClient {
         credits: u32,
         token: Option<&str>,
         required: bool,
+        tls: Option<(String, String, Option<String>, Option<String>)>,
     ) -> PyResult<Vec<PyArrowType<RecordBatch>>> {
         let t = bc_transport::ShuffleTicket::from_string(ticket).map_err(to_pyerr)?;
+        let own = match tls {
+            Some((ca, name, cert, key)) => {
+                Some(self.pool.dialing(client_tls(&ca, &name, cert, key)?))
+            }
+            None => None,
+        };
+        let pool = own.as_ref().unwrap_or(&self.pool);
         let batches = py
             .detach(|| {
                 shared_runtime().block_on(async {
                     if required {
-                        self.pool.fetch_required(addr, &t, credits, token).await
+                        pool.fetch_required(addr, &t, credits, token).await
                     } else {
-                        self.pool.fetch_secured(addr, &t, credits, token).await
+                        pool.fetch_secured(addr, &t, credits, token).await
                     }
                 })
             })

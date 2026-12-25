@@ -19,12 +19,16 @@ still intends to read does not fail loudly; it silently returns zero rows. That 
 premature eviction a wrong-answer bug, and it is why this evicts only at points where
 everything downstream is provably finished:
 
-- `query_shuffle_scope`'s exit, which *is* the definition of "this query is over", and
+- `query_shuffle_scope`'s exit, which *is* the definition of "this query is over",
 - `FlightMaterializedSource.cleanup()`, which runs once the next stage has consumed the
-  intermediate.
+  intermediate, and
+- the end of a shuffle whose result stays on the fleet (`evict_stages`). Every bucket has been
+  reduced, so its map output is dead while the query goes on. A backup reducer that lost its
+  race may still be reading. A gather is refused an absent bucket rather than served an empty
+  one, so that reducer fails and publishes nothing.
 
-A refcount-when-fetched scheme would free memory sooner and is the obvious improvement.
-It is also exactly where the silent-loss bug would come from, so it is not what this does.
+A refcount-when-fetched scheme would free memory sooner still. A bucket fetched once can be
+needed again when its reducer's worker dies, so it is not what this does.
 
 # Why this cannot wedge an actor
 
@@ -50,7 +54,7 @@ from typing import Any
 
 from batcher._internal.logging import note_suppressed
 
-__all__ = ["cancel_plan_on_workers", "evict_plan", "fleet_actors_for_eviction"]
+__all__ = ["cancel_plan_on_workers", "evict_plan", "evict_stages", "fleet_actors_for_eviction"]
 
 #: How long the driver waits for the evictions it fired. Short on purpose: eviction is
 #: memory hygiene, not correctness, and a query must never be delayed — let alone failed —
@@ -105,6 +109,22 @@ def evict_plan(actors: list[Any], plan_id: int) -> None:
         ray.wait(refs, num_returns=len(refs), timeout=_EVICT_TIMEOUT_S)
     except Exception as exc:  # teardown must never raise
         note_suppressed("dist", f"evict shuffle buckets for plan {plan_id}", exc)
+
+
+def evict_stages(actors: list[Any], plan_id: int, first: int, count: int = 1) -> None:
+    """Ask every worker to drop one finished shuffle's map output, without waiting.
+
+    Args:
+        actors: The worker actor handles to evict on.
+        plan_id: The query's shuffle fence id, as minted by `mint_query_plan_id`.
+        first: The shuffle's first ticket stage, from `next_stage_base`.
+        count: How many stages it reserved.
+    """
+    for actor in actors:  # one at a time: a dead worker must not keep the rest from freeing
+        try:
+            actor.clear_stages.remote(plan_id, first, count)
+        except Exception as exc:  # memory hygiene must not fail a query that has its answer
+            note_suppressed("dist", f"evict finished shuffle stage {first} on a worker", exc)
 
 
 def cancel_plan_on_workers(actors: list[Any], plan_id: int) -> None:

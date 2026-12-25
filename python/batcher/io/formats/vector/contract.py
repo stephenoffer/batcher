@@ -405,9 +405,6 @@ class VectorSink(BulkSink):
     supported_modes = ("upsert", "delete")
     destructive_modes: frozenset[str] = frozenset()
 
-    #: Modes whose retry could duplicate a point; never retried.
-    unretryable_modes: frozenset[str] = frozenset()
-
     __slots__ = ("batch_size", "dimension", "id_column", "max_retries", "metric", "vector_column")
 
     def __init__(

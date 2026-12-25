@@ -72,7 +72,7 @@ Aggregate and distinct spill by grace hashing, in [`crates/bc-runtime/src/agg/sp
                                    ▼
         ┌──────────┬──────────┬──────────┬──────────┐
         │  part-0  │  part-1  │  part-2  │  part-3  │   Arrow IPC stream files, in
-        │  .arrow  │  .arrow  │  .arrow  │  .arrow  │   bc-spill-{pid}-{seq}/
+        │  .arrow  │  .arrow  │  .arrow  │  .arrow  │   bc-spill-{owner}-{seq}/
         └────┬─────┴────┬─────┴────┬─────┴────┬─────┘
              ▼          ▼          ▼          ▼          ONE AT A TIME, so peak
           combine    combine    combine    combine       resident memory is one
@@ -135,7 +135,7 @@ These have no partial state bounded by a constant, so grace partitioning would o
 
 ## Where the bytes go
 
-Spill files are Arrow IPC stream files, one per partition, named `part-{i}.arrow` inside a private `bc-spill-{pid}-{seq}` directory under the spill root, so many workers can share one `spill_dir`. The directory is removed when its store drops. Every spill setting lives under `memory.*`:
+Spill files are Arrow IPC stream files, one per partition, named `part-{i}.arrow` inside a private `bc-spill-{owner}-{seq}` directory under the spill root, so many workers can share one `spill_dir`. The directory is removed when its store drops. Every spill setting lives under `memory.*`:
 
 ```python
 import batcher as bt

@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1668 Python modules across 239 packages and 362 Rust files across 14 crates.
+Covering 1674 Python modules across 239 packages and 362 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -187,9 +187,9 @@ Adaptive (intra-query) execution: stage-boundary re-optimization — package fa�
 | module | lines | what it is |
 |---|---|---|
 | `gating.py` | 657 | Whether to run adaptively, and how far to trust an estimate (control plane, `api`). |
-| `plan_surgery.py` | 88 | Plan-tree traversal and rewriting for the adaptive loop (control plane, `api`). |
+| `plan_surgery.py` | 100 | Plan-tree traversal and rewriting for the adaptive loop (control plane, `api`). |
 | `stage.py` | 92 | Run one stage of the adaptive loop and add what it cost to the query (control plane, `api`). |
-| `staging.py` | 556 | The adaptive stage loop: execute one breaker, re-optimize the rest (control plane, `api`). |
+| `staging.py` | 561 | The adaptive stage loop: execute one breaker, re-optimize the rest (control plane, `api`). |
 
 ### `batcher/api/catalog/` — 5 · conductor
 
@@ -325,7 +325,7 @@ The unified read/write namespace — `bt.read` (readers) and `ds.write` (sinks).
 | `_discovery.py` | 244 | Discoverability machinery shared by the `bt.read` and `ds.write` namespaces. |
 | `_write_opts.py` | 344 | The save-mode and keyword vocabulary `ds.write` accepts, normalized in one place. |
 | `reader.py` | 2439 | The `bt.read` namespace — typed, per-format dataset readers. |
-| `writer.py` | 2950 | The `ds.write` namespace — typed, per-format dataset sinks. |
+| `writer.py` | 2952 | The `ds.write` namespace — typed, per-format dataset sinks. |
 
 ### `batcher/api/merge/` — 5 · conductor
 
@@ -446,8 +446,8 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1651 | Terminal/materialization operations for `Dataset`. |
-| `distributed_stream.py` | 132 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
+| `core.py` | 1654 | Terminal/materialization operations for `Dataset`. |
+| `distributed_stream.py` | 137 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
 | `event_log.py` | 830 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
 | `map_stream.py` | 209 | Windowed streaming helpers for `map_batches` (UDF) pipelines. |
@@ -988,17 +988,17 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3390 | The distributed executor — the dispatcher. |
-| `flight_aggregate.py` | 902 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
-| `flight_broadcast.py` | 678 | Broadcast (replicated build side) equi-join on the Flight transport — no exchange. |
-| `flight_join.py` | 548 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
-| `flight_sort.py` | 573 | Distributed sort over an Arrow Flight shuffle (object store bypassed). |
-| `flight_window.py` | 383 | Keyed row shuffle over an Arrow Flight shuffle (object store bypassed). |
-| `flight_worker.py` | 2057 | The shared Arrow Flight shuffle worker actor. |
-| `shuffle_io.py` | 573 | Arrow IPC shuffle files — the object-store-bypassing data-plane transport. |
+| `executor.py` | 3480 | The distributed executor — the dispatcher. |
+| `flight_aggregate.py` | 967 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
+| `flight_broadcast.py` | 718 | Broadcast (replicated build side) join on the Flight transport — no exchange. |
+| `flight_join.py` | 550 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
+| `flight_sort.py` | 489 | Distributed sort over an Arrow Flight shuffle (object store bypassed). |
+| `flight_window.py` | 382 | Keyed row shuffle over an Arrow Flight shuffle (object store bypassed). |
+| `flight_worker.py` | 1937 | The shared Arrow Flight shuffle worker actor. |
+| `shuffle_io.py` | 611 | Arrow IPC shuffle files — the object-store-bypassing data-plane transport. |
 | `shuffle_replication.py` | 312 | Shuffle-output replication: turn a worker loss into a re-fetch, not a recompute. |
-| `skew.py` | 499 | Learned join-skew: persist the hot join-key values measured by the detection |
-| `sort_boundaries.py` | 329 | Learned range-sort boundaries: persist the quantile grid the SAMPLE barrier measured, |
+| `skew.py` | 506 | Learned join-skew: persist the hot join-key values measured by the detection |
+| `sort_boundaries.py` | 363 | Learned range-sort boundaries: persist the quantile grid the SAMPLE barrier measured, |
 
 ### `batcher/dist/adaptive_sizing/` — 4 · backend
 
@@ -1014,17 +1014,17 @@ Per-operator distributed executor implementations.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 443 | Distributed aggregation over a disk Arrow-IPC shuffle. |
-| `distinct.py` | 196 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
-| `join.py` | 898 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
-| `keyed_shuffle.py` | 219 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3422 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
-| `plan_analysis.py` | 590 | Plan-shape analysis for the distributed dispatcher. |
-| `scan_read.py` | 677 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
-| `sort.py` | 530 | Distributed sort over a disk Arrow-IPC shuffle. |
-| `union.py` | 120 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
-| `window.py` | 61 | Distributed window functions over a disk Arrow-IPC shuffle. |
-| `write.py` | 675 | Distributed write — parallel data-file writers + one driver-side commit. |
+| `aggregate.py` | 419 | Distributed aggregation over a disk Arrow-IPC shuffle. |
+| `distinct.py` | 197 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
+| `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
+| `keyed_shuffle.py` | 231 | Shuffle raw rows by key columns, then run one plan per bucket. |
+| `map.py` | 3565 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `plan_analysis.py` | 661 | Plan-shape analysis for the distributed dispatcher. |
+| `scan_read.py` | 705 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
+| `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
+| `union.py` | 154 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
+| `window.py` | 60 | Distributed window functions over a disk Arrow-IPC shuffle. |
+| `write.py` | 834 | Distributed write — parallel data-file writers + one driver-side commit. |
 
 ### `batcher/dist/executors/aligned/` — 4 · backend
 
@@ -1033,14 +1033,14 @@ Key-range-aligned distributed execution: joins over tables laid out in key order
 | module | lines | what it is |
 |---|---|---|
 | `analysis.py` | 497 | Which part of a plan can run whole on each worker, over one key range of its inputs. |
-| `hoist.py` | 163 | Evaluate the parts of an aligned cut that read no aligned source, once, before its units. |
-| `local.py` | 275 | Broadcasts each node reads for itself: a large input that no filter shrinks. |
-| `memory_fit.py` | 95 | How many aligned units a node may run at once, from its memory as well as its cores. |
+| `hoist.py` | 226 | Evaluate the parts of an aligned cut that read no aligned source, once, before its units. |
+| `local.py` | 306 | Broadcasts each node reads for itself: a large input that no filter shrinks. |
+| `memory_fit.py` | 118 | How many aligned units a node may run at once, from its memory as well as its cores. |
 | `reduce.py` | 297 | Shrink what every unit joins: hash joins, and broadcasts cut to the keys that can match. |
 | `rewrite.py` | 572 | Push each join against a broadcast input down to the broadcast input it keys on. |
 | `route.py` | 569 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
-| `run.py` | 558 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
-| `transfer.py` | 437 | Moving an aligned run's inputs and results between the driver and the fleet. |
+| `run.py` | 557 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
+| `transfer.py` | 461 | Moving an aligned run's inputs and results between the driver and the fleet. |
 | `units.py` | 339 | Cut the key domain into units from the files' footer ranges, and prove the layout holds. |
 
 ### `batcher/dist/executors/partition_io/` — 4 · backend
@@ -1049,10 +1049,13 @@ Partitioning for the distributed operators — by *source split* and by *key ran
 
 | module | lines | what it is |
 |---|---|---|
-| `_sources.py` | 720 | Shared partitioning + post-breaker helpers for the distributed operators. |
-| `assignment.py` | 413 | How a source's splits are divided among the workers — the three assignment strategies. |
-| `folds.py` | 298 | Streaming, byte-bounded folds of a shuffle map-side partition. |
-| `ranges.py` | 618 | Range partitioning: split rows by *value* into globally ordered buckets. |
+| `_sources.py` | 750 | Shared partitioning + post-breaker helpers for the distributed operators. |
+| `assignment.py` | 412 | How a source's splits are divided among the workers — the three assignment strategies. |
+| `folds.py` | 498 | Streaming, byte-bounded folds of a shuffle map-side partition. |
+| `key_bloom.py` | 172 | Pruning a shuffle join's probe side by the keys its build side holds. |
+| `ranges.py` | 640 | Range partitioning: split rows by *value* into globally ordered buckets. |
+| `shard_sizing.py` | 98 | How many shards a distributed write is cut into, which is how many files it leaves. |
+| `sort_split.py` | 238 | Where a distributed sort cuts its rows: one decision, used by both shuffle transports. |
 
 ### `batcher/dist/executors/ray_runtime/` — 4 · backend
 
@@ -1066,12 +1069,12 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `fleet_health.py` | 340 | Live device health across the fleet — every accelerator node, never cached. |
 | `hardware_probe.py` | 602 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
 | `lifecycle.py` | 724 | Ray lifecycle + single-node fallback for the distributed executor. |
-| `metering.py` | 406 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
+| `metering.py` | 425 | Worker-side metering — the seam that closes the Core→Kyber loop on the distributed path. |
 | `node_markers.py` | 95 | Which custom resource names a cluster's node *classes*. |
-| `readiness.py` | 546 | Bounded waits for a Ray cluster that is not ready yet. |
-| `reduce.py` | 494 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
+| `readiness.py` | 549 | Bounded waits for a Ray cluster that is not ready yet. |
+| `reduce.py` | 683 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
 | `reducers.py` | 331 | How finely a shuffle divides its work — on both sides of the exchange. |
-| `scaling.py` | 796 | What the live cluster is, and what of it a query may use. |
+| `scaling.py` | 799 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 819 | The metadata-driven scheduling envelope and placement-group machinery. |
 | `stage_cpu.py` | 171 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
 | `task_cost.py` | 258 | What a Ray task's process spent, reported beside whatever the task returns. |
@@ -1097,10 +1100,11 @@ Config-driven fault-tolerance, recovery, and skew policies for the distributed e
 
 | module | lines | what it is |
 |---|---|---|
-| `_barrier.py` | 687 | The map-stage barrier: gather partition results under worker-loss recovery. |
-| `_drain.py` | 166 | Which workers are on a node that is going away. |
-| `_faults.py` | 513 | Config-driven fault-tolerance, recovery, and skew policies for the distributed |
-| `_topn.py` | 153 | Worker-loss recovery for the distributed top-N fold. |
+| `_barrier.py` | 648 | The map-stage barrier: gather partition results under worker-loss recovery. |
+| `_drain.py` | 181 | Which workers are on a node that is going away. |
+| `_faults.py` | 528 | Config-driven fault-tolerance, recovery, and skew policies for the distributed |
+| `_stall.py` | 117 | What a map barrier does about tasks nobody is running: diagnose, relieve, or cancel them. |
+| `_topn.py` | 159 | Worker-loss recovery for the distributed top-N fold. |
 
 ### `batcher/dist/executors/ray_runtime/preflight/` — 4 · backend
 
@@ -1117,14 +1121,16 @@ The query-lifetime shuffle fleet and the partitioned intermediate it produces.
 
 | module | lines | what it is |
 |---|---|---|
-| `_fleet.py` | 804 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
-| `auth.py` | 65 | The secret a shuffle fleet's Flight servers demand, decided on the driver. |
-| `eviction.py` | 125 | Free a finished query's shuffle buckets, so a reused fleet does not grow without bound. |
+| `_fleet.py` | 795 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
+| `auth.py` | 106 | The secret a shuffle fleet's Flight servers demand, decided on the driver. |
+| `endpoint.py` | 294 | How an actor's Flight server binds and how its fetches dial, decided once on the driver. |
+| `eviction.py` | 145 | Free a finished query's shuffle buckets, so a reused fleet does not grow without bound. |
 | `held.py` | 77 | What the session fleet already holds, per node, so sizing does not fight its own fleet. |
+| `liveness.py` | 93 | Whether a cached shuffle fleet can still be used: its Ray session, and its actors. |
 | `plan_id.py` | 204 | The per-query shuffle plan id — the fence that keeps concurrent pipelines apart. |
 | `query.py` | 83 | The query-lifetime fleet: one placement group held for the whole adaptive query. |
-| `source.py` | 233 | A relation whose batches stay partitioned on the shuffle fleet between stages. |
-| `spawn.py` | 171 | Bringing a shuffle fleet up: gang-schedule the workers, collect their addresses, report. |
+| `source.py` | 248 | A relation whose batches stay partitioned on the shuffle fleet between stages. |
+| `spawn.py` | 173 | Bringing a shuffle fleet up: gang-schedule the workers, collect their addresses, report. |
 
 ### `batcher/dist/global_window/` — 4 · backend
 
@@ -1134,8 +1140,8 @@ The *global* (no-``PARTITION BY``) ordered window, in bounded memory and across 
 |---|---|---|
 | `admission.py` | 334 | Which global windows the ordered-bucket algebra covers, and why the rest are refused. |
 | `boundary.py` | 131 | The one ordered-bucket correction that reads a *neighbouring* bucket's rows. |
-| `disk.py` | 191 | Distributed *global* ordered window over a disk Arrow-IPC shuffle. |
-| `flight.py` | 313 | Distributed *global* (no-``PARTITION BY``) ordered window over an Arrow Flight shuffle. |
+| `disk.py` | 160 | Distributed *global* ordered window over a disk Arrow-IPC shuffle. |
+| `flight.py` | 285 | Distributed *global* (no-``PARTITION BY``) ordered window over an Arrow Flight shuffle. |
 | `frames.py` | 247 | The explicit ``ROWS`` frames the ordered-bucket algebra carries, and the correction for them. |
 | `offsets.py` | 619 | Ordered-bucket offsetting: the algebra that makes a *global* window splittable. |
 | `stream.py` | 103 | Bounded-memory streaming for a *global* (no-``PARTITION BY``) window, on one node. |
@@ -1146,17 +1152,17 @@ Multi-GPU *scheduling* for the translated GPU backend.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 519 | Run a translated GPU chain ending in an aggregate across every GPU in the cluster. |
+| `aggregate.py` | 521 | Run a translated GPU chain ending in an aggregate across every GPU in the cluster. |
 | `cudf_probe.py` | 405 | Whether this cluster's GPU workers already have cuDF, and what to do when they do not. |
 | `device_read.py` | 401 | Read a shard onto the device, instead of onto the host and then across the bus. |
 | `dispatch.py` | 356 | Get a single-device GPU run's *input* to the device without staging it on the driver. |
 | `groupby.py` | 243 | The single-key group-by fan-out that predates the plan translator. |
-| `join.py` | 370 | Run a translated join across every GPU, by splitting the probe side and broadcasting the build. |
+| `join.py` | 372 | Run a translated join across every GPU, by splitting the probe side and broadcasting the build. |
 | `resources.py` | 514 | What a GPU task asks Ray for — the fractional half of the relational fan-out. |
 | `shards.py` | 517 | What to do with a shard the device could not hold: make it smaller, not somebody else's. |
 | `tasks.py` | 581 | The Ray-side of a GPU fan-out: what a GPU worker runs, and what it is scheduled with. |
-| `tree.py` | 260 | Fan a whole plan tree out across the cluster's GPUs: split one leaf, replicate the rest. |
-| `union.py` | 214 | Run a translated union across every GPU, by sharding each of its inputs. |
+| `tree.py` | 262 | Fan a whole plan tree out across the cluster's GPUs: split one leaf, replicate the rest. |
+| `union.py` | 216 | Run a translated union across every GPU, by sharding each of its inputs. |
 
 ### `batcher/dist/gpu/fabric/` — 4 · backend
 
@@ -1193,7 +1199,7 @@ Out-of-core execution on one node: scratch plumbing, and the spilling aggregate.
 |---|---|---|
 | `aggregate.py` | 609 | Single-node out-of-core aggregation via partition-and-spill, plus the spill dispatcher. |
 | `buckets.py` | 434 | Bucket mechanics every out-of-core breaker shares: write them, size them, re-split them. |
-| `scratch.py` | 245 | Spill scratch: where an out-of-core query's bytes go, and how its input is fed in. |
+| `scratch.py` | 187 | Spill scratch: where an out-of-core query's bytes go, and how its input is fed in. |
 | `staging.py` | 128 | Which inputs of a spilling breaker are themselves breakers, and how to stage them. |
 
 ### `batcher/dist/spill_breakers/` — 4 · backend
@@ -1203,7 +1209,7 @@ Out-of-core streaming for the binary/ordering breakers: sort, join, window.
 | module | lines | what it is |
 |---|---|---|
 | `join.py` | 487 | Out-of-core join: co-partition both sides by key, join one bucket pair at a time. |
-| `sort.py` | 380 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
+| `sort.py` | 379 | Out-of-core sort: range-partition into ordered buckets, sort each, yield in key order. |
 | `window.py` | 187 | Out-of-core window: grace-partition by the PARTITION BY keys so each bucket holds |
 
 ### `batcher/dist/streaming/` — 4 · backend
@@ -1213,8 +1219,8 @@ Distributed streaming heterogeneous execution — overlapped, resource-class sta
 | module | lines | what it is |
 |---|---|---|
 | `consumers.py` | 173 | The GPU consumer pool of the streaming pipeline: how many, and which one next. |
-| `microbatch.py` | 483 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
-| `producers.py` | 305 | The CPU producer stage of the streaming CPU-to-GPU pipeline. |
+| `microbatch.py` | 486 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
+| `producers.py` | 302 | The CPU producer stage of the streaming CPU-to-GPU pipeline. |
 | `relay.py` | 143 | The middle stage of an N-stage streaming pipeline: fetch upstream, transform, republish. |
 
 ### `batcher/dist/streaming/pipeline/` — 4 · backend
@@ -1223,9 +1229,9 @@ The distributed streaming heterogeneous inference pipeline (the GPU-feeding moat
 
 | module | lines | what it is |
 |---|---|---|
-| `driver.py` | 530 | Build the stage pools of a streaming inference pipeline and run one query through them. |
-| `recovery.py` | 160 | Keeping a streamed pipeline's stage pools alive: probe, grow, replace, replay. |
-| `schedule.py` | 639 | The overlap loop: stream partitions through N stage pools, morsel by morsel. |
+| `driver.py` | 529 | Build the stage pools of a streaming inference pipeline and run one query through them. |
+| `recovery.py` | 204 | Keeping a streamed pipeline's stage pools alive: probe, grow, replace, replay. |
+| `schedule.py` | 681 | The overlap loop: stream partitions through N stage pools, morsel by morsel. |
 
 ### `batcher/kyber/` — 3 · subsystem
 
@@ -1712,8 +1718,8 @@ The shared (cross-process, cross-node) result cache.
 | module | lines | what it is |
 |---|---|---|
 | `base.py` | 123 | What a shared result cache is, and the one rule that makes sharing one sound. |
-| `factory.py` | 107 | Building the shared result cache from its config URI, once per process. |
-| `redis.py` | 134 | Redis-backed shared result cache — low-latency reuse across processes and nodes. |
+| `factory.py` | 108 | Building the shared result cache from its config URI, once per process. |
+| `redis.py` | 139 | Redis-backed shared result cache — low-latency reuse across processes and nodes. |
 | `rocksdb.py` | 163 | RocksDB-backed shared result cache — durable reuse across runs on one node. |
 | `store.py` | 217 | The shared result cache as the engine uses it: serialize, store, count, never fail. |
 
@@ -1758,14 +1764,14 @@ Carbonite fault tolerance: surviving a fleet where nodes and devices fail.
 |---|---|---|
 | `blocklist.py` | 440 | Learning which nodes and devices are bad from what actually happened on them. |
 | `budget.py` | 170 | A ceiling on how much of a job may be spent retrying. |
-| `classify.py` | 538 | What kind of failure this was, and therefore what to do with it. |
+| `classify.py` | 543 | What kind of failure this was, and therefore what to do with it. |
 | `collectives.py` | 150 | Making a collective fail instead of hang. |
 | `lineage.py` | 124 | Shuffle lineage — how to recompute an output a lost worker produced. |
 | `preemption.py` | 484 | Preemption detection so the engine drains proactively, not reactively. |
 | `preflight.py` | 191 | The node-level readiness checks the device probe does not cover. |
-| `recovery.py` | 135 | Shuffle recovery — the recompute-on-failure coordination loop. |
+| `recovery.py` | 148 | Shuffle recovery — the recompute-on-failure coordination loop. |
 | `replication.py` | 164 | Where each mapper's shuffle output is copied, so a lost worker costs a fetch not a recompute. |
-| `speculative.py` | 393 | Straggler mitigation — speculative backup tasks for shuffle barriers. |
+| `speculative.py` | 405 | Straggler mitigation — speculative backup tasks for shuffle barriers. |
 
 ### `batcher/carbonite/spill/` — 3 · subsystem
 
@@ -1775,7 +1781,7 @@ Carbonite out-of-core spilling: the two-tier scratch store for oversized state.
 |---|---|---|
 | `disk.py` | 404 | The scratch volume, measured — free space, budget clamping, and the IPC codec. |
 | `handle.py` | 49 | What a spilled partition *is*: which tier holds it, and how big it is two ways. |
-| `scratch.py` | 132 | Where Carbonite's out-of-core bytes go: resolving a scratch directory and its store. |
+| `scratch.py` | 135 | Where Carbonite's out-of-core bytes go: resolving a scratch directory and its store. |
 | `store.py` | 479 | Tiered spill storage — keep large state alive under bounded memory, at any scale. |
 | `writer.py` | 452 | One spill bucket, streamed to whichever tier its first batch can afford. |
 
@@ -1792,10 +1798,10 @@ Carbonite data transfer: the standalone, locality-aware shuffle engine.
 | `locality.py` | 180 | Transfer-mode selection — move a partition the cheapest way its placement allows. |
 | `peers.py` | 188 | What each peer carried, so a slow shuffle can name the node it was slow on. |
 | `placement.py` | 153 | Locality-aware reducer placement — put a reducer where its data already is. |
-| `server.py` | 418 | The node-local Arrow Flight shuffle server — Carbonite's transfer endpoint. |
-| `session.py` | 706 | The ShuffleSession — Carbonite's operator-agnostic data-movement engine. |
+| `server.py` | 426 | The node-local Arrow Flight shuffle server — Carbonite's transfer endpoint. |
+| `session.py` | 712 | The ShuffleSession — Carbonite's operator-agnostic data-movement engine. |
 | `staging.py` | 271 | How a transfer crosses the host link: chunk size, how many are in flight, and pinned or not. |
-| `tls.py` | 86 | Load the shuffle TLS material a worker presents and trusts. |
+| `tls.py` | 132 | Load the shuffle TLS material a worker presents and trusts. |
 
 ### `batcher/core/` — 3 · subsystem
 
@@ -1924,13 +1930,13 @@ Credential verification: turning a presented credential into a verified `Princip
 
 | module | lines | what it is |
 |---|---|---|
-| `_backend.py` | 606 | The `pyarrow.fs`-backed filesystem façade every IO source and sink talks to. |
+| `_backend.py` | 700 | The `pyarrow.fs`-backed filesystem façade every IO source and sink talks to. |
 | `_concurrent.py` | 223 | Concurrent per-file reads — the shared fan-out for footer/header stats and file bytes. |
-| `_file_cache.py` | 352 | Local-SSD read-through file cache (the Disk-Cache analog) for remote reads. |
+| `_file_cache.py` | 502 | Local-SSD read-through file cache (the Disk-Cache analog) for remote reads. |
 | `catalog.py` | 131 | Unified lakehouse catalog resolver. |
 | `credentials.py` | 353 | Credential resolution for connectors, plus Databricks Unity Catalog vending. |
 | `detect.py` | 496 | Format and layout detection for the generic `read(path, format=None)` entry point. |
-| `filesystem.py` | 720 | Filesystem resolution for IO sources and sinks — one cloud-agnostic backend. |
+| `filesystem.py` | 768 | Filesystem resolution for IO sources and sinks — one cloud-agnostic backend. |
 | `interop.py` | 710 | Framework-interop ingestion — build a `Source` from a foreign object. |
 | `manifest.py` | 166 | Write results — the manifest a sink returns and a commit consumes. |
 | `secret_backends.py` | 317 | Key-store backends for a secret reference, resolved on the machine that needs the secret. |
@@ -1944,10 +1950,10 @@ Template-Method base classes for file-backed sources and sinks.
 |---|---|---|
 | `_bad_rows.py` | 221 | The per-*row* error policy: what a reader does with one record it cannot parse. |
 | `_hive.py` | 149 | Hive partitioning: what a ``col=value`` path segment is, and where the runs begin. |
-| `_layout.py` | 111 | `FileLayout` — how a write divides its rows into files, resolved wherever the rows are. |
+| `_layout.py` | 235 | `FileLayout` — how a write divides its rows into files, resolved wherever the rows are. |
 | `_lines.py` | 198 | Line-delimited decoding, shared by the text and log sources. |
 | `_options.py` | 256 | Reader/writer keyword aliasing — one spelling table per format, one error shape. |
-| `_paths.py` | 193 | Path normalization shared by every file source and sink. |
+| `_paths.py` | 196 | Path normalization shared by every file source and sink. |
 | `_readahead.py` | 204 | Order-preserving, **byte-bounded** read-ahead over a sequence of files. |
 | `_tolerance.py` | 140 | The per-file error policy a `FileSource` read applies to an unreadable file. |
 | `_transient.py` | 237 | Retry for the IO failures that are worth retrying, and only those. |
@@ -2081,7 +2087,7 @@ Multimodal sources — images/audio/video/embeddings as queryable Arrow columns.
 
 | module | lines | what it is |
 |---|---|---|
-| `base.py` | 639 | Shared shape for NoSQL / operational-store scan sources. |
+| `base.py` | 642 | Shared shape for NoSQL / operational-store scan sources. |
 | `cassandra.py` | 452 | Cassandra / ScyllaDB connector — token-range parallel scan to Arrow. |
 | `couchbase.py` | 219 | Couchbase connector — Columnar (analytics) SDK to Arrow. |
 | `dynamodb.py` | 666 | DynamoDB connector — native parallel scan to Arrow. |
@@ -2111,7 +2117,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 | `github.py` | 176 | `github`: a repository's issues, pull requests or releases through the GitHub REST API. |
 | `msgraph.py` | 256 | `sharepoint`: a SharePoint or OneDrive document library through Microsoft Graph delta. |
 | `salesforce.py` | 304 | `salesforce`: an sObject read with a Salesforce Bulk API 2.0 query job. |
-| `sheets.py` | 390 | `google_sheets`: read a range of a Google Sheet, and write a table into one. |
+| `sheets.py` | 392 | `google_sheets`: read a range of a Google Sheet, and write a table into one. |
 
 ### `batcher/io/formats/semistructured/` — 2 · neutral IO
 
@@ -2137,13 +2143,13 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 | `_common.py` | 514 | Shared helpers for SQL/warehouse sources — query rewriting and import guards. |
 | `_source_base.py` | 330 | Template-Method base for a query-backed source the server returns as one result. |
 | `bigquery.py` | 398 | BigQuery source — multi-stream Arrow reads via the Storage Read API. |
-| `clickhouse.py` | 243 | ClickHouse source and sink — Arrow reads and inserts via clickhouse-connect. |
+| `clickhouse.py` | 245 | ClickHouse source and sink — Arrow reads and inserts via clickhouse-connect. |
 | `connectorx.py` | 256 | ConnectorX source — the parallel relational reader for the long tail. |
 | `databricks.py` | 502 | Databricks source — direct lakehouse read, warehouse fallback. |
 | `odbc.py` | 220 | ODBC source — Arrow reads via turbodbc, for the enterprise tail. |
 | `partition.py` | 129 | Range partitioning — turning one big table read into N parallel queries. |
 | `routing.py` | 169 | Which SQL backend serves this call — the one router the read and the write share. |
-| `snowflake.py` | 358 | Snowflake source + sink — one query submission, N shippable result chunks. |
+| `snowflake.py` | 360 | Snowflake source + sink — one query submission, N shippable result chunks. |
 | `uri.py` | 708 | Connection-URI parsing — one industry-standard URI, routed to the right backend. |
 
 ### `batcher/io/formats/sql/adbc/` — 2 · neutral IO
@@ -2152,7 +2158,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 
 | module | lines | what it is |
 |---|---|---|
-| `sink.py` | 162 | ADBC bulk-ingest sink. |
+| `sink.py` | 164 | ADBC bulk-ingest sink. |
 | `source.py` | 608 | ADBC / FlightSQL source — Arrow-native database connectivity. |
 
 ### `batcher/io/formats/sql/dbapi/` — 2 · neutral IO
@@ -2167,7 +2173,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 | `_dsn.py` | 329 | Connection URI → the PEP 249 driver and the ``connect()`` kwargs it wants. |
 | `_staged.py` | 146 | Staged SQL writes: every shard into its own staging table, one transaction to publish. |
 | `_statements.py` | 485 | Dialect-aware DML for the DB-API write path — the statement each write mode runs. |
-| `sink.py` | 699 | The row-level SQL write path — ``INSERT``, ``UPSERT``, ``UPDATE``, ``DELETE``. |
+| `sink.py` | 704 | The row-level SQL write path — ``INSERT``, ``UPSERT``, ``UPDATE``, ``DELETE``. |
 | `source.py` | 754 | DB-API 2.0 (PEP 249) source — the universal fallback for any Python driver. |
 
 ### `batcher/io/formats/sql/vendors/` — 2 · neutral IO
@@ -2177,9 +2183,9 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 | module | lines | what it is |
 |---|---|---|
 | `athena.py` | 79 | Athena connection profile — the PyAthena keywords, named the way Athena names them. |
-| `bigquery_sink.py` | 202 | BigQuery sink — one load job per shard, Parquet in, job identity out. |
+| `bigquery_sink.py` | 204 | BigQuery sink — one load job per shard, Parquet in, job identity out. |
 | `connect.py` | 106 | Vendor adjustments applied where a PEP 249 connection is opened — on the worker. |
-| `databricks_sink.py` | 215 | Databricks SQL sink — stage Parquet in a Unity Catalog volume, then ``COPY INTO``. |
+| `databricks_sink.py` | 218 | Databricks SQL sink — stage Parquet in a Unity Catalog volume, then ``COPY INTO``. |
 | `profiles.py` | 380 | Per-vendor profiles — which route serves a database, what it can write, what its types do. |
 | `snowflake_auth.py` | 154 | One declared Snowflake authentication strategy, carried unchanged to every worker. |
 | `types.py` | 246 | Declared conversions and precise refusals for the vendor types Arrow cannot take as-is. |
@@ -2208,8 +2214,8 @@ Shared base for row/message-based streaming brokers (Kafka, Kinesis, ...).
 | module | lines | what it is |
 |---|---|---|
 | `schema.py` | 292 | The fixed broker message schema, the message record, and option redaction. |
-| `source.py` | 733 | `BrokerSource` — the abstract unbounded message source and its poll loop. |
-| `split.py` | 204 | `BrokerSplit` — one partition of a broker, read one epoch at a time on a worker. |
+| `source.py` | 766 | `BrokerSource` — the abstract unbounded message source and its poll loop. |
+| `split.py` | 211 | `BrokerSplit` — one partition of a broker, read one epoch at a time on a worker. |
 
 ### `batcher/io/formats/streaming/broker_sinks/` — 2 · neutral IO
 
@@ -2263,7 +2269,7 @@ Streaming-query checkpointing — offset log, commit log, and state store.
 | `avro.py` | 417 | Avro format — row-oriented read + write via `fastavro`, assembled to Arrow. |
 | `csv.py` | 675 | CSV format — lazy read + write via pyarrow, with byte-range splits. |
 | `excel.py` | 139 | Excel format — read-only sheet ingestion via `python-calamine`, to Arrow. |
-| `lance.py` | 347 | Lance format — columnar, random-access read + write via `pylance` (lance). |
+| `lance.py` | 349 | Lance format — columnar, random-access read + write via `pylance` (lance). |
 | `orc.py` | 416 | ORC format — lazy, projection-pushdown read + write via `pyarrow.orc`. |
 
 ### `batcher/io/formats/structured/_csv_options/` — 2 · neutral IO
@@ -2309,8 +2315,8 @@ Parquet — lazy projection/predicate read + write, plus the dataset reader.
 
 | module | lines | what it is |
 |---|---|---|
-| `contract.py` | 644 | The vector-store contract: what every vector-store connector agrees on before it dials out. |
-| `milvus.py` | 337 | Milvus connector — query a collection's partitions as Arrow; upsert, insert and delete. |
+| `contract.py` | 641 | The vector-store contract: what every vector-store connector agrees on before it dials out. |
+| `milvus.py` | 336 | Milvus connector — query a collection's partitions as Arrow; upsert, insert and delete. |
 | `pinecone.py` | 270 | Pinecone connector — list and fetch a namespace as Arrow, upsert and delete records. |
 | `qdrant.py` | 328 | Qdrant connector — scroll a collection out as Arrow, upsert and delete points into it. |
 | `turbopuffer.py` | 319 | Turbopuffer connector — page a namespace out as Arrow, upsert and delete documents. |
@@ -2920,7 +2926,7 @@ Configuration: one frozen, typed `Config` object.
 | `accelerator.py` | 345 | Accelerator and energy tunables — the facts about a GPU fleet only its operator knows. |
 | `config.py` | 3459 | The single frozen `Config` and its typed sections. |
 | `deadline.py` | 257 | The wall-clock deadline this process will be killed at, so it drains before that. |
-| `env.py` | 284 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
+| `env.py` | 286 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
 | `fault_tolerance.py` | 133 | Tunables for surviving an unstable fleet — quarantine and retry budgets. |
 | `logs.py` | 258 | One-line switches for logging, verbosity, and the progress bar. |
 | `option_types.py` | 110 | `Literal` aliases for the closed option vocabularies on the public signatures. |
@@ -2953,7 +2959,7 @@ Config range/consistency validation, applied at every `Config` entry point.
 | `mathx.py` | 131 | Small, exact numeric helpers shared across every subsystem — the one home for the idioms. |
 | `native.py` | 92 | The single accessor for the compiled Rust data plane (``batcher._native``). |
 | `optional.py` | 117 | The one optional-dependency import guard. |
-| `paths.py` | 130 | Filesystem locations of the installed package, and how to create things there safely. |
+| `paths.py` | 205 | Filesystem locations of the installed package, and how to create things there safely. |
 | `prefetch.py` | 116 | Overlap a producer generator with its consumer on a background thread. |
 | `registry.py` | 309 | Keyed lookup tables: the generic extension-point registry and the identity memo. |
 | `sql_errors.py` | 285 | Turn a sqlglot parse failure into a Batcher `PlanError` with a plain-text message. |
@@ -2983,7 +2989,7 @@ Datacenter accelerator specifications — the hardware facts a cluster cannot re
 
 | module | lines | what it is |
 |---|---|---|
-| `hierarchy.py` | 795 | The Batcher exception hierarchy. |
+| `hierarchy.py` | 811 | The Batcher exception hierarchy. |
 | `suggest.py` | 401 | The one "did you mean ...?" engine, and the one unknown-name message shape. |
 | `validate.py` | 125 | Turning a wrong-typed user argument into a typed error, at the API edge. |
 
@@ -3150,7 +3156,7 @@ Graph analytics and graph-ML features over an edge table.
 
 | module | lines | what it is |
 |---|---|---|
-| `_graph.py` | 517 | The `Graph` handle: an edge table, plus what the algorithms need to know about it. |
+| `_graph.py` | 516 | The `Graph` handle: an edge table, plus what the algorithms need to know about it. |
 | `_iterate.py` | 335 | The fixpoint driver every iterative graph algorithm runs on. |
 | `build.py` | 382 | Building a graph out of data that is not already an edge list. |
 | `community.py` | 428 | Communities, triangles, and how tightly a neighbourhood closes on itself. |
@@ -3266,14 +3272,14 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | file | lines | what it is |
 |---|---|---|
 | `agg.rs` | 77 | The distributed aggregate's map and reduce steps: `partial_aggregate`, `combine` and `combine_finalize`, the mergeable folds the shuffle composes across… |
-| `bloom.rs` | 197 | Bloom-filter FFI for the distributed runtime join reduction. |
+| `bloom.rs` | 231 | Bloom-filter FFI for the distributed runtime join reduction. |
 | `chunked/dictionary.rs` | 78 | The driving scan's group-key-only string columns, handed on dictionary-encoded. |
 | `chunked/late.rs` | 441 | Late materialization for the Parquet driving scan: the plan's own `Filter`, and the runtime join filters the executor places on the scan, as… |
 | `chunked/mod.rs` | 783 | The FFI entry point for streaming one source into the engine chunk by chunk. |
 | `chunked/ranges.rs` | 38 | Skip the row groups a runtime join filter's key range cannot reach. |
 | `chunked/resident.rs` | 152 | The plan's other Parquet scans, read by the engine before it runs instead of by the control plane. |
-| `errors.rs` | 141 | Classified engine exceptions at the PyO3 boundary. |
-| `flight.rs` | 728 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
+| `errors.rs` | 146 | Classified engine exceptions at the PyO3 boundary. |
+| `flight.rs` | 764 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 349 | What the engine's own process knows about its hardware and its allocator. |
 | `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
 | `lib.rs` | 775 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
@@ -3281,8 +3287,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `pool.rs` | 182 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
 | `process.rs` | 112 | Process-wide singletons the FFI layer shares across calls. |
 | `route.rs` | 175 | Which executor a plan runs on, and the two different affordability tests behind that. |
-| `shuffle/gather.rs` | 433 | The reducer's gather: how a worker pulls its bucket from every mapper. |
-| `shuffle/mod.rs` | 564 | Shuffle FFI: partitioners and the concurrent reducer gather. |
+| `shuffle/gather.rs` | 478 | The reducer's gather: how a worker pulls its bucket from every mapper. |
+| `shuffle/mod.rs` | 563 | Shuffle FFI: partitioners and the concurrent reducer gather. |
 | `sketches.rs` | 622 | Sketch / statistics FFI: HyperLogLog distinct counts, KLL/TDigest quantiles, Misra-Gries heavy hitters, and reservoir sampling over Arrow batches. |
 | `tracing_init.rs` | 194 | Rust data-plane `tracing` → Python `logging` bridge. |
 | `writers/mod.rs` | 76 | Native file encoders, exposed to Python as incremental writers. |
@@ -3298,7 +3304,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg_par/mod.rs` | 463 | The high-cardinality parallel aggregate: partition first, aggregate once. |
 | `agg_par/shape.rs` | 392 | How a sample of an aggregate's morsels chooses the aggregate's shape, and sizes it. |
 | `coalesce.rs` | 172 | Merge a result's small batches before it leaves the engine. |
-| `dist.rs` | 627 | Distributed-execution primitives. |
+| `dist.rs` | 715 | Distributed-execution primitives. |
 | `distinct_on_spill.rs` | 142 | Bounded-memory `DISTINCT ON` via grace partitioning. |
 | `error.rs` | 188 | The crate's error type: plan-interpretation failures, plus the expression and runtime errors it wraps from the crates below it. |
 | `join_par/asof_stream.rs` | 454 | A keyless ASOF join that does not fit: a merge over two out-of-core sorted streams. |
@@ -3387,7 +3393,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/ordered_list/mod.rs` | 184 | `array_agg(x ORDER BY k)`: a per-group list whose element order is a property of the rows. |
 | `agg/sketch.rs` | 196 | The sketch-backed aggregates: bounded memory in exchange for a bounded error. |
 | `agg/spill/mod.rs` | 33 | Spilling (grace) hash aggregation — bounded-memory `combine` + `finalize`. |
-| `agg/spill/store.rs` | 800 | The two spill stores and the codec that writes them. |
+| `agg/spill/store.rs` | 785 | The two spill stores and the codec that writes them. |
 | `agg/stats.rs` | 463 | Two-input covariance/correlation and single-input skewness/kurtosis. |
 | `agg/var.rs` | 340 | Variance / standard-deviation / mean finalizers and their shared (sum, sum_of_squares, count) partial-state producer. |
 | `byte_key.rs` | 261 | The one reading of a **byte-lexicographic** key column: `Utf8`, `LargeUtf8`, `Binary`, `LargeBinary` and `FixedSizeBinary`. |
@@ -3598,11 +3604,11 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `hardware.rs` | 448 | Host CPU capability detection for adaptive execution. |
 | `hash.rs` | 308 | The one hash whose value crosses a process boundary. |
 | `isa.rs` | 231 | The host's instruction-set capabilities, in full. |
-| `lib.rs` | 234 | `bc-arrow` — Arrow building blocks shared across the engine. |
+| `lib.rs` | 236 | `bc-arrow` — Arrow building blocks shared across the engine. |
 | `offset.rs` | 268 | Typed `key ± offset` arithmetic — the one place a temporal distance is applied. |
 | `page_cache.rs` | 69 | Telling the kernel how a spill file is about to be used. |
 | `placement.rs` | 143 | Which CPU a worker thread should run on. |
-| `private_fs.rs` | 252 | Creating the engine's on-disk artifacts owner-only, in one place. |
+| `private_fs.rs` | 315 | Creating the engine's on-disk artifacts owner-only, in one place. |
 | `row_sort.rs` | 202 | A stable multi-column sort permutation over the Arrow row format. |
 | `topology.rs` | 498 | The machine's memory and core topology, as the data plane needs to see it. |
 
@@ -3632,15 +3638,15 @@ Arrow Flight inter-node transport for Batcher's distributed shuffle.
 
 | file | lines | what it is |
 |---|---|---|
-| `client_pool.rs` | 395 | The consumer-side connection pool: how a reducer dials a peer and how many streams it runs against it. |
-| `exchange.rs` | 653 | The node-level [`ShuffleExchange`]: the ergonomic API the distributed layer calls to publish and fetch shuffle partitions between nodes with credit-bounded… |
-| `handler.rs` | 489 | The [`FlightService`] implementation backing a `FlightServer`, plus the credit-grant encode/decode helpers it shares with the exchange client. |
+| `client_pool.rs` | 482 | The consumer-side connection pool: how a reducer dials a peer and how many streams it runs against it. |
+| `exchange.rs` | 724 | The node-level [`ShuffleExchange`]: the ergonomic API the distributed layer calls to publish and fetch shuffle partitions between nodes with credit-bounded… |
+| `handler.rs` | 492 | The [`FlightService`] implementation backing a `FlightServer`, plus the credit-grant encode/decode helpers it shares with the exchange client. |
 | `lib.rs` | 120 | Arrow Flight inter-node transport for Batcher's distributed shuffle. |
-| `peers.rs` | 409 | What each peer actually carried, so a slow shuffle can name the wire it was slow on. |
-| `shared.rs` | 443 | Same-node, cross-process partition transfer via memory-mapped Arrow IPC. |
-| `store.rs` | 619 | Internal partition store: the in-memory registry mapping a ticket string to the batches served under it, plus the per-exchange in-flight gauge used to prove… |
+| `peers.rs` | 420 | What each peer actually carried, so a slow shuffle can name the wire it was slow on. |
+| `shared.rs` | 477 | Same-node, cross-process partition transfer via memory-mapped Arrow IPC. |
+| `store.rs` | 613 | Internal partition store: the in-memory registry mapping a ticket string to the batches served under it, plus the per-exchange in-flight gauge used to prove… |
 | `ticket.rs` | 93 | The structured shuffle coordinate ([`ShuffleTicket`]) the distributed layer uses to build and parse the opaque ticket string carried on the wire. |
-| `tls.rs` | 207 | TLS configuration for the inter-node Flight shuffle. |
+| `tls.rs` | 210 | TLS configuration for the inter-node Flight shuffle. |
 | `tls_test_certs.rs` | 193 | Static PEM test material for the TLS transport tests, minted with openssl. |
 
 ### `bc-resource`
@@ -3675,9 +3681,9 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `row_filter.rs` | 536 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
 | `row_groups.rs` | 337 | Reading a Parquet relation one row group at a time, for a caller that schedules the row groups itself. |
 | `split_read/block_cache.rs` | 334 | A process-wide cache of remote object bytes, kept in fixed-size blocks: the warm path. |
-| `split_read/mod.rs` | 403 | Split an oversized object-store read into several concurrent range GETs. |
-| `split_read/prefetch.rs` | 121 | Read-ahead for a caller that reads a remote Parquet file one row group at a time. |
-| `store.rs` | 502 | Resolve a URI to an `object_store` backend + in-store path, for every scheme the engine reads: `s3://` (and on-prem S3 like MinIO/Ceph via an endpoint… |
+| `split_read/mod.rs` | 405 | Split an oversized object-store read into several concurrent range GETs. |
+| `split_read/prefetch.rs` | 172 | Read-ahead for a caller that reads a remote Parquet file one row group at a time. |
+| `store.rs` | 597 | Resolve a URI to an `object_store` backend + in-store path, for every scheme the engine reads: `s3://` (and on-prem S3 like MinIO/Ceph via an endpoint… |
 | `write/mod.rs` | 326 | Native Parquet encoding: every column of several row groups encoded at once. |
 
 ### `bc-geo`

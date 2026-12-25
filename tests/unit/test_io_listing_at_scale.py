@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 
 import pyarrow as pa
+import pyarrow.fs as pafs
 import pyarrow.parquet as pq
 import pytest
 
@@ -233,7 +234,11 @@ def test_the_prefix_scoped_remote_glob_also_records_listing_info(monkeypatch) ->
     calls = {"n": 0}
 
     class _FakeBackend:
+        def invalidate_cache(self):
+            calls["stale"] = False
+
         def glob(self, pattern, detail=False):
+            assert calls.get("stale") is False, "fsspec would answer from an old listing"
             calls["n"] += 1
             assert detail, "the listing must be requested with its detail, not re-stat-ed"
             return dict(listed)
@@ -244,7 +249,14 @@ def test_the_prefix_scoped_remote_glob_also_records_listing_info(monkeypatch) ->
 
     import pyarrow.fs as pafs
 
-    fs = _ArrowFileSystem(pafs.LocalFileSystem(), "s3://", atomic_rename=False)
+    pattern = ("s3://bucket/dir/part-*.parquet", "bucket/dir/part-*.parquet")
+    theirs = _ArrowFileSystem(pafs.LocalFileSystem(), "s3://", atomic_rename=False)
+    assert theirs._glob_prefix_scoped(*pattern) is None and calls["n"] == 0, (
+        "a filesystem built with the caller's credentials was globbed with the environment's"
+    )
+    fs = _ArrowFileSystem(
+        pafs.LocalFileSystem(), "s3://", atomic_rename=False, ambient_credentials=True
+    )
     files = fs._glob_prefix_scoped("s3://bucket/dir/part-*.parquet", "bucket/dir/part-*.parquet")
 
     assert calls["n"] == 1, "one LIST, not one per file"
@@ -453,3 +465,43 @@ def test_a_capped_source_still_reads_as_one_split(evolving) -> None:
 
     assert len(splits) == 1
     assert isinstance(splits[0], WholeSourceSplit)
+
+
+def test_reading_one_file_refreshes_what_an_earlier_listing_said_about_it(tmp_path) -> None:
+    """A file rewritten by another process is not described by the directory's old listing."""
+    from batcher.io._backend import _ArrowFileSystem
+
+    target = tmp_path / "part-0.parquet"
+    target.write_bytes(b"old")
+    fs = _ArrowFileSystem(pafs.LocalFileSystem(), "", atomic_rename=True)
+    fs.expand(str(tmp_path), suffix=".parquet")
+    assert fs.listing_info(str(target))[0] == 3
+
+    target.write_bytes(b"rewritten elsewhere")
+    assert fs.expand(str(target), suffix=".parquet") == [str(target)]
+    assert fs.listing_info(str(target))[0] == len(b"rewritten elsewhere")
+
+
+@pytest.mark.parametrize("path", ["dir", "dir/", "dir/*.parquet", "dir/part-?.parquet"])
+@pytest.mark.parametrize("query", ["", "?endpoint_override=https://minio.internal:9000&region=x"])
+def test_a_uris_options_survive_expansion(tmp_path, path, query) -> None:
+    """Every expanded path keeps the options that say which store it is in.
+
+    The options begin with the ``?`` that is also a wildcard. Read as one, a directory with
+    options matched nothing, and a glob returned paths without them, which a worker then
+    looked for on real S3.
+    """
+    from batcher.io._backend import _ArrowFileSystem
+
+    (tmp_path / "dir").mkdir()
+    for i in range(2):
+        (tmp_path / "dir" / f"part-{i}.parquet").write_bytes(b"x")
+    root = f"s3:/{tmp_path}"  # `s3://private/...`: the store's keys are this directory's files
+    fs = _ArrowFileSystem(pafs.LocalFileSystem(), "s3:/", atomic_rename=False)
+
+    found = fs.expand(f"{root}/{path}{query}", suffix=".parquet")
+
+    assert found == [f"{root}/dir/part-{i}.parquet{query}" for i in range(2)]
+    assert all(fs.listing_info(f) is not None for f in found), "each file would be stat-ed again"
+    with fs.open(found[0]) as fh:
+        assert fh.read() == b"x"

@@ -334,6 +334,8 @@ with config_context(cached):
     print(totals.collect().num_rows)
 ```
 
+The setting travels with a distributed query, so configure it on the driver and each worker reads through a cache on its own node. A worker that sets `memory.file_cache_dir` itself keeps its own. One rule differs from a single machine: a worker downloads a Parquet file only when it is reading at least half of the file's row groups. A large file is split across many workers, and each would otherwise fetch all of it to read a small part. A copy that is already on the node is used either way, so many moderate files cache better than a few very large ones.
+
 This tier is the only one that saves network rather than compute, so it is measured
 differently. `file_coalesced` counts fetches that waited on another thread rather than
 downloading their own copy of the same file, which is what a scan whose workers all open

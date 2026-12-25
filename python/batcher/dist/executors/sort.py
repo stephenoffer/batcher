@@ -25,11 +25,10 @@ from batcher.dist.adaptive_sizing import row_shuffle_reducer_count
 from batcher.dist.executors.partition_io import (
     _apply_above,
     _partition_source,
-    merge_boundaries,
-    plan_hot_split,
     sample_probs,
     stage_pushdown,
 )
+from batcher.dist.executors.partition_io.sort_split import plan_sort_split
 from batcher.dist.executors.plan_analysis import (
     _relabel_single_source,
     empty_result_table,
@@ -44,13 +43,7 @@ from batcher.dist.executors.ray_runtime import (
     shuffle_partitions,
 )
 from batcher.dist.shuffle_io import distributed_work_dir, read_ipc
-from batcher.dist.sort_boundaries import (
-    load_learned_grids,
-    persist_grids,
-    sort_grid_kind,
-    sort_key_identity,
-    sort_shape_key,
-)
+from batcher.dist.sort_boundaries import key_sample_stage
 from batcher.io.source import Source
 from batcher.plan.ir_specs import task_scan_ir
 from batcher.plan.logical import LogicalPlan, Sort
@@ -96,8 +89,7 @@ def _distributed_sort(
     # The leading key drives range partitioning and concatenation order; every key
     # drives the per-bucket sort.
     key = sort.keys[0]
-    key_name = key.expr.name
-    desc, nulls_first = key.descending, key.nulls_first
+    desc = key.descending
     map_plan, sid = _relabel_single_source(sort.input)
     map_ir = json.dumps(map_plan.to_ir())
     # Row-local work above an unlimited sort (a `Filter` Kyber could not push below it, the
@@ -149,89 +141,34 @@ def _distributed_sort(
         )
         pol = speculation_policy()
 
-        # SAMPLE: each worker sketches its own partition's leading-key grid; the
-        # driver merges the small grids into range boundaries (rows never cross).
-        # Every task is a pure function of its partition file, so a straggler can be
-        # backed up (deterministic → identical output); `gather_with_backups` is a
-        # plain barrier when speculation is disabled (the default).
-        # The grid is sized against the *bucket* count, not fixed: `n_buckets` runs well
-        # above the partition count on a volume-sized shuffle, and a grid that resolves a
-        # boundary only to a quarter of a bucket overloads the unluckiest reducer by that
-        # much while every other one waits for it. See `sample_probs`.
-        probs = sample_probs(n_buckets, len(partitions))
+        # SAMPLE: each worker sketches its own partition's keys, unless this sort's shape has
+        # been sampled before; the driver merges the small grids (rows never cross) and
+        # `plan_sort_split` turns them into the cut. Every task is a pure function of its
+        # partition file, so a straggler can be backed up (deterministic → identical output);
+        # `gather_with_backups` is a plain barrier when speculation is disabled (the default).
+        def sample(columns, ranges, within):
+            sample_ir, sample_parts = key_sample_stage(map_plan, columns, partitions)
+            probs = sample_probs(ranges, len(partitions))
 
-        def _sample_for(w: int):
-            return _sample_task.remote(map_ir, key_name, probs, partitions[w], cfg_json)
+            def _sample_for(w: int):
+                return _sample_task.remote(
+                    sample_ir, columns[-1], probs, sample_parts[w], cfg_json, within
+                )
 
-        # A learned grid removes the sample barrier entirely. The sample pass executes the
-        # *whole* mapped prefix — scan, pushed predicate, projection — over every partition
-        # to return a few hundred floats, and the range pass then executes the identical
-        # prefix again to bucketize the rows it just measured and threw away. On a
-        # scan-dominated sort that is close to half the job, and it is a full synchronous
-        # barrier, so it is serial fraction as well as work. Safe when stale by the same
-        # argument the boundaries themselves rest on: buckets are globally ordered for any
-        # monotone boundary list, so a grid that no longer describes the data costs balance
-        # and can never cost a row or an ordering (see `dist/sort_boundaries.py`). The
-        # *grids* persist rather than the boundaries because the bucket count moves between
-        # runs, so a stored boundary list would be the wrong length.
-        # WHICH relation and WHICH type: a bare-scan `map_ir` is a positional source id with
-        # no schema, so every single-source sort in the process hashed alike and shared one
-        # grid — a wrong-typed one raises in the range partitioner, and a wrong-relation one
-        # silently puts the whole input in a single bucket. See
-        # `dist/sort_boundaries.sort_shape_key`. `expect_strings` re-checks on load, so an
-        # entry written under the old colliding digest re-samples instead of raising.
-        key_kind = sort_grid_kind(sources[sid], key_name)
-        shape_key = sort_shape_key(map_ir, key_name, sort_key_identity(sources[sid], key_name))
-        grids = load_learned_grids(shape_key, key_kind)
-        if grids is None:
-            grids = gather_with_backups(
+            return gather_with_backups(
                 [_sample_for(w) for w in range(len(partitions))],
                 _sample_for,
                 pol,
                 stage="sort.sample",
             )
-            persist_grids(shape_key, grids)
-        # Boundaries must cut into exactly `n_buckets` ranges, so size the split by the
-        # actual reducer count — NOT `workers`. `shuffle_partitions` can trim the reducer
-        # count below the mapper fan-out (the `max_shuffle_partitions` cap, the learned
-        # fan-out), and `merge_boundaries(grids, workers)` would then emit up to `workers-1`
-        # boundaries — more than `n_buckets-1` — routing rows into bucket ids past the last
-        # bucket and panicking the range partitioner. (The out-of-core sort already uses
-        # `n_buckets` here.)
-        boundaries = merge_boundaries(grids, n_buckets)
 
-        # A range partition must keep equal keys together, so one dominant value pins its
-        # share of the rows on a single reducer however wide the shuffle is — the busiest
-        # bucket simply stops shrinking as workers are added. `plan_hot_split` gives that
-        # value a bucket of its own and spreads it over `subs` of them, one per contiguous
-        # run of mappers, which is sound precisely because those rows all tie *on the whole
-        # sort key* — true only for a single-key sort, hence `single_key`. `None` when there
-        # is no such value, and then nothing below changes.
-        split = plan_hot_split(
-            grids, boundaries, n_buckets, nulls_first, desc, single_key=len(sort.keys) == 1
-        )
-        if split is not None:
-            boundaries, n_buckets, hot_bucket, subs = split
-            n_physical = n_buckets + subs - 1
-        else:
-            hot_bucket, subs, n_physical = -1, 0, n_buckets
+        split, _learned = plan_sort_split(sort, map_ir, sources[sid], n_buckets, sample)
+        n_physical = split.n_physical
 
         # MAP: range-partition each split by the boundaries, one IPC file per bucket.
         def _range_for(w: int):
             return _range_task.remote(
-                map_ir,
-                key_name,
-                boundaries,
-                n_buckets,
-                nulls_first,
-                desc,
-                partitions[w],
-                work_dir,
-                w,
-                cfg_json,
-                hot_bucket,
-                subs,
-                len(partitions),
+                map_ir, split, partitions[w], work_dir, w, cfg_json, len(partitions)
             )
 
         map_results = gather_with_backups(
@@ -253,7 +190,7 @@ def _distributed_sort(
         # of what a distributed sort actually costs in memory, and the memory model that
         # decides spilling is fit from exactly these rows. Neither phase is recorded until
         # both have finished: the mappers of a stage whose reduce failed are survivors.
-        record_worker_metrics(hub, (m for _paths, m in map_results), metrics_out)
+        record_worker_metrics(hub, (m for _paths, docs in map_results for m in docs), metrics_out)
         record_worker_metrics(hub, (m for _path, _rows, m in reduce_results), metrics_out)
 
         # Leading-key order (reversed for a descending sort) — each bucket is globally
@@ -443,53 +380,30 @@ def _topn_task(local_ir, merge_ir, part_path, work_dir, task_id, engine_config):
     return write_ipc(top, _os.path.join(work_dir, f"topn_{task_id}.arrow"))
 
 
-def _sample_task(map_ir, key_name, probs, part_path, engine_config):
+def _sample_task(map_ir, key_name, probs, part_path, engine_config, within=None):
     nat = engine()
-    from batcher.dist.executors.partition_io import read_partition, sample_key_grid
+    from batcher.dist.executors.partition_io import read_partition
+    from batcher.dist.executors.partition_io.sort_split import sample_partition
 
     rows = nat.execute_plan(map_ir, [read_partition(part_path)], engine_config)
-    n = sum(b.num_rows for b in rows)
-    if n == 0:
-        return ([], 0)
-    return (sample_key_grid(rows, key_name, list(probs)), n)
+    return sample_partition(rows, key_name, probs, within)
 
 
-def _range_task(
-    map_ir,
-    key_name,
-    boundaries,
-    n_buckets,
-    nulls_first,
-    desc,
-    part_path,
-    work_dir,
-    mapper_id,
-    engine_config,
-    hot_bucket=-1,
-    subs=0,
-    n_mappers=1,
-):
+def _range_task(map_ir, split, part_path, work_dir, mapper_id, engine_config, n_mappers=1):
     import os as _os
 
-    from batcher.dist.executors.partition_io import (
-        bucketize,
-        hot_sub_bucket,
-        read_partition,
-        split_hot_bucket,
-    )
-    from batcher.dist.executors.ray_runtime import execute_metered
+    from batcher.dist.executors.partition_io import iter_partition, streaming_divide
+    from batcher.dist.executors.ray_runtime.metering import metered_runner
     from batcher.dist.shuffle_io import write_ipc
 
-    rows, metrics_json = execute_metered(map_ir, [read_partition(part_path)], engine_config)
-    schema = rows[0].schema if rows else pa.schema([])
-    buckets = bucketize(rows, key_name, boundaries, n_buckets, nulls_first, desc)
-    if hot_bucket >= 0 and subs > 1:
-        # This mapper's share of the dominant value goes to exactly one sub-bucket, chosen
-        # by mapper id so the driver's ordered concatenation still reads them in mapper
-        # order — every row here ties on the key, so that order is the whole contract.
-        buckets = split_hot_bucket(
-            buckets, hot_bucket, subs, hot_sub_bucket(mapper_id, n_mappers, subs, desc)
-        )
+    run, metrics = metered_runner(map_ir, engine_config)
+    buckets, schema = streaming_divide(
+        run,
+        lambda rows: split.divide(rows, mapper_id, n_mappers),
+        iter_partition(part_path),
+        split.n_physical,
+    )
+    schema = schema or pa.schema([])
     n_buckets = len(buckets)
     paths = []
     for r in range(n_buckets):
@@ -500,7 +414,7 @@ def _range_task(
         batches = buckets[r] or [pa.RecordBatch.from_pylist([], schema=schema)]
         write_ipc(batches, path)
         paths.append(path)
-    return paths, metrics_json
+    return paths, metrics
 
 
 def _sort_reduce_task(sort_ir, input_paths, work_dir, reducer_id, engine_config):

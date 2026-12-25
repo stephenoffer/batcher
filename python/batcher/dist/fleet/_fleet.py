@@ -29,6 +29,14 @@ import logging
 import threading
 
 from batcher._internal.logging import get_logger, log_kv, note_suppressed
+from batcher.dist.fleet.auth import secured_as_configured, shuffle_security
+from batcher.dist.fleet.liveness import (
+    PROBE_TIMEOUT_S,
+    _any_actor_alive,
+    _fleet_is_too_thin,
+    _from_this_session,
+    _session_fleet_alive,
+)
 from batcher.dist.fleet.plan_id import active_query_scopes, adopt_plan_id, query_shuffle_scope
 from batcher.dist.fleet.spawn import (
     _spawn_fleet_with_addrs,
@@ -86,7 +94,17 @@ class ShuffleFleet:
     teardown point — the adaptive loop calls it once, in its `finally`.
     """
 
-    __slots__ = ("actors", "addrs", "cfg_json", "credits", "num_cpus", "pg", "plan_id", "session")
+    __slots__ = (
+        "actors",
+        "addrs",
+        "cfg_json",
+        "credits",
+        "num_cpus",
+        "pg",
+        "plan_id",
+        "security",
+        "session",
+    )
 
     def __init__(
         self,
@@ -117,6 +135,9 @@ class ShuffleFleet:
         # placement group names a reservation the new cluster never had, and a stage placed
         # into it sits in Ray's infeasible queue forever. See `_from_this_session`.
         self.session = session
+        # What its servers demand and present, fixed for as long as they live. A query
+        # configured otherwise may not borrow them; see `auth.secured_as_configured`.
+        self.security = shuffle_security()
 
     @property
     def workers(self) -> int:
@@ -129,9 +150,15 @@ class ShuffleFleet:
         from batcher.dist.flight_worker import new_plan_id
 
         plan_id = new_plan_id()
+        from batcher.dist.executors.ray_runtime.policies import node_ledger
         from batcher.dist.executors.ray_runtime.scheduling import ray_session_key
 
         actors, pg, addrs = _spawn_fleet_with_addrs(workers, credits, cfg_json, plan_id)
+        # The ledger knows workers by their index in the fleet. These are other processes,
+        # usually on other machines, and must not inherit the last fleet's quarantine.
+        ledger = node_ledger()
+        if ledger is not None:
+            ledger.reset()
         return cls(
             actors, pg, addrs, credits, cfg_json, plan_id, _wanted_grant(), ray_session_key()
         )
@@ -193,64 +220,6 @@ def _wanted_grant() -> float:
         return 0.0
 
 
-#: How much thinner than the current sizing a cached fleet may be before it is respawned.
-#:
-#: A cached fleet is normally kept: respawning costs 1-2s and the whole point of the session
-#: fleet is to skip that. But `dist.executor._placeable_grant` sizes the grant from *free*
-#: capacity so the gang can be placed, and when a query's own map tasks (or the previous
-#: fleet) already hold the cores it thins all the way to one core per worker. That fleet then
-#: occupies the cluster, so the next sizing sees no free capacity either and thins again —
-#: and because `_acquire_session_fleet` only ever respawned a fleet that was too *narrow*, a
-#: 175-worker one-core fleet is never narrower than a 16-worker request and the process stays
-#: on one-core workers for the rest of its life. Measured: TPC-H sf10 distributed went from
-#: 27s for all 22 queries to over 20 minutes reaching q9.
-#:
-#: Half is deliberately loose. The comparison is against a grant that is itself derived from
-#: live capacity, so it wobbles by a core or two between queries for reasons that are not a
-#: pathology; respawning on that would trade the ratchet for churn. A factor of two only
-#: fires on the collapse this exists to catch.
-_FLEET_THINNESS_TOLERANCE = 0.5
-
-
-def _fleet_is_too_thin(fleet: ShuffleFleet, wanted: float) -> bool:
-    """Whether `fleet`'s per-worker grant has collapsed far below what this query wants.
-
-    Both figures must be known and positive: a fleet spawned before the grant was recorded,
-    or a query with no envelope, is left alone rather than respawned on a guess.
-    """
-    return bool(
-        fleet.num_cpus > 0 and wanted > 0 and fleet.num_cpus < wanted * _FLEET_THINNESS_TOLERANCE
-    )
-
-
-def _from_this_session(fleet: ShuffleFleet) -> bool:
-    """Whether `fleet` was spawned in the Ray session this driver is attached to now.
-
-    `False` only on positive evidence of a different session. A fleet whose session could
-    not be read at spawn keeps the behaviour it had before the stamp existed, and the
-    liveness ping in `_acquire_session_fleet` still guards it.
-    """
-    stamp = getattr(fleet, "session", None)  # a handle-shaped stand-in carries no stamp
-    if stamp is None:
-        return True
-    from batcher.dist.executors.ray_runtime.scheduling import ray_session_key
-
-    return stamp == ray_session_key()
-
-
-def _session_fleet_alive(fleet: ShuffleFleet) -> bool:
-    """Whether every actor in `fleet` is still reachable (cheap liveness ping)."""
-    import ray
-
-    if not fleet.actors:
-        return False
-    try:
-        ray.get([a.addr.remote() for a in fleet.actors], timeout=10.0)
-        return True
-    except Exception:
-        return False
-
-
 def _arm_idle_release(idle_s: float) -> None:
     """(Re)start the idle timer that tears down the session fleet after `idle_s`."""
     global _SESSION_TIMER
@@ -297,7 +266,8 @@ def _regrant_fleet(fleet: ShuffleFleet, credits: int, cfg_json: str) -> None:
     from batcher.dist.flight_worker import _slot_engine_configs
 
     cfgs = _slot_engine_configs(current_envelope(), len(fleet.actors), cfg_json, bool(fleet.pg))
-    ray.get([a.set_grant.remote(credits, cfgs[i]) for i, a in enumerate(fleet.actors)])
+    refs = [a.set_grant.remote(credits, cfgs[i]) for i, a in enumerate(fleet.actors)]
+    ray.get(refs, timeout=PROBE_TIMEOUT_S)
     fleet.credits = credits
     fleet.cfg_json = cfg_json
 
@@ -385,7 +355,8 @@ def _acquire_session_fleet(workers: int, credits: int, cfg_json: str) -> Shuffle
     `_regrant_fleet` prevents between queries, now mid-flight. The arriving query runs
     under the incumbent's grant: a scheduling degradation, never a wrong answer.
 
-    A fleet whose actors died (preemption) is torn down and respawned transparently.
+    A fleet that lost an actor (preemption) is torn down and respawned transparently when
+    nobody else is using it, and used as it is, minus that worker, when somebody is.
 
     Takes a **lease** on the fleet: the idle timer is cancelled for as long as any
     operator holds one, and re-armed only by the matching `release_session_lease`. The
@@ -394,6 +365,15 @@ def _acquire_session_fleet(workers: int, credits: int, cfg_json: str) -> Shuffle
     global _SESSION, _SESSION_LEASES, _SESSION_TIMER
 
     with _SESSION_LOCK:
+        # First, because it can refuse: past this point the fleet is no longer set to idle out.
+        if (
+            _SESSION is not None
+            and _from_this_session(_SESSION)
+            and not secured_as_configured(_SESSION.security, _session_fleet_resizable())
+        ):
+            with contextlib.suppress(Exception):
+                _SESSION.cleanup()
+            _SESSION = None
         # In use ⇒ not idle. Stop any pending teardown before handing the fleet out.
         if _SESSION_TIMER is not None:
             _SESSION_TIMER.cancel()
@@ -402,7 +382,14 @@ def _acquire_session_fleet(workers: int, credits: int, cfg_json: str) -> Shuffle
             # Spawned on a cluster this driver has since left. Dropped, not cleaned up: its
             # actor handles and placement group belong to that cluster, not this one.
             _SESSION = None
-        if _SESSION is not None and not _session_fleet_alive(_SESSION):
+        # A leased fleet with survivors is kept: tearing it down over one dead actor killed the
+        # shuffle another query was running on it, and anything a stage had published there.
+        # The arriving query's own barriers place around the dead worker.
+        if (
+            _SESSION is not None
+            and not _session_fleet_alive(_SESSION)
+            and (_session_fleet_resizable() or not _any_actor_alive(_SESSION))
+        ):
             with contextlib.suppress(Exception):
                 _SESSION.cleanup()
             _SESSION = None
@@ -451,6 +438,8 @@ def borrow_warm_session_fleet() -> list | None:
     with _SESSION_LOCK:
         if _SESSION is None or not _from_this_session(_SESSION) or _FLEET.get() is not None:
             return None
+        if _SESSION.security != shuffle_security():
+            return None  # secured for another query's config; run as plain tasks instead
         if _SESSION_TIMER is not None:
             _SESSION_TIMER.cancel()
             _SESSION_TIMER = None
@@ -747,7 +736,9 @@ def acquire_fleet(workers: int, credits: int, cfg_json: str):
         return session.actors, session.pg, session.addrs, session.workers, False
 
     actors, pg, addrs = _spawn_fleet_with_addrs(workers, credits, cfg_json)
-    return actors, pg, addrs, workers, True
+    # The width it got, not the width it asked for: a spawn may drop stragglers, and callers
+    # index the actors by worker id.
+    return actors, pg, addrs, len(actors), True
 
 
 def borrows_session_fleet() -> bool:

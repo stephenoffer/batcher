@@ -22,6 +22,7 @@ import batcher.dist.fleet._fleet as _fleet
 import batcher.dist.fleet.plan_id as plan_id_mod
 import batcher.dist.fleet.query as query_mod
 from batcher.dist import flight_worker as fw
+from batcher.dist.fleet.auth import shuffle_security
 from batcher.dist.fleet.plan_id import query_plan_id, query_shuffle_scope
 
 
@@ -39,6 +40,7 @@ class _FakeFleet:
         # 0.0 meaning "not recorded", which that check reads as "leave the fleet alone" — the
         # behaviour every test here assumes, since none of them is about respawn-on-collapse.
         self.num_cpus = num_cpus
+        self.security = shuffle_security()  # the active config's, as at a real spawn
 
     @property
     def workers(self) -> int:

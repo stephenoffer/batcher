@@ -82,7 +82,8 @@ def _run(*, n_buckets, workers, reduce_fn, republish_fn=lambda t, s: None, dead=
         workers=workers,
         actors=[_Actor(i) for i in range(workers)],
         remote_reduce=reduce_fn,
-        republish=republish_fn,
+        # A republish launches a task and returns its ref; the ref resolves to the new address.
+        republish=lambda t, s: (republish_fn(t, s), lambda: f"addr-{t}")[1],
         dead=dead,
     )
 

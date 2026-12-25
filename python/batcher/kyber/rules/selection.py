@@ -282,7 +282,7 @@ def _admissible_arms(
 
     **Broadcast is withheld by the same rule, from the other end.** It cannot win on a
     build side far over `broadcast_max_bytes`: the executor's own measured re-check
-    (`dist.flight_broadcast._materialize_build_side`) declines the strategy and the join
+    (`dist.flight_broadcast.materialize_build_side`) declines the strategy and the join
     falls back to the co-partition shuffle, so the arm's whole contribution is the driver
     work spent finding that out. Measured on TPC-H sf100 `lineitem ⋈ orders` over 8
     workers, where the build is ~3 GB against a 140 MiB budget: the exploring run took
