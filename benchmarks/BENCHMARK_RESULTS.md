@@ -1,6 +1,31 @@
 # Batcher CPU benchmark results
 
-## Whether the CPU figures can be believed: overlap, the learning loop, and workers (2026-12-23, latest)
+## Where a distributed query's CPU goes, and how much of it the query reports (2026-12-24, latest)
+
+`benchmarks/cluster/cpu_attribution.py` reads every process's CPU clock on every node while a query runs and adds it up by the Ray task or actor the process was running. A query should report what its workers used. Three rounds each on `dist4` (four 16-CPU workers) over 200M rows; the figure is the round that started the fewest new workers:
+
+| Query | Shuffle | Before: reported / used | After: reported / used by its workers |
+|---|---|---|---|
+| group-by | Flight | 20.73 / 20.88 CPU-s | 18.87 / 18.93 CPU-s |
+| sort | Flight | 4.08 / 4.21 | 4.11 / 4.12 |
+| join | Flight | 2.39 / 2.60 | 11.60 / 12.50 |
+| class UDF, then group-by | Flight | not run | 3.55 / 3.60 |
+| group-by | disk | 0.01 / 19.79 | 16.68 / 16.84 |
+| sort | disk | 2.09 / 19.19 | 3.78 / 3.95 |
+| join | disk | 2.35 / 2.57 | 11.13 / 11.86 |
+| class UDF, then group-by | disk | not run | 3.61 / 3.63 |
+
+Before is `ee95856e` (`prodjob_ay4f6jzfjdy27pbpkzgi39elcs`), after is `cf098ee1` (`prodjob_x1f5bf6ax37y47kz52wjisaeus`). Compare the ratios, not the columns: "before" is an earlier version of the script, with one round, the driver included in "used", and a different join. What moved is the disk shuffle, whose tasks reported only the sub-plans they metered.
+
+A query leaves out worker start-up and the driver. Start-up is large on the disk shuffle: every round of the disk join spent about 71 CPU-seconds starting workers for 12 of work. On one 64-CPU node with a Ray that never retires idle workers, it spent 0.3 (`prodjob_j9s4eji59tep637ed5nf4kdmpe`), so the workers are being retired and started again. No query's figure shows that cost.
+
+**On GPUs the same script fails its 90% mark on three of six queries, and none is unreported task work.** On `gpu4` (four A10Gs, `prodjob_2zvynsbleire1f9xr8lwkv95fw`, `5a1a2469` with uncommitted benchmark changes) the Flight join read 85% with 19 CPU-seconds of worker start-up beside it, the device group-by 0.23 of 0.27, and the device join 0.30 of 1.31. The device figures were checked by logging each task's own CPU clock at entry and exit over five runs (`prodjob_7an1ka7b8bgezty56rrdzid9dz`): the warm joins' tasks used 0.304 to 0.308 and the query reported 0.305 to 0.309, and the first group-by's used 39.81 against 39.83. The rest is spent outside the tasks, by idle Ray processes and in clean-up after a task returns (0.2 to 0.3 seconds, now and then). Device queries this short are not worth holding to a percentage.
+
+**The recorded `gpu_shadow_verify=True` run.** `gpu4`, `cudf-cu13` 26.08.01, `5a1a2469`, over 20M rows: a filtered projection, a group-by, a join with a group-by, a union with a group-by and a sort each ran on a device, with nothing declined. Each result equalled the single-node CPU engine's, column types included, and each query reported its CPU (`prodjob_ktz2a4kq9hgjffnng1tslj7lx6`). `dist/gpu/` and `core/gpu_plan/` have not changed since.
+
+To reproduce, write the source as below and run `python benchmarks/cluster/cpu_attribution.py` on `dist4`, or with `--device` and `--pip cudf-cu13==26.8.1` on `gpu4`.
+
+## Whether the CPU figures can be believed: overlap, the learning loop, and workers (2026-12-23)
 
 An audit of the measurements the adaptive code reads. "Before" is `bd0e1517`; "after" is the hardware-measurement change on top of it. `benchmarks/internals/measurement_trust.py` is new and exits non-zero when a check fails. `single64` is a 64-CPU Xeon 8375C whose cgroup grants 45 cores (`cpu.max` `45000000 1000000`), which is why the engine reports 45.
 
@@ -28,7 +53,7 @@ A streaming execution shorter than 10 ms is not learned from, because start-up i
 | 30,000,000 | 9.70 | 0.696 |
 | 100,000,000 | 28.25 | 0.777 |
 
-The distributed figure is still about half the sampled one. The sample covers everything on the nodes, Ray included, and nothing here separates that from engine work that goes unreported. Disk-shuffle and plain Ray task routes report only the sub-plans they meter.
+The distributed figure is about half the sampled one because the sample covers everything on the nodes, Ray included. The section above separates the two, process by process.
 
 The same script asks whether a run of busy queries makes Batcher cut its own fan-out through the load average. It did not in either build: 75 s of back-to-back group-bys held 28 cores busy, `reduced_core_budget()` stayed `None`, and the load per host core peaked at 0.44. That covers one query at a time on a quiet node and nothing else.
 
