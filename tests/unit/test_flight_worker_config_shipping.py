@@ -132,7 +132,7 @@ def test_spawn_ships_the_drivers_active_config(monkeypatch) -> None:
 
     monkeypatch.setattr(fw, "_FlightWorker", _Handle())
     monkeypatch.setattr(rt, "current_envelope", lambda: None)
-    monkeypatch.setattr(rt, "create_worker_placement", lambda *_a: None)
+    monkeypatch.setattr(rt, "create_worker_placement", lambda *_a, **_k: None)
     monkeypatch.setattr(rt, "fleet_actor_options", lambda _pg, n: [{}] * n)
     monkeypatch.setattr(fw, "_slot_engine_configs", lambda _env, n, cfg, _pg: [cfg] * n)
 

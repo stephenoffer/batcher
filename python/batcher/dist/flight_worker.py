@@ -1901,7 +1901,7 @@ def spawn_flight_workers(workers: int, credits: int, cfg_json: str, plan_id: int
         ceiling = ResourceManager().credit_window_ceiling(channels=max(1, workers))
 
     env = current_envelope()
-    pg = create_worker_placement(workers, env)
+    pg = create_worker_placement(workers, env, reserve_one=True)
     # Resolve the fleet-uniform actor options once (they read the live topology), then vary
     # only the per-bundle index — so spawning W workers is O(W), not O(W x nodes).
     opts = fleet_actor_options(pg, workers)

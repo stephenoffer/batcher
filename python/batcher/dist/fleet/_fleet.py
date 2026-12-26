@@ -150,8 +150,13 @@ class ShuffleFleet:
         from batcher.dist.flight_worker import new_plan_id
 
         plan_id = new_plan_id()
+        from batcher.dist.executors.map import release_pools_blocking_tasks
         from batcher.dist.executors.ray_runtime.policies import node_ledger
         from batcher.dist.executors.ray_runtime.scheduling import ray_session_key
+
+        # Placed whole or not at all, so an idle warm actor pool would hold it up until it
+        # timed out.
+        release_pools_blocking_tasks(_wanted_grant() or 1.0, workers)
 
         actors, pg, addrs = _spawn_fleet_with_addrs(workers, credits, cfg_json, plan_id)
         # The ledger knows workers by their index in the fleet. These are other processes,

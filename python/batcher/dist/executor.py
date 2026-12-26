@@ -408,8 +408,16 @@ def execute_distributed(
         # so snapshot the topology once for the whole placement/transport/shuffle phase
         # instead of paying a fresh `ray.nodes()` RPC at each of its ~5 read sites — the
         # O(nodes)-per-read amplification that bites at thousands of nodes.
+        from batcher.core.udf import has_map_batches
+        from batcher.dist.executors.map import release_pools_blocking_tasks
+        from batcher.dist.fleet import held_placement_group
+
         with topology_scope(), task_costs(metrics_out):
             transport = resolve_transport(transport, workers)
+            if _has_breaker(plan) and not has_map_batches(plan) and held_placement_group() is None:
+                # Only a shuffle places a fleet. A map stage makes its own room, and may want
+                # the very pool it would lose.
+                release_pools_blocking_tasks(num_cpus, workers)
             return _dispatch(
                 plan,
                 sources,
@@ -1979,6 +1987,7 @@ def _dispatch(
             from batcher.config import active_config
 
             if active_config().distributed.stream_inference:
+                from batcher.dist.executors.map import overlap_blocked_by_fleet
                 from batcher.dist.executors.plan_analysis import split_into_resource_stages
                 from batcher.dist.streaming.pipeline.driver import fold_leading_scan
 
@@ -1987,12 +1996,10 @@ def _dispatch(
                 # the scan folds and two when it does not, and only the two-stage form has an
                 # overlap to win. See `fold_leading_scan` for what the fleet shape has to do
                 # with it.
-                if (
-                    split_into_resource_stages(
-                        plan, fold_leading_scan=fold_leading_scan(plan, workers)
-                    )
-                    is not None
-                ):
+                stages = split_into_resource_stages(
+                    plan, fold_leading_scan=fold_leading_scan(plan, workers)
+                )
+                if stages is not None and not overlap_blocked_by_fleet(stages):
                     from batcher.dist.streaming import stream_distributed_pipeline
 
                     return stream_distributed_pipeline(plan, sources, workers, hub)

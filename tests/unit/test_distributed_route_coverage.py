@@ -234,8 +234,10 @@ def route(monkeypatch):
 
         return fn
 
-    for mod_path, attr in _ROUTES:
-        mod = importlib.import_module(mod_path)
+    # Every module first. One imported while its neighbour is patched binds the stub by name
+    # and keeps it after the test, so a later real `distinct` in the process ran a stub.
+    routes = [(importlib.import_module(mod_path), attr) for mod_path, attr in _ROUTES]
+    for mod, attr in routes:
         monkeypatch.setattr(mod, attr, stub(attr), raising=False)
     # `executor` binds `_single_node` at import, so the module attribute must be patched too.
     monkeypatch.setattr(dex, "_single_node", stub("_single_node"), raising=False)

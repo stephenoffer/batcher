@@ -476,7 +476,7 @@ def split_into_resource_stages(
 def requires_staging(plan: LogicalPlan) -> bool:
     """Whether distributing `plan` in one shot is impossible, but staging it would work.
 
-    Two shapes qualify, both because a single-shot executor would have to run a subplan
+    Three shapes qualify, all because a single-shot executor would have to run a subplan
     **once per partition**, which is only sound for a map-only (breaker-free) subplan:
 
     1. *A join whose operand spans two sources* — every 3+-table (star/snowflake) query. The
@@ -486,6 +486,8 @@ def requires_staging(plan: LogicalPlan) -> bool:
        inner plan to every worker as a "map prefix"; a `Limit` then keeps `limit` rows **per
        partition** and a nested `Aggregate` produces per-partition partial groups the outer
        aggregate re-aggregates. Both silently return wrong answers, not errors.
+    3. *A `map_batches` above a breaker* — `sort(...).map_batches(f)`. The map executor ships
+       its whole input plan to each worker, as those two do.
 
     Staged, the lowest breaker runs distributed on its own, its result is materialized, and
     the operator above it then sees a breaker-free scan — which is exactly the contract each
@@ -506,6 +508,8 @@ def requires_staging(plan: LogicalPlan) -> bool:
             return True
     elif isinstance(plan, Window) and _has_breaker(plan.input):
         return True  # `Window` is not a `_split_at` pass-through, so nothing carries it up
+    elif isinstance(plan, MapBatches) and _has_breaker(plan.input):
+        return True
     return any(
         requires_staging(child)
         for child in _child_plans(plan)  # a breaker nested under any operator counts

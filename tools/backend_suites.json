@@ -59,6 +59,7 @@
     "tests/integration/test_distributed_merge.py",
     "tests/integration/test_distributed_no_materialize.py",
     "tests/integration/test_distributed_partition_aligned.py",
+    "tests/integration/test_distributed_python_over_breaker.py",
     "tests/integration/test_distributed_read_after_overwrite.py",
     "tests/integration/test_distributed_sample_and_range_join.py",
     "tests/integration/test_distributed_scheduling.py",

@@ -34,6 +34,19 @@ images = decode_frames(history, cameras[0], size=(224, 224), window=2)
 
 With `fps=`, the offsets are in seconds, the way LeRobot writes its `delta_timestamps`.
 
+### Decode on a cluster
+
+Pass `distributed=True` to `collect`, `iter_batches` or a write. The windows are cut first, and with `collect` or a write the workers then decode them. A write streams each worker's frames into its own file, so neither the driver nor a worker holds the decoded dataset:
+
+```python
+# docs: skip
+images.write.parquet("s3://<your-bucket>/decoded", distributed=True)
+```
+
+`iter_batches(distributed=True)` cuts the windows on the workers and decodes on the machine that is reading, a few batches at a time. That suits a training loop that has its own cores. To decode on the workers instead, write first and read the frames back.
+
+With `collect`, a worker reads whole Parquet row groups, so steps stored in one file with one row group are all decoded by one worker. A window or a sort before `decode_frames` divides the rows again: `steps.sort("index")` keeps the recorded order and spreads the decoding.
+
 If you train on the same episodes for many epochs, decode once and write the result to local disk with `images.write.parquet(...)`. Pixels are far larger than the video they came from: 224 by 224 RGB is 147 KiB a frame before compression.
 
 ## Scale states and actions

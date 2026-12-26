@@ -19,9 +19,9 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
-from batcher.api.terminal.map_stream import stream_windowed
 from batcher.api.terminal.stream.pipeline import _window_latency
 from batcher.config import Config, config_context
+from batcher.core.streaming.windows import stream_windowed
 from batcher.io.source import InMemorySource
 
 _SCHEMA = pa.schema([("v", pa.int64())])

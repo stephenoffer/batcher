@@ -32529,3 +32529,34 @@ engine versions, dirty tree on `99ea3da0`, job `prodjob_msb4t8rkqkrmd1f4rrp1vvtx
 | scan, 1M messages | 986 / 1,047 ms | 1,024 / 995 ms | `mcap` 3,901 / 3,834 ms |
 | decode | 951 / 1,005 ms | 967 / 990 ms | `mcap_ros2` 9,335 / 8,980 ms |
 | sync, 2M frames to 20M readings | 53 / 51 ms | 52 / 52 ms | DuckDB 358 / 357 ms, Polars 575 / 565 ms |
+
+### Camera frames on a cluster: Python stages above a sort or a window
+
+A correctness run rather than a comparison, on Anyscale `dist4` (four worker machines, release engine,
+dirty tree of the change that adds this entry), job `prodjob_syeswautkdz6g9cek9fkg1mq3i`. The input is the
+public LeRobot dataset `lerobot/utokyo_xarm_pick_and_place`, 7,490 steps with three cameras. Each result
+is compared with one node's: the same rows, the same order where the query fixes one, and no decoded
+frame that differs. Times are one run each and include starting the workers.
+
+| query | `collect` | `iter_batches` | write, 4 files | machines that decoded, for `collect` |
+|---|---:|---:|---:|---:|
+| 7,490 steps in recorded order | 43.5 s | 15.6 s | 23.7 s | 1 |
+| 3,000 steps after a sort | 11.4 s | 29.0 s | 12.5 s | 4 |
+| 7,490 steps with a 3-frame history, one camera | 6.1 s | 8.0 s | 12.0 s | 4 |
+
+The first row stays on one machine because the steps are one Parquet file with one row group.
+`iter_batches` decoded on one machine in all three, and the writes used four.
+
+Stages of load-once classes over a sort, without video:
+
+| query | time |
+|---|---:|
+| one stage | 2.7 s |
+| an aggregate above it | 1.6 s |
+| its write | 2.2 s |
+| two stages in a row | 2.8 s |
+| a plain `map_batches` straight after | 1.5 s |
+
+Before this change the stage and its write were refused with an error, and the aggregate waited forever:
+the sort's rows stay on the shuffle workers, which held every core that the stage's actors were waiting
+for. The actors are now placed in the room those workers leave free.

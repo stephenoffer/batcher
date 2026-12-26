@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1692 Python modules across 241 packages and 372 Rust files across 14 crates.
+Covering 1695 Python modules across 241 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -446,11 +446,11 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1664 | Terminal/materialization operations for `Dataset`. |
-| `distributed_stream.py` | 137 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
+| `core.py` | 1709 | Terminal/materialization operations for `Dataset`. |
+| `distributed_stream.py` | 169 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
 | `event_log.py` | 739 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
-| `map_stream.py` | 209 | Windowed streaming helpers for `map_batches` (UDF) pipelines. |
+| `map_stream.py` | 70 | Folding and typing an already-mapped `map_batches` stream (control plane, `api`). |
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
 | `preview.py` | 198 | Render a small result as a readable table for `Dataset.show`. |
 | `profile.py` | 572 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
@@ -507,9 +507,10 @@ Streaming terminal path for `Dataset.iter_batches` — package façade.
 | module | lines | what it is |
 |---|---|---|
 | `bounded.py` | 180 | The shapes whose bounded-memory streaming driver is a running fold over the stream. |
-| `dispatch.py` | 539 | Streaming-strategy selection for `Dataset.iter_batches` (control plane, `api`). |
+| `dispatch.py` | 532 | Streaming-strategy selection for `Dataset.iter_batches` (control plane, `api`). |
 | `multiplex.py` | 113 | Readiness-based merging of several streams, so an idle one cannot stall the rest. |
-| `pipeline.py` | 266 | How a streaming strategy is *driven*, once `dispatch` has chosen one. |
+| `pipeline.py` | 271 | How a streaming strategy is *driven*, once `dispatch` has chosen one. |
+| `python_tail.py` | 121 | A Python stage above a breaker: run the breaker, then feed the stage its output. |
 | `rebatch.py` | 99 | The exact output-shape contract for `iter_batches`: how many rows, in what chunks. |
 | `session.py` | 246 | The streaming session window — sessions whose end you only learn by waiting. |
 | `static_join.py` | 212 | The stream-static join — enrich a stream from a table that does not move. |
@@ -998,7 +999,7 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3497 | The distributed executor — the dispatcher. |
+| `executor.py` | 3504 | The distributed executor — the dispatcher. |
 | `flight_aggregate.py` | 968 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
 | `flight_broadcast.py` | 718 | Broadcast (replicated build side) join on the Flight transport — no exchange. |
 | `flight_join.py` | 552 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
@@ -1028,13 +1029,13 @@ Per-operator distributed executor implementations.
 | `distinct.py` | 197 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 231 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3583 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
-| `plan_analysis.py` | 663 | Plan-shape analysis for the distributed dispatcher. |
+| `map.py` | 3832 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `plan_analysis.py` | 665 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 705 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 154 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
 | `window.py` | 60 | Distributed window functions over a disk Arrow-IPC shuffle. |
-| `write.py` | 836 | Distributed write — parallel data-file writers + one driver-side commit. |
+| `write.py` | 795 | Distributed write — parallel data-file writers + one driver-side commit. |
 
 ### `batcher/dist/executors/aligned/` — 4 · backend
 
@@ -1066,6 +1067,7 @@ Partitioning for the distributed operators — by *source split* and by *key ran
 | `key_bloom.py` | 172 | Pruning a shuffle join's probe side by the keys its build side holds. |
 | `ranges.py` | 641 | Range partitioning: split rows by *value* into globally ordered buckets. |
 | `shard_sizing.py` | 98 | How many shards a distributed write is cut into, which is how many files it leaves. |
+| `shard_stream.py` | 92 | Writing one shard of a distributed write as its rows arrive. |
 | `sort_split.py` | 238 | Where a distributed sort cuts its rows: one decision, used by both shuffle transports. |
 
 ### `batcher/dist/executors/ray_runtime/` — 4 · backend
@@ -1086,7 +1088,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `reduce.py` | 683 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
 | `reducers.py` | 407 | How finely a shuffle divides its work — on both sides of the exchange. |
 | `scaling.py` | 799 | What the live cluster is, and what of it a query may use. |
-| `scheduling.py` | 819 | The metadata-driven scheduling envelope and placement-group machinery. |
+| `scheduling.py` | 825 | The metadata-driven scheduling envelope and placement-group machinery. |
 | `stage_cpu.py` | 171 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
 | `task_cost.py` | 258 | What a Ray task's process spent, reported beside whatever the task returns. |
 | `trace.py` | 198 | Why this query got the fan-out it got. |
@@ -1132,7 +1134,7 @@ The query-lifetime shuffle fleet and the partitioned intermediate it produces.
 
 | module | lines | what it is |
 |---|---|---|
-| `_fleet.py` | 795 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
+| `_fleet.py` | 800 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
 | `auth.py` | 106 | The secret a shuffle fleet's Flight servers demand, decided on the driver. |
 | `endpoint.py` | 294 | How an actor's Flight server binds and how its fetches dial, decided once on the driver. |
 | `eviction.py` | 145 | Free a finished query's shuffle buckets, so a reused fleet does not grow without bound. |
@@ -1241,7 +1243,7 @@ The distributed streaming heterogeneous inference pipeline (the GPU-feeding moat
 
 | module | lines | what it is |
 |---|---|---|
-| `driver.py` | 529 | Build the stage pools of a streaming inference pipeline and run one query through them. |
+| `driver.py` | 533 | Build the stage pools of a streaming inference pipeline and run one query through them. |
 | `recovery.py` | 204 | Keeping a streamed pipeline's stage pools alive: probe, grow, replace, replay. |
 | `schedule.py` | 681 | The overlap loop: stream partitions through N stage pools, morsel by morsel. |
 
@@ -1870,6 +1872,7 @@ Streaming (incremental) aggregation and the bounded-memory operator drivers.
 | `drivers.py` | 651 | Bounded-memory drivers for a top-level operator over a streaming source. |
 | `keyed_state.py` | 451 | Arbitrary keyed state over a stream — the fold behind `transform_with_state`. |
 | `spill.py` | 227 | Cold windows of a streaming aggregate's state, held on disk instead of in memory. |
+| `windows.py` | 240 | Windowed streaming for `map_batches` (UDF) pipelines. |
 
 ### `batcher/core/streaming/folds/` — 3 · subsystem
 

@@ -50,6 +50,10 @@ shapes fall into three groups:
 - A top-level sort, join, or window over bounded sources streams from the out-of-core bucket
   pipeline. The input is consumed to disk first, and then the result is yielded one bounded
   bucket at a time. Memory stays bounded, but the first batch waits for the input.
+- A `map_batches` stage above one of those, such as a decode after a window, runs as the
+  breaker's result arrives. Each round it is handed only as many rows as its last output
+  showed will fit, so turning a path into pixels doesn't fill memory. A round never
+  holds less than one full batch per worker, counted in the largest `batch_size` you state.
 - Anything else materializes first. Over an unbounded source, a plan that can't stream raises
   `PlanError` rather than hanging.
 

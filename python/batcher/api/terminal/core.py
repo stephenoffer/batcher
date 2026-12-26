@@ -1029,6 +1029,68 @@ def _commit(
     return manifest
 
 
+def _write_distributed_pipeline(
+    plan: LogicalPlan,
+    sources: list[Source],
+    columns: list[str],
+    path: str,
+    fmt: str,
+    sink: Any,
+    sink_kwargs: dict[str, Any],
+    partition_by: list[str] | None,
+    num_workers: int | None,
+    *,
+    layout: FileLayout,
+    resume: bool,
+    auto_compact: bool,
+) -> WriteManifest:
+    """Write a breaker-free single-source plan, each worker writing its own rows.
+
+    Takes the arguments of `_write_distributed_breaker`, which is its counterpart for a plan
+    with a breaker at the top.
+
+    Returns:
+        The committed `WriteManifest`.
+    """
+    from batcher.dist import resolve_worker_fanout
+    from batcher.dist.executors.write import _distributed_write_plan
+
+    manifest = _distributed_write_plan(
+        plan,
+        sources,
+        path,
+        fmt,
+        sink_kwargs,
+        partition_by,
+        resolve_worker_fanout(num_workers),
+        layout=layout,
+        resume=resume,
+    )
+    # The schema is asked for after the write, cheapest source first. `_schema`'s last
+    # resort executes the plan under a zero-row limit, which for a `map_batches` stage builds
+    # the UDF on the driver: for a batch-inference write that loads the model there, which
+    # fails on a GPU-less head node or OOMs it on a large input before any row is written.
+    # The schema is needed only because a transactional sink creating a table cannot recover
+    # it from the data files (see `_commit`), and an empty result still writes one empty
+    # file with the right columns. The workers attach the schema they wrote, which answers
+    # both, except under `partition_by`, where the partition columns live in the path rather
+    # than in the file, so that case keeps the analysis.
+    out_schema = _declared_schema(plan, sources)
+    if out_schema is None and not partition_by:
+        out_schema = manifest.schema
+    if out_schema is None:
+        out_schema = _schema(plan, sources, columns)
+    # Every shard produced zero rows (a filter that matched nothing). Each worker
+    # correctly wrote no file, but the single-node path writes ONE empty file, so
+    # without this the distributed result is an absent path where single-node leaves a
+    # readable empty table — a `distributed != single-node` divergence that surfaces
+    # downstream as "path does not exist" rather than an empty read.
+    if not manifest.files and out_schema is not None:
+        empty = pa.Table.from_batches([], schema=out_schema)
+        manifest = WriteManifest(tuple(sink.write_partitioned(empty, path, file_index=0)))
+    return _commit(sink, manifest, path, fmt, out_schema, auto_compact=auto_compact)
+
+
 def _write_distributed_breaker(
     plan: LogicalPlan,
     sources: list[Source],
@@ -1254,44 +1316,27 @@ def _write(
         target_bytes_per_file=target_bytes_per_file,
     )
 
-    if distributed and len(sources) == 1 and is_streamable(plan):
-        from batcher.dist import resolve_worker_fanout
-        from batcher.dist.executors.write import _distributed_write_plan
+    # A Python stage above a breaker is written the same way: the breaker runs first and its
+    # output is the source the workers read, so decoded frames never reach the driver.
+    if distributed:
+        from batcher.api.terminal.stream.python_tail import staged_below_python
 
-        manifest = _distributed_write_plan(
-            plan,
-            sources,
-            path,
-            fmt,
-            sink_kwargs,
-            partition_by,
-            resolve_worker_fanout(num_workers),
-            layout=layout,
-            resume=resume,
-        )
-        # The schema is asked for after the write, cheapest source first. `_schema`'s last
-        # resort executes the plan under a zero-row limit, which for a `map_batches` stage builds
-        # the UDF on the driver: for a batch-inference write that loads the model there, which
-        # fails on a GPU-less head node or OOMs it on a large input before any row is written.
-        # The schema is needed only because a transactional sink creating a table cannot recover
-        # it from the data files (see `_commit`), and an empty result still writes one empty
-        # file with the right columns. The workers attach the schema they wrote, which answers
-        # both, except under `partition_by`, where the partition columns live in the path rather
-        # than in the file, so that case keeps the analysis.
-        out_schema = _declared_schema(plan, sources)
-        if out_schema is None and not partition_by:
-            out_schema = manifest.schema
-        if out_schema is None:
-            out_schema = _schema(plan, sources, columns)
-        # Every shard produced zero rows (a filter that matched nothing). Each worker
-        # correctly wrote no file, but the single-node path writes ONE empty file, so
-        # without this the distributed result is an absent path where single-node leaves a
-        # readable empty table — a `distributed != single-node` divergence that surfaces
-        # downstream as "path does not exist" rather than an empty read.
-        if not manifest.files and out_schema is not None:
-            empty = pa.Table.from_batches([], schema=out_schema)
-            manifest = WriteManifest(tuple(sink.write_partitioned(empty, path, file_index=0)))
-        return _commit(sink, manifest, path, fmt, out_schema, auto_compact=auto_compact)
+        with staged_below_python(plan, sources, num_workers) as (staged, inputs):
+            if len(inputs) == 1 and is_streamable(staged):
+                return _write_distributed_pipeline(
+                    staged,
+                    inputs,
+                    columns,
+                    path,
+                    fmt,
+                    sink,
+                    sink_kwargs,
+                    partition_by,
+                    num_workers,
+                    layout=layout,
+                    resume=resume,
+                    auto_compact=auto_compact,
+                )
 
     # An unbounded source reaching the materialize path below would never finish.
     # The streaming distributed write above handles breaker-free shapes; otherwise

@@ -72,8 +72,8 @@ def decode_frames(
             because the length of a list is not part of its type.
         tolerance: The furthest, in seconds, a frame may be from its timestamp. ``None`` allows
             half the gap between two frames of that video.
-        batch_size: Steps decoded at a time. A batch holds every camera's pixels, so this bounds
-            memory.
+        batch_size: Steps decoded at a time, by each of the workers `map_batches` runs. A batch
+            holds every camera's pixels, so this bounds memory.
         decode_concurrency: Segments decoded at once. ``None`` uses every available core.
         storage_options: Credentials for videos on an object store.
 
