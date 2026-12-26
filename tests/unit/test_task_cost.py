@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 import types
 
@@ -249,3 +251,15 @@ def test_an_actor_does_not_bill_its_next_query_for_the_time_it_sat_idle():
     spent = json.loads(cost.take())["query"]["cpu_ns"] / 1e9
     assert 0.07 <= spent < 0.15
     assert json.loads(cost.take())["query"] == {"cpu_ns": 0, "wall_ns": 0}
+
+
+def test_the_module_imports_and_measures_without_the_unix_resource_module():
+    """Windows has no `resource`, and every distributed query imports this module."""
+    code = (
+        "import sys; sys.modules['resource'] = None\n"
+        "from batcher.dist.executors.ray_runtime import task_cost as t\n"
+        "_, cost = t._measured(lambda: 1)()\n"
+        "import json; assert json.loads(cost)['task']['major_faults'] == 0\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

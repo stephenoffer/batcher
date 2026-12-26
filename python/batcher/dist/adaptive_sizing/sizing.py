@@ -140,7 +140,6 @@ def learned_partition_rows(hub: MetadataHub | None, source_id: str) -> int | Non
     return int(ema) if ema is not None and ema >= 1.0 else None
 
 
-# --- Per-task CPU share (compute weight) -------------------------------------------------
 # --- CPU share of a UDF's map tasks (measured busy cores) --------------------------------
 def record_task_load(
     hub: MetadataHub | None, key: str | None, tasks: Iterable[tuple[dict[str, Any], float]]

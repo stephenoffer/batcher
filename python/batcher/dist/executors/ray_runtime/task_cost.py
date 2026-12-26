@@ -21,7 +21,6 @@ import contextlib
 import functools
 import json
 import multiprocessing
-import resource
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -70,7 +69,7 @@ def _measured(fn: Callable) -> Callable:
         from batcher.dist.executors.ray_runtime import task_cost
 
         cpu, wall = time.process_time_ns(), time.monotonic_ns()
-        before = resource.getrusage(resource.RUSAGE_SELF)
+        before = task_cost._process_usage()
         task_cost._RUNNING.active = True
         try:
             result = fn(*args, **kwargs)
@@ -83,7 +82,16 @@ def _measured(fn: Callable) -> Callable:
     return run
 
 
-def _machine_load(before: resource.struct_rusage) -> dict[str, Any]:
+def _process_usage() -> Any:
+    """This process's `getrusage` reading, or `None` on Windows, which has no `resource`."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    return resource.getrusage(resource.RUSAGE_SELF)
+
+
+def _machine_load(before: Any) -> dict[str, Any]:
     """What tells a task that wanted little CPU from one that was not given any.
 
     Named as `plan.feedback.oversubscribed` reads them. `child_processes` says the task's CPU
@@ -92,10 +100,10 @@ def _machine_load(before: resource.struct_rusage) -> dict[str, Any]:
     from batcher._internal.hardware.cgroup import cgroup_throttled_ratio
     from batcher._internal.hardware.cpu import cpu_thermal_events
 
-    after = resource.getrusage(resource.RUSAGE_SELF)
+    after = _process_usage()
     return {
-        "invol_ctx_switches": after.ru_nivcsw - before.ru_nivcsw,
-        "major_faults": after.ru_majflt - before.ru_majflt,
+        "invol_ctx_switches": after.ru_nivcsw - before.ru_nivcsw if after else 0,
+        "major_faults": after.ru_majflt - before.ru_majflt if after else 0,
         "cpu_throttled_ratio": cgroup_throttled_ratio() or 0.0,
         "cpu_thermal_events": cpu_thermal_events(),
         "child_processes": bool(multiprocessing.active_children()),
