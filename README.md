@@ -179,7 +179,7 @@ decodes the camera frames, scales the vectors, computes returns and scores the t
 
 Matching 2M camera frames to 20M IMU readings takes 52 ms on a 64-vCPU node, against 358 ms for
 DuckDB and 575 ms for Polars. Decoding a ROS 2 log is 9x faster than the `mcap_ros2` library.
-Camera frames read in episode order decode 2.4x to 4.5x faster than PyAV on a thread per core.
+Camera frames read in episode order decode 3.0x to 5.5x faster than PyAV on a thread per core.
 [Every step, with the runs behind it](https://stephenoffer.github.io/batcher/benchmarks/results/multimodal-ingest.html#robot-logs).
 
 </details>

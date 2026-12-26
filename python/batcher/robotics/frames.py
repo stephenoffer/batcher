@@ -235,7 +235,7 @@ def _decode_segment(
             small = frame.reformat(width=width, height=height, format="rgb24")
             out[rows[at]] = small.to_ndarray()
 
-        keyframes = _keyframes(stream)
+        near, keyframes = _SEEK_FRAMES / rate, None
         at = 0
         while at < len(wanted):
             before, before_time, placed = None, 0.0, at
@@ -246,15 +246,19 @@ def _decode_segment(
                     at += 1
                 if at == len(wanted):
                     return
-                if at > placed:
-                    placed = at
+                # Steps in order never get past the first test, so they pay for no lookup.
+                if at > placed and wanted[at] - now > near:
+                    if keyframes is None:
+                        # Not before the first seek, which is when Matroska loads its index.
+                        keyframes = _keyframes(stream)
                     ahead = keyframes[: np.searchsorted(keyframes, wanted[at], side="right")]
-                    if len(ahead) and ahead[-1] - now > _SEEK_FRAMES / rate:
+                    if len(ahead) and ahead[-1] - now > near:
                         break
+                placed = at
                 before, before_time = frame, now
             else:
                 if before is None:
-                    raise ValueError(f"{path}: no keyframe to start decoding from")
+                    raise ValueError(f"{path}: no frame with a timestamp at or after a keyframe")
                 for rest in range(at, len(wanted)):
                     place(rest, before, before_time)
                 return

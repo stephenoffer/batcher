@@ -32454,23 +32454,31 @@ and -77); Batcher's answer matched a ground truth computed in the test.
 
 ### Camera frames: grouping a batch's steps by video file
 
-`benchmarks/scenarios/robotics/camera_frames.py --episodes 64`, twice at `--gop 30` and twice at
-`--gop 2`, on Anyscale `single64` (Xeon Platinum 8375C, 45 usable cores, release engine), commit
-`5c78b347`, job `prodjob_lsft1wk4zpv396kkuuviyp9lpw`. 9,600 steps from 64 H.264 clips of 640x480,
-resized to 224x224, best of three. The pixels of all three engines are equal before a time prints.
+`benchmarks/scenarios/robotics/camera_frames.py --episodes 64 --gop 30` and `--gop 2`, twice each per
+version, alternating on one Anyscale `single64` node (Xeon Platinum 8375C, 45 usable cores, release
+engine), job `prodjob_teyh1keidzifa6g54v3ap7m6b6`. 9,600 steps from 64 H.264 clips of 640x480, resized
+to 224x224, best of three. The pixels are compared before a time prints. "After" is the change that
+adds this entry, run as a dirty tree; the other two columns are its `frames.py` at those commits.
 
-| order | keyframe every | Batcher | PyAV, a thread per core | PyAV, one step at a time |
-|---|---:|---:|---:|---:|
-| in order | 30 | **3,886 / 3,889 ms** | 17,605 / 17,555 ms | 123,153 / 128,292 ms |
-| in order | 2 | **3,704 / 3,678 ms** | 9,008 / 8,991 ms | 77,163 / 80,210 ms |
-| shuffled | 30 | **15,024 / 15,013 ms** | 17,587 / 17,611 ms | 122,048 / 129,074 ms |
-| shuffled | 2 | 9,594 / 9,606 ms | **8,957 / 8,965 ms** | 77,083 / 80,886 ms |
+| order | keyframe every | first version, `0b58b088` | `bf52d120` | after | PyAV, a thread per core |
+|---|---:|---:|---:|---:|---:|
+| in order | 30 | 3,110 / 3,166 ms | 3,874 / 3,901 ms | **3,181 / 3,185 ms** | 17,519 / 17,690 ms |
+| in order | 2 | 2,958 / 2,997 ms | 3,788 / 3,703 ms | **3,010 / 3,029 ms** | 8,940 / 9,006 ms |
+| shuffled | 30 | **12,959 / 12,993 ms** | 15,048 / 15,103 ms | 14,000 / 14,018 ms | 17,641 / 17,549 ms |
+| shuffled | 2 | 11,454 / 11,565 ms | 9,559 / 9,674 ms | **8,684 / 8,708 ms** | 8,972 / 8,990 ms |
 
-The last row is a loss, by 7%: a batch of shuffled steps has about eight in each file, and a seek
-costs almost nothing when every other frame is a keyframe, so there is little to share. Before
-`decode_frames` read the keyframe index it lost that row by 27%. Limiting each file to one decoder
-thread was tried and dropped: it slowed Batcher by about 1.2x, and the PyAV pool by 3x, which would
-have flattered the comparison.
+`bf52d120` had learned to seek within an open file and to refuse frames built from pictures it never
+read. It also searched the keyframe index after every wanted frame, which cost about 25% in order,
+where no seek is ever worth making. The search now waits until the next wanted frame is far away.
+Shuffled steps with sparse keyframes stay 8% slower than the first version, which could return a
+wrong frame. Shuffled steps with dense keyframes are level with the pool: a batch has about eight in
+each file, and a seek costs almost nothing there, so there is little to share.
+
+A single PyAV thread, one step at a time, took 123,153 to 129,074 ms with a keyframe every 30 frames
+and 77,083 to 80,886 ms with one every two (one timed run each, job
+`prodjob_lsft1wk4zpv396kkuuviyp9lpw`). Limiting each file to one decoder thread was tried and dropped.
+With a keyframe every 30 frames it slowed Batcher by about 1.2x and the PyAV pool by about 3.3x (one
+run on 32 clips, job `prodjob_3x7ckh521gqt79n1h9sg2qlcq4`), which would have flattered the comparison.
 
 ### Robot logs: the nearest ASOF, many small `row_number` partitions, and lists of numbers
 

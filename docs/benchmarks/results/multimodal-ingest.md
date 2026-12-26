@@ -75,10 +75,10 @@ A training step needs one frame per camera out of the middle of a video. The usu
 
 | Steps arrive | Keyframe every | Batcher | PyAV, a thread per core | Result |
 |---|---:|---:|---:|---:|
-| In episode order | 30 frames | **2,469 to 2,471 frames/s** | 545 to 547 | **4.5x** faster |
-| In episode order | 2 frames | **2,592 to 2,610 frames/s** | 1,066 to 1,068 | **2.4x** faster |
-| Shuffled | 30 frames | **639 frames/s** | 545 to 546 | **1.2x** faster |
-| Shuffled | 2 frames | 999 to 1,001 frames/s | **1,071 to 1,072** | 7% slower |
+| In episode order | 30 frames | **3,014 to 3,018 frames/s** | 543 to 548 | **5.5x** faster |
+| In episode order | 2 frames | **3,169 to 3,189 frames/s** | 1,066 to 1,074 | **3.0x** faster |
+| Shuffled | 30 frames | **685 to 686 frames/s** | 544 to 547 | **1.25x** faster |
+| Shuffled | 2 frames | 1,102 to 1,105 frames/s | 1,068 to 1,070 | level (1.03x) |
 
 The gain comes from neighbouring steps sharing one pass through a file, so shuffling every row beforehand gives it away. Shuffle the episodes, or use the loader's shuffle buffer after decoding.
 

@@ -342,3 +342,37 @@ def test_a_recording_that_began_between_keyframes_never_shows_garbage(tmp_path, 
         assert read == n + 15
         shown += 1
     assert shown >= 30
+
+
+@pytest.mark.parametrize("suffix", ["mkv", "mp4"])
+def test_far_apart_steps_seek_and_still_get_their_own_frame(tmp_path, monkeypatch, suffix):
+    av = pytest.importorskip("av")
+    from batcher.robotics import frames
+
+    path, rate = str(tmp_path / f"clip.{suffix}"), 30
+    with av.open(path, "w") as out:
+        stream = out.add_stream("libx264", rate=rate)
+        codec = stream.codec_context
+        codec.width, codec.height, codec.pix_fmt, codec.gop_size = 64, 64, "yuv420p", 5
+        for i in range(200):
+            bars = np.repeat((i >> np.arange(8)) & 1, 8).astype(np.uint8) * 255
+            image = np.broadcast_to(bars[None, :, None], (64, 64, 3)).copy()
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    starts, real = [], frames._frames_from
+
+    def counted(container, stream, moment, opened):
+        starts.append(moment)
+        return real(container, stream, moment, opened)
+
+    monkeypatch.setattr(frames, "_frames_from", counted)
+    steps = list(range(3, 200, 17))
+    got, _ = _pixels(
+        decode_frames(_camera([(path, n / rate) for n in steps]), "cam", size=(64, 64))
+    )
+    read = ((got[:, 32, 4::8, 0] > 127) << np.arange(8)).sum(axis=1)
+    assert read.tolist() == steps
+    # Every step is more than a seek's worth of frames past the one before.
+    assert len(starts) == len(steps)
