@@ -61,6 +61,14 @@ One task over `orders` at SF1000, three columns, one `m6id.4xlarge` (`prodjob_pi
 
 q13 at SF100 on the same machine did not change in time or answer, distributed or not (`prodjob_bydiftiejxmuv7s32xdwunatcv`). q13 at SF1000 was not rerun.
 
+## A nullable Parquet column's values move to their rows a validity byte at a time: TPC-DS sf10 1.9% faster (2026-12-26)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `8c79064e`. Job `ab-padnulls` (`prodjob_euwuxav4rh226r4bqh95rcr17p`) ran new, base, base, new over TPC-DS sf10 and TPC-H sf10 Parquet, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+A phase split of 22 TPC-DS sf10 losers over Parquet (`diag-dsphases`, `prodjob_leske3rcke7wm4aqrbqrj9q6yb`) put 4 to 8 ms of the small ones in the Python control plane and the rest in the engine, which spent about twice DuckDB's CPU on almost all of them. A `perf` profile of five (`diag-dsprof`, `prodjob_y4tekrf3caivi2xch2cknys7ye`) put 10.9% of q62's CPU, its hottest function, and 18.3% of q90's in the vendored reader's `pad_nulls`, which moves a nullable column's packed values out to their rows; TPC-DS's fact columns hold nulls. It walked the validity mask's set bits through an iterator chain, one value per valid row. Patch `0004` in `third_party/patches/parquet/` walks back a validity byte at a time, the eight rows' sources from a table, all eight loaded before any is stored and nulls taken by a select; `third_party/README.md` records it and its tests.
+
+Base time over new: TPC-DS sf10 1.019 (geomean against DuckDB 0.890 to 0.875), TPC-H sf10 Parquet 0.992, whose columns hold no nulls, so the patch never runs there and that ratio is the comparison's noise. Batcher lost 44 and 39 of 97 TPC-DS queries per new run against 44 and 45 per base run. q84 ran 42.5 and 37.4 ms against 46.7 and 42.5, and q99 68.9 and 69.6 against 70.9 and 72.7, still behind DuckDB's 33 and 46. q62 and q90, whose profiles the walk led, did not move (31.2 and 35.7 against 36.9 and 31.0; 42.5 and 43.6 against 42.7 and 42.6), so on those the time saved is not on the path their wall time waits for. The TPC-DS queries the comparison of bests puts behind each had one fast base run, q36 79.3 ms against 93.1, 92.0 and 91.8. q78 was DIVERGENT in every run, the known `ratio` rounding entry.
+
 ## A Parquet prefilter's later stages read only the rows the earlier ones kept: TPC-H q8 and q19 at sf100 10% faster (2026-12-26)
 
 One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `f5761a8e` (`2839cf19` on main). Job `ab-prefilter2` (`prodjob_xwlatm639qazi8xqmwvu9mk7c8`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
