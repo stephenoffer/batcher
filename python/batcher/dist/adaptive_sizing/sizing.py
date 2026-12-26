@@ -154,7 +154,8 @@ def record_task_load(
 
     Teaches nothing when the reading would not be the UDF's own: when the tasks were fighting
     over the machine (`oversubscribed`), where a low figure means too little CPU rather than
-    too much, and when a task ran its rows in child processes, whose CPU it cannot see.
+    too much, and when a task left child processes running on a machine that does not say what
+    they used.
 
     Args:
         hub: The store to fold into.

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
+from batcher._internal.errors import BackendError, MissingDependencyError
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.logging import note_suppressed
 from batcher._internal.registry import MISSING, IdentityMemo, KeyedMemo
@@ -95,6 +96,11 @@ def distributed_hardware(*, attach_with: int | None = None):
 
     Returns:
         The cluster profile, or `None`.
+
+    Raises:
+        BackendError: When the cluster the user named cannot be reached, or cannot run this
+            build. The run cannot go on without it, and going on tried the connection again at
+            every later step, each waiting out its own timeout.
     """
     try:
         from batcher.dist.executors.ray_runtime.scaling import cluster_hardware_profile
@@ -104,6 +110,10 @@ def distributed_hardware(*, attach_with: int | None = None):
 
             _ensure_ray(attach_with)
         return cluster_hardware_profile()
+    except MissingDependencyError:  # no Ray: the step that needs it says so
+        return None
+    except BackendError:
+        raise
     except Exception:  # pragma: no cover - Ray optional / topology unreadable
         return None
 

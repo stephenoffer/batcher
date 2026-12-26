@@ -4,7 +4,8 @@ Most of a disk-shuffle stage is not a metered sub-plan: it reads the input, fold
 aggregates, writes buckets and reads them back. A distributed group-by over the disk shuffle
 reported 0.01 of the 20 CPU-seconds its tasks used (`benchmarks/cluster/cpu_attribution.py`).
 
-A Ray worker runs one task at a time, so the CPU its process uses during a task is the task's.
+A Ray worker runs one task at a time, so the CPU its process uses during a task is the task's,
+and so is what the programs it starts use.
 Every task function is wrapped where it becomes a Ray task (`lifecycle._wrap_tasks`), and the
 wrapped task hands that figure back as a second return value, so no task or stage has to pass it
 along. An `ExecMetrics` document produced inside a task is part of the same figure; it is marked,
@@ -21,10 +22,12 @@ import contextlib
 import functools
 import json
 import multiprocessing
+import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 
 __all__ = [
@@ -68,45 +71,83 @@ def _measured(fn: Callable) -> Callable:
         # Ray ships this function by value, so the flag has to be reached through the module.
         from batcher.dist.executors.ray_runtime import task_cost
 
-        cpu, wall = time.process_time_ns(), time.monotonic_ns()
+        cpu, wall = task_cost._cpu_ns(), time.monotonic_ns()
         before = task_cost._process_usage()
         task_cost._RUNNING.active = True
         try:
             result = fn(*args, **kwargs)
         finally:
             task_cost._RUNNING.active = False
-        query = {"cpu_ns": time.process_time_ns() - cpu, "wall_ns": time.monotonic_ns() - wall}
+        spent = max(0, task_cost._cpu_ns() - cpu)
+        query = {"cpu_ns": spent, "wall_ns": time.monotonic_ns() - wall}
         load = task_cost._machine_load(before)
         return result, json.dumps({"ops": [], "query": query, "task": load})
 
     return run
 
 
-def _process_usage() -> Any:
-    """This process's `getrusage` reading, or `None` on Windows, which has no `resource`."""
+def _cpu_ns() -> int:
+    """CPU this process and its children have used, to take differences from.
+
+    A UDF that runs ffmpeg, or a pool of its own, spends its CPU in children. One that has ended
+    and been waited for is in `os.times`; one still running is read from `/proc`. A child that
+    ends between two readings only moves from the second to the first, with all it ever used, so
+    a difference counts it once.
+    """
+    ended = os.times()
+    reaped = int((ended.children_user + ended.children_system) * 1e9)
+    return time.process_time_ns() + reaped + sum(_running_children_cpu_ns() or ())
+
+
+def _running_children_cpu_ns() -> list[int] | None:
+    """What each child still running has used, or `None` where the kernel does not list them.
+
+    Its own ended children count with it. One of its that is still running does not.
+    """
+    tasks = Path("/proc/self/task")
+    if not (tasks / str(os.getpid()) / "children").exists():
+        return None
+    lists: list[str] = []
+    for task in tasks.iterdir():
+        with contextlib.suppress(OSError):  # the thread has just ended
+            lists.append((task / "children").read_text())
+    found: list[int] = []
+    tick_ns = 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+    for pid in " ".join(lists).split():
+        with contextlib.suppress(OSError, ValueError, IndexError):  # it has just ended
+            # After the name, which may hold spaces: utime, stime, cutime and cstime are the
+            # 14th to 17th fields of `proc_pid_stat(5)`, and the name is the second.
+            fields = Path("/proc", pid, "stat").read_text().rpartition(")")[2].split()
+            found.append(sum(map(int, fields[11:15])) * tick_ns)
+    return found
+
+
+def _process_usage() -> list[Any]:
+    """`getrusage` for this process and its ended children; empty on Windows, which has none."""
     try:
         import resource
     except ImportError:
-        return None
-    return resource.getrusage(resource.RUSAGE_SELF)
+        return []
+    return [resource.getrusage(w) for w in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
 
 
-def _machine_load(before: Any) -> dict[str, Any]:
+def _machine_load(before: list[Any]) -> dict[str, Any]:
     """What tells a task that wanted little CPU from one that was not given any.
 
-    Named as `plan.feedback.oversubscribed` reads them. `child_processes` says the task's CPU
-    is not all its own process's: a UDF run in a process pool looks idle from here.
+    Named as `plan.feedback.oversubscribed` reads them. `child_processes` says a child is still
+    running whose CPU could not be read, so a UDF run in a process pool looks idle from here.
     """
     from batcher._internal.hardware.cgroup import cgroup_throttled_ratio
     from batcher._internal.hardware.cpu import cpu_thermal_events
 
-    after = _process_usage()
+    used = list(zip(before, _process_usage(), strict=True))
+    unread = _running_children_cpu_ns() is None
     return {
-        "invol_ctx_switches": after.ru_nivcsw - before.ru_nivcsw if after else 0,
-        "major_faults": after.ru_majflt - before.ru_majflt if after else 0,
+        "invol_ctx_switches": sum(after.ru_nivcsw - was.ru_nivcsw for was, after in used),
+        "major_faults": sum(after.ru_majflt - was.ru_majflt for was, after in used),
         "cpu_throttled_ratio": cgroup_throttled_ratio() or 0.0,
         "cpu_thermal_events": cpu_thermal_events(),
-        "child_processes": bool(multiprocessing.active_children()),
+        "child_processes": unread and bool(multiprocessing.active_children()),
     }
 
 
@@ -246,7 +287,7 @@ class ProcessCost:
         """Count the enclosed work's wall clock; calls that overlap count it once."""
         with self._lock:
             if self._opened is None:
-                self._opened = time.process_time_ns()
+                self._opened = _cpu_ns()
             if self._calls == 0:
                 self._since = time.monotonic_ns()
             self._calls += 1
@@ -261,11 +302,11 @@ class ProcessCost:
     def take(self) -> str:
         """The spending so far as an `ExecMetrics` document, and settle it."""
         with self._lock:
-            cpu, now = time.process_time_ns(), time.monotonic_ns()
+            cpu, now = _cpu_ns(), time.monotonic_ns()
             if self._calls:
                 self._busy += now - self._since
                 self._since = now
-            spent = 0 if self._opened is None else cpu - self._opened
+            spent = 0 if self._opened is None else max(0, cpu - self._opened)
             query = {"cpu_ns": spent, "wall_ns": self._busy}
             self._opened, self._busy = cpu if self._calls else None, 0
         return json.dumps({"ops": [], "query": query})

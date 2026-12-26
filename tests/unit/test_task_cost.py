@@ -263,3 +263,80 @@ def test_the_module_imports_and_measures_without_the_unix_resource_module():
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
+
+
+_SPIN = "import time; e = time.process_time() + 0.3\nwhile time.process_time() < e: pass"
+
+#: Spins for a line of input, then answers, and then waits for the next one.
+_SPIN_WHEN_ASKED = """
+import sys, time
+for _ in sys.stdin:
+    end = time.process_time() + 0.3
+    while time.process_time() < end:
+        pass
+    print(flush=True)
+"""
+
+
+def test_a_program_the_task_runs_is_part_of_what_it_cost():
+    """A UDF that shells out to ffmpeg read as idle, and was reserved a quarter of its cores."""
+
+    def shells_out():
+        subprocess.run([sys.executable, "-c", _SPIN], check=True)
+
+    _, cost = _measured(shells_out)()
+    document = json.loads(cost)
+    assert document["query"]["cpu_ns"] >= 0.3e9
+    assert document["task"]["child_processes"] is False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux lists a process's children")
+def test_a_child_still_running_counts_and_one_that_sits_idle_does_not():
+    """The pool a process-pool UDF leaves behind stopped every later UDF from teaching."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", _SPIN_WHEN_ASKED],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+    def asks_the_child():
+        child.stdin.write("go\n")
+        child.stdin.flush()
+        child.stdout.readline()
+
+    try:
+        _, busy = _measured(asks_the_child)()
+        _, idle = _measured(lambda: time.sleep(0.05))()
+    finally:
+        child.communicate()
+    assert json.loads(busy)["query"]["cpu_ns"] >= 0.25e9
+    assert json.loads(idle)["query"]["cpu_ns"] < 0.1e9
+
+
+def test_a_child_that_ends_in_the_task_costs_only_what_it_used_there(monkeypatch):
+    """It moves from the running children to the ended ones, bringing its whole past along."""
+    from batcher.dist.executors.ray_runtime import task_cost
+
+    ended = types.SimpleNamespace(children_user=0.0, children_system=0.0)
+    running = [5_000_000_000]
+    monkeypatch.setattr(task_cost.os, "times", lambda: ended)
+    monkeypatch.setattr(task_cost.time, "process_time_ns", lambda: 0)
+    monkeypatch.setattr(task_cost, "_running_children_cpu_ns", lambda: list(running))
+
+    def finishes():
+        running.clear()
+        ended.children_user = 6.0
+
+    _, cost = _measured(finishes)()
+    assert json.loads(cost)["query"]["cpu_ns"] == 1_000_000_000
+
+
+@pytest.mark.parametrize(("listed", "misleading"), [(None, True), ([], False)])
+def test_a_running_child_misleads_only_where_it_cannot_be_read(monkeypatch, listed, misleading):
+    from batcher.dist.executors.ray_runtime import task_cost
+
+    monkeypatch.setattr(task_cost, "_running_children_cpu_ns", lambda: listed)
+    monkeypatch.setattr(task_cost.multiprocessing, "active_children", lambda: ["a pool's child"])
+    _, cost = _measured(_burn)()
+    assert json.loads(cost)["task"]["child_processes"] is misleading

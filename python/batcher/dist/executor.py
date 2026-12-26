@@ -2016,7 +2016,7 @@ def _dispatch(
             if has_map_batches(sub) and _is_linear_map_pipeline(sub) and _single_source(sub):
                 from batcher.dist.executors.map import _distributed_map_aggregate
 
-                return _distributed_map_aggregate(above, agg, sources, workers)
+                return _distributed_map_aggregate(above, agg, sources, workers, hub)
         # Any other breaker over a map/UDF pipeline — `map_batches(...).sort(...)`,
         # `.distinct()`, `.limit()`, a partitioned window: run the pipeline as its own
         # distributed stage, land it on shared scratch, and dispatch the breaker over that.

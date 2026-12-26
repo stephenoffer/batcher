@@ -17,6 +17,7 @@ import pytest
 
 import batcher as bt
 from batcher.api.terminal import _metadata
+from batcher.io.source import sampling
 
 pytestmark = pytest.mark.unit
 
@@ -41,7 +42,7 @@ def test_fast_sample_reads_parquet_rowgroups(tmp_path):
 
 
 def test_fast_sample_respects_row_cap(tmp_path, monkeypatch):
-    # A source larger than the cap should stop after enough leading row-groups.
+    # A source larger than the cap is not read whole.
     monkeypatch.setattr(_metadata, "_STATS_SAMPLE_ROWS", 2000)
     path = str(tmp_path / "big.parquet")
     _write_parquet(path, 10000, row_group_size=1000)
@@ -50,7 +51,47 @@ def test_fast_sample_respects_row_cap(tmp_path, monkeypatch):
     batches = _metadata._fast_sample(src)
     assert batches is not None
     total = sum(b.num_rows for b in batches)
-    assert 2000 <= total < 10000  # covered the cap without reading the whole source
+    assert 1900 <= total <= 2100  # about the cap, without keeping the whole source
+
+
+def test_the_sample_describes_the_whole_source_and_not_its_first_rows(tmp_path, monkeypatch):
+    """A table written in order taught its first rows' range, for good: the column was marked."""
+    monkeypatch.setattr(_metadata, "_STATS_SAMPLE_ROWS", 2000)
+    monkeypatch.setattr(sampling, "_SKETCH_WINDOW_ROWS", 8)  # 1/256 of the sample, as shipped
+    path = str(tmp_path / "ordered.parquet")
+    _write_parquet(path, 100_000, row_group_size=2_500)
+
+    sample = _metadata._stats_sample(bt.read.parquet(path)._sources[0])
+
+    k = sorted(pa.Table.from_batches(sample).column("k").to_pylist())
+    assert len(k) <= 2_100
+    assert k[0] < 10_000
+    assert k[-1] > 90_000
+    assert 35_000 < k[len(k) // 2] < 65_000
+
+
+def test_the_sample_never_decodes_more_than_its_byte_cap(tmp_path, monkeypatch):
+    """Few rows are kept of each batch, so the cap has to count what was read, not kept."""
+    from batcher.dist.executors import scan_read
+
+    read = []
+    real = scan_read._read_split_batches
+
+    def counted(*a, **k):
+        for batch in real(*a, **k):
+            read.append(batch.nbytes)
+            yield batch
+
+    monkeypatch.setattr(scan_read, "_read_split_batches", counted)
+    monkeypatch.setattr(_metadata, "_STATS_SAMPLE_ROWS", 100)
+    monkeypatch.setattr(_metadata, "_STATS_SAMPLE_BYTES", 200_000)
+    path = str(tmp_path / "wide.parquet")
+    _write_parquet(path, 100_000, row_group_size=5_000)
+
+    sample = _metadata._stats_sample(bt.read.parquet(path)._sources[0])
+
+    assert sum(read) < 300_000
+    assert min(b.column(0)[0].as_py() for b in sample) > 5_000  # not the first row group
 
 
 def test_fast_sample_falls_back_for_in_memory_source():

@@ -87,3 +87,10 @@ def test_a_name_taken_by_something_else_is_still_refused():
     registry.add("value", 1)
     with pytest.raises(BatcherError, match="already registered"):
         registry.add("value", 1)
+
+
+def test_two_lambdas_of_one_module_are_not_the_same_definition():
+    registry: Registry[object] = Registry("thing")
+    registry.add("taken", lambda: 1)
+    with pytest.raises(BatcherError, match="already registered"):
+        registry.add("taken", lambda: 2)

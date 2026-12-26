@@ -1218,6 +1218,33 @@ def _fit_together(shares: list[float], free: list[float]) -> bool:
     return True
 
 
+def _free_cores_by_node() -> list[float] | None:
+    """The cores each node has free, or `None` when a private Ray API does not say."""
+    try:
+        from ray._private.state import available_resources_per_node
+
+        return [float(n.get("CPU", 0.0)) for n in available_resources_per_node().values()]
+    except Exception as exc:
+        note_suppressed("dist", "read the free cores of each node", exc)
+        return None
+
+
+def _planned_beside_a_fleet(planned: list[float], learned: float) -> list[float]:
+    """`planned`, cut so that the part of it the tasks reserve fits beside a held fleet."""
+    reserved = _shared_beside_a_fleet([p * learned for p in planned])
+    # Rounded: 3 x 0.346 / 0.346 is just under 3, and a task's threads are its whole cores.
+    return [round(r / learned, 6) for r in reserved]
+
+
+def _reserved_shares(planned: list[float], learned: float) -> list[float]:
+    """The cores each task reserves: what its UDF was measured to use of its planned share.
+
+    How many threads it runs stays the planned share's. A stage waiting on a network needs its
+    threads and not their cores.
+    """
+    return [round(max(_MIN_TASK_CPU, p * learned), 3) for p in planned]
+
+
 def _shared_beside_a_fleet(shares: list[float]) -> list[float]:
     """`shares`, capped so the tasks run together on the cores a held fleet leaves free.
 
@@ -1231,12 +1258,8 @@ def _shared_beside_a_fleet(shares: list[float]) -> list[float]:
     cap = max(shares, default=0.0)
     if cap <= 1.0 or held_placement_group() is None:
         return shares
-    try:
-        from ray._private.state import available_resources_per_node
-
-        free = [float(n.get("CPU", 0.0)) for n in available_resources_per_node().values()]
-    except Exception as exc:  # a private Ray API: leave the shares as sized
-        note_suppressed("dist", "read free cores beside a shuffle fleet", exc)
+    free = _free_cores_by_node()
+    if free is None:
         return shares
     while cap > 1.0 and not _fit_together([min(s, cap) for s in shares], free):
         cap = max(1.0, cap / 2)
@@ -1337,6 +1360,17 @@ def overlap_blocked_by_fleet(stages: list[LogicalPlan]) -> bool:
     return any(wants_cores(stage) for stage in stages[1:]) and _fleet_in_the_way(math.inf)
 
 
+def _cores_to_find(cpus: float, actors: int) -> float:
+    """What to ask a held fleet for so that a pool of `actors`, each of `cpus` cores, can start.
+
+    One actor's cores when the free ones hold them all, since the fleet is then in nobody's
+    way. Otherwise more than any node has. Asking after a single actor found room for it in the
+    one core a fleet left free, and a pool of two then waited out two 30 s placement timeouts.
+    """
+    free = _free_cores_by_node()
+    return cpus if free is None or _fit_together([cpus] * actors, free) else math.inf
+
+
 def _fleet_in_the_way(needed_cpus: float) -> bool:
     """Whether a shuffle fleet that cannot be released holds the cores one actor needs."""
     from batcher.dist.fleet import cluster_can_place, held_placement_group, yield_session_fleet
@@ -1349,7 +1383,7 @@ def _fleet_in_the_way(needed_cpus: float) -> bool:
 
 
 @contextlib.contextmanager
-def _pool_inside_fleet(plan0, opts: dict, warm: bool) -> Iterator[dict | None]:
+def _pool_inside_fleet(plan0, opts: dict, warm: bool, actors: int) -> Iterator[dict | None]:
     """Actor options that place a pool inside a held fleet's reservation, or `None`.
 
     A stage that reads what a sort left on the shuffle fleet needs that fleet alive, and the
@@ -1361,6 +1395,7 @@ def _pool_inside_fleet(plan0, opts: dict, warm: bool) -> Iterator[dict | None]:
         plan0: The pipeline the pool runs.
         opts: The stage's actor options.
         warm: Whether the stage may use a pool left by an earlier query, which has its cores.
+        actors: How many actors the pool starts with.
 
     Yields:
         The options to spawn each actor with, or `None` to place the pool as usual.
@@ -1371,10 +1406,11 @@ def _pool_inside_fleet(plan0, opts: dict, warm: bool) -> Iterator[dict | None]:
     ready = warm and any(
         _healthy_actors(reg.get(key, [])) for reg in (_SESSION_POOLS, _INFERENCE_POOLS.get() or {})
     )
-    if ready or not _fleet_in_the_way(cpus):
+    needed = _cores_to_find(cpus, actors)
+    if ready or not _fleet_in_the_way(needed):
         yield None
         return
-    with _placeable_scheduling(cpus) as room:
+    with _placeable_scheduling(needed) as room:
         if not room:
             yield None
             return
@@ -1448,7 +1484,7 @@ def _run_pool_stage(
     # An actor reserves no core (`_gpu_options`), so its grant says nothing about its width:
     # the pool's actors divide the fleet between them, as a CPU aggregate pool's do.
     launch = functools.partial(launch, cfg_json=engine_config_json(_agg_actor_width(hi)))
-    with _pool_inside_fleet(plan0, opts, warm=write_spec is None) as inside:
+    with _pool_inside_fleet(plan0, opts, warm=write_spec is None, actors=lo) as inside:
         if inside is not None:
             # One actor to a bundle, which is all its headroom holds.
             bundles = inside["scheduling_strategy"].placement_group.bundle_count
@@ -1561,13 +1597,8 @@ def _map_launcher(
             # bundles actually keep unclaimed for these tasks, so it is the ceiling.
             planned = _clamped_to_fleet_bundles(planned, placeable)
         elif "num_cpus" not in opts:
-            # Whether the tasks fit is a question about the cores they reserve.
-            reserved = _shared_beside_a_fleet([p * learned for p in planned])
-            planned = [r / learned for r in reserved]
-        # What a task reserves is what its UDF was measured to use of its planned share. How
-        # many threads it runs stays the planned share's: a stage waiting on a network needs
-        # its threads and not their cores.
-        shares = [round(max(_MIN_TASK_CPU, p * learned), 3) for p in planned]
+            planned = _planned_beside_a_fleet(planned, learned)
+        shares = _reserved_shares(planned, learned)
         sched = placeable or _map_scheduling_options(env, shares)
         costs = TaskCosts()
         plan_ref = _shared_arg(plan0)
@@ -3693,7 +3724,7 @@ def _finish_map_aggregate(above, agg, gk, aj, state):
     return table if not above else _apply_above(above, table)
 
 
-def _distributed_map_aggregate(above, agg, sources, workers):
+def _distributed_map_aggregate(above, agg, sources, workers, hub=None):
     """Distribute an aggregate over a linear `map_batches`/UDF pipeline.
 
     Each worker maps its source partition through the UDF prefix and partial-aggregates
@@ -3734,7 +3765,7 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     ready = [_agg_actor_width(max(1, workers))] == _AGG_POOL_WIDTH and bool(
         _healthy_actors(_AGG_POOLS.get(key, []))
     )
-    pool = ready or not _fleet_in_the_way(cpus)
+    pool = ready or not _fleet_in_the_way(_cores_to_find(cpus, max(1, workers)))
     actors = _agg_actor_pool(map_plan, workers) if pool else None
     unit_cpus = _agg_actor_width(max(1, workers)) if actors else None
     n_parts = _adaptive_partition_count(sources[sid], agg.input, workers, task_cpus=unit_cpus)
@@ -3747,8 +3778,11 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     )
     # Skew-aware adaptive CPU per task (sized to the partition that runs the UDF here);
     # placement resolves SPREAD vs locality-aware DEFAULT against the live cluster.
-    shares = _adaptive_task_cpus(partitions, agg.input)
+    planned = _adaptive_task_cpus(partitions, agg.input)
+    learned = _learned_weight_factor(agg.input, hub)
+    shares = _reserved_shares(planned, learned)
     sched = _map_scheduling_options(current_envelope(), shares)
+    costs = TaskCosts()
     # A *plain function* asking for a device wants no pool (there is no model to load once),
     # so it stays on tasks — but it still has to be given the device. This route named only
     # the CPU share, so `map_batches(fn, num_gpus=1) -> agg(...)` ran with no accelerator
@@ -3762,10 +3796,14 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     cfg_for = _engine_config_cache()
 
     def _task_launch(idx, target=None):
-        task_workers = max(1, round(shares[idx]))
+        cores = planned[idx]
         options = {"num_cpus": shares[idx], **accel_opts, **sched}
-        return _map_agg_task.options(**options).remote(
-            plan_ref, partitions[idx], gk, aj, task_workers, cfg_for(shares[idx]), target
+        task = _map_agg_task.options(**options)
+        return costs.submit(
+            lambda: task.remote(
+                plan_ref, partitions[idx], gk, aj, max(1, round(cores)), cfg_for(cores), target
+            ),
+            cores,
         )
 
     def _actor_launch(idx, target=None):
@@ -3811,13 +3849,15 @@ def _distributed_map_aggregate(above, agg, sources, workers):
         _agg_pool_in_use(),
     ):
         if placeable:
-            shares, sched = _clamped_to_fleet_bundles(shares, placeable), placeable
+            planned, sched = _clamped_to_fleet_bundles(planned, placeable), placeable
         elif not actors and "num_cpus" not in accel_opts:
-            shares = _shared_beside_a_fleet(shares)
+            planned = _planned_beside_a_fleet(planned, learned)
+        shares = _reserved_shares(planned, learned)
         try:
             state = _gather_with_pool_recovery(
                 _gather, _actor_launch, _task_launch, map_plan, actors
             )
         finally:
             collect_actor_costs(actors or ())
+    _record_task_load(hub, agg.input, costs)
     return _finish_map_aggregate(above, agg, gk, aj, state)

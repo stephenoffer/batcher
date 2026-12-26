@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1695 Python modules across 241 packages and 372 Rust files across 14 crates.
+Covering 1696 Python modules across 241 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -357,7 +357,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 112 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 279 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
-| `sizing.py` | 441 | What the conductor needs to know about a plan's size before it runs it. |
+| `sizing.py` | 451 | What the conductor needs to know about a plan's size before it runs it. |
 | `stages.py` | 623 | The three ways the conductor can execute an admitted plan, plus the source read. |
 | `topn_seeding.py` | 148 | Run a top-N from a bound: remembered from the last run, or proved by the source's footers. |
 
@@ -444,9 +444,9 @@ Terminal/materialization operations for `Dataset` — package façade.
 
 | module | lines | what it is |
 |---|---|---|
-| `_metadata.py` | 753 | Post-execution column-statistics learning (Core measures, Kyber persists). |
+| `_metadata.py` | 695 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1712 | Terminal/materialization operations for `Dataset`. |
+| `core.py` | 1714 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 169 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
 | `event_log.py` | 739 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
@@ -1017,7 +1017,7 @@ Learned execution-time sizing for the distributed executor (façade).
 
 | module | lines | what it is |
 |---|---|---|
-| `sizing.py` | 506 | Learned execution-time sizing for the distributed executor — measure once, tune next run. |
+| `sizing.py` | 507 | Learned execution-time sizing for the distributed executor — measure once, tune next run. |
 
 ### `batcher/dist/executors/` — 4 · backend
 
@@ -1029,7 +1029,7 @@ Per-operator distributed executor implementations.
 | `distinct.py` | 197 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 234 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3823 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `map.py` | 3863 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 665 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 705 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
@@ -1090,7 +1090,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `scaling.py` | 799 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 825 | The metadata-driven scheduling envelope and placement-group machinery. |
 | `stage_cpu.py` | 171 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
-| `task_cost.py` | 338 | What a Ray task's process spent, reported beside whatever the task returns. |
+| `task_cost.py` | 379 | What a Ray task's process spent, reported beside whatever the task returns. |
 | `trace.py` | 198 | Why this query got the fan-out it got. |
 
 ### `batcher/dist/executors/ray_runtime/fabric/` — 4 · backend
@@ -2390,6 +2390,7 @@ Source connectors — the façade over the source implementation modules.
 | `path_column.py` | 320 | `include_path=` — a file read that also says which file each row came from. |
 | `read.py` | 305 | The neutral read helpers every executor calls a `Source` through. |
 | `readahead.py` | 194 | How much of a remote Parquet read one scan keeps in flight, and how it keeps the order. |
+| `sampling.py` | 125 | Bounded samples of a source, for the column statistics the driver learns. |
 
 ### `batcher/io/splits/` — 2 · neutral IO
 
@@ -2981,7 +2982,7 @@ Config range/consistency validation, applied at every `Config` entry point.
 | `optional.py` | 117 | The one optional-dependency import guard. |
 | `paths.py` | 205 | Filesystem locations of the installed package, and how to create things there safely. |
 | `prefetch.py` | 116 | Overlap a producer generator with its consumer on a background thread. |
-| `registry.py` | 328 | Keyed lookup tables: the generic extension-point registry and the identity memo. |
+| `registry.py` | 330 | Keyed lookup tables: the generic extension-point registry and the identity memo. |
 | `sql_errors.py` | 285 | Turn a sqlglot parse failure into a Batcher `PlanError` with a plain-text message. |
 
 ### `batcher/_internal/concurrency/` — 0 · utility
@@ -3370,7 +3371,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/sample_sort/mod.rs` | 772 | Single-node parallel full sort by **sample-sort**. |
 | `ops/window_stream.rs` | 687 | Bounded-memory window execution for a partition that does not fit the envelope. |
 | `par.rs` | 3808 | The multi-core executor. |
-| `rusage.rs` | 197 | Reading the operating system's own account of what this process consumed. |
+| `rusage.rs` | 217 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
 | `stream/breaker.rs` | 640 | The breakers: operators that must see all of their input before they can emit any output. |
 | `stream/builds.rs` | 785 | Preparing a hash join's build side once, for every worker that will probe it. |
@@ -3381,13 +3382,13 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/chunked/partial.rs` | 101 | The map side of a distributed aggregate, with the workers reading their own units. |
 | `stream/chunked/schedule.rs` | 150 | Run a batch of uneven tasks across the current pool, the heaviest first, results in order, and cut a lazily read relation's units into the ranges the workers… |
 | `stream/chunked/top_n.rs` | 182 | A top-N over the driving scan, materialized late: sort the narrow columns, fetch the winners. |
-| `stream/chunked/units.rs` | 98 | The driving relation as a sequence of units read on demand by the workers that scan it. |
+| `stream/chunked/units.rs` | 104 | The driving relation as a sequence of units read on demand by the workers that scan it. |
 | `stream/fanout.rs` | 76 | Slicing the input of a row-*multiplying* pipeline operator, so its output stays morsel-scale. |
 | `stream/folds.rs` | 780 | The mergeable folds a streaming breaker reduces its input with. |
-| `stream/meter.rs` | 592 | Per-operator metrics for the streaming executor. |
-| `stream/mod.rs` | 777 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
+| `stream/meter.rs` | 604 | Per-operator metrics for the streaming executor. |
+| `stream/mod.rs` | 798 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
 | `stream/order.rs` | 103 | Whether anything above a stream stage can observe the *order* of its output rows. |
-| `stream/parallel.rs` | 1986 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
+| `stream/parallel.rs` | 1990 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
 | `stream/pipeline.rs` | 359 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
 | `stream/runtime_filter/choice.rs` | 162 | Which column of a composite join key its runtime filter tests. |

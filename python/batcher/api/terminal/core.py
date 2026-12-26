@@ -1058,17 +1058,19 @@ def _write_distributed_pipeline(
     from batcher.dist import resolve_worker_fanout
     from batcher.dist.executors.write import _distributed_write_plan
 
-    manifest = _distributed_write_plan(
-        plan,
-        sources,
-        path,
-        fmt,
-        sink_kwargs,
-        partition_by,
-        resolve_worker_fanout(num_workers),
-        layout=layout,
-        resume=resume,
-    )
+    # The workers do the measuring, so what the run learns is filed under their machine.
+    with run_scope(True, num_workers):
+        manifest = _distributed_write_plan(
+            plan,
+            sources,
+            path,
+            fmt,
+            sink_kwargs,
+            partition_by,
+            resolve_worker_fanout(num_workers),
+            layout=layout,
+            resume=resume,
+        )
     # The schema is asked for after the write, cheapest source first. `_schema`'s last
     # resort executes the plan under a zero-row limit, which for a `map_batches` stage builds
     # the UDF on the driver: for a batch-inference write that loads the model there, which

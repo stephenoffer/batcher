@@ -502,3 +502,78 @@ def test_tasks_run_together_on_the_cores_a_fleet_leaves(monkeypatch, fleet, free
         lambda: {str(i): {"CPU": cores} for i, cores in enumerate(free)},
     )
     assert mapmod._shared_beside_a_fleet(shares) == expected
+
+
+@pytest.mark.parametrize("cores", [1.0, 2.0, 3.0, 5.0, 7.0, 16.0])
+def test_a_learned_factor_never_costs_a_task_a_thread(monkeypatch, cores) -> None:
+    """Three cores became 2.9999999999999996, and two engine threads."""
+    monkeypatch.setattr("batcher.dist.fleet.held_placement_group", lambda: None)
+    for thousandth in range(250, 1001):
+        assert mapmod._planned_beside_a_fleet([cores], thousandth / 1000) == [cores]
+
+
+@pytest.mark.parametrize(
+    ("free", "actors", "fits"),
+    [([1.0], 1, True), ([1.0], 2, False), ([1.0, 1.0], 2, True), ([0.0, 8.0], 2, True)],
+)
+def test_a_pool_fits_beside_a_fleet_only_if_all_its_actors_do(monkeypatch, free, actors, fits):
+    """One free core read as room for a pool of two, which waited out two 30 s timeouts."""
+    from batcher.dist import fleet
+
+    monkeypatch.setattr(
+        "ray._private.state.available_resources_per_node",
+        lambda: {str(i): {"CPU": cores} for i, cores in enumerate(free)},
+    )
+    monkeypatch.setattr(fleet, "held_placement_group", lambda: object())
+    monkeypatch.setattr(fleet, "yield_session_fleet", lambda _cpus: False)
+    assert mapmod._fleet_in_the_way(mapmod._cores_to_find(1.0, actors)) is not fits
+
+
+class _AggTasks:
+    """`_map_agg_task` over a `_Submitted`, whose workers come after the aggregate's JSON."""
+
+    def __init__(self, tasks: _Submitted) -> None:
+        self._tasks = tasks
+
+    def options(self, **options):
+        self._tasks.options(**options)
+        return self
+
+    def remote(self, plan, partition, _keys, _aggs, workers, *args):
+        self._tasks.remote(plan, partition, workers, *args)
+
+
+def test_a_udf_under_an_aggregate_reserves_what_it_was_measured_to_use(monkeypatch) -> None:
+    """Only a plain collect did, so the same UDF held every core it left idle under a sum."""
+    from batcher.dist import adaptive_sizing
+
+    ds = bt.from_pydict({"a": [1.0]}).map_batches(lambda b: b, output_columns=["a"])
+    agg = ds.agg(s=bt.col("a").sum())._plan
+    while not hasattr(agg, "aggregates"):
+        agg = agg.input
+    tasks, recorded = _Submitted(), []
+    for name, stand_in in {
+        "_ensure_ray": lambda workers: None,
+        "_agg_actor_pool": lambda plan0, workers: None,
+        "_fleet_in_the_way": lambda cpus: False,
+        "release_foreign_agg_pools": lambda *a: None,
+        "partition_descriptors": lambda *a, **k: [{}] * 2,
+        "_adaptive_task_cpus": lambda parts, plan: [4.0] * len(parts),
+        "_learned_weight_factor": lambda *a: 0.25,
+        "_placeable_scheduling": lambda cpus: contextlib.nullcontext({}),
+        "_shared_beside_a_fleet": lambda shares: shares,
+        "_map_scheduling_options": lambda *a: {},
+        "_shared_arg": lambda plan: plan,
+        "_map_agg_task": _AggTasks(tasks),
+        "_finish_map_aggregate": lambda *a: "result",
+        "_gather_with_pool_recovery": lambda _gather, _actor, task, *_: [task(0), task(1)],
+        "_udf_key": lambda plan: "udf",
+    }.items():
+        monkeypatch.setattr(mapmod, name, stand_in)
+    monkeypatch.setattr(
+        adaptive_sizing, "record_task_load", lambda hub, key, costs: recorded.append(key)
+    )
+    assert mapmod._distributed_map_aggregate(None, agg, ds._sources, 2) == "result"
+    assert tasks.reserved == [1.0, 1.0]
+    assert tasks.threads == [4, 4]
+    assert recorded == ["udf"]

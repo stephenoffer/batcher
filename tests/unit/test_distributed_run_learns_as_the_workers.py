@@ -123,3 +123,46 @@ def test_a_join_timed_across_the_fleet_does_not_pick_the_strategy_here(same_clas
         record()
         assert lt.learned_join_strategy(hub, "j", arms) == "sort_merge"
     assert lt.learned_join_strategy(hub, "j", arms) is None
+
+
+def test_a_cluster_that_cannot_be_reached_is_tried_once(monkeypatch):
+    """Every nested scope tried again, each waiting out its own connection timeout."""
+    from batcher._internal.errors import BackendError
+
+    tried = []
+
+    def unreachable(workers):
+        tried.append(workers)
+        raise BackendError("could not connect to the Ray cluster")
+
+    monkeypatch.setattr(ray_runtime, "_ensure_ray", unreachable)
+    ds = bt.from_pydict({"k": [1, 1, 2], "x": [1, 2, 3]}).group_by("k").agg(s=bt.col("x").sum())
+    with pytest.raises(BackendError, match="could not connect"):
+        ds.collect(distributed=True, num_workers=2)
+    assert len(tried) == 1
+
+
+def test_planning_without_ray_installed_is_not_an_error(monkeypatch):
+    from batcher._internal.errors import MissingDependencyError
+
+    def missing(_workers):
+        raise MissingDependencyError("ray is not installed")
+
+    monkeypatch.setattr(ray_runtime, "_ensure_ray", missing)
+    assert sizing.distributed_hardware(attach_with=2) is None
+
+
+def test_a_distributed_write_of_a_udf_is_the_workers(cluster, monkeypatch, tmp_path):
+    """It filed what the workers measured under the driver's machine, where no run reads it."""
+    from batcher.dist.executors import write
+
+    class _WrittenError(Exception):
+        """Stands in for the write once it is reached; it is all this test needs."""
+
+    def written(*_args, **_kwargs):
+        raise _WrittenError(local_or_planned_fingerprint())
+
+    monkeypatch.setattr(write, "_distributed_write_plan", written)
+    ds = bt.from_pydict({"x": [1]}).map_batches(lambda b: b, output_columns=["x"])
+    with pytest.raises(_WrittenError, match="ffffffffffff"):
+        ds.write.parquet(str(tmp_path / "out"), distributed=True, num_workers=2)
