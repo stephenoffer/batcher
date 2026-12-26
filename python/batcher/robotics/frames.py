@@ -216,6 +216,9 @@ def _decode_segment(
             yield container
 
     with opened() as container:
+        if container.format.name == "mpeg":
+            # Several pictures can share one timestamp there, so the nearest is not well defined.
+            raise ValueError(f"{path}: an MPEG program stream does not time every frame")
         stream = container.streams.video[0]
         # The segments are what run in parallel, so a thread pool per open file only costs time.
         stream.codec_context.thread_count = 1
@@ -273,7 +276,9 @@ def _frames_from(
 
     A backward seek is meant to land there and does not always: in an HEVC file it can stop at
     the keyframe after, and in a transport stream at the end of the file. So the first frame is
-    checked, and the seek repeated from further back.
+    checked, and the seek repeated from further back. Landing between keyframes is worse, since the
+    frames up to the next one decode without complaint from pictures that were never read. Those
+    are dropped.
     Some containers cannot seek to their own start, so the last resort is to open the file again.
     """
     base, first = float(stream.time_base), stream.start_time or 0
@@ -282,6 +287,8 @@ def _frames_from(
         container.seek(first + int((moment - back) / base), stream=stream, backward=True)
         started = False
         for frame, now in _timed(container, stream):
+            if not started and not frame.key_frame:
+                continue
             if not started and now > moment + 1e-6 * (1.0 + moment):
                 break
             started = True

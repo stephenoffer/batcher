@@ -121,7 +121,7 @@ Seventeen out of twenty looks better than fourteen, but the intervals overlap wi
 
 ## Requirements and limitations
 
-- `decode_frames` needs the `video` extra. It decodes on the CPU.
+- `decode_frames` needs the `video` extra. It decodes on the CPU, and it refuses MPEG program streams (`.mpg`), which do not time every frame.
 - Videos need a constant offset between their own clock and the timestamps, which is what LeRobot writes.
 - `VectorScaler` needs vectors of one length, turns one of another length into null, and scales single steps rather than chunks.
 - `success_rate` treats episodes as independent. Repeating one seed many times doesn't narrow the true uncertainty, although the interval will say it does.

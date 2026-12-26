@@ -17,7 +17,8 @@ const MAX_DEPTH: usize = 32;
 /// memory than any machine has. Real messages have tens or hundreds.
 const MAX_FIELDS: usize = 65_536;
 
-/// A field's name is copied everywhere its type is used, so its length needs a limit too.
+/// A field's name and type are read again everywhere they are used, so their length needs a
+/// limit too.
 const MAX_NAME: usize = 255;
 
 /// How the payload is laid out on the wire.
@@ -189,10 +190,13 @@ fn resolve_message(
             format!("the message has more than {MAX_FIELDS} fields"),
         ));
     }
-    if fields.iter().any(|f| f.name.len() > MAX_NAME) {
+    if fields
+        .iter()
+        .any(|f| f.name.len().max(f.ty.len()) > MAX_NAME)
+    {
         return Err(refuse(
             name,
-            format!("a field's name is longer than {MAX_NAME} characters"),
+            format!("a field's name or type is longer than {MAX_NAME} characters"),
         ));
     }
     let package = name.split('/').next().unwrap_or_default();
@@ -339,12 +343,15 @@ mod tests {
         doubling += "====\nMSG: a/L30\nint8 x\n";
         assert!(compile("a/T", &doubling, Wire::Cdr).is_err());
 
-        let long = format!(
-            "{}====\nMSG: a/B\nint8 {}\n",
-            "B a\n".repeat(32_000),
-            "n".repeat(1 << 20)
-        );
-        assert!(compile("a/T", &long, Wire::Cdr).is_err());
+        let long = "n".repeat(1 << 20);
+        for field in [format!("int8 {long}"), format!("{long} x")] {
+            let text = format!(
+                "{}====\nMSG: a/B\n{field}\n====\nMSG: a/{long}\nint8 x\n",
+                "B a\n".repeat(32_000)
+            );
+            let refused = compile("a/T", &text, Wire::Cdr).unwrap_err().to_string();
+            assert!(refused.contains("longer than"), "{refused}");
+        }
     }
 
     #[test]

@@ -248,9 +248,12 @@ def test_decoded_frames_reach_the_torch_loader(tmp_path):
         assert tuple(batch["cam"].shape) == shape
 
 
-@pytest.mark.parametrize(("name", "encoder"), [("a.mp4", "libx265"), ("a.ts", "libx264")])
+@pytest.mark.parametrize(
+    ("name", "encoder"),
+    [("a.mp4", "libx265"), ("a.ts", "libx264"), ("a.ts", "mpeg4"), ("a.mkv", "mpeg4")],
+)
 def test_a_seek_that_lands_late_is_retried_from_further_back(tmp_path, name, encoder):
-    """HEVC can land on the keyframe after, and MPEG-TS cannot seek to its own start."""
+    """HEVC can land on the keyframe after, and MPEG-TS past its start or between keyframes."""
     av = pytest.importorskip("av")
     if encoder not in av.codecs_available:
         pytest.skip(f"this PyAV has no {encoder}")
@@ -298,3 +301,9 @@ def test_a_null_reward_is_zero_and_a_null_value_is_not_hidden():
     rows["value"] = [0.0, 0.0, None, 0.0, 0.0]
     out = advantages(bt.from_pydict(rows), **kwargs).sort("episode_index", "frame_index")
     assert out.to_pydict()["advantage"] == [None, None, None, 1.0, 1.0]
+
+
+def test_a_container_that_does_not_time_every_frame_is_refused(tmp_path):
+    path = _video(tmp_path / "a.mpg", 5, step=20)
+    with pytest.raises(Exception, match="program stream"):
+        decode_frames(_camera([(path, 0.1)]), "cam", size=(8, 8)).collect()
