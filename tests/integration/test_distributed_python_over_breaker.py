@@ -23,7 +23,7 @@ pytestmark = pytest.mark.integration
 ROWS, FILES, KEYS = 80_000, 4, 97
 
 
-def _map(ds: bt.Dataset, *, pool: bool = False) -> bt.Dataset:
+def _map(ds: bt.Dataset, *, pool: bool = False, width: int = 2) -> bt.Dataset:
     """`ds` through a Python stage that adds `y`.
 
     The functions are local so Ray ships them by value: its workers cannot import this file.
@@ -41,7 +41,7 @@ def _map(ds: bt.Dataset, *, pool: bool = False) -> bt.Dataset:
             return double(batch)
 
     if pool:
-        return ds.map_batches(Doubler, output_columns=["k", "v", "y"], concurrency=2)
+        return ds.map_batches(Doubler, output_columns=["k", "v", "y"], concurrency=width)
     return ds.map_batches(double, output_columns=["k", "v", "y"])
 
 
@@ -191,15 +191,49 @@ def test_a_sort_inside_a_resident_scope_does_not_wait_for_the_scope(readings):
     assert got.to_pydict() == readings.sort("v").collect(distributed=False).to_pydict()
 
 
-def test_a_load_once_stage_writes_without_waiting_for_the_fleet(readings, tmp_path):
-    """Its actors state no core, which read as needing none; it waited out two 30 s timeouts."""
-    import time
+@pytest.fixture
+def no_waits(monkeypatch):
+    """Fail when a reservation times out, which a slow machine alone does not cause."""
+    from batcher.dist.executors.ray_runtime import scheduling
 
+    waits = []
+    monkeypatch.setattr(scheduling, "_report_placement_timeout", lambda *a, **_k: waits.append(a))
+    yield
+    assert not waits
+
+
+@pytest.mark.parametrize("write", [True, False], ids=["write", "cold_pool"])
+def test_a_pool_wider_than_the_cores_left_does_not_wait_for_them(
+    readings, tmp_path, write, no_waits
+):
+    """One free core passed for room, and the pool then waited to reserve all its actors."""
+    import dataclasses
+
+    import ray
+
+    from batcher.config import active_config, config_context
+
+    readings.sort("v").collect(distributed=True, num_workers=3)  # starts Ray
+    wide = int(ray.cluster_resources()["CPU"]) * 2
+    ds = _map(readings.sort("v"), pool=True, width=wide)
+    expected = ds.collect(distributed=False).to_pydict()
+    cfg = active_config()
+    cold = dataclasses.replace(cfg.distributed, warm_inference_pools=False)
+    with config_context(dataclasses.replace(cfg, distributed=cold)):
+        if write:
+            ds.write.parquet(str(tmp_path / "out"), distributed=True, num_workers=3)
+            files = sorted((tmp_path / "out").glob("*.parquet"))
+            got = pa.concat_tables([pq.read_table(f) for f in files])
+        else:
+            got = ds.collect(distributed=True, num_workers=3)
+    assert got.to_pydict() == expected
+
+
+def test_a_load_once_stage_writes_without_waiting_for_the_fleet(readings, tmp_path, no_waits):
+    """Its actors state no core, which read as needing none; it waited out two 30 s timeouts."""
     ds = _map(readings.sort("v"), pool=True)
     expected = ds.collect(distributed=True, num_workers=3).to_pydict()
-    started = time.monotonic()
     ds.write.parquet(str(tmp_path / "out"), distributed=True, num_workers=3)
-    assert time.monotonic() - started < 25
     files = sorted((tmp_path / "out").glob("*.parquet"))
     assert pa.concat_tables([pq.read_table(f) for f in files]).to_pydict() == expected
 
