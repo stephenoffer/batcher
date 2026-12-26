@@ -2057,7 +2057,8 @@ def _source_total_rows(source) -> int | None:
     or `None` when it can't be known cheaply (an in-memory/iterator source)."""
     try:
         splits = source.splits()
-    except Exception:
+    except Exception as exc:
+        note_suppressed("dist", "read a source's splits for its row count", exc)
         return None
     total = 0
     for s in splits:
@@ -2438,7 +2439,8 @@ def _source_total_bytes(source) -> float | None:
     """
     try:
         stats = source.statistics()
-    except Exception:
+    except Exception as exc:
+        note_suppressed("dist", "read a source's statistics for its size", exc)
         return None
     return float(stats.byte_size) if stats is not None and stats.byte_size else None
 

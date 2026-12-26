@@ -140,3 +140,78 @@ def test_the_width_is_read_from_the_plan():
     wide = bt.from_arrow(pa.table({"k": [1, 2], "e": vectors}))
     assert sizing._estimated_width(wide._plan, wide._sources) >= 3072
     assert sizing._estimated_width(narrow._plan, narrow._sources) < 100
+
+
+class _Asked(Exception):
+    """Carries what a route asked its reducer count from."""
+
+
+def _route(name: str, source) -> None:
+    """Run one shuffle route as far as sizing its reducers."""
+    ds = bt.from_arrow(pa.table({"k": [1, 2, 3], "v": [10, 20, 30]}))
+    if name == "aggregate":
+        from batcher.dist.executors.aggregate import _distributed_aggregate
+
+        agg = ds.group_by("k").agg(s=bt.col("v").sum())._plan
+        while not hasattr(agg, "aggregates"):
+            agg = agg.input
+        _distributed_aggregate([], agg, [source], 4)
+    elif name == "keyed":
+        from batcher.dist.executors.keyed_shuffle import keyed_row_shuffle
+
+        keyed_row_shuffle(
+            [],
+            operator=ds.distinct(["k"])._plan,
+            map_plan=ds._plan,
+            reduce_ir="{}",
+            key_names=["k"],
+            out_schema=ds.schema,
+            sources=[source],
+            source_id=0,
+            workers=4,
+            tag="t",
+        )
+    else:
+        from batcher.dist.global_window import disk, flight
+        from batcher.plan.logical import Window
+
+        window = ds.with_columns(r=bt.row_number().over(order_by="k"))._plan
+        while not isinstance(window, Window):
+            window = window.input
+        run = {
+            "window_disk": disk.execute_global_window_disk,
+            "window_flight": flight.execute_global_window_flight,
+        }[name]
+        run([], window, [source], 4)
+
+
+@pytest.mark.parametrize("name", ["aggregate", "keyed", "window_disk", "window_flight"])
+def test_every_shuffle_route_sizes_its_reducers_from_its_own_input(monkeypatch, name):
+    """These four took one bucket per worker whatever the data, and no test noticed."""
+    import importlib
+
+    module = importlib.import_module(
+        {
+            "aggregate": "batcher.dist.executors.aggregate",
+            "keyed": "batcher.dist.executors.keyed_shuffle",
+            "window_disk": "batcher.dist.global_window.disk",
+            "window_flight": "batcher.dist.global_window.flight",
+        }[name]
+    )
+
+    def asked(plan, base, *args):
+        raise _Asked(base, args)
+
+    count = "aggregate_reducer_count" if name == "aggregate" else "row_shuffle_reducer_count"
+    monkeypatch.setattr(module, count, asked)
+    monkeypatch.setattr(module, "_ensure_ray", lambda workers: None)
+    monkeypatch.setattr(module, "shuffle_partitions", lambda workers: workers)
+    if name == "window_flight":
+        fleet = ([], None, [], 4, False)
+        monkeypatch.setattr(module, "acquire_fleet", lambda *a, **k: fleet)
+    source = object()
+    with pytest.raises(_Asked) as stop:
+        _route(name, source)
+    base, args = stop.value.args
+    assert base == 4
+    assert [source] in args
