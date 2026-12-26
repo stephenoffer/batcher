@@ -260,9 +260,16 @@ def transport(request):
 
 @pytest.fixture
 def splits(monkeypatch):
-    """The split every distributed sort settled on, so a test can show one was made."""
+    """The split every distributed sort settled on, so a test can show one was made.
+
+    Any overload is split here. Whether one is worth it depends on the bucket count, and a
+    four-CPU machine cuts too few buckets for this fixture's 40% to pass the usual bar.
+    """
     from batcher.dist import flight_sort
     from batcher.dist.executors import sort as disk_sort
+    from batcher.dist.executors.partition_io import ranges
+
+    monkeypatch.setattr(ranges, "_HOT_SPLIT_OVERLOAD", 0.0)
 
     made: list = []
     for module in (flight_sort, disk_sort):

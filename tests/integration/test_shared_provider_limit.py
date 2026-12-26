@@ -31,8 +31,16 @@ def _need_ray():
 
 
 class _CountingServer:
-    def __init__(self) -> None:
+    """Counts requests in flight. `hold_until` keeps each waiting until that many have met.
+
+    Without the hold, whether two workers overlap depends on the second starting before the
+    first has finished, which a loaded four-CPU machine does not manage.
+    """
+
+    def __init__(self, hold_until: int = 0) -> None:
         self.peak = 0
+        met = threading.Event()
+        give_up = time.monotonic() + 60
         self.total = 0
         live = {"now": 0}
         lock = threading.Lock()
@@ -45,6 +53,9 @@ class _CountingServer:
                     live["now"] += 1
                     owner.total += 1
                     owner.peak = max(owner.peak, live["now"])
+                    if owner.peak >= hold_until:
+                        met.set()
+                met.wait(max(0.0, give_up - time.monotonic()))
                 time.sleep(0.05)
                 with lock:
                     live["now"] -= 1
@@ -76,7 +87,7 @@ def _run(url: str, shared: bt.ml.ProviderLimit | None) -> list:
 
 
 def test_two_workers_obey_one_concurrency_quota():
-    control = _CountingServer()
+    control = _CountingServer(hold_until=9)
     try:
         assert _run(control.url, None) == ["ok"] * 400
     finally:

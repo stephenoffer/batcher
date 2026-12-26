@@ -555,16 +555,17 @@ _FLEET_TASK_HEADROOM_SHARE = 8.0
 def fleet_task_headroom(num_cpus: float) -> float:
     """CPU left unclaimed in each fleet bundle so the query's own task stages can run.
 
-    Zero for a one-core grant, where there is nothing to spare and the fleet is small enough
-    that it does not hold the cluster anyway.
+    One-core workers leave an eighth too, which is what the smallest task asks for: four of
+    them hold a four-core machine whole, and a staged query's scan of what they had published
+    waited there forever. A smaller grant leaves nothing a task could use.
 
     Args:
         num_cpus: The per-worker CPU grant the bundle reserves.
 
     Returns:
-        The CPU to leave unclaimed, never enough to take the actor below one core.
+        The CPU to leave unclaimed.
     """
-    if num_cpus <= 1.0:
+    if num_cpus < 1.0:
         return 0.0
     return min(_FLEET_TASK_HEADROOM_MAX, num_cpus / _FLEET_TASK_HEADROOM_SHARE)
 
@@ -606,7 +607,7 @@ def slot_actor_options(base: dict, env, index: int, in_group: bool) -> dict:
     if env is None or not env.worker_cpus or not in_group:
         return base
     grant = env.slot_cpus(index)
-    return {**base, "num_cpus": max(1.0, grant - fleet_task_headroom(grant))}
+    return {**base, "num_cpus": grant - fleet_task_headroom(grant)}
 
 
 def fleet_worker_cpus(workers: int) -> list[float] | None:
