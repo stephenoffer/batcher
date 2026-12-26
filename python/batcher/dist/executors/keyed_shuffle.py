@@ -119,7 +119,7 @@ def keyed_row_shuffle(
     cfg_json = engine_config_json()  # driver config → shipped to workers
     map_ir = json.dumps(map_plan.to_ir())
     n_reducers = row_shuffle_reducer_count(
-        map_plan, shuffle_partitions(workers), sources, source_id
+        map_plan, shuffle_partitions(workers), sources, source_id, workers
     )
 
     work_dir = distributed_work_dir(f"batcher_{tag}shuffle_")

@@ -17,6 +17,8 @@ from typing import Any
 
 import pyarrow as pa
 
+from batcher.plan.types import empty_batch
+
 __all__: list[str] = ["shared_error_budget"]
 
 # The `max_errored_rows` allowances, one shared list per (`fn` identity, allowance) per
@@ -255,8 +257,7 @@ def _coerce_parts(result: object) -> list[pa.RecordBatch]:
         batches = result.to_batches()
         if batches:
             return batches
-        cols = [pa.array([], type=f.type) for f in result.schema]
-        return [pa.RecordBatch.from_arrays(cols, schema=result.schema)]
+        return [empty_batch(result.schema)]
     if isinstance(result, dict):
         columns = _tensorize_columns(result)
         try:

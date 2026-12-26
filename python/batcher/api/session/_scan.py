@@ -8,8 +8,6 @@ node themselves.
 
 from __future__ import annotations
 
-import pyarrow as pa
-
 from batcher.api.dataset import Dataset
 from batcher.io.source import Source
 from batcher.plan.logical import LogicalPlan, Scan
@@ -37,8 +35,3 @@ def _scan(source: Source, *, governed_as: str | None = None) -> Dataset:
         source_key=stable_source_key(source),
     )
     return Dataset(govern_scan(plan, source, governed_as=governed_as), sources=[source])
-
-
-def _empty_batch(schema: pa.Schema) -> pa.RecordBatch:
-    """A zero-row RecordBatch carrying `schema` (so empty inputs keep their types)."""
-    return pa.RecordBatch.from_arrays([pa.array([], type=f.type) for f in schema], schema=schema)

@@ -1324,3 +1324,28 @@ def _walk(node):
     from batcher.plan.visitor import walk
 
     return walk(node)
+
+
+def test_partial_groups_past_the_limit_decline_the_plan(tables, monkeypatch):
+    """The units' groups are weighed as they land, and only an aggregating cut is held to it."""
+    from batcher.dist.executors.aligned.overrun import DRIVER
+
+    limits = []
+
+    def units(calls, held, empties, unit_cpus, slots, depth=2, max_bytes=None):
+        limits.append(max_bytes)
+        rows = aligned_run._aligned_units_task(calls, held, empties)
+        landed = sum(b.nbytes for r in rows for b in r[0])
+        return None if max_bytes is not None and landed > max_bytes else rows
+
+    monkeypatch.setattr(aligned_run, "_run_units", units)
+    ds = _read(tables, "lineitem").group_by("l_flag").agg(n=bt.count(), q=col("l_qty").sum())
+    opt = kyber.optimize_logical(ds._plan, sources=ds._sources)
+    found = choose_plan(opt, ds._sources, strict=False, single_table=True)
+    assert found is not None and found.cuts[0].aggregate is not None
+    overran: set[int] = set()
+    assert aligned_run.run_plan(found, ds._sources, 2, None, None, overran, 1) is None
+    assert overran == {DRIVER} and limits == [1]
+    got = aligned_run.run_plan(found, ds._sources, 2, None, None, overran, 1 << 30)
+    query = "SELECT l_flag, count(*) AS n, sum(l_qty) AS q FROM lineitem GROUP BY l_flag"
+    assert_same_for_query(got, _duck(tables, query), query)

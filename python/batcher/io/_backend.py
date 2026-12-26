@@ -161,9 +161,8 @@ class FileSystem(Protocol):
         """
         ...
 
-    def cached_copy(self, path: str, *, fetch: bool = True) -> str | None:  # noqa: ARG002
-        """The local disk-cache copy of `path`, or None to read `path` itself."""
-        return None
+    def cached_copy(self, path: str, *, fetch: bool = True) -> str | None:
+        """The local disk-cache copy of `path`, or None (as here) to read `path` itself."""
 
     def open_partial(self, path: str) -> IO[Any]:
         """Open a file to read a small part of it, without caching the whole of it."""

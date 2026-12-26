@@ -15,17 +15,24 @@ two aligned sources is exactly the exchange the layout makes unnecessary.
 from __future__ import annotations
 
 import contextvars
-from collections import OrderedDict
 
 import pyarrow as pa
 
-from batcher._internal.logging import get_logger, note_suppressed
+from batcher._internal.logging import get_logger
 from batcher.dist.executors.aligned.analysis import (
     AlignedCut,
     AlignedPlan,
     KeyClass,
     find_plan,
     key_classes,
+)
+from batcher.dist.executors.aligned.overrun import (
+    DRIVER,
+    OVERRAN,
+    overran_key,
+    partial_limit,
+    remember_overrun,
+    table_identity,
 )
 from batcher.dist.executors.aligned.rewrite import (
     colocate_aligned_joins,
@@ -139,7 +146,7 @@ def _shared_scan_plan(
     """
     from batcher.plan.visitor import scanned_source_ids
 
-    found = shared_semi_scan(plan, sources, lambda sid: _identity(sources[sid]))
+    found = shared_semi_scan(plan, sources, lambda sid: table_identity(sources[sid]))
     if found is None:
         return None
     semi, placeholder, rewritten = found
@@ -192,7 +199,7 @@ def _best_plan(
             candidates.append((key, aligned))
     # Split by file: one table and every other scan of it (a relation the query uses twice),
     # each scan in its own cut, split independently -- nothing aligns rows *between* them.
-    identity = {sid: _identity(sources[sid]) for sid in scanned if sid < len(sources)}
+    identity = {sid: table_identity(sources[sid]) for sid in scanned if sid < len(sources)}
     seen: set[str] = set()
     for sid in sorted(identity):
         if identity[sid] in seen or getattr(sources[sid], "key_bounds", None) is None:
@@ -281,19 +288,6 @@ def scan_plan(node: LogicalPlan, sources: list[Source]) -> AlignedPlan | None:
     return AlignedPlan((cut,), Scan(len(sources), schema), (len(sources),))
 
 
-def _identity(source: Source) -> object:
-    """The table `source` reads, by `source_stats_key`; without one, only the object.
-
-    Not `identity()`, which for in-memory data is its schema and row count: two different
-    lookups of one shape would read as one table, and `rewrite.shared_semi_scan` would then
-    semi-join a fact table to one of them for a join that reads the other.
-    """
-    from batcher.plan.source_stats import source_stats_key
-
-    key = source_stats_key(source)
-    return id(source) if key is None else key
-
-
 #: Copies of a broadcast input the fleet holds: one per node, on a typical cluster.
 _BROADCAST_COPIES = 8
 
@@ -343,7 +337,7 @@ def _weigh(found: AlignedPlan, sources: list[Source], strict: bool) -> int | Non
             if size is None:
                 return None
             if sid in cut.aligned:
-                table = _identity(sources[sid])
+                table = table_identity(sources[sid])
                 spread_by[table] = max(spread_by.get(table, 0), size)
             elif _filtered(cut.body, sid, cut.aligned, sources[sid], sources):
                 # What is held is the filtered result, which the fleet reads once, in parallel
@@ -397,7 +391,7 @@ def _reread(found: AlignedPlan, sources: list[Source], spread_by: dict) -> int:
         signature = cut_signature(cut, sources) or i
         for sid in cut.aligned - set(found.placeholders):
             if sid < len(sources):
-                readers.setdefault(_identity(sources[sid]), set()).add(signature)
+                readers.setdefault(table_identity(sources[sid]), set()).add(signature)
     return sum((len(sigs) - 1) * spread_by.get(table, 0) for table, sigs in readers.items())
 
 
@@ -489,6 +483,8 @@ def _clustered_on(source: Source, column: str | None) -> bool:
 def aligned_route(plan: LogicalPlan, sources: list[Source]) -> bool:
     """Whether `plan` has an aligned plan, without executing anything."""
     try:
+        if DRIVER in OVERRAN.get(overran_key(plan, sources), ()):
+            return False
         return choose_plan(plan, sources) is not None
     except Exception as exc:  # a routing probe must never fail the query
         get_logger("dist").debug("aligned route probe failed: %s", exc)
@@ -504,43 +500,41 @@ def try_aligned(
     the plan is chosen again with that source's join left to the residual, which the other
     executors would otherwise take over whole. TPC-H q18 at SF1000 broadcast 4.2 GiB of
     `customer`, declined, and fell back to a path that took 205 s.
+
+    One whose units return more partial groups than the driver should merge is left to the
+    shuffle, on this run and on later ones (`partial_limit`).
     """
-    key = _overran_key(plan, sources)
-    exclude = _OVERRAN.get(key, frozenset()) if key is not None else frozenset()
-    while True:
+    key = overran_key(plan, sources)
+    exclude = OVERRAN.get(key, frozenset()) if key is not None else frozenset()
+    limit = None
+    while DRIVER not in exclude:
         found = choose_plan(plan, sources, strict=False, exclude=exclude)
         if found is None:
             return None
+        if limit is None and any(cut.aggregate is not None for cut in found.cuts):
+            limit = partial_limit(plan, sources, workers)
         oversized: set[int] = set()
-        result = _run_found(found, sources, workers, hub, metrics_out, oversized)
+        result = _run_found(found, sources, workers, hub, metrics_out, oversized, limit)
         if result is not None or not oversized or oversized <= exclude:
             return result
         exclude |= frozenset(oversized)
         if key is not None:
             # Remembered, so the next run of this plan over these tables starts from the plan
             # that ran rather than paying to evaluate and drop the broadcast again (~7 s).
-            _OVERRAN[key] = exclude
-            while len(_OVERRAN) > _OVERRAN_ENTRIES:
-                _OVERRAN.popitem(last=False)
-        get_logger("dist").info("aligned: re-planning without broadcasting %s", sorted(exclude))
-
-
-#: Per (plan, tables): the sources whose broadcast overran its bound on an earlier run.
-_OVERRAN: OrderedDict[tuple, frozenset[int]] = OrderedDict()
-_OVERRAN_ENTRIES = 256
-
-
-def _overran_key(plan: LogicalPlan, sources: list[Source]) -> tuple | None:
-    """The memo key for `plan` over `sources`, or None when either cannot be keyed."""
-    try:
-        return (plan.content_key(), tuple(str(_identity(s)) for s in sources))
-    except Exception as exc:  # a memo key must never fail the query
-        note_suppressed("dist", "key an aligned plan's overrun broadcasts", exc)
-        return None
+            remember_overrun(key, exclude)
+        if DRIVER not in exclude:
+            get_logger("dist").info("aligned: re-planning without broadcasting %s", sorted(exclude))
+    return None
 
 
 def _run_found(
-    found: AlignedPlan, sources: list[Source], workers: int, hub, metrics_out, oversized: set[int]
+    found: AlignedPlan,
+    sources: list[Source],
+    workers: int,
+    hub,
+    metrics_out,
+    oversized: set[int],
+    max_partial_bytes: int | None = None,
 ) -> pa.Table | None:
     """Log and run one chosen plan, adding to `oversized` any source whose broadcast overran."""
     get_logger("dist").info(
@@ -554,7 +548,9 @@ def _run_found(
         ),
         type(found.residual).__name__,
     )
-    return _distributed_aligned(found, sources, workers, hub, metrics_out, oversized)
+    return _distributed_aligned(
+        found, sources, workers, hub, metrics_out, oversized, max_partial_bytes
+    )
 
 
 def _distributed_aligned(
@@ -564,6 +560,7 @@ def _distributed_aligned(
     hub=None,
     metrics_out=None,
     oversized: set[int] | None = None,
+    max_partial_bytes: int | None = None,
 ) -> pa.Table | None:
     """The aligned executor's entry point, named as every distributed executor's is."""
-    return run_plan(found, sources, workers, hub, metrics_out, oversized)
+    return run_plan(found, sources, workers, hub, metrics_out, oversized, max_partial_bytes)

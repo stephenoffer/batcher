@@ -17,7 +17,7 @@ import pyarrow as pa
 
 from batcher._internal.errors import PlanError
 from batcher.api.dataset import Dataset
-from batcher.api.session._scan import _empty_batch, _scan
+from batcher.api.session._scan import _scan
 from batcher.interop.diagnostics import (
     describe_unconvertible,
     find_unconvertible_column,
@@ -25,6 +25,7 @@ from batcher.interop.diagnostics import (
 )
 from batcher.io import interop
 from batcher.io.source import InMemorySource, IteratorSource
+from batcher.plan.types import empty_batch, empty_table
 from batcher.plan.types.registry import resolve_dtype_spec
 
 __all__ = [
@@ -117,7 +118,7 @@ def from_arrow(data: pa.Table | pa.RecordBatch | Sequence[pa.RecordBatch]) -> Da
         data = pa.table(data)
     if isinstance(data, pa.Table):
         # A zero-row Table yields no batches; keep its schema with one empty morsel.
-        batches = data.to_batches() or [_empty_batch(data.schema)]
+        batches = data.to_batches() or [empty_batch(data.schema)]
     elif isinstance(data, pa.RecordBatch):
         batches = [data]
     else:
@@ -200,7 +201,7 @@ def from_pydict(
         raise PlanError(f"from_pydict(): {describe_unconvertible(scalar, columns[scalar])}")
     if declared is not None:
         if not columns:
-            return from_arrow(declared.empty_table())
+            return from_arrow(empty_table(declared))
         missing = [n for n in declared.names if n not in columns]
         if missing:
             raise PlanError(

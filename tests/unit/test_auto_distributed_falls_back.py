@@ -58,7 +58,8 @@ def test_auto_routes_on_the_input_size_not_a_learned_output_size(monkeypatch):
     """A query reading 60M rows and returning 4 still distributes on its second run.
 
     The size learned from past runs is the query's output. Deciding on it kept TPC-H q1 at
-    SF10 on the driver from its second run on (10.2 s against 0.47 s distributed).
+    SF10 on the driver from its second run on (10.2 s against 0.47 s distributed), and did the
+    same to every CSV and JSON query after that, since those report no row count.
     """
     import sys
     import types
@@ -75,6 +76,12 @@ def test_auto_routes_on_the_input_size_not_a_learned_output_size(monkeypatch):
     ds = bt.from_pydict({"k": [1]})
     source = type("FileSource", (), {"resident": False})()
     assert routing._resolve_distributed("auto", ds._plan, [source]) is True
-    # Positive control: with no row count to read, the learned size still decides.
+    # With no row count to read, the files' sizes decide. The learned size is the last resort.
     monkeypatch.setattr(routing, "total_source_rows", lambda sources: None)
+    for read, expected in ((1 << 40, True), (1 << 20, False), (None, False)):
+        monkeypatch.setattr(routing, "_projected_input_bytes", lambda plan, sources, r=read: r)
+        assert routing._resolve_distributed("auto", ds._plan, [source]) is expected
+    # Files on this machine's own disk stay here at any size: a worker could not open them.
+    source.node_local = True
+    monkeypatch.setattr(routing, "_projected_input_bytes", lambda plan, sources: 1 << 40)
     assert routing._resolve_distributed("auto", ds._plan, [source]) is False

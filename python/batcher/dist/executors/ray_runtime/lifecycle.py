@@ -32,6 +32,7 @@ from batcher.dist.executors.ray_runtime.scheduling import job_owned_runtime_env_
 from batcher.io.source import Source, read_source
 from batcher.plan.logical import LogicalPlan
 
+from .capacity import spill_budget
 from .policies import actor_fault_options, fault_options
 from .scaling import cluster_topology
 from .scheduling import (
@@ -66,7 +67,7 @@ def engine_config_json(num_cpus: float | None = None, memory_bytes: int | None =
     grant is used, which is every uniform fleet.
 
     Such a grant is also taken **as given**, where the envelope's is passed through
-    `_spill_budget` first. That headroom lifts a *point estimate of the query's footprint*,
+    `spill_budget` first. That headroom lifts a *point estimate of the query's footprint*,
     which is routinely too low and costs a disk round trip when it is; a per-worker grant is
     not an estimate but the worker's share of its own node's RAM, and multiplying a hardware
     ceiling by sixteen is the OOM the ceiling exists to prevent. Measured here: a worker on an
@@ -119,65 +120,12 @@ def engine_config_json(num_cpus: float | None = None, memory_bytes: int | None =
         user_set = mem.max_memory_bytes is not None and not mem.max_memory_bytes_sensed
         local = memory_bytes is not None and not user_set
         existing = 0 if local else int(cfg.get("memory_budget_bytes", 0) or 0)
-        budget = granted if local else _spill_budget(granted, env.n_tasks if env is not None else 1)
+        if local or env is None:
+            budget = granted
+        else:
+            budget = spill_budget(granted, env.n_tasks, env.num_cpus)
         cfg["memory_budget_bytes"] = budget if existing <= 0 else min(existing, budget)
     return json.dumps(cfg)
-
-
-#: How much of an estimate a worker may exceed before it starts spilling.
-#:
-#: `SchedulingEnvelope.memory_bytes` is doing two jobs. It is Ray's `memory=` **reservation**,
-#: where it must be the honest expected footprint or the scheduler over-packs the node; and it
-#: is the engine's **spill threshold**, where being the honest expected footprint means any
-#: under-estimate spills. Those want different numbers, and using one for both makes a
-#: too-low estimate cost a disk round trip rather than a little over-packing.
-#:
-#: A too-low estimate is the ordinary case, not the exception: the grant is
-#: `learned_plan_peak // n_tasks`, a *point* estimate from a cardinality model, and a join's
-#: build side is exactly what such a model gets wrong. Measured on TPC-H sf1
-#: `lineitem ⋈ orders` grouped by `o_orderpriority`, distributed on one node: Kyber sized the
-#: peak at **31 MB**, the worker spilled its way through the join, and the query took
-#: **19.9 s**. The identical run with the spill threshold lifted took **11.5 s** — 1.73x, for
-#: memory that was there the whole time (the box has 184 GiB).
-#:
-#: The factor is where that query's curve flattens, not a round number. Sweeping the
-#: per-worker budget on it, best of two each:
-#:
-#: | budget | 31 MiB | 125 MiB | **512 MiB** | 2 GiB | 8 GiB | 32 GiB |
-#: |---|---:|---:|---:|---:|---:|---:|
-#: | wall | 23.6 s | 19.3 s | **11.2 s** | 11.7 s | 11.6 s | 12.6 s |
-#:
-#: 512 MiB is 16x the estimate and is the whole of the win; past it the curve is flat and the
-#: 32 GiB point is *slower*, which is why this is a bounded multiple rather than "give the
-#: worker the node".
-#:
-#: Only the *threshold* is lifted. The reservation Ray packs against is untouched, so
-#: placement still reflects what the task is expected to need, and the ceiling below keeps
-#: the headroom inside one task's share of one node — so a worker still spills rather than
-#: taking the node down, which is the invariant this number exists to serve.
-_SPILL_HEADROOM = 16.0
-
-
-def _spill_budget(granted: int, n_tasks: int) -> int:
-    """The engine's spill threshold for a worker granted `granted` bytes.
-
-    `_SPILL_HEADROOM` times the grant, capped at **one task's share of one node's usable
-    memory** — dividing by the cluster-wide fan-out rather than the per-node one, which
-    under-states the share whenever the fleet spans nodes. That is the safe direction for a
-    ceiling: it can only make the headroom smaller than the worker could have afforded, never
-    larger than the node has. A budget that cannot be bounded (no cgroup reading, a test stub)
-    keeps the grant unchanged rather than guessing.
-    """
-    from batcher.carbonite.memory.probe import available_bytes
-
-    try:
-        available = int(available_bytes() or 0)
-    except Exception:  # pragma: no cover - a probe that cannot read the host
-        return granted
-    if available <= 0:
-        return granted
-    share = int(available * active_config().memory.soft_limit) // max(1, n_tasks)
-    return max(granted, min(int(granted * _SPILL_HEADROOM), share))
 
 
 # Names of the module-level Ray task functions, keyed by the module they live in.

@@ -12,9 +12,13 @@ observes what arrived.
 
 from __future__ import annotations
 
-import contextlib
 import math
 import threading
+
+from batcher._internal.logging import note_suppressed
+
+from . import scaling
+from .scaling import cluster_topology
 
 # --- Autoscaler request lifecycle (scale up for a query, reclaim after) -------------
 # `request_resources` sets a *sticky* floor: the autoscaler keeps that many cores until
@@ -31,12 +35,69 @@ _autoscale_gpu_floor = 0
 # Custom-accelerator floor (TPU / neuron_cores / HPU / an operator's own resource), max
 # per resource name across in-flight scopes — the same high-water rule as the CPU/GPU floors.
 _autoscale_resources: tuple[tuple[str, float], ...] = ()
+# Whether the autoscaler is holding a request this process made (see `_set_floor`).
+_autoscale_standing = False
+
+
+def cluster_limit() -> tuple[float, float] | None:
+    """The most `(cpus, gpus)` the autoscaler may ever bring for workers, or None if unknown.
+
+    From the node groups the cluster was configured with. A cluster started without an
+    autoscaler has no such configuration and answers None. Counted as `cluster_topology`
+    counts, so the cores of a node no worker is sized for (the head) come off.
+    """
+    try:
+        import ray._private.state as ray_state
+
+        most = ray_state.state.get_max_resources_from_cluster_config()
+    except Exception as exc:  # a private Ray call: without it, waits are bounded by time alone
+        note_suppressed("dist", "read the cluster's configured maximum", exc)
+        return None
+    if not most:
+        return None
+
+    def usable(name: str) -> float:
+        alive = scaling._live_alive_nodes()
+        total, eligible = (
+            sum(float(n.get("Resources", {}).get(name, 0.0)) for n in nodes)
+            for nodes in (alive, scaling._worker_eligible(alive))
+        )
+        return max(0.0, float(most.get(name, 0.0)) - (total - eligible))
+
+    return usable("CPU"), usable("GPU")
+
+
+def _set_floor(cpus: int, gpus: int, resources: tuple[tuple[str, float], ...]) -> None:
+    """Send the floor to the autoscaler, unless that would only replace another driver's.
+
+    The autoscaler keeps one request for the whole cluster, the last one it was sent. So a small
+    query, on a cluster that already covered it, erased what a larger job elsewhere was waiting
+    for, once when it started and again when it ended. A floor the live nodes cover is not
+    sent, and one never sent is not withdrawn. Called with `_autoscale_lock` held.
+    """
+    global _autoscale_standing
+    if not _autoscale_standing and not (resources or _beyond_the_cluster(cpus, gpus)):
+        return
+    _autoscale_standing = bool(cpus or gpus or resources)
+    _apply_autoscale_floor(cpus, gpus, resources)
+
+
+def _beyond_the_cluster(cpus: int, gpus: int) -> bool:
+    """Whether the floor is more than the nodes that are up; True when they cannot be read."""
+    if not (cpus or gpus):
+        return False
+    try:
+        have = cluster_topology()
+    except Exception as exc:
+        note_suppressed("dist", "read the cluster size for an autoscaler request", exc)
+        return True
+    return cpus > have["cpus"] or gpus > have["gpus"]
 
 
 def _apply_autoscale_floor(
     cpus: int, gpus: int = 0, resources: tuple[tuple[str, float], ...] = ()
 ) -> None:
-    with contextlib.suppress(Exception):
+    try:
         from ray.autoscaler.sdk import request_resources
 
         # A GPU floor needs GPU *bundles* — `request_resources(num_cpus=)` alone never
@@ -58,6 +119,8 @@ def _apply_autoscale_floor(
             request_resources(num_cpus=cpus, bundles=bundles)
         else:
             request_resources(num_cpus=cpus)
+    except Exception as exc:  # the request is a hint; the query runs on what is there
+        note_suppressed("dist", "ask the autoscaler for capacity", exc)
 
 
 # Whether the drain hook that drops the floor on preemption has been registered. One per
@@ -101,8 +164,6 @@ def _arm_drain_release() -> None:
         monitor.start()
         _drain_release_armed = True
     except Exception as exc:  # arming is best-effort
-        from batcher._internal.logging import note_suppressed
-
         note_suppressed("dist", "arm the autoscale-floor drain release", exc)
 
 
@@ -119,7 +180,7 @@ def _release_all() -> None:
         _autoscale_floor = 0
         _autoscale_gpu_floor = 0
         _autoscale_resources = ()
-        _apply_autoscale_floor(0, 0, ())
+        _set_floor(0, 0, ())
 
 
 def _worth_scaling_up() -> bool:
@@ -149,6 +210,42 @@ def _worth_scaling_up() -> bool:
     return remaining is None or remaining > lead
 
 
+#: Seconds from asking for a cloud node to scheduling on it (45 s measured on Anyscale).
+_NODE_BOOT_S = 60.0
+
+#: The least time one core spends on one `optimizer.target_bytes_per_task` of input. Low on
+#: purpose: 256 MiB/s a core is faster than any whole query runs, so the work below is an
+#: underestimate and a cluster is only grown for a query that plainly outlasts the boot.
+_TASK_SECONDS = 1.0
+
+
+def cpus_worth_adding(read_bytes: int | None, have: int) -> int:
+    """The cores to ask for when a query is long enough to gain from nodes that boot first.
+
+    A query's own fan-out never asks for more than the cluster has, because it is sized from the
+    nodes that are up. So a cluster that started small stayed small however much was read.
+
+    Args:
+        read_bytes: Decoded bytes the query reads, or None when unknown.
+        have: The cores schedulable now.
+
+    Returns:
+        A core count above `have`, or 0 when growing would not pay, the cluster is at its
+        maximum, or that maximum is unknown.
+    """
+    from batcher.config import active_config
+
+    limit = cluster_limit()
+    if not read_bytes or limit is None or have <= 0:
+        return 0
+    tasks = math.ceil(read_bytes / max(1, active_config().optimizer.target_bytes_per_task))
+    want = min(int(limit[0]), tasks)
+    if want <= have:
+        return 0
+    saved = tasks * _TASK_SECONDS * (1.0 / have - 1.0 / want)
+    return want if saved > _NODE_BOOT_S else 0
+
+
 def request_autoscale(
     target_cpus: int,
     target_gpus: float = 0.0,
@@ -156,6 +253,9 @@ def request_autoscale(
 ) -> None:
     """Register a query scope wanting `target_cpus` cores (and `target_gpus` GPUs); maintain
     the high-water floor.
+
+    A CPU or GPU target above what the cluster may ever hold is cut to that: the autoscaler
+    drops a request it cannot meet in full, so asking for too much brought no node at all.
 
     The autoscaler is asked for the max over every in-flight scope, so concurrent
     queries compose and one scope never lowers the floor a live sibling still needs. A
@@ -168,6 +268,10 @@ def request_autoscale(
     """
     global _autoscale_active, _autoscale_floor, _autoscale_gpu_floor, _autoscale_resources
     _arm_drain_release()
+    limit = cluster_limit()
+    if limit is not None:
+        target_cpus = min(target_cpus, int(limit[0]))
+        target_gpus = min(target_gpus, limit[1])
     if not _worth_scaling_up():
         # Still count the scope so `release_autoscale` stays balanced; just don't raise a
         # floor whose nodes would boot after this job is dead.
@@ -182,7 +286,7 @@ def request_autoscale(
         for name, amount in target_resources:
             merged[name] = max(merged.get(name, 0.0), amount)
         _autoscale_resources = tuple(sorted(merged.items()))
-        _apply_autoscale_floor(_autoscale_floor, _autoscale_gpu_floor, _autoscale_resources)
+        _set_floor(_autoscale_floor, _autoscale_gpu_floor, _autoscale_resources)
 
 
 def release_autoscale() -> None:
@@ -197,4 +301,4 @@ def release_autoscale() -> None:
             _autoscale_floor = 0
             _autoscale_gpu_floor = 0
             _autoscale_resources = ()
-            _apply_autoscale_floor(0, 0, ())
+            _set_floor(0, 0, ())

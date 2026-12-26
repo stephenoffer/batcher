@@ -37,8 +37,7 @@ use crate::IoError;
 /// Per-column footer facts that are *not* the typed bounds (those travel as Arrow).
 ///
 /// Field-for-field the Python `_ColAcc` this replaces, so `_finalize_columns` can consume
-/// it unchanged. `count` (summed `num_values`) is deliberately absent: the Python
-/// accumulator maintains it and no consumer reads it.
+/// it unchanged.
 #[derive(Debug, Clone)]
 pub struct ColumnFooterStats {
     /// Column name, as it appears in the Arrow schema.
@@ -52,10 +51,16 @@ pub struct ColumnFooterStats {
     /// True only if *every* chunk reported a null count. One chunk without one makes the
     /// total a lower bound, which would be a wrong answer for `count(col)`, not a loose one.
     pub null_known: bool,
-    /// A NaN appeared in a bound. Parquet omits NaN from min/max while SQL ranks it
-    /// greatest, so such a bound is unordered: the caller discards min *and* max rather
-    /// than pruning on a value that does not mean what it appears to mean.
-    pub nan_seen: bool,
+    /// Rows in the files that have this column. The rest read as null, and once every file is
+    /// folded they are added to `null_count`.
+    pub count: i64,
+    /// The bounds do not cover every row, so the caller discards min *and* max.
+    ///
+    /// Either a NaN appeared in one (Parquet omits NaN from min/max while SQL ranks it
+    /// greatest, so such a bound is unordered), or some row group holding values gave none
+    /// that could be folded in: written without statistics, or typed differently in its
+    /// file. A range missing one row group is too *narrow*, and pruning on it drops rows.
+    pub bounds_void: bool,
     /// Parquet's (estimated) distinct count, last one seen. The caller publishes it only
     /// for a single-row-group source, since per-chunk counts are not additive.
     pub distinct: Option<i64>,
@@ -170,6 +175,14 @@ fn has_nan(array: &ArrayRef) -> bool {
     }
 }
 
+/// Whether a row group's column is known to hold no value, so it needs no bound.
+fn holds_only_nulls(rg: &RowGroupMetaData, parquet_idx: Option<usize>) -> bool {
+    let nulls = parquet_idx
+        .and_then(|i| rg.column(i).statistics())
+        .and_then(|s| s.null_count_opt());
+    rg.num_rows() == 0 || nulls == u64::try_from(rg.num_rows()).ok()
+}
+
 /// Fold one file's row-group statistics into the running accumulators.
 ///
 /// `arrow_schema`/`parquet_schema` are *this file's*, not a dataset-wide schema: a
@@ -194,7 +207,8 @@ fn fold_file(
                 has_stats: false,
                 null_count: 0,
                 null_known: true,
-                nan_seen: false,
+                count: 0,
+                bounds_void: false,
                 distinct: None,
             }
         });
@@ -203,6 +217,9 @@ fn fold_file(
         // reports a missing statistics block and a present-but-null bound identically, and
         // the two differ here: the first makes the null count unknowable, the second does not.
         let parquet_idx = parquet_column_index(parquet_schema, arrow_schema, name, field_idx);
+        entry.count += row_groups.iter().map(|rg| rg.num_rows()).sum::<i64>();
+        // Present but not one flat column here, so its nulls in this file are not known.
+        entry.null_known &= parquet_idx.is_some();
         if let Some(pidx) = parquet_idx {
             for rg in row_groups {
                 match rg.column(pidx).statistics() {
@@ -222,17 +239,22 @@ fn fold_file(
         }
 
         // Typed bounds via the converter, appended whole for one batched reduction later.
-        let Ok(conv) = StatisticsConverter::try_new(name, arrow_schema, parquet_schema) else {
+        let typed =
+            StatisticsConverter::try_new(name, arrow_schema, parquet_schema).and_then(|c| {
+                Ok((
+                    c.row_group_mins(row_groups.iter())?,
+                    c.row_group_maxes(row_groups.iter())?,
+                ))
+            });
+        let Ok((mins, maxes)) = typed else {
+            entry.bounds_void = true;
             continue;
         };
-        let (Ok(mins), Ok(maxes)) = (
-            conv.row_group_mins(row_groups.iter()),
-            conv.row_group_maxes(row_groups.iter()),
-        ) else {
-            continue;
-        };
-        if has_nan(&mins) || has_nan(&maxes) {
-            entry.nan_seen = true;
+        let uncovered = row_groups.iter().enumerate().any(|(i, rg)| {
+            (mins.is_null(i) || maxes.is_null(i)) && !holds_only_nulls(rg, parquet_idx)
+        });
+        if uncovered || has_nan(&mins) || has_nan(&maxes) {
+            entry.bounds_void = true;
         }
         let acc = bounds.entry(name.clone()).or_insert_with(|| BoundAcc {
             field: Field::new(name, mins.data_type().clone(), true),
@@ -240,10 +262,11 @@ fn fold_file(
             maxes: Vec::new(),
             pending: 0,
         });
-        // A dataset that widens a column mid-way (Int32 -> Int64) would otherwise fail the
-        // final concat. Skip the divergent file's bounds rather than lose the column: a
-        // narrower bound set still prunes correctly, it just prunes less.
+        // A dataset that widens a column mid-way (Int32 -> Int64) has no one type to fold in.
+        // The column loses its bounds: keeping the other files' alone is a range this file's
+        // rows can fall outside, and a filter pruned every one of them.
         if acc.field.data_type() != mins.data_type() {
+            entry.bounds_void = true;
             continue;
         }
         acc.pending += mins.len();
@@ -493,6 +516,11 @@ pub fn parquet_footer_stats(uris: &[String]) -> Result<FooterStats, IoError> {
         );
     }
 
+    // A file written before the column existed holds a null in every one of its rows.
+    for column in cols.values_mut() {
+        column.null_count += u64::try_from(total_rows - column.count).unwrap_or(0);
+    }
+
     let batch = build_bounds(&order, &cols, &mut bounds)?;
     let columns = order
         .iter()
@@ -612,6 +640,51 @@ mod tests {
     fn int_batch(vals: Vec<i64>) -> RecordBatch {
         let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, true)]));
         RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vals))]).unwrap()
+    }
+
+    /// A file whose rows the fold cannot cover voids the column's bounds, whichever comes first.
+    #[test]
+    fn a_file_that_cannot_be_folded_voids_the_bounds() {
+        let d = tmpdir();
+        let wide = write_file(&d, "wide.parquet", &int_batch(vec![2, 2]), 10);
+        let narrow = {
+            let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, true)]));
+            let col = Arc::new(arrow::array::Int32Array::from(vec![1, 1]));
+            let batch = RecordBatch::try_new(schema, vec![col]).unwrap();
+            write_file(&d, "narrow.parquet", &batch, 10)
+        };
+        let nulls = {
+            let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, true)]));
+            let col = Arc::new(Int64Array::from(vec![None, None]));
+            write_file(
+                &d,
+                "nulls.parquet",
+                &RecordBatch::try_new(schema, vec![col]).unwrap(),
+                10,
+            )
+        };
+        let bare = {
+            let path = d.join("bare.parquet");
+            let batch = int_batch(vec![9, 9]);
+            let props = WriterProperties::builder()
+                .set_statistics_enabled(parquet::file::properties::EnabledStatistics::None)
+                .build();
+            let file = std::fs::File::create(&path).unwrap();
+            let mut w = ArrowWriter::try_new(file, batch.schema(), Some(props)).unwrap();
+            w.write(&batch).unwrap();
+            w.close().unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let void = |files: [&String; 2]| {
+            parquet_footer_stats(&files.map(String::clone))
+                .unwrap()
+                .columns[0]
+                .bounds_void
+        };
+        assert!(void([&narrow, &wide]) && void([&wide, &narrow]));
+        assert!(void([&wide, &bare]) && void([&bare, &wide]));
+        // A row group of nothing but nulls has no bound to give and none to miss.
+        assert!(!void([&wide, &nulls]) && !void([&wide, &wide]));
     }
 
     /// The bounds are the global extremes across every row group of every file, and the

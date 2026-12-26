@@ -56,6 +56,18 @@ def _cluster_topology() -> dict:
     return scaling.cluster_topology()
 
 
+def _may_run_elsewhere() -> bool:
+    """Whether a task can land on another machine than the driver's.
+
+    The head counts though no worker is sized for it: with the driver on it and one worker
+    node, every task runs on a machine that cannot see the driver's disk. A lone node with no
+    CPUs to schedule on is a cluster whose workers have yet to start.
+    """
+    from batcher.dist.executors.ray_runtime import scaling
+
+    return scaling.cluster_node_count() > 1 or _cluster_topology()["cpus"] <= 0
+
+
 # --- Connecting to a head that is still coming up -----------------------------------
 
 #: Bring-ups waiting for the lasting thread, as `(context, fn, future)`; None until first use.
@@ -226,6 +238,12 @@ _reachable_ceiling: float = float("inf")
 #: how many cores the autoscaler would add.
 _reachable_gpu_ceiling: float = float("inf")
 _ceiling_lock = threading.Lock()
+#: How long a learned ceiling is believed. A wait can stall because a zone had no machines to
+#: give, and that passes: believed for good, one bad minute kept every later query, and every
+#: other driver of the cluster, on the nodes that were up at the time.
+_CEILING_TTL_S = 600.0
+#: When this process last learned a ceiling (`time.monotonic`).
+_ceiling_at: float = 0.0
 
 
 #: Where the CPU ceiling is shared with every other driver of the same cluster (Ray's GCS
@@ -240,8 +258,10 @@ def _shared_ceiling() -> float:
     try:
         from ray.experimental.internal_kv import _internal_kv_get
 
-        raw = _internal_kv_get(_CEILING_KEY)
-        return float(raw) if raw else float("inf")
+        cpus, _, learned_at = (_internal_kv_get(_CEILING_KEY) or b"").partition(b"@")
+        if not learned_at or time.time() - float(learned_at) > _CEILING_TTL_S:
+            return float("inf")
+        return float(cpus)
     except Exception as exc:  # an unreadable store only costs this driver its own probe
         note_suppressed("dist", "read the shared autoscale ceiling", exc)
         return float("inf")
@@ -255,16 +275,18 @@ def _share_ceiling(cpus: float | None) -> None:
         if cpus is None:
             _internal_kv_del(_CEILING_KEY)
         else:
-            _internal_kv_put(_CEILING_KEY, str(int(cpus)).encode(), overwrite=True)
+            stamped = f"{int(cpus)}@{time.time():.0f}"
+            _internal_kv_put(_CEILING_KEY, stamped.encode(), overwrite=True)
     except Exception as exc:
         note_suppressed("dist", "share the autoscale ceiling", exc)
 
 
 def _note_ceiling(best_cpus: int) -> None:
     """Record that the autoscaler stalled at `best_cpus` — the cluster will not exceed it."""
-    global _reachable_ceiling
+    global _reachable_ceiling, _ceiling_at
     with _ceiling_lock:
         _reachable_ceiling = min(_reachable_ceiling, float(best_cpus))
+        _ceiling_at = time.monotonic()
         learned = _reachable_ceiling
     _share_ceiling(learned)
 
@@ -281,10 +303,11 @@ def _note_gpu_ceiling(best_gpus: float) -> None:
     stage: a six-device fleet asked for eight would pay the full 12 s grace on *every* query,
     having already proved on the first one that the eighth device is not coming.
     """
-    global _reachable_gpu_ceiling
+    global _reachable_gpu_ceiling, _ceiling_at
     if best_gpus <= 0:
         return
     with _ceiling_lock:
+        _ceiling_at = time.monotonic()
         _reachable_gpu_ceiling = min(_reachable_gpu_ceiling, float(best_gpus))
 
 
@@ -307,6 +330,25 @@ def _note_gpus_reached(gpus: float) -> None:
             _reachable_gpu_ceiling = float("inf")
 
 
+def _expire_ceilings() -> None:
+    """Forget ceilings this process learned longer than `_CEILING_TTL_S` ago."""
+    global _reachable_ceiling, _reachable_gpu_ceiling
+    with _ceiling_lock:
+        if time.monotonic() - _ceiling_at > _CEILING_TTL_S:
+            _reachable_ceiling = float("inf")
+            _reachable_gpu_ceiling = float("inf")
+
+
+def _within_limit(target_cpus: int, target_gpus: float) -> tuple[int, float, bool]:
+    """The targets cut to what the autoscaler may ever bring, and whether that is known."""
+    from batcher.dist.executors.ray_runtime import autoscale_request
+
+    limit = autoscale_request.cluster_limit()
+    if limit is None:
+        return target_cpus, target_gpus, False
+    return min(target_cpus, int(limit[0])), min(target_gpus, limit[1]), True
+
+
 def _reset_capacity_ceiling() -> None:
     """Forget the learned ceilings (tests; and any caller that wants a fresh probe)."""
     global _reachable_ceiling, _reachable_gpu_ceiling
@@ -324,8 +366,9 @@ def await_autoscale(target_cpus: int, target_gpus: float = 0.0) -> None:
     (`request_autoscale`) fills the SCALED-UP cluster rather than the pre-scale one — without
     it the worker-per-node fill reads the current (small) topology and the query never uses
     the nodes it asked for. A no-op when the wait is disabled, Ray is down, the cluster already
-    covers the target, or a previous wait learned it will not reach the target
-    (`_reachable_ceiling`) — so a fixed cluster pays the startup grace once, not per query.
+    covers the target or is at its configured maximum (`autoscale_request.cluster_limit`), or a
+    recent wait learned it will not reach the target (`_reachable_ceiling`) — so a fixed cluster
+    pays the startup grace once, not per query.
     Pure scheduling — the result is identical whether it waits or not.
     """
     global _reachable_ceiling
@@ -335,6 +378,8 @@ def await_autoscale(target_cpus: int, target_gpus: float = 0.0) -> None:
 
     if not ray.is_initialized():
         return
+    target_cpus, target_gpus, _ = _within_limit(target_cpus, target_gpus)
+    _expire_ceilings()
     topo = _cluster_topology()
     avail = int(topo["cpus"])
     # Read current capacity BEFORE the ceiling short-circuit, so a cluster grown since the
@@ -386,9 +431,11 @@ def _await_autoscale(
     early via the grace windows below when capacity goes flat.
     """
     dc = active_config().distributed
-    if dc.autoscale_wait_s <= 0 or (avail >= target_cpus and avail_gpus >= target_gpus):
+    if dc.autoscale_wait_s <= 0:
         return avail
-    import time
+    target_cpus, target_gpus, can_grow = _within_limit(target_cpus, target_gpus)
+    if avail >= target_cpus and avail_gpus >= target_gpus:
+        return avail
 
     from batcher.config.deadline import remaining_budget
 
@@ -416,7 +463,10 @@ def _await_autoscale(
     # governs. `startup_grace` sits above a couple of polls so nodes registering within a few
     # seconds still cross into the growing regime.
     stall_grace = max(dc.autoscale_stall_s, poll * 2)
-    startup_grace = max(dc.autoscale_startup_grace_s, poll * 2)
+    # Where the cluster's own configuration says there is room to grow, the short grace is wrong:
+    # a cloud node takes most of a minute to register (45 s measured on Anyscale), so every
+    # wait gave up at 12 s with the machines it had asked for already booting.
+    startup_grace = stall_grace if can_grow else max(dc.autoscale_startup_grace_s, poll * 2)
     best = (avail, avail_gpus)
     saw_growth = False
     reached = False
@@ -469,9 +519,9 @@ def _await_autoscale(
 def resolve_transport(transport: str, workers: int) -> str:
     """Resolve `transport == "auto"` to a concrete shuffle transport.
 
-    Flight (Carbonite) on a genuine multi-node cluster — the disk shuffle writes to
-    a driver-local `work_dir` that worker nodes can't reach, so disk is correct only
-    on a single node or a configured shared filesystem. Explicit `"flight"`/`"disk"`
+    Flight (Carbonite) wherever a task can land on another machine than the driver's — the
+    disk shuffle writes to a driver-local `work_dir` that worker nodes can't reach, so disk
+    is correct only on a single node or a configured shared filesystem. Explicit `"flight"`/`"disk"`
     pass through unchanged. A call that leaves it `"auto"` takes `distributed.transport`, which
     is the only way to choose for a write, since `write` has no `transport` argument.
     """
@@ -484,7 +534,7 @@ def resolve_transport(transport: str, workers: int) -> str:
             from .lifecycle import _ensure_ray
 
             _ensure_ray(workers)
-            transport = "flight" if _cluster_topology()["nodes"] > 1 else "disk"
+            transport = "flight" if _may_run_elsewhere() else "disk"
     if transport == "disk":
         verify_disk_reach()
     return transport

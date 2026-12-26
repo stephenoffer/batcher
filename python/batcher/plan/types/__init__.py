@@ -11,7 +11,7 @@ Neutral layer: imports only `pyarrow` and `plan`; never `kyber`/`carbonite`/
 
 from __future__ import annotations
 
-from batcher.plan.types.compact import one_batch
+from batcher.plan.types.compact import empty_batch, empty_table, one_batch
 from batcher.plan.types.footprint import (
     logical_bytes,
     retained_bytes,
@@ -43,6 +43,8 @@ __all__ = [
     "canonical_dtype_name",
     "column_bytes",
     "dtype_name",
+    "empty_batch",
+    "empty_table",
     "infer_type",
     "logical_bytes",
     "normalize_dtype_spec",

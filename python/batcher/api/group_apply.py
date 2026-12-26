@@ -40,6 +40,8 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 
+from batcher.plan.types import empty_table
+
 if TYPE_CHECKING:
     from batcher.api.dataset import Dataset
 
@@ -157,7 +159,7 @@ class GroupApply:
                 raise ExecutionError(
                     f"map_groups: a result does not match output_schema ({exc})"
                 ) from exc
-        return pa.concat_tables(tables) if tables else schema.empty_table()
+        return pa.concat_tables(tables) if tables else empty_table(schema)
 
     def _call_one(self, group: pa.RecordBatch) -> Any:
         """Call `fn` on one group, reframed to `batch_format`.

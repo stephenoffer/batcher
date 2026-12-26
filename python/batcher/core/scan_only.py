@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 
 from batcher.plan.logical import Scan
+from batcher.plan.types import empty_table
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -129,7 +130,7 @@ def _as_table(batches: list[pa.RecordBatch], schema: pa.Schema) -> pa.Table | No
     time and never a wrong answer.
     """
     if not batches:
-        return schema.empty_table()
+        return empty_table(schema)
     table = pa.Table.from_batches(batches)
     if not set(schema.names).issubset(table.column_names):
         return None

@@ -20,6 +20,7 @@ import pyarrow as pa
 from batcher._internal.errors import PlanError
 from batcher.api.catalog import _names
 from batcher.api.catalog.table import Table
+from batcher.plan.types import empty_table
 
 if TYPE_CHECKING:
     from batcher.api.catalog._backend import CatalogBackend
@@ -43,7 +44,7 @@ def _as_dataset(source: Any) -> Dataset:
     if isinstance(source, Dataset):
         return source
     if isinstance(source, pa.Schema):
-        return from_arrow(source.empty_table())
+        return from_arrow(empty_table(source))
     return from_any(source)
 
 

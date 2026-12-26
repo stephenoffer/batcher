@@ -9,7 +9,7 @@ The range comes from the column's **recorded min/max** (`bounds`), the bounds a 
 footer, ORC index, lakehouse manifest, or Kyber's learned statistics supply and that zone-map
 pruning already trusts. A column's *declared* width would prove the same thing for free, but
 it cannot be used here: the plan layer normalizes every narrow numeric to `int64` before a
-rule ever sees the schema (`bc-py/src/normalize.rs` does the same at the FFI boundary), so
+rule ever sees the schema (`bc-py/src/normalize/mod.rs` does the same at the FFI boundary), so
 `Int32` is not observable from inside the optimizer. `shared` holds the decomposition and the
 overflow proof.
 """

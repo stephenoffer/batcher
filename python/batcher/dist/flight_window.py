@@ -207,7 +207,9 @@ def _execute_keyed_flight(
     actors, pg, fleet_addrs, workers, owns = acquire_fleet(workers, credits, cfg_json)
     # A window exchanges raw rows and materializes a whole partition-run per bucket, so the
     # bucket count is what bounds that run. Sized by volume, never below the floor.
-    n_buckets = row_shuffle_reducer_count(map_plan, shuffle_partitions(workers), sources, source_id)
+    n_buckets = row_shuffle_reducer_count(
+        map_plan, shuffle_partitions(workers), sources, source_id, workers
+    )
     # There is nothing to apply `above` to once the buckets stay on the workers, so a
     # stacked operator keeps the collect.
     publish = materialize is False and not above

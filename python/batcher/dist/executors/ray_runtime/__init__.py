@@ -44,7 +44,9 @@ from .policies import (
 from .readiness import await_autoscale, resolve_transport
 from .reduce import gather_in_windows, gather_with_backups, run_bucket_reduce
 from .reducers import (
+    bucket_host,
     buckets_for_envelope,
+    colocated_buckets,
     map_partitions,
     memory_bounded_map_partitions,
     shuffle_partitions,
@@ -79,9 +81,11 @@ __all__ = [
     "alive_node_count",
     "await_autoscale",
     "blame_host_for_reduce_failure",
+    "bucket_host",
     "buckets_for_envelope",
     "clamp_workers",
     "cluster_topology",
+    "colocated_buckets",
     "create_worker_placement",
     "current_envelope",
     "drain_worker_metrics",

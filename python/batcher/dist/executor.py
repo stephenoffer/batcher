@@ -26,6 +26,7 @@ import pyarrow as pa
 from batcher._internal.errors import ResourceError
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.logging import note_suppressed
+from batcher.dist.executors.aligned.units import plan_input_bytes
 
 # Re-exported (`X as X`) so the Flight + spill paths can keep importing these
 # helpers from `batcher.dist.executor` after the split.
@@ -53,6 +54,7 @@ from batcher.dist.executors.ray_runtime import (
     alive_node_count,
     await_autoscale,
     clamp_workers,
+    cluster_topology,
     engine_config_json,
     node_class_selector,
     release_autoscale,
@@ -63,6 +65,7 @@ from batcher.dist.executors.ray_runtime import (
     topology_scope,
     worker_node_memory_bytes,
 )
+from batcher.dist.executors.ray_runtime.autoscale_request import cpus_worth_adding
 from batcher.dist.executors.ray_runtime.task_cost import task_costs
 from batcher.dist.executors.ray_runtime.trace import FanoutTrace, report_device_shortfall
 from batcher.dist.fleet.plan_id import with_query_shuffle_scope
@@ -188,14 +191,28 @@ def execute_distributed(
     num_cpus, num_gpus = (envelope.num_cpus, envelope.num_gpus) if envelope else (1.0, 0.0)
     accel = tuple(envelope.resources) if envelope else ()
     token = set_scheduling_envelope(envelope)
+    target_cpus = math.ceil(workers * num_cpus)
+    try:
+        # Attached before the request: the autoscaler SDK raises when Ray is not up, so a
+        # driver's first query asked for nothing and then waited for nodes nobody had requested.
+        _ensure_ray(workers)
+        # What the fan-out reserves, or more where the query is long enough to gain from nodes
+        # that have to boot first. Not for a fan-out the caller fixed, nor a device stage, whose
+        # devices are what it asks for.
+        if num_workers is None and num_gpus <= 0:
+            have = int(cluster_topology()["cpus"])
+            grown = cpus_worth_adding(plan_input_bytes(plan, sources), have)
+            target_cpus = max(target_cpus, grown)
+    except BaseException:
+        reset_scheduling_envelope(token)
+        raise
     request_autoscale(
-        math.ceil(workers * num_cpus),
+        target_cpus,
         workers * num_gpus,
         # Scale the per-task accelerator ask by the fan-out, as the GPU floor is.
         tuple((name, amount * workers) for name, amount in accel),
     )
     try:
-        _ensure_ray(workers)
         # Wait (bounded, growth-detected) for the autoscaler to bring the cluster toward
         # the cores this query asked for BEFORE sizing the fan-out — otherwise the
         # worker-per-node fill below reads the pre-scale (small) topology and the query
@@ -204,7 +221,7 @@ def execute_distributed(
         # capacity bails fast via the stall window; disabled by `autoscale_wait_s <= 0`.
         # Pure scheduling — the result is identical whether it waits or not.
         if num_workers is None:
-            await_autoscale(math.ceil(workers * num_cpus), workers * num_gpus)
+            await_autoscale(target_cpus, workers * num_gpus)
         # On a multi-node cluster, fan out to exactly ONE worker per node, each owning
         # that node's cores — the cluster-filling, evenly-distributed shape. This (a) uses
         # every node for any non-trivial query (max, even utilization — more workers than

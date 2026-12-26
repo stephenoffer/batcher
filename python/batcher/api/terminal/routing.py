@@ -259,21 +259,10 @@ def _projected_input_bytes(plan: LogicalPlan, sources: list[Source]) -> int | No
     """Bytes of the columns `plan` reads, per the footers, each table counted once; None when
     a source cannot say. Optimized first, so projection pushdown has pruned what is read."""
     from batcher import core, kyber
-    from batcher.dist.executors.aligned.units import projected_bytes
-    from batcher.dist.executors.partition_io import source_pushdown
-    from batcher.plan.visitor import scanned_source_ids
+    from batcher.dist.executors.aligned.units import plan_input_bytes
 
     opt = kyber.optimize_logical(plan, sources=sources, hub=core.default_hub())
-    by_table: dict[object, int] = {}
-    for sid in scanned_source_ids(opt):
-        if sid >= len(sources):
-            continue
-        size = projected_bytes(sources[sid], source_pushdown(opt, sid)[0])
-        if size is None:
-            return None
-        table = _identity(sources[sid])
-        by_table[table] = max(by_table.get(table, 0), size)
-    return sum(by_table.values())
+    return plan_input_bytes(opt, sources, _identity)
 
 
 def _resolve_distributed(
@@ -356,17 +345,15 @@ def _resolve_distributed(
         # whether there is enough work to spread, and that is a property of what is read.
         # The size learned from past runs is the query's *output*, which says nothing about
         # it: TPC-H q1 returns 4 rows from 60M at SF10, so from its second run on it stayed
-        # on the 8-core driver and read S3 there -- 10.2 s against 0.47 s distributed. The
-        # learned size stands in only for a source that cannot report rows cheaply.
+        # on the 8-core driver and read S3 there -- 10.2 s against 0.47 s distributed. A
+        # source that cannot report rows cheaply (CSV, JSON, text) still knows its files'
+        # sizes, so those decide for it.
         rows = total_source_rows(_one_per_table(sources)) if sources is not None else None
         if rows is not None:
             if rows >= min_rows:
                 return True
             wide = _projected_input_bytes(plan, sources) if plan is not None else None
             return wide is not None and wide >= active_config().distributed.distribute_min_bytes
-        learned = _learned_size(plan)
-        if learned is not None:
-            return learned >= min_rows
         if sources is None:
             return True
         # Unknown size. The rule is "distribute, staying safe for large data" — but that is
@@ -384,7 +371,14 @@ def _resolve_distributed(
         #
         # An explicit `distributed=True` still wins, above: a caller who knows the path is
         # on a shared mount can say so, and that is the one thing this cannot infer.
-        return not any(getattr(s, "node_local", False) for s in sources)
+        if any(getattr(s, "node_local", False) for s in sources):
+            return False
+        read = _projected_input_bytes(plan, sources) if plan is not None else None
+        if read is not None:
+            return read >= active_config().distributed.distribute_min_bytes
+        # Nothing about the input is known, which leaves what the query returned last time.
+        learned = _learned_size(plan)
+        return learned is None or learned >= min_rows
     except Exception as e:
         # "Auto" is a best-effort *routing* decision, so any failure here degrades to the
         # always-correct single-node answer rather than failing the query. But the failure

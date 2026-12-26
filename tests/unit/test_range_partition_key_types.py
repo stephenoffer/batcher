@@ -70,6 +70,7 @@ _KEYS: dict[str, pa.Array] = {
     "decimal128": pa.array([float((i * 7) % 97) for i in range(_N)], pa.float64()).cast(
         pa.decimal128(12, 2)
     ),
+    "interval": pa.array([(0, (i * 7) % 97, 0) for i in range(_N)], pa.month_day_nano_interval()),
     "bool": pa.array([i % 3 == 0 for i in range(_N)], pa.bool_()),
     "list": pa.array([[i] for i in range(_N)], pa.list_(pa.int64())),
 }

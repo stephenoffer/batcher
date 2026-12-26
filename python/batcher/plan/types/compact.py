@@ -22,7 +22,7 @@ from collections.abc import Sequence
 
 import pyarrow as pa
 
-__all__ = ["one_batch"]
+__all__ = ["empty_batch", "empty_table", "one_batch"]
 
 
 def one_batch(data: pa.Table | pa.RecordBatch | Sequence[pa.RecordBatch]) -> pa.RecordBatch | None:
@@ -70,7 +70,7 @@ def one_batch(data: pa.Table | pa.RecordBatch | Sequence[pa.RecordBatch]) -> pa.
             # A table with no chunks still knows its schema, and a caller handed a `None`
             # here has to invent one to type whatever comes next. `to_batches` is what
             # loses it, so this is the one place that can give it back.
-            return pa.RecordBatch.from_pylist([], schema=data.schema)
+            return empty_batch(data.schema)
     else:
         batches = list(data)
         if not batches:
@@ -80,3 +80,18 @@ def one_batch(data: pa.Table | pa.RecordBatch | Sequence[pa.RecordBatch]) -> pa.
     # `concat_batches`, not `combine_chunks().to_batches()[0]`: it produces one batch or
     # raises, where the latter produces a prefix and says nothing.
     return pa.concat_batches(batches)
+
+
+def empty_batch(schema: pa.Schema) -> pa.RecordBatch:
+    """A zero-row batch carrying `schema`, for any column type.
+
+    Built from `pa.nulls`: neither `pa.array([], type)` nor `Schema.empty_table()` can make a
+    union column, so a filter that kept no row of a table holding one raised instead of
+    returning nothing.
+    """
+    return pa.RecordBatch.from_arrays([pa.nulls(0, f.type) for f in schema], schema=schema)
+
+
+def empty_table(schema: pa.Schema) -> pa.Table:
+    """A zero-row table carrying `schema`, for any column type (see `empty_batch`)."""
+    return pa.Table.from_batches([empty_batch(schema)])

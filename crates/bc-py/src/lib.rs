@@ -544,7 +544,7 @@ fn read_parquet_many(
 }
 
 /// Per-column footer facts as they cross to Python:
-/// `(name, has_stats, null_count, null_known, nan_seen, distinct)`.
+/// `(name, has_stats, null_count, null_known, bounds_void, distinct)`.
 type FooterColumn = (String, bool, u64, bool, bool, Option<i64>);
 
 /// Aggregated Parquet footer statistics for many files, computed natively.
@@ -596,7 +596,7 @@ fn parquet_footer_stats(
                 c.has_stats,
                 c.null_count,
                 c.null_known,
-                c.nan_seen,
+                c.bounds_void,
                 c.distinct,
             )
         })

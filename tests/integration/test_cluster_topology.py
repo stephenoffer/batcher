@@ -68,6 +68,21 @@ def test_multi_node_resolves_to_flight(_fake_nodes):
     assert dist.resolve_transport("auto", 2) == "flight"
 
 
+def test_a_head_and_one_worker_are_two_machines(monkeypatch):
+    """No worker is sized for the head, but the driver's disk is on it."""
+    head = {"Alive": True, "Resources": {"CPU": 4.0, scaling._HEAD_MARKER: 1.0}}
+    worker = {"Alive": True, "Resources": {"CPU": 16.0}}
+    monkeypatch.setattr(ray, "nodes", lambda: [head, worker])
+    scaling._reset_topology_cache()
+    assert dist.resolve_transport("auto", 1) == "flight"
+
+
+def test_a_head_with_no_cpus_has_workers_still_to_come(_fake_nodes):
+    """Scaling from zero: every task will run on a node that is not here yet."""
+    _fake_nodes(1, cpus_per_node=0.0)
+    assert dist.resolve_transport("auto", 4) == "flight"
+
+
 def test_shared_filesystem_keeps_disk_on_multi_node(_fake_nodes):
     """A configured shared filesystem makes the disk shuffle cluster-safe, so
     ``auto`` may keep disk even multi-node (and never needs to probe topology)."""
@@ -151,6 +166,7 @@ def test_autoscale_request_high_water_then_reclaims(monkeypatch):
     monkeypatch.setattr(autoscale_request, "_autoscale_active", 0)
     monkeypatch.setattr(autoscale_request, "_autoscale_floor", 0)
     monkeypatch.setattr(autoscale_request, "_autoscale_gpu_floor", 0)
+    monkeypatch.setattr(autoscale_request, "cluster_limit", lambda: None)  # not this cluster's
 
     autoscale_request.request_autoscale(100)  # scope A: scale to 100
     autoscale_request.request_autoscale(50)  # scope B: max(100, 50) → still 100

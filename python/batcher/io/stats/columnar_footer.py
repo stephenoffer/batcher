@@ -138,12 +138,12 @@ def _native_accumulators(stats: Any) -> dict[str, _ColAcc]:
     bounds = stats.bounds
     position = {name: i for i, name in enumerate(bounds.column_names)}
     acc: dict[str, _ColAcc] = {}
-    for name, has_stats, null_count, null_known, nan_seen, distinct in stats.columns:
+    for name, has_stats, null_count, null_known, bounds_void, distinct in stats.columns:
         entry = _ColAcc()
         entry.has_stats = has_stats
         entry.null_count = null_count
         entry.null_known = null_known
-        entry.nan_seen = nan_seen
+        entry.bounds_void = bounds_void
         entry.distinct = distinct
         index = position.get(name)
         if index is not None:
@@ -382,9 +382,14 @@ def parquet_statistics(fs: Any, files: list[str], schema: pa.Schema) -> SourceSt
                 # implementations of one statistic disagreed, and the Python one is the
                 # fallback that runs whenever the native reader declines (an fsspec backend,
                 # a read-through cache, a declared `sorting_columns`).
-                _accumulate(acc.setdefault(col.path_in_schema, _ColAcc()), col)
+                entry = acc.setdefault(col.path_in_schema, _ColAcc())
+                entry.count += rgroup.num_rows
+                _accumulate(entry, col)
     if not saw_any:
         return None
+    # A file written before the column existed holds a null in every one of its rows.
+    for entry in acc.values():
+        entry.null_count += total_rows - entry.count
     columns = _finalize_columns(acc, schema, single_row_group=row_group_count == 1)
     stats = SourceStatistics(
         row_count=total_rows,
@@ -432,12 +437,12 @@ class _ColAcc:
     """Mutable per-column accumulator over row-group statistics."""
 
     __slots__ = (
+        "bounds_void",
         "count",
         "distinct",
         "has_stats",
         "max",
         "min",
-        "nan_seen",
         "null_count",
         "null_known",
     )
@@ -447,17 +452,17 @@ class _ColAcc:
         self.max = None
         self.null_count: int = 0
         self.null_known: bool = True
-        self.count: int = 0
+        self.count: int = 0  # rows in the files that have the column
         self.distinct: int | None = None
         self.has_stats: bool = False
-        self.nan_seen: bool = False
+        self.bounds_void: bool = False
 
 
 def _accumulate(acc: _ColAcc, column) -> None:
     stats = getattr(column, "statistics", None)
-    acc.count += column.num_values or 0
     if stats is None:
         acc.null_known = False
+        acc.bounds_void = acc.bounds_void or bool(column.num_values)
         return
     acc.has_stats = True
     if getattr(stats, "has_null_count", False):
@@ -469,10 +474,13 @@ def _accumulate(acc: _ColAcc, column) -> None:
         if is_nan(cmin) or is_nan(cmax):
             # A NaN bound is unordered; poison this column's min/max (kept null so
             # an exact min()/max() falls back rather than returning a wrong value).
-            acc.nan_seen = True
+            acc.bounds_void = True
         else:
             acc.min = cmin if acc.min is None else min(acc.min, cmin)
             acc.max = cmax if acc.max is None else max(acc.max, cmax)
+    elif not getattr(stats, "has_null_count", False) or stats.null_count != column.num_values:
+        # Values with no bound to cover them: the others' range is too narrow to prune on.
+        acc.bounds_void = True
     if getattr(stats, "distinct_count", None) is not None:
         acc.distinct = stats.distinct_count
 
@@ -491,9 +499,9 @@ def _finalize_columns(
         arrow_type = field_types.get(name)
         exact_minmax = arrow_type is not None and is_exact_minmax_type(arrow_type)
         # Exact only for non-truncatable numeric/temporal min/max with known nulls
-        # and no NaN poisoning (which would make the bound unordered).
-        is_exact = exact_minmax and a.null_known and not a.nan_seen
-        cmin, cmax = (None, None) if a.nan_seen else (a.min, a.max)
+        # that cover every row group and no NaN (which would make the bound unordered).
+        is_exact = exact_minmax and a.null_known and not a.bounds_void
+        cmin, cmax = (None, None) if a.bounds_void else (a.min, a.max)
         # Parquet's distinct_count is an estimate (the format does not guarantee it), so it
         # must never answer an exact `count_distinct` — but it rides *beside* exact bounds
         # rather than being refused by them. That is what `ndv_provenance` is for, and until

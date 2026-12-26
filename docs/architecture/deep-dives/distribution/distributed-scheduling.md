@@ -101,8 +101,12 @@ An aggregate exchanges partial state sized by its group count, so `adaptive_sizi
 
 A join, sort or window exchanges the rows themselves, so `row_shuffle_reducer_count` may only raise the fan-out above one bucket per worker, never lower it.
 
+The count comes from both the rows and their estimated width, whichever asks for more buckets. Rows alone put 30M rows of 768-dimension embeddings into one bucket per worker.
+
+Hash exchanges also line their counts up, so that a key stays on one worker from one exchange to the next. `reducers.py::colocated_buckets` raises a count above one bucket per worker to a power of two when the fleet is a power of two, and to a multiple of the fleet otherwise. A join feeding another join, a window or a group-by on the same key then finds most of its rows already in place. A sort isn't lined up, because its buckets are key ranges.
+
 :::{dropdown} The sliding reduce window
-A bucket is reduced by the one worker it hashes to (`bucket % workers`), so tasks launched past the worker count can't start. `dist/executors/ray_runtime/reduce.py::gather_in_windows` keeps at most `distributed.pending_window_factor` times the worker count outstanding, or `distributed.max_pending_tasks` when set. The window slides: one completion launches one new task, so a slow bucket never holds a whole chunk of idle actors. Results return in submission order either way.
+A bucket is reduced by the one worker it hashes to (`reducers.py::bucket_host`), so tasks launched past the worker count can't start. `dist/executors/ray_runtime/reduce.py::gather_in_windows` keeps at most `distributed.pending_window_factor` times the worker count outstanding, or `distributed.max_pending_tasks` when set. The window slides: one completion launches one new task, so a slow bucket never holds a whole chunk of idle actors. Results return in submission order either way.
 :::
 
 ## Skew

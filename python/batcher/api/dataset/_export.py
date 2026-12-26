@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 
 from batcher._internal.optional import require
-from batcher.plan.types import retained_bytes
+from batcher.plan.types import empty_table, retained_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -258,13 +258,8 @@ def to_ray_dataset(
         # A zero-batch result still has a schema, and a Ray Dataset built from no blocks
         # has none — `.schema()` returns None and every downstream op fails on a column
         # the user can see in `ds.schema`. One empty block carries it across.
-        refs = [ray.put(_empty_table(ds.schema))]
+        refs = [ray.put(empty_table(ds.schema))]
     return ray.data.from_arrow_refs(refs)
-
-
-def _empty_table(schema: pa.Schema) -> pa.Table:
-    """A zero-row table carrying `schema`, for handing an empty result to another engine."""
-    return pa.Table.from_arrays([pa.array([], type=f.type) for f in schema], schema=schema)
 
 
 #: Target bytes per Daft partition built by `to_daft`. Daft sizes its own scan tasks between
@@ -284,7 +279,7 @@ def to_daft(ds: Dataset) -> Any:
     tables = _coalesced_tables(ds, None, _DAFT_PARTITION_BYTES)
     first = next(tables, None)
     if first is None:
-        return daft.from_arrow(_empty_table(ds.schema))
+        return daft.from_arrow(empty_table(ds.schema))
     return daft.from_arrow(itertools.chain([first], tables))
 
 
@@ -316,7 +311,7 @@ def to_spark(
         if held_bytes > limit:
             path = _stage_parquet(itertools.chain(held, batches), held[0].schema, staging_path)
             return spark.read.parquet(path)
-    table = pa.Table.from_batches(held) if held else _empty_table(ds.schema)
+    table = pa.Table.from_batches(held) if held else empty_table(ds.schema)
     return spark.createDataFrame(_spark_arrow_input(table))
 
 
@@ -405,7 +400,7 @@ def to_dask(
         return dask_from_arrow_partitions(range(n), _BucketLoader(ds, n), ds.schema)
     import_dask_dataframe()
     target = int(partition_bytes) if partition_bytes else _DASK_PARTITION_BYTES
-    tables = list(_coalesced_tables(ds, None, target)) or [_empty_table(ds.schema)]
+    tables = list(_coalesced_tables(ds, None, target)) or [empty_table(ds.schema)]
     return dask_from_arrow_partitions(tables, _identity, tables[0].schema)
 
 

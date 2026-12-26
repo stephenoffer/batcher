@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
+from batcher.plan.types import empty_batch
+
 if TYPE_CHECKING:
     from batcher.io.splits.base import Split
 
@@ -115,7 +117,7 @@ class ConformedSplit:
         out = [batch for batches in per_file for batch in batches]
         # A reader returns at least one batch, because a batch is the only carrier of a
         # schema across the FFI boundary; keep that true of the conformed read.
-        return out or [_empty(self._target(projection))]
+        return out or [empty_batch(self._target(projection))]
 
     def iter_batches(self, projection: list[str] | None = None) -> Iterator[pa.RecordBatch]:
         """Stream the inner split, conforming each batch to the declared schema.
@@ -182,16 +184,12 @@ class ConformedSplit:
         for batch in batches:
             # A zero-row batch carries no value to check. The single-node read yields none
             # for an empty file, so it never holds one to the contract, and neither may this.
-            yield conform_batch(batch, target, path=path) if batch.num_rows else _empty(target)
+            yield conform_batch(batch, target, path=path) if batch.num_rows else empty_batch(target)
 
     def _target(self, projection: list[str] | None) -> pa.Schema:
         if projection is None:
             return self.target
         return pa.schema([self.target.field(c) for c in projection])
-
-
-def _empty(schema: pa.Schema) -> pa.RecordBatch:
-    return pa.RecordBatch.from_arrays([pa.array([], f.type) for f in schema], schema=schema)
 
 
 @dataclass(frozen=True, slots=True)

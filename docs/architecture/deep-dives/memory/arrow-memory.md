@@ -38,7 +38,7 @@ pub const DEFAULT_MORSEL_BYTES: usize = 1 << 20;   // 1 MiB
 
 ## The boundary normalizes types once
 
-[`crates/bc-py/src/normalize.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/normalize.rs) widens narrow types and decodes dictionary and view layouts on the way in, so no operator special-cases them and the JIT can assume `Int64` and `Float64`. A list of numbers keeps its width, because a `FixedSizeList<Float32>` is a tensor rather than a column:
+[`crates/bc-py/src/normalize/mod.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/normalize/mod.rs) widens narrow types and decodes dictionary and view layouts on the way in, so no operator special-cases them and the JIT can assume `Int64` and `Float64`. A list of numbers keeps its width, because a `FixedSizeList<Float32>` is a tensor rather than a column:
 
 ```python
 import batcher as bt
@@ -108,13 +108,13 @@ The retained arena is handed back when it matters. Once a query commits to the o
 
 ## The 2 GiB offset ceiling
 
-Arrow's `Utf8` and `Binary` use 32-bit offsets, so one column holds at most 2 GiB of characters, and concatenating morsels at a pipeline breaker is where a large string column crosses that line. `ops/materialize.rs` widens an overflowing column to `LargeUtf8` and rebuilds the output schema from what was produced. The same `materialize` fans independent columns across cores and copies null-free fixed-width columns with a parallel memcpy, byte-identical to `concat_batches`.
+Arrow's `Utf8` and `Binary` use 32-bit offsets, so one column holds at most 2 GiB of characters, and concatenating morsels at a pipeline breaker is where a large string column crosses that line. `ops/materialize.rs` widens an overflowing column to `LargeUtf8` and rebuilds the output schema from what was produced. It looks inside structs and lists too, because the payloads that get this large are often nested: a decoded image is a struct of its bytes and its path. Only the part that overflows is widened. A payload inside a map isn't covered. The same `materialize` fans independent columns across cores and copies null-free fixed-width columns with a parallel memcpy, byte-identical to `concat_batches`.
 
 ## Where the code lives
 
 - [`crates/bc-arrow/src/lib.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-arrow/src/lib.rs): `Morsel`, `MorselTarget`, the Arrow pin, `RuntimeTuning`, `slice_bytes`
 - [`crates/bc-py/src/lib.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/lib.rs): the C Data Interface boundary and the global allocator
-- [`crates/bc-py/src/normalize.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/normalize.rs): narrow/dictionary normalization in and out
+- [`crates/bc-py/src/normalize/mod.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/normalize/mod.rs): narrow/dictionary normalization in and out
 - [`crates/bc-resource/src/lib.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-resource/src/lib.rs): `MemoryPool`, `MemoryReservation`, `Pressure`
 - [`crates/bc-interp/src/ops/materialize.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-interp/src/ops/materialize.rs): parallel concat and offset widening
 - [`crates/bc-interp/src/lib.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-interp/src/lib.rs) (`batch_bytes`): dictionary-aware byte accounting

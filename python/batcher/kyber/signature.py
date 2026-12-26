@@ -161,9 +161,9 @@ def _struct(node: LogicalPlan):
             plan_signature(node.right),
         ]
     if isinstance(node, Sort):
-        return ["sort", plan_signature(node.input)]
+        return ["sort", *_kept(node.limit), plan_signature(node.input)]
     if isinstance(node, Limit):
-        return ["limit", plan_signature(node.input)]
+        return ["limit", *_kept(node.n), plan_signature(node.input)]
     if isinstance(node, Distinct):
         # The dedup key is part of the shape. `distinct(["user_id"])` and a whole-row
         # `distinct()` over the same input produce wildly different row counts, so sharing one
@@ -196,6 +196,16 @@ def _struct(node: LogicalPlan):
     if isinstance(node, Sample):
         return ["sample", node.fraction, node.seed, plan_signature(node.input)]
     return [type(node).__name__]
+
+
+def _kept(limit: int | None) -> list[int]:
+    """How many rows a limit keeps, to the power of two; empty for a sort without one.
+
+    The count is the measured fact: under one key, what `LIMIT 10` taught sized `LIMIT 10000000`
+    over the same input, and the shuffle above it got a single reducer. To the power of two, so
+    paging sizes that differ slightly still share what they learned.
+    """
+    return [] if limit is None else [limit.bit_length()]
 
 
 def _udf_identity(fn: object) -> str:

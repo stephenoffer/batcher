@@ -304,6 +304,8 @@ print(bt.from_pydict({"x": [1]}).map_batches(gains_a_field).to_pydict())
 # {'a': [1, 2], 'extra': [None, 9]}
 ```
 
+The same holds across workers. A pandas function returns an integer column as floats from a partition that holds a null, and as an untyped column from one that holds nothing else. When an aggregate follows such a function, Batcher runs the partitions that disagree a second time, cast to the common types. Return stable types to avoid the extra run.
+
 The reverse is almost always a bug. A column missing from a later batch is kept and null-filled, so a function that renames or drops one returns a result that is mostly null:
 
 ```python

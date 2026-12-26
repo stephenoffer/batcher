@@ -215,7 +215,9 @@ def _co_partition_join(
     # never below the one-per-worker floor. `right_plan` was relabeled to read source 0, so the
     # estimator is handed that one source — passing the whole list would size the build side
     # from whichever table happens to be source 0.
-    n_buckets = row_shuffle_reducer_count(right_plan, shuffle_partitions(workers), sources, rsid)
+    n_buckets = row_shuffle_reducer_count(
+        right_plan, shuffle_partitions(workers), sources, rsid, workers
+    )
     # Keep the join's output ON the workers only when it is a plain intermediate: nothing
     # to apply above it, and no fused aggregate (which already shrinks the bucket to a
     # partial before it leaves — a far smaller thing to hand back than the join itself).
