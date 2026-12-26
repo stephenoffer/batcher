@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from batcher.config import active_config
-from batcher.kyber.calibration import _JOIN_FIT_MIN_ROWS, _RECALIBRATE_AFTER, calibrate
+from batcher.kyber.calibration import _JOIN_FIT_MIN_ROWS, _RECALIBRATE_AFTER, calibrate, shrink
 from batcher.metadata import MetadataHub
 from batcher.metadata.backends import InProcessBackend
 from batcher.plan.feedback import OperatorFeedback
@@ -353,42 +353,34 @@ def _record_join(
         )
 
 
-def test_the_join_pair_is_fitted_from_the_join_family_together():
-    """Both join coefficients come from one regression over `hash_join`, not two families.
+def test_joins_teach_the_hash_family_one_scale():
+    """A join four times its configured price moves both coefficients, over the aggregates' say.
 
-    The build-side rule chooses an orientation by comparing
-    `hash_build_row x build + hash_probe_row x probe x cache` against the same expression
-    with the sides exchanged, so the decision is a pure function of the two coefficients'
-    **ratio**. Fitting `hash_build_row` from `aggregate` and `hash_probe_row` from
-    `hash_join` left that ratio measuring nothing.
-
-    Here the joins are twice as expensive per *build* row as the shipped 2:1 says, and the
-    two shapes differ enough to separate the terms. The fit must move both, and must not
-    take `hash_build_row` from the aggregate recorded beside them.
+    The aggregate beside them costs far more per row, so a `hash_build_row` taken from it would
+    sit at the clamp.
     """
     cfg = active_config()
-    n = cfg.optimizer.cost_calibration_min_samples
+    defaults = cfg.optimizer.cost_coeffs
+    n = cfg.optimizer.cost_calibration_min_samples * 5
     hub = _hub()
-    _record(hub, "project", n, rows=1_000_000, t_ms=1.0)
-    # An aggregate whose per-row cost is wildly different from the joins', so a
-    # `hash_build_row` taken from *it* would be visibly wrong.
+    _record(hub, "project", n * 4, rows=1_000_000, t_ms=1.0)
     _record(hub, "aggregate", n, rows=1_000_000, t_ms=100.0)
-    # Two join shapes: build-heavy and probe-heavy, both well above the work floor.
-    _record_join(hub, n, build=4_000_000, probe=1_000_000, t_ms=9.0)
-    _record_join(hub, n, build=1_000_000, probe=4_000_000, t_ms=6.0, start=1)
+    # In the milliseconds that a million projected rows took one of.
+    price = (defaults.hash_build_row * 4 + defaults.hash_probe_row) / defaults.project_row
+    _record_join(hub, n, build=4_000_000, probe=1_000_000, t_ms=4 * price)
     coeffs = calibrate(hub, cfg)
-    # `t = a*build + b*probe` over those two shapes solves at a = 2b exactly, so the fitted
-    # ratio must sit at or above the shipped 2:1 rather than at the aggregate's scale.
-    assert coeffs.hash_build_row / coeffs.hash_probe_row >= 2.0
+    prior = cfg.optimizer.cost_calibration_min_samples
+    for name in ("hash_build_row", "hash_probe_row"):
+        c0 = getattr(defaults, name)
+        assert getattr(coeffs, name) == pytest.approx(shrink(4 * c0, c0, n, prior))
 
 
 def test_a_join_below_the_work_floor_cannot_move_the_fit():
-    """A dimension join's time is its launch, not its rows, and a regression cannot tell.
+    """A dimension join's time is its launch, not its rows, and a fit cannot tell.
 
     `nation` at 25 rows and `region` at 5 are most of the joins an analytical plan issues,
     and one measured sample of that shape asks for a per-row cost twenty times anything
-    physical. A median ignores such an outlier; a least squares does not, so these are
-    excluded by row count before the fit sees them.
+    physical. A plan full of them would own the median, so row count excludes them first.
     """
     cfg = active_config()
     n = cfg.optimizer.cost_calibration_min_samples
@@ -398,32 +390,27 @@ def test_a_join_below_the_work_floor_cannot_move_the_fit():
     tiny = _JOIN_FIT_MIN_ROWS // 4
     _record_join(hub, n * 4, build=tiny, probe=tiny, t_ms=1.5)
     coeffs = calibrate(hub, cfg)
-    # Nothing cleared the floor, so the two-term fit declined and the ratio is the shipped one.
-    assert coeffs.hash_build_row / coeffs.hash_probe_row == pytest.approx(
-        defaults.hash_build_row / defaults.hash_probe_row
-    )
+    assert coeffs.hash_build_row == defaults.hash_build_row
+    assert coeffs.hash_probe_row == defaults.hash_probe_row
 
 
-def test_the_build_probe_ratio_never_falls_below_the_shipped_one():
-    """The floor that stops a mis-fit from telling the planner to hash the larger relation.
+@pytest.mark.parametrize(("build_heavy_ms", "probe_heavy_ms"), [(2.0, 8.0), (16.5, 6.0)])
+def test_measured_joins_do_not_move_the_build_probe_ratio(build_heavy_ms, probe_heavy_ms):
+    """The ratio picks each join's build side, and a join's CPU does not show it.
 
-    A join's CPU also covers what its row counts do not, so the residual
-    the regression minimizes is not a function of the two row counts alone and can fit a
-    build cheaper than a probe. Physically it cannot be: an insert hashes the key and walks
-    to its slot exactly as a probe does, and then writes. Measured on TPC-H sf10, an
-    inverted ratio put q9's `orders` join on a 15,000,000-row build instead of a
-    3,419,275-row one and doubled the query.
-
-    These samples say a probe costs far more per row than a build — the inversion — and the
-    served coefficients must still come back at the shipped ratio or above.
+    The CPU also covers the columns the join gathers and the cache its table misses. Solved for
+    two coefficients, the first pair says a probe costs four builds and the second that a build
+    costs eight probes. Either one put the last join of TPC-H q9 at sf10 on the wrong side.
     """
     cfg = active_config()
-    n = cfg.optimizer.cost_calibration_min_samples
+    n = cfg.optimizer.cost_calibration_min_samples * 20
     defaults = cfg.optimizer.cost_coeffs
     hub = _hub()
     _record(hub, "project", n, rows=1_000_000, t_ms=1.0)
-    _record_join(hub, n, build=4_000_000, probe=1_000_000, t_ms=2.0)
-    _record_join(hub, n, build=1_000_000, probe=4_000_000, t_ms=8.0, start=1)
+    _record_join(hub, n, build=4_000_000, probe=1_000_000, t_ms=build_heavy_ms)
+    _record_join(hub, n, build=1_000_000, probe=4_000_000, t_ms=probe_heavy_ms, start=1)
     coeffs = calibrate(hub, cfg)
-    floor = defaults.hash_build_row / defaults.hash_probe_row
-    assert coeffs.hash_build_row / coeffs.hash_probe_row >= floor - 1e-9
+    assert coeffs.hash_build_row != defaults.hash_build_row, "the joins taught nothing"
+    assert coeffs.hash_build_row / coeffs.hash_probe_row == pytest.approx(
+        defaults.hash_build_row / defaults.hash_probe_row
+    )

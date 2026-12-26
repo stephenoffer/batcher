@@ -1252,7 +1252,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | module | lines | what it is |
 |---|---|---|
 | `annotate.py` | 577 | Physical-plan annotation — the `ResourceBounds` Kyber hands Carbonite. |
-| `calibration.py` | 646 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
+| `calibration.py` | 509 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
 | `cardinality.py` | 20 | Back-compat shim — cardinality estimation moved to `kyber.stats`. |
 | `column_tables.py` | 238 | The learned per-column statistics tables — their schema, their keys, and their bound. |
 | `common_subplan.py` | 522 | Plan-level common-subplan elimination: which repeated subplans to compute once. |

@@ -136,7 +136,7 @@ An expression the Cranelift tier can compile is divided by `jit_speedup` (4.0). 
 
 The coefficients are priors. Once enough operators have run, `kyber/calibration.py` refits them from measured `op_stats`:
 
-- **One family per coefficient.** `aggregate` fits `hash_build_row` and `hash_join` fits `hash_probe_row`. `output_row`, `map_row`, `bytes_per_row`, and `jit_speedup` have no clean signal and keep their defaults.
+- **One family per coefficient.** `hash_join` fits `hash_build_row`, and `aggregate` does until enough joins have run. `hash_probe_row` follows it at the configured ratio, because a join's CPU also covers the columns it gathers and can't show what a build costs against a probe. `output_row`, `map_row`, `bytes_per_row`, and `jit_speedup` have no clean signal and keep their defaults.
 - **Anchored globally.** The scale is chosen so the default model's total work equals total measured time, which makes calibration a no-op when reality already matches the defaults. `expr_factor` is divided back out, so a fitted coefficient describes the engine rather than the workload's expressions.
 - **Shrunk, then clamped.** The measurement is blended toward the default with `weight = n / (n + 20)`, using `cost_calibration_min_samples`, and clamped to within `cost_calibration_clamp` (10x) of the default.
 - **Throttled.** A refit runs only after 64 new feedback rows (`calibration._RECALIBRATE_AFTER`), so a small query doesn't rescan history on every {py:meth}`collect() <batcher.Dataset.collect>`.
