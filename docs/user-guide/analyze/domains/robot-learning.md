@@ -120,9 +120,9 @@ print(window.sort("episode_index", "frame_index").select("state", "action").to_p
 # {'state': [[10.0, 20.0]], 'action': [[2.0, 3.0]]}
 ```
 
-LeRobot writes its `delta_timestamps` in seconds. Multiply by the dataset's frame rate to get the offsets used here.
+LeRobot writes its `delta_timestamps` in seconds. Pass `fps=` with the dataset's frame rate to use those numbers as they are.
 
-The result is an ordinary dataset. Hand it to {doc}`the training loaders </ml/training/index>`, or write it out once and train from the files.
+The result is an ordinary dataset. {doc}`robot-policies` takes it from here: decoding the camera frames, scaling the vectors and feeding the loop.
 
 ## Give a policy a rotation it can predict
 
@@ -176,12 +176,13 @@ The absolute error fits no alignment, so both trajectories must share a frame. I
 
 - `read.mcap` needs the `robotics` extra. `read.lerobot` needs nothing extra.
 - `decode=True` reads one message type per call. It refuses `wstring` fields and the XCDR2 and parameter-list encodings, and it does not decode Protobuf, JSON or FlatBuffers payloads.
-- `read.lerobot` returns where each frame is, not its pixels. The `video` engine feature adds `.video.frame_at` for decoding one.
+- `read.lerobot` returns where each frame is, not its pixels. {py:func}`decode_frames <batcher.robotics.decode_frames>` turns them into pixels.
 - Windows count rows, so `delta_windows` assumes evenly sampled episodes. Resample an irregular one first.
 - When two readings are equally near a reference timestamp, which one `synchronize` takes is not defined.
 
 ## See also
 
+- {doc}`robot-policies` for training on the result and scoring the policy.
 - {doc}`robotics` for coordinate frames, box overlap, camera projection and point clouds.
 - {doc}`/api/relational/domains/robotics` for the reference.
 - {doc}`/user-guide/moving-data/specialized-formats` for the MCAP, MDF4 and point-cloud readers.

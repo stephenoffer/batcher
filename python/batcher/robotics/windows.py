@@ -22,10 +22,20 @@ if TYPE_CHECKING:
 __all__ = ["action_chunks", "delta_windows"]
 
 
+def _rows(offset: float, fps: float | None) -> int:
+    """An offset as a number of rows, refusing one that falls between two of them."""
+    rows = offset if fps is None else offset * fps
+    if abs(rows - round(rows)) > 1e-3:
+        unit = "rows" if fps is None else f"seconds at {fps} rows a second"
+        raise PlanError(f"an offset of {offset} {unit} is not a whole number of rows")
+    return round(rows)
+
+
 def delta_windows(
     ds: Dataset,
-    deltas: Mapping[str, Sequence[int]],
+    deltas: Mapping[str, Sequence[float]],
     *,
+    fps: float | None = None,
     by: str | Sequence[str] = "episode_index",
     order_by: str = "frame_index",
     pad: Literal["edge", "null", "drop"] = "edge",
@@ -39,6 +49,8 @@ def delta_windows(
     Args:
         ds: The steps, one row each.
         deltas: For each column, the row offsets to read, in output order.
+        fps: Read `deltas` as seconds rather than rows, at this many rows a second. This is how
+            LeRobot writes its ``delta_timestamps``.
         by: Column(s) identifying an episode.
         order_by: The column ordering steps within an episode.
         pad: What a window past either end of the episode holds. ``"edge"`` repeats the
@@ -50,7 +62,8 @@ def delta_windows(
         The dataset with each named column turned into a list, one element per offset.
 
     Raises:
-        PlanError: If a column is missing, a list of offsets is empty, or `pad` is unknown.
+        PlanError: If a column is missing, a list of offsets is empty, `pad` is unknown, or an
+            offset is not a whole number of rows.
 
     Examples:
         .. doctest::
@@ -70,7 +83,7 @@ def delta_windows(
     missing = [c for c in (*keys, order_by, *deltas) if c not in ds.columns]
     if missing:
         raise PlanError(f"no column(s) {missing}; available: {sorted(ds.columns)}")
-    offsets = {name: [int(o) for o in wanted] for name, wanted in deltas.items()}
+    offsets = {name: [_rows(o, fps) for o in wanted] for name, wanted in deltas.items()}
     if not offsets or not all(offsets.values()):
         raise PlanError("each column needs at least one row offset")
 

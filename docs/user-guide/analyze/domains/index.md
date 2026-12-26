@@ -40,6 +40,7 @@ print(top["node"], round(top["pagerank"][0], 4))
 | {doc}`geospatial` | Geometry, spatial joins, projections, and grid keys |
 | {doc}`robotics` | Coordinate frames, poses, box overlap, camera projection, and point clouds |
 | {doc}`robot-learning` | MCAP and LeRobot data, sensor alignment, action chunks, and trajectory scores |
+| {doc}`robot-policies` | Camera frames, vector scaling, returns and advantages, and evaluation scores |
 | {doc}`graphs` | PageRank, components, communities, and graph-ML features |
 
 ## See also
@@ -55,5 +56,6 @@ print(top["node"], round(top["pagerank"][0], 4))
 geospatial
 robotics
 robot-learning
+robot-policies
 graphs
 ```

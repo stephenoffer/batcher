@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1690 Python modules across 241 packages and 372 Rust files across 14 crates.
+Covering 1692 Python modules across 241 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -721,7 +721,7 @@ Preprocessors — sklearn-style fit/transform that reuses Batcher's relational a
 | `persistence.py` | 308 | Saving and restoring a fitted preprocessor — the train/serve parity contract. |
 | `polynomial.py` | 375 | Basis expansion — polynomial/interaction terms, and B-splines. |
 | `power.py` | 445 | The Yeo-Johnson power transform and its few-pass maximum-likelihood fit. |
-| `scalers.py` | 697 | Numeric scalers — fit summary statistics, transform with an `Expr` projection. |
+| `scalers.py` | 888 | Numeric scalers — fit summary statistics, transform with an `Expr` projection. |
 | `text.py` | 276 | Feature assembly and text tokenization. |
 | `text_features.py` | 160 | Surface features from a text column — the numbers a model can use before an embedding. |
 | `transforms.py` | 524 | Distribution-reshaping preprocessors — quantile, power, log, and clipping transforms. |
@@ -3282,10 +3282,12 @@ Robot and vehicle logs: align sensors, cut training windows, score trajectories.
 
 | module | lines | what it is |
 |---|---|---|
+| `frames.py` | 245 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
 | `lerobot.py` | 187 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
+| `rollouts.py` | 219 | Rollouts: the targets reinforcement learning trains on, and how an evaluation scored. |
 | `sync.py` | 202 | Putting sensors that sample at different rates onto one clock. |
 | `trajectory.py` | 228 | Scoring a trajectory: how far an estimate is from the truth, and how far it travelled. |
-| `windows.py` | 161 | Training windows over a demonstration: action chunks and observation history. |
+| `windows.py` | 174 | Training windows over a demonstration: action chunks and observation history. |
 
 ## Rust data plane — `crates/`
 

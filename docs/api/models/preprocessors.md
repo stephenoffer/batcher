@@ -23,7 +23,7 @@ Every estimator implements the same `fit` / `transform` / `fit_transform` protoc
 
 ## Scalers and normalizers
 
-These rescale numeric columns:
+These rescale numeric columns. `VectorScaler` takes a column of vectors and scales each position on its own:
 
 ```{eval-rst}
 .. currentmodule:: batcher.ml.preprocessors
@@ -37,6 +37,7 @@ These rescale numeric columns:
    MaxAbsScaler
    RobustScaler
    Normalizer
+   VectorScaler
 ```
 
 ## Distribution shaping

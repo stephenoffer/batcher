@@ -24,13 +24,22 @@ from batcher.ml.preprocessors.base import (
     output_pairs,
 )
 from batcher.plan.expr_ir import col, when
+from batcher.plan.expr_ir.constructors import array
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from batcher.api.dataset import Dataset
+    from batcher.plan.expr_ir import Expr
 
-__all__ = ["MaxAbsScaler", "MinMaxScaler", "Normalizer", "RobustScaler", "StandardScaler"]
+__all__ = [
+    "MaxAbsScaler",
+    "MinMaxScaler",
+    "Normalizer",
+    "RobustScaler",
+    "StandardScaler",
+    "VectorScaler",
+]
 
 
 def _check_columns(columns: str | Sequence[str]) -> list[str]:
@@ -695,3 +704,185 @@ class Normalizer(Preprocessor):
         divisor = when(norm == 0.0).then(1.0).otherwise(norm)
         pairs = output_pairs(self.columns, self.output_columns)
         return ds.with_columns(**{out: col(c) / divisor for c, out in pairs})
+
+
+class VectorScaler(Preprocessor):
+    """Scale each dimension of a vector column by its own statistics.
+
+    A robot's state and action are vectors whose dimensions have nothing in common: joint
+    angles in radians beside a gripper opening in metres. The scalers for plain columns see one
+    list; this one learns a center and a scale per position.
+
+    ``"standard"`` gives each dimension zero mean and unit variance. ``"quantile"`` maps the
+    range between two quantiles onto -1 to 1, so a few wild readings do not squash the rest, and
+    values outside the range land outside -1 to 1. ``"min_max"`` maps the full range the same
+    way. A dimension that never changes is centered and left unscaled.
+
+    Fit on single steps, before `batcher.robotics.action_chunks` groups them.
+
+    Examples:
+        .. doctest::
+
+            >>> import batcher as bt
+            >>> from batcher.ml.preprocessors import VectorScaler
+            >>> ds = bt.from_pydict({"action": [[1.0, 100.0], [3.0, 300.0]]})
+            >>> VectorScaler("action").fit_transform(ds).to_pydict()
+            {'action': [[-1.0, -1.0], [1.0, 1.0]]}
+
+    Args:
+        columns: The vector columns to scale, replaced in place.
+        method: ``"standard"``, ``"quantile"`` or ``"min_max"``.
+        quantiles: The lower and upper quantile ``"quantile"`` maps to -1 and 1.
+    """
+
+    __slots__ = ("center_", "columns", "method", "quantiles", "scale_")
+
+    def __init__(
+        self,
+        columns: str | Sequence[str],
+        *,
+        method: str = "standard",
+        quantiles: tuple[float, float] = (0.01, 0.99),
+    ) -> None:
+        if method not in ("standard", "quantile", "min_max"):
+            raise PlanError(f'method must be "standard", "quantile" or "min_max", got {method!r}')
+        low, high = quantiles
+        if not 0.0 <= low < high <= 1.0:
+            raise PlanError(f"quantiles must ascend within 0 to 1, got {quantiles}")
+        self.columns = _check_columns(columns)
+        self.method = method
+        self.quantiles = (float(low), float(high))
+        self.center_: dict[str, list[float]] = {}
+        self.scale_: dict[str, list[float]] = {}
+
+    def fit(self, ds: Dataset) -> VectorScaler:
+        """Learn each dimension's center and scale from `ds`, in one pass.
+
+        Runs a query over `ds` now. Null and NaN elements are left out of the statistics.
+
+        Examples:
+            .. doctest::
+
+                >>> import batcher as bt
+                >>> from batcher.ml.preprocessors import VectorScaler
+                >>> ds = bt.from_pydict({"a": [[0.0, 5.0], [4.0, 5.0]]})
+                >>> pre = VectorScaler("a", method="min_max").fit(ds)
+                >>> pre.center_, pre.scale_
+                ({'a': [2.0, 5.0]}, {'a': [2.0, 1.0]})
+
+        Args:
+            ds: The training steps, one vector per row.
+
+        Returns:
+            ``self``, fitted.
+
+        Raises:
+            PlanError: If a column's vectors are empty or differ in length.
+        """
+        widths = self._widths(ds)
+        flat = {
+            f"{i}_{d}": col(c).list.get(d).cast("float64")
+            for i, c in enumerate(self.columns)
+            for d in range(widths[c])
+        }
+        dims = nan_as_null(ds.select(**flat), list(flat))
+        aggs = {}
+        for name in flat:
+            x = col(name)
+            if self.method == "standard":
+                parts = {"m": x.mean(), "s": x.std(ddof=0)}
+            elif self.method == "quantile":
+                parts = {"l": x.quantile(self.quantiles[0]), "h": x.quantile(self.quantiles[1])}
+            else:
+                parts = {"l": x.min(), "h": x.max()}
+            aggs |= {f"{name}_{part}": agg for part, agg in parts.items()}
+        cell = {k: 0.0 if v is None else float(v) for k, v in fit_aggregate(dims, aggs).items()}
+        for i, c in enumerate(self.columns):
+            keys = [f"{i}_{d}" for d in range(widths[c])]
+            if self.method == "standard":
+                center = [cell[f"{k}_m"] for k in keys]
+                scale = [cell[f"{k}_s"] for k in keys]
+            else:
+                center = [(cell[f"{k}_h"] + cell[f"{k}_l"]) / 2.0 for k in keys]
+                scale = [(cell[f"{k}_h"] - cell[f"{k}_l"]) / 2.0 for k in keys]
+            self.center_[c] = center
+            self.scale_[c] = [s if s > 0.0 else 1.0 for s in scale]
+        self._fitted = True
+        return self
+
+    def _widths(self, ds: Dataset) -> dict[str, int]:
+        """Each column's vector length, which must be the same on every row."""
+        import pyarrow as pa
+
+        for c in self.columns:
+            kind = ds.schema.field(c).type if c in ds.columns else None
+            if kind is None or not (
+                pa.types.is_list(kind)
+                or pa.types.is_large_list(kind)
+                or pa.types.is_fixed_size_list(kind)
+            ):
+                raise PlanError(f"VectorScaler needs a vector column, and {c!r} is not one")
+        bounds = {}
+        for i, c in enumerate(self.columns):
+            bounds |= {f"{i}_lo": col(c).list.len().min(), f"{i}_hi": col(c).list.len().max()}
+        cell = fit_aggregate(ds, bounds)
+        widths = {}
+        for i, c in enumerate(self.columns):
+            low, high = cell[f"{i}_lo"], cell[f"{i}_hi"]
+            if not low or low != high:
+                raise PlanError(
+                    f"{c!r} must hold vectors of one length, got lengths from {low} to {high}"
+                )
+            widths[c] = int(high)
+        return widths
+
+    def transform(self, ds: Dataset) -> Dataset:
+        """Replace each vector with its scaled value.
+
+        Examples:
+            .. doctest::
+
+                >>> import batcher as bt
+                >>> from batcher.ml.preprocessors import VectorScaler
+                >>> pre = VectorScaler("a").fit(bt.from_pydict({"a": [[1.0], [3.0]]}))
+                >>> pre.transform(bt.from_pydict({"a": [[2.0], None]})).to_pydict()
+                {'a': [[0.0], None]}
+
+        Args:
+            ds: The dataset to scale.
+
+        Returns:
+            A new lazy `Dataset` with the fitted columns scaled. A null vector stays null.
+        """
+        return self._rewrite(ds, lambda x, center, scale: (x - center) / scale)
+
+    def inverse_transform(self, ds: Dataset) -> Dataset:
+        """Undo the scaling, which turns a policy's output back into a command.
+
+        Examples:
+            .. doctest::
+
+                >>> import batcher as bt
+                >>> from batcher.ml.preprocessors import VectorScaler
+                >>> pre = VectorScaler("a").fit(bt.from_pydict({"a": [[1.0], [3.0]]}))
+                >>> pre.inverse_transform(bt.from_pydict({"a": [[1.0]]})).to_pydict()
+                {'a': [[3.0]]}
+
+        Args:
+            ds: A dataset holding the scaled columns.
+
+        Returns:
+            A new lazy `Dataset` in the original units.
+        """
+        return self._rewrite(ds, lambda x, center, scale: x * scale + center)
+
+    def _rewrite(self, ds: Dataset, rule: Callable[[Expr, float, float], Expr]) -> Dataset:
+        self._require_fitted()
+        new = {}
+        for c in self.columns:
+            pairs = zip(self.center_[c], self.scale_[c], strict=True)
+            parts = [
+                rule(col(c).list.get(d).cast("float64"), m, s) for d, (m, s) in enumerate(pairs)
+            ]
+            new[c] = when(col(c).is_not_null()).then(array(*parts)).otherwise(None)
+        return ds.with_columns(**new)

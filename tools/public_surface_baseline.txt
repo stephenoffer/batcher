@@ -2092,6 +2092,10 @@ batcher.ml.preprocessors.TruncatedSVD.transform
 batcher.ml.preprocessors.VarianceThreshold
 batcher.ml.preprocessors.VarianceThreshold.fit
 batcher.ml.preprocessors.VarianceThreshold.transform
+batcher.ml.preprocessors.VectorScaler
+batcher.ml.preprocessors.VectorScaler.fit
+batcher.ml.preprocessors.VectorScaler.inverse_transform
+batcher.ml.preprocessors.VectorScaler.transform
 batcher.ml.preprocessors.WOEEncoder
 batcher.ml.preprocessors.WOEEncoder.fit
 batcher.ml.preprocessors.WOEEncoder.transform
@@ -2133,10 +2137,14 @@ batcher.ml.vector_search
 batcher.ml.vllm_engine
 batcher.robotics.absolute_trajectory_error
 batcher.robotics.action_chunks
+batcher.robotics.advantages
+batcher.robotics.decode_frames
 batcher.robotics.delta_windows
+batcher.robotics.discounted_returns
 batcher.robotics.interpolate_poses
 batcher.robotics.path_length
 batcher.robotics.relative_pose_error
+batcher.robotics.success_rate
 batcher.robotics.synchronize
 bt.AccessDeniedError
 bt.AggExpr
