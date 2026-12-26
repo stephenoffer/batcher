@@ -120,7 +120,11 @@ fn a_selection_reads_back_the_rows_it_keeps() {
     }
     let want = concat_batches(&written.schema(), &kept).unwrap();
     for batch_size in [3, 8, 100, 4_096] {
-        let got = read(&data, batch_size, Some(RowSelection::from(selectors.clone())));
+        let got = read(
+            &data,
+            batch_size,
+            Some(RowSelection::from(selectors.clone())),
+        );
         assert_eq!(got.num_rows(), want.num_rows());
         for (g, w) in got.columns().iter().zip(want.columns()) {
             assert_eq!(g.as_ref(), w.as_ref(), "batch {batch_size}");
