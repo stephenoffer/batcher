@@ -11,7 +11,7 @@ with the lakehouse connectors, whose tables are Parquet datasets underneath.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -157,27 +157,9 @@ def file_key_bounds(files: list[str], column: str, fs: Any) -> list[FileKeyBound
     from batcher.io._concurrent import read_each_file
 
     def _one(filesystem: Any, path: str) -> FileKeyBounds | None:
-        meta = _parquet_footer(path, filesystem)
-        names = meta.schema.names
-        if column not in names:
-            return None
-        ci = names.index(column)
-        lo = hi = None
-        nbytes = 0
-        nulls: int | None = 0
-        for rg in range(meta.num_row_groups):
-            group = meta.row_group(rg)
-            nbytes += group.total_byte_size
-            stats = group.column(ci).statistics
-            if group.num_rows == 0:
-                continue
-            if stats is None or not stats.has_min_max:
-                return None
-            lo = stats.min if lo is None else min(lo, stats.min)
-            hi = stats.max if hi is None else max(hi, stats.max)
-            count = stats.null_count if stats.has_null_count else None
-            nulls = None if nulls is None or count is None else nulls + count
-        return FileKeyBounds(path, lo, hi, meta.num_rows, nbytes, nulls)
+        return _from_footer(
+            path, filesystem, ("key_bounds", column), lambda m: _key_bounds(m, path, column)
+        )
 
     try:
         bounds = read_each_file(fs, list(files), _one)
@@ -185,6 +167,64 @@ def file_key_bounds(files: list[str], column: str, fs: Any) -> list[FileKeyBound
         note_suppressed("io", "read parquet footers for key bounds", exc)
         return None
     return None if any(b is None for b in bounds) else bounds
+
+
+def _key_bounds(meta: Any, path: str, column: str) -> FileKeyBounds | None:
+    """One file's extent in `column` from its footer, or None when the footer does not bound it."""
+    names = meta.schema.names
+    if column not in names:
+        return None
+    ci = names.index(column)
+    lo = hi = None
+    nbytes = 0
+    nulls: int | None = 0
+    for rg in range(meta.num_row_groups):
+        group = meta.row_group(rg)
+        nbytes += group.total_byte_size
+        stats = group.column(ci).statistics
+        if group.num_rows == 0:
+            continue
+        if stats is None or not stats.has_min_max:
+            return None
+        lo = stats.min if lo is None else min(lo, stats.min)
+        hi = stats.max if hi is None else max(hi, stats.max)
+        count = stats.null_count if stats.has_null_count else None
+        nulls = None if nulls is None or count is None else nulls + count
+    return FileKeyBounds(path, lo, hi, meta.num_rows, nbytes, nulls)
+
+
+def _column_totals(meta: Any) -> dict[str, int]:
+    """Uncompressed bytes of each column across one file's row groups, from its footer."""
+    names = meta.schema.names
+    totals: dict[str, int] = {}
+    for rg in range(meta.num_row_groups):
+        group = meta.row_group(rg)
+        for ci in range(group.num_columns):
+            name = names[ci] if ci < len(names) else group.column(ci).path_in_schema
+            totals[name] = totals.get(name, 0) + group.column(ci).total_uncompressed_size
+    return totals
+
+
+#: What `file_key_bounds` and `footer_column_bytes` derive from each footer, per
+#: `(file identity, what)`. The footer itself is cached, but the walk over its row groups was
+#: not, and the aligned route asks again for every candidate plan it weighs: on 8 dist8n
+#: nodes at TPC-H SF1000 the driver spent 23 s of the suite in the key-bounds walk and 10 s
+#: in the column-size walk with every worker idle, 1,000 files of 49 row groups a call.
+#: Keyed on the file's identity like the footer, so an overwritten file is walked afresh.
+_DERIVED = FileMetaCache(_MAX_CACHED_ROW_GROUPS)
+
+
+def _from_footer(path: str, fs: Any, what: tuple, derive: Callable[[Any], Any]) -> Any:
+    """`derive(footer)` for `path`, computed once per version of the file."""
+    identity = file_identity(path, fs)
+    if identity is None:
+        return derive(_read_footer(path, fs))
+    key = (identity, what)
+    hit = _DERIVED.get(key)
+    if hit is None:
+        hit = (derive(_parquet_footer(path, fs)),)  # boxed: a derived None is an answer too
+        _DERIVED.put(key, hit)
+    return hit[0]
 
 
 def footer_column_bytes(files: list[str], fs: Any, sample: int = 4) -> dict[str, int] | None:
@@ -201,13 +241,8 @@ def footer_column_bytes(files: list[str], fs: Any, sample: int = 4) -> dict[str,
     totals: dict[str, int] = {}
     try:
         for path in picked:
-            meta = _parquet_footer(path, fs)
-            names = meta.schema.names
-            for rg in range(meta.num_row_groups):
-                group = meta.row_group(rg)
-                for ci in range(group.num_columns):
-                    name = names[ci] if ci < len(names) else group.column(ci).path_in_schema
-                    totals[name] = totals.get(name, 0) + group.column(ci).total_uncompressed_size
+            for name, size in _from_footer(path, fs, ("column_bytes",), _column_totals).items():
+                totals[name] = totals.get(name, 0) + size
     except Exception as exc:
         note_suppressed("io", "read parquet footers for column sizes", exc)
         return None
