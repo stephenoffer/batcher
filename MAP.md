@@ -1050,7 +1050,7 @@ Key-range-aligned distributed execution: joins over tables laid out in key order
 | `overrun.py` | 92 | What an aligned plan turned out to be too large for, remembered for its next run. |
 | `reduce.py` | 297 | Shrink what every unit joins: hash joins, and broadcasts cut to the keys that can match. |
 | `rewrite.py` | 572 | Push each join against a broadcast input down to the broadcast input it keys on. |
-| `route.py` | 566 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
+| `route.py` | 580 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
 | `run.py` | 564 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
 | `transfer.py` | 461 | Moving an aligned run's inputs and results between the driver and the fleet. |
 | `units.py` | 367 | Cut the key domain into units from the files' footer ranges, and prove the layout holds. |

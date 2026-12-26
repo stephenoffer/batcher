@@ -1349,3 +1349,37 @@ def test_partial_groups_past_the_limit_decline_the_plan(tables, monkeypatch):
     got = aligned_run.run_plan(found, ds._sources, 2, None, None, overran, 1 << 30)
     query = "SELECT l_flag, count(*) AS n, sum(l_qty) AS q FROM lineitem GROUP BY l_flag"
     assert_same_for_query(got, _duck(tables, query), query)
+
+
+def test_a_residual_is_searched_once_however_many_candidates_leave_it(tables, monkeypatch):
+    """Each candidate asks whether its residual aligns, once per large residual source.
+
+    Unremembered, every answer is a search that asks again at the next level down: TPC-H q20 at
+    SF1000 spent 17 s of a run choosing its plan. The result is checked as well, since a
+    remembered answer that belonged to another residual would choose a plan that cannot run.
+    """
+    from batcher.dist.executors.aligned import route
+
+    monkeypatch.setattr(aligned_run, "DRIVER_READ_BYTES", 0)
+    searched, choose = [], route._choose_plan
+
+    def spy(plan, *args):
+        searched.append(plan)  # the plan itself, so no `id` a key rests on is reused
+        return choose(plan, *args)
+
+    monkeypatch.setattr(route, "_choose_plan", spy)
+    query = (
+        "SELECT c_seg, sum(q) AS s FROM (SELECT l_ok, sum(l_qty) AS q FROM lineitem GROUP BY l_ok)"
+        " x JOIN orders ON l_ok = o_ok JOIN customer ON o_ck = c_ck GROUP BY c_seg"
+    )
+    session = bt.Session()
+    for name in ("lineitem", "orders", "customer"):
+        session.register(name, _read(tables, name))
+    ds = session.sql(query)
+    opt = kyber.optimize_logical(ds._plan, sources=ds._sources)
+    found = choose_plan(opt, ds._sources, strict=False)
+    keys = [plan.content_key() for plan in searched]
+    assert len(set(keys)) > 1, "no residual was searched, so this shape tests nothing"
+    assert len(keys) == len(set(keys))
+    got = aligned_run.run_plan(found, ds._sources, 2)
+    assert_same_for_query(got, _duck(tables, query), query)

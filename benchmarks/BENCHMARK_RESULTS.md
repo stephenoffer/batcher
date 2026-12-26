@@ -1,6 +1,23 @@
 # Batcher CPU benchmark results
 
-## A warm shuffle fleet beside a worker pool on a four-CPU Ray (2026-12-25, latest)
+## An aligned plan's residual is searched once: TPC-H q20 at SF1000 26% faster (2026-12-26, latest)
+
+Base is `2839cf19`; the change is `aligned/route.py` alone. Weighing a candidate asks whether its residual aligns on its own, once per large residual source, and each answer is a search that asks again a level down. q20 made 1,142 searches of 96 distinct questions to choose one plan. `choose_plan` now remembers each answer for the length of the call.
+
+Whole queries on `dist8` (8 x `m5d.4xlarge`) over `s3://ray-benchmark-data/tpch/parquet/sf1000`, base and change alternating twice, three runs per process (`prodjob_ywveia78vlpaqed85nrgdmq84f`). Seconds; the first column of each pair is the process's first run of that query.
+
+| Query | Base, first run | Base, later runs | Changed, first run | Changed, later runs |
+|---|---|---|---|---|
+| q20 | 78.2, 66.4 | 50.9, 51.8, 50.7, 49.3 | 56.9, 52.8 | 36.9, 37.5, 36.9, 38.6 |
+| q10 | 40.9, 39.2 | 32.5, 33.2, 33.2, 33.4 | 38.7, 39.5 | 33.2, 32.5, 33.1, 31.5 |
+| q18 | 22.7, 21.1 | 21.3, 21.6, 25.1, 19.7 | 20.8, 20.2 | 21.2, 20.4, 21.2, 27.0 |
+| q5 | 36.4, 35.8 | 34.8, 33.8, 35.2, 34.1 | 36.9, 37.0 | 36.9, 32.6, 33.6, 34.2 |
+
+Every run of a query returned the same row count, column types and digest of its rows (floats to seven significant digits). Only q20 is a win: the other three repeat few searches. The base was not compared with another engine here.
+
+Planning alone, from `collect()` to the chosen plan, second run, one `m6id.4xlarge` over the same files (`prodjob_yrbhselhselarbq2f5zppif32x`): q20 20.9 s to 7.6 s, with 72 searches; q3, q5, q9, q10, q17, q18 and q21 within 0.2 s. All eight chose the same plan. That job ran an earlier spelling of the change with the same logic.
+
+## A warm shuffle fleet beside a worker pool on a four-CPU Ray (2026-12-25)
 
 A correctness run, not a timing. Base is `99f424e3` plus the change in `1c7d41b5`, where GitHub's distributed shard 2 failed. A pool of two 2-CPU workers was sized while the fleet of an earlier query sat idle on all four CPUs. The pool evicted other idle pools but not the fleet, waited, and ran as one worker. It now hands the idle fleet back first.
 

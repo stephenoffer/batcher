@@ -54,12 +54,14 @@ from batcher.plan.logical import LogicalPlan
 __all__ = ["aligned_route", "choose_plan", "scan_plan", "try_aligned", "unbroadcastable"]
 
 
-#: Per `choose_plan` call: whether each `(source, column)` is stored in key order. One call
-#: asks it of every key class of every rewritten variant, and each answer is a sweep over
-#: every file's footer -- on TPC-H q10 at SF1000, 90 sweeps of ~1000 files, 7.8 s of a 8.8 s
-#: call. Scoped to the call, so it never outlives the sources it was asked about.
-_CLUSTERED: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
-    "aligned_clustered", default=None
+#: Per `choose_plan` call, so it never outlives the sources it was asked about: what the call
+#: has already answered, each answer costly and asked again of every candidate.
+#: `(id(source), column)`: whether the source is stored in that column's order, a sweep over
+#: every file's footer -- on TPC-H q10 at SF1000, 90 sweeps of ~1000 files, 7.8 s of 8.8 s.
+#: `(content_key, strict)`: whether that residual aligns on its own, a whole search that asks
+#: it again a level down -- TPC-H q20 at SF1000 ran over a thousand to plan one query.
+_ANSWERED: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "aligned_answered", default=None
 )
 
 
@@ -79,13 +81,13 @@ def choose_plan(
     makes far smaller than its source. `exclude` names sources no cut may broadcast, because a
     run has already found their broadcast too large to hold.
     """
-    if _CLUSTERED.get() is not None:
+    if _ANSWERED.get() is not None:
         return _choose_plan(plan, sources, strict, single_table, exclude)
-    token = _CLUSTERED.set({})
+    token = _ANSWERED.set({})
     try:
         return _choose_plan(plan, sources, strict, single_table, exclude)
     finally:
-        _CLUSTERED.reset(token)
+        _ANSWERED.reset(token)
 
 
 def _choose_plan(
@@ -357,7 +359,7 @@ def _weigh(found: AlignedPlan, sources: list[Source], strict: bool) -> int | Non
         size = projected_bytes(sources[sid], source_pushdown(found.residual, sid)[0])
         if size is None:
             return None
-        if size > DRIVER_READ_BYTES and choose_plan(found.residual, sources, strict=strict) is None:
+        if size > DRIVER_READ_BYTES and not _residual_aligns(found.residual, sources, strict):
             # Past what the driver reads, unless the residual aligns on its own: TPC-H q10 at
             # SF1000 joins per-customer sums to `customer` (25 GB), stored in `custkey` order.
             return None
@@ -374,6 +376,18 @@ def _weigh(found: AlignedPlan, sources: list[Source], strict: bool) -> int | Non
     # Reading a table again only ranks a plan below one that reads it once; it never declines
     # a plan that would otherwise run.
     return max(1, weight - _reread(found, sources, spread_by))
+
+
+def _residual_aligns(residual: LogicalPlan, sources: list[Source], strict: bool) -> bool:
+    """Whether `residual` has an aligned plan of its own, searched once per `choose_plan`."""
+    memo = _ANSWERED.get()
+    key = (residual.content_key(), strict)
+    if memo is not None and key in memo:
+        return memo[key][0]
+    aligns = choose_plan(residual, sources, strict=strict) is not None
+    if memo is not None:
+        memo[key] = (aligns, residual)  # held: an opaque plan is keyed by its `id`
+    return aligns
 
 
 def _reread(found: AlignedPlan, sources: list[Source], spread_by: dict) -> int:
@@ -470,7 +484,7 @@ def _clustered_on(source: Source, column: str | None) -> bool:
     """Whether `source`'s files store `column` in order, per their footers."""
     if column is None:
         return False
-    memo = _CLUSTERED.get()
+    memo = _ANSWERED.get()
     if memo is not None and (id(source), column) in memo:
         return memo[(id(source), column)]
     bounds = source_key_bounds(source, column)
