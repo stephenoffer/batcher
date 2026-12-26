@@ -254,7 +254,7 @@ def _decode_segment(
                 before, before_time = frame, now
             else:
                 if before is None:
-                    raise ValueError(f"{path}: no frame could be decoded")
+                    raise ValueError(f"{path}: no keyframe to start decoding from")
                 for rest in range(at, len(wanted)):
                     place(rest, before, before_time)
                 return

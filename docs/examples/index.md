@@ -76,7 +76,7 @@ For a single script that touches every subsystem at once, use [`examples/operati
 
 Each page below indexes one part of the library and shows code lifted from the scripts it covers. Blocks that need the S3 corpus are marked `# docs: skip` and are shown rather than executed; the rest run as part of the documentation build.
 
-![A bar chart of the 537 example scripts by section, sorted largest first. Relational operations has 119, expressions 102, machine learning 65, statistics, time series, geospatial and graph 52, reading and writing 48, operating the engine 41, TPC-H 30, data quality and governance 25, distributed and streaming 20, the root tour scripts 16, multimodal and text 11, and accelerators 8. The relational core and the expression language together hold 221 of the 536.](/_static/diagrams/example_library_map.svg)
+![A bar chart of the 537 example scripts by section, sorted largest first. Relational operations has 119, expressions 102, machine learning 65, statistics, time series, geospatial and graph 52, reading and writing 48, operating the engine 41, TPC-H 30, data quality and governance 25, distributed and streaming 20, the root tour scripts 16, multimodal and text 11, and accelerators 8. The relational core and the expression language together hold 221 of the 537.](/_static/diagrams/example_library_map.svg)
 
 | Page | Scripts | Covers |
 | --- | --- | --- |
