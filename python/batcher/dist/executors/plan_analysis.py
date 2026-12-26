@@ -54,6 +54,11 @@ _EMPTY_SCHEMA = pa.schema([])
 def _has_breaker(node: LogicalPlan) -> bool:
     """True if `node`'s subtree contains a pipeline breaker (so it can't be a
     plain map input to a distributed sort)."""
+    if isinstance(node, Limit) and node.n == 0:
+        # Empty on every partition whatever lies beneath it, and the union of empty partitions
+        # is the empty answer. The planner writes a filter it proved empty this way, and an
+        # aggregate over one was refused rather than answered with its one row.
+        return False
     if isinstance(node, (Aggregate, Sort, Join, Distinct, Limit)):
         return True
     if _is_row_wise(node):

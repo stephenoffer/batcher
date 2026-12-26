@@ -1031,7 +1031,7 @@ Per-operator distributed executor implementations.
 | `join.py` | 772 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 234 | Shuffle raw rows by key columns, then run one plan per bucket. |
 | `map.py` | 3885 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
-| `plan_analysis.py` | 665 | Plan-shape analysis for the distributed dispatcher. |
+| `plan_analysis.py` | 670 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 705 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 154 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
