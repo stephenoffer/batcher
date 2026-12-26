@@ -32232,4 +32232,6 @@ engine versions, dirty tree on `99ea3da0`, job `prodjob_msb4t8rkqkrmd1f4rrp1vvtx
 | step | `99ea3da0` | this change, two runs | reference, same job |
 |---|---:|---:|---:|
 | chunk, 20M steps by 16 actions | 775 / 747 ms | **617 / 642 ms** | DuckDB 769 / 762 ms, NumPy 3,376 / 3,392 ms |
-| control: sync | 53 / 51 ms | 52 / 52 ms | DuckDB 358 / 357 ms |
+| scan, 1M messages | 986 / 1,047 ms | 1,024 / 995 ms | `mcap` 3,901 / 3,834 ms |
+| decode | 951 / 1,005 ms | 967 / 990 ms | `mcap_ros2` 9,335 / 8,980 ms |
+| sync, 2M frames to 20M readings | 53 / 51 ms | 52 / 52 ms | DuckDB 358 / 357 ms, Polars 575 / 565 ms |

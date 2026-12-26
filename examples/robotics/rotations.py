@@ -222,6 +222,23 @@ def main() -> None:
     assert abs(half[0] - math.pi / 4) < 1e-12
     print(f"halfway through a quarter turn is {half[0]:.4f} rad")
 
+    # --- 8. The forms a policy and a controller use -----------------------------
+    # A network regresses the 6D form, and its raw output is rarely a clean rotation: here
+    # the first row has length 2 and the second leans into it. Both are repaired on the way back.
+    six = tuple(f"r{i}" for i in range(6))
+    raw = bt.from_pydict(dict(zip(six, [[0.0], [-2.0], [0.0], [1.0], [0.5], [0.0]], strict=True)))
+    turn = raw.select(**bt.quat_from_rot6d(six))
+    clean = turn.select(**bt.quat_to_rot6d(("qx", "qy", "qz", "qw"))).to_pydict()
+    wanted = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0]
+    assert all(abs(clean[n][0] - w) < 1e-12 for n, w in zip(six, wanted, strict=True))
+
+    # The arm wants an axis-angle command, and logs its orientation the same way.
+    command = turn.select(**bt.quat_to_rotvec(("qx", "qy", "qz", "qw")))
+    assert abs(command.to_pydict()["rz"][0] - math.pi / 2) < 1e-12
+    logged = command.select(**bt.quat_from_rotvec("rx", "ry", "rz")).to_pydict()
+    assert abs(logged["qz"][0] - turn.to_pydict()["qz"][0]) < 1e-12
+    print("the policy's six numbers became a quarter turn about Z")
+
 
 if __name__ == "__main__":
     main()

@@ -60,12 +60,12 @@ Turning a robot log into training data takes four steps, and each is measured ag
 
 | Step | Batcher | Compared with | Result |
 |---|---:|---:|---:|
-| Read every message | **986 to 1,047 ms** | `mcap` library: 3,780 to 3,912 ms | **3.7x to 3.8x** faster |
-| Decode the IMU payloads | **951 to 1,005 ms** | `mcap_ros2`: 8,875 to 8,903 ms | **8.9x to 9.3x** faster |
-| Align the camera to the IMU | **51 to 53 ms** | DuckDB: 356 to 362 ms | **6.8x to 6.9x** faster |
-| | | Polars: 578 to 603 ms | **10.9x to 11.8x** faster |
-| Cut 16-action chunks | 747 to 775 ms | DuckDB: 770 to 774 ms | even |
-| | | NumPy: 3,770 to 3,832 ms | **4.9x to 5.0x** faster |
+| Read every message | **995 to 1,024 ms** | `mcap` library: 3,834 to 3,901 ms | **3.8x to 3.9x** faster |
+| Decode the IMU payloads | **967 to 990 ms** | `mcap_ros2`: 8,980 to 9,335 ms | **9.1x to 9.7x** faster |
+| Align the camera to the IMU | **52 ms** | DuckDB: 357 to 358 ms | **6.9x** faster |
+| | | Polars: 565 to 575 ms | **10.9x to 11.0x** faster |
+| Cut 16-action chunks | **617 to 642 ms** | DuckDB: 762 to 769 ms | **1.2x** faster |
+| | | NumPy: 3,376 to 3,392 ms | **5.3x to 5.5x** faster |
 
 Two things about the comparison matter when you read it. The `mcap` and `mcap_ros2` libraries run on one core and return Python objects, while Batcher uses every core and returns Arrow columns, so those rows compare what you would run, not one core with another. DuckDB has no nearest-match join, so its alignment is two joins, one in each direction, and Batcher and Polars each run one.
 

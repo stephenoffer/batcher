@@ -19,7 +19,7 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "Batcher contributors" }]
 readme = "README.md"
 license-files = ["LICENSE"]
-keywords = ["arrow", "dataframe", "sql", "query-engine", "jit", "distributed", "etl"]
+keywords = ["arrow", "dataframe", "sql", "query-engine", "jit", "distributed", "etl", "robotics"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

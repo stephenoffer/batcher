@@ -91,6 +91,7 @@ verbs.
 | `streams/` | 8 | micro-batches, windows, watermarks, exactly-once, sessions |
 | `text_analytics/` | 7 | word frequencies, n-grams, deduplication, corpus statistics |
 | `timeseries_real/` | 7 | resampling, growth, seasonality, cohorts, forecast baselines |
+| `robotics/` | 6 | rotations and frames, sensor alignment, action chunks, point clouds, detection scoring |
 | `security/` | 6 | column masking, row-level security, residency, audit |
 | `multimodal/` | 4 | image metadata, decode, blob handling, end-to-end scoring |
 | `governance/` | 3 | lineage, masking, PII transforms |

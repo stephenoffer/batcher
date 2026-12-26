@@ -40,6 +40,11 @@
     <span class="bt-stat-src">100,000 images, six T4 nodes, same checksum</span>
   </div>
   <div class="bt-stat">
+    <span class="bt-stat-value">6.9&times;</span>
+    <span class="bt-stat-label">faster than DuckDB at aligning robot sensors</span>
+    <span class="bt-stat-src">2M camera frames to 20M IMU readings, 64 vCPUs</span>
+  </div>
+  <div class="bt-stat">
     <span class="bt-stat-value">81%</span>
     <span class="bt-stat-label">sustained GPU utilization</span>
     <span class="bt-stat-src">ResNet-50 batch inference, 8&times;T4, 2,504 img/s</span>
