@@ -121,7 +121,10 @@ def _info(root: str, storage: dict[str, str] | None) -> dict[str, Any]:
         with fs.open(f"{root}/meta/info.json") as fh:
             return json.loads(fh.read())
     except FileNotFoundError as exc:
-        raise SchemaError(f"{root} is not a LeRobot dataset: it has no meta/info.json") from exc
+        raise SchemaError(
+            f"{root} is not a LeRobot dataset: no such file as {root}/meta/info.json. "
+            "Pass the folder that holds `meta`, `data` and `videos`."
+        ) from exc
 
 
 def _tasks(root: str, packed: bool, storage: dict[str, str] | None) -> dict[str, list]:

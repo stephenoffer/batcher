@@ -142,6 +142,7 @@ READERS = [
     ("kinesis", lambda: bt.read.kinesis("stream")),
     ("logs", lambda: bt.read.logs("/nonexistent/x.log")),
     ("mcap", lambda: bt.read.mcap("/nonexistent/x.mcap")),
+    ("lerobot", lambda: bt.read.lerobot("/nonexistent")),
     ("mdf", lambda: bt.read.mdf("/nonexistent/x.mf4")),
     ("mongo", lambda: bt.read.mongo(database="d", collection="c")),
     ("pubsub", lambda: bt.read.pubsub("topic")),

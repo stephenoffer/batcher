@@ -1029,7 +1029,7 @@ Per-operator distributed executor implementations.
 | `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 231 | Shuffle raw rows by key columns, then run one plan per bucket. |
 | `map.py` | 3583 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
-| `plan_analysis.py` | 661 | Plan-shape analysis for the distributed dispatcher. |
+| `plan_analysis.py` | 663 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 705 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 154 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
@@ -3283,7 +3283,7 @@ Robot and vehicle logs: align sensors, cut training windows, score trajectories.
 | module | lines | what it is |
 |---|---|---|
 | `frames.py` | 330 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
-| `lerobot.py` | 197 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
+| `lerobot.py` | 200 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
 | `rollouts.py` | 227 | Rollouts: the targets reinforcement learning trains on, and how an evaluation scored. |
 | `sync.py` | 202 | Putting sensors that sample at different rates onto one clock. |
 | `trajectory.py` | 228 | Scoring a trajectory: how far an estimate is from the truth, and how far it travelled. |
