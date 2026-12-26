@@ -1252,7 +1252,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | module | lines | what it is |
 |---|---|---|
 | `annotate.py` | 577 | Physical-plan annotation — the `ResourceBounds` Kyber hands Carbonite. |
-| `calibration.py` | 711 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
+| `calibration.py` | 724 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
 | `cardinality.py` | 20 | Back-compat shim — cardinality estimation moved to `kyber.stats`. |
 | `column_tables.py` | 238 | The learned per-column statistics tables — their schema, their keys, and their bound. |
 | `common_subplan.py` | 522 | Plan-level common-subplan elimination: which repeated subplans to compute once. |
@@ -1282,7 +1282,7 @@ Cost model — what will this plan *cost* to run?
 | `fabric.py` | 185 | What a shuffled byte is worth on *this* cluster's fabric. |
 | `imbalance.py` | 92 | The straggler term — what a shuffle costs when one partition gets most of the rows. |
 | `locality.py` | 315 | What a shuffled byte costs *depending on where it lands* — the interconnect tiers. |
-| `model.py` | 626 | The four-axis cost model and its per-operator closed forms. |
+| `model.py` | 632 | The four-axis cost model and its per-operator closed forms. |
 | `placement.py` | 231 | Should a breaker's workers be packed onto few nodes, or spread across many? |
 | `shuffle.py` | 328 | The `net` axis — what a plan costs to move across a cluster. |
 | `terms.py` | 256 | The machine-shaped multipliers the per-operator cost forms fold in. |

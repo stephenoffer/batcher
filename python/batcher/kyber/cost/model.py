@@ -34,7 +34,7 @@ from batcher.kyber.cost.terms import (
     sort_comparisons,
     spill_io,
 )
-from batcher.kyber.expr_cost import expr_cost, expr_cost_factor
+from batcher.kyber.expr_cost import JIT_SPEEDUP, expr_cost, expr_cost_factor
 from batcher.kyber.stats.estimator import combine_ndv
 from batcher.plan.expr_ir import Col
 from batcher.plan.logical import (
@@ -229,13 +229,19 @@ class CostModel:
         The seam cost-based rules use so they price expressions exactly as the cost model
         does, instead of importing the module-level default speedup.
 
+        A compiled expression keeps one price whatever the speedup, as in `expr_cost_factor`,
+        and the speedup moves the interpreted ones around it. The rules compare this with
+        fixed costs such as `filter_split_materialize_cost`, so a compiled price that moved
+        with the fit made a fit near 1 split conjunctions of plain comparisons.
+
         Args:
             expr: The scalar expression to price.
 
         Returns:
-            Cost in work-units, where an interpreted numeric comparison is 1.0.
+            Cost in work-units, where a compiled numeric comparison is `1 / JIT_SPEEDUP`.
         """
-        return expr_cost(expr, self._c.jit_speedup)
+        speedup = self._c.jit_speedup
+        return expr_cost(expr, speedup) * speedup / JIT_SPEEDUP
 
     def row_bytes(self, node: LogicalPlan) -> float:
         """Estimated average bytes per output row of `node` — the byte-true width

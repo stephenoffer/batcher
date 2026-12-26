@@ -72,6 +72,26 @@ def test_does_not_split_two_cheap_comparisons():
     assert split_expensive_filter(node, _ctx()) is None
 
 
+@pytest.mark.parametrize("jit_speedup", [1.0, 1.25, 4.0, 16.0])
+@pytest.mark.unit
+def test_the_learned_jit_speedup_does_not_split_cheap_comparisons(jit_speedup):
+    """The speedup says what an *interpreted* expression costs beside a compiled one.
+
+    A fit near 1 used to price a compiled comparison four times higher against
+    `filter_split_materialize_cost`, which does not move. TPC-DS q46's date filter became
+    three filters, its join estimates drifted, and the query ran 28% slower.
+    """
+    coeffs = dataclasses.replace(active_config().optimizer.cost_coeffs, jit_speedup=jit_speedup)
+    cfg = _config_with(cost_coeffs=coeffs)
+    x, y = bt.col("x"), bt.col("y")
+    assert (
+        split_expensive_filter(_filter((x > 5) & (x < 90) & (y > 1) & (y < 9)), _ctx(cfg)) is None
+    )
+
+    regex = _filter((x > 5) & bt.col("s").str.regexp_matches("^a"))
+    assert split_expensive_filter(regex, _ctx(cfg)) is not None
+
+
 @pytest.mark.unit
 def test_does_not_split_a_single_predicate():
     assert split_expensive_filter(_filter(bt.col("s").str.regexp_matches("^a")), _ctx()) is None
