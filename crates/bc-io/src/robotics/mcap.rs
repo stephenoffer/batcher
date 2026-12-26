@@ -29,6 +29,10 @@ const MESSAGE_HEADER: usize = 22;
 /// byte has been decompressed; past this the buffer grows as real data arrives.
 const MAX_RESERVE: usize = 64 << 20;
 
+/// The largest chunk this reads. Recorders close a chunk after a few megabytes, and a stream
+/// that expands to gigabytes from a small file is damage or an attack on the reader's memory.
+const MAX_CHUNK: u64 = 2 << 30;
+
 /// What a message row says about the channel it was recorded on.
 #[derive(Debug, Clone)]
 pub struct Channel {
@@ -159,6 +163,11 @@ fn decompress(chunk: &[u8]) -> Result<Cow<'_, [u8]>, RoboticsError> {
     let reserve = usize::try_from(declared)
         .unwrap_or(MAX_RESERVE)
         .min(MAX_RESERVE);
+    if !codec.is_empty() && declared > MAX_CHUNK {
+        return Err(RoboticsError::Mcap(format!(
+            "a chunk declares {declared} bytes, past the {MAX_CHUNK} a reader accepts"
+        )));
+    }
     let mut out = Vec::with_capacity(reserve);
     match codec {
         b"" => return Ok(Cow::Borrowed(compressed)),
@@ -417,6 +426,14 @@ mod tests {
         // A declared size no machine could reserve.
         let liar = chunk("zstd", u64::MAX, &zstd::encode_all(&body[..], 3).unwrap());
         assert!(decode_chunk(&liar, &channels(), &Selection::default(), &all()).is_err());
+        // An honest size past the limit is refused before a byte is expanded.
+        let huge = chunk(
+            "zstd",
+            MAX_CHUNK + 1,
+            &zstd::encode_all(&body[..], 3).unwrap(),
+        );
+        let error = decode_chunk(&huge, &channels(), &Selection::default(), &all()).unwrap_err();
+        assert!(error.to_string().contains("a reader accepts"), "{error}");
         let odd = chunk("brotli", 1, b"x");
         assert!(matches!(
             decode_chunk(&odd, &channels(), &Selection::default(), &all()),

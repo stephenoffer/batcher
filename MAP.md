@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1687 Python modules across 241 packages and 369 Rust files across 14 crates.
+Covering 1688 Python modules across 241 packages and 370 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -159,7 +159,7 @@ Batcher — a native, JIT-compiling, adaptive data engine.
 
 | module | lines | what it is |
 |---|---|---|
-| `_exports.py` | 1473 | The routing tables behind Batcher's lazy re-export façades — GENERATED, do not edit. |
+| `_exports.py` | 1481 | The routing tables behind Batcher's lazy re-export façades — GENERATED, do not edit. |
 | `_lazy.py` | 136 | PEP 562 lazy re-export façades, shared by every package that is one. |
 
 ### `batcher/api/` — 5 · conductor
@@ -2783,6 +2783,7 @@ The rigid-body function family: rotations, poses and coordinate frames.
 | `_build.py` | 88 | The one builder every rigid-body function is written in terms of. |
 | `boxes.py` | 99 | Upright 3D boxes: how much two overlap, and which points fall inside one. |
 | `camera.py` | 103 | The pinhole camera: from a 3D point to the pixel it lands on, and back. |
+| `forms.py` | 171 | Rotations in the forms a policy or an optimizer works in: rotation vectors and 6D. |
 | `frames.py` | 509 | Whole rotations and whole poses, as a set of named columns at once. |
 | `pose.py` | 315 | Applying a whole pose — a rotation and a translation — to a point. |
 | `quaternion.py` | 653 | Reading a rotation, and building one from the other two spellings a log uses. |
@@ -3455,13 +3456,14 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `window/fill.rs` | 53 | `forward_fill` / `backward_fill` — carry the nearest non-null value along an ordered partition. |
 | `window/frame/bounds.rs` | 439 | Which rows a window frame covers — the geometry, with no arithmetic over them. |
 | `window/frame/mod.rs` | 749 | Explicit window frames — the sliding aggregates computed over them. |
-| `window/mod.rs` | 1748 | Window functions — partition, order, and append one column per function. |
+| `window/mod.rs` | 1757 | Window functions — partition, order, and append one column per function. |
 | `window/packed_order.rs` | 225 | Window ordering for a key tuple narrow enough to pack into one `u64`. |
-| `window/parallel.rs` | 389 | Bucket-parallel window execution: hash-partition rows by the PARTITION BY keys so every window partition lands wholly inside one bucket, run the serial window kernel ([`crate::window::window_serial`]) on each bucket across rayon cores, and scatter each function's output column back to original row order. |
+| `window/parallel.rs` | 399 | Bucket-parallel window execution: hash-partition rows by the PARTITION BY keys so every window partition lands wholly inside one bucket, run the serial window kernel ([`crate::window::window_serial`]) on each bucket across rayon cores, and scatter each function's output column back to original row order. |
 | `window/partition_agg.rs` | 352 | Whole-partition window aggregates (`SUM`/`AVG`/`MIN`/`MAX`/`COUNT` with no ORDER BY and no frame): one value per partition, broadcast to every row of that… |
 | `window/qcut.rs` | 134 | `qcut`: bin every row by the quantiles of its own partition (pandas `qcut`). |
 | `window/running_par.rs` | 163 | Parallel prefix scan for *running* (frameless, ordered) window aggregates. |
 | `window/series.rs` | 413 | Series kernels over an ordered partition: EWM statistics, interpolation, run ids. |
+| `window/shift.rs` | 57 | `lag`/`lead` over numbers, written straight into place. |
 | `window/topk.rs` | 196 | `row_number() OVER (PARTITION BY … ORDER BY …) <= k` without ordering the partitions. |
 
 ### `bc-codegen`
@@ -3705,7 +3707,7 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `page_index.rs` | 302 | Page-level pruning: turn a pushed predicate into a `RowSelection` over one row group. |
 | `predicate.rs` | 377 | Row-group pruning from a pushed predicate's zone maps (footer statistics). |
 | `projection.rs` | 109 | Build a Parquet [`ProjectionMask`] that selects **exactly** the requested columns, and put a decoded batch's columns back in the order they were requested. |
-| `robotics/mcap.rs` | 270 | One MCAP chunk in, one `RecordBatch` of its messages out. |
+| `robotics/mcap.rs` | 279 | One MCAP chunk in, one `RecordBatch` of its messages out. |
 | `robotics/mod.rs` | 37 | Native decode of robot logs: MCAP chunks, and the ROS messages inside them. |
 | `robotics/msgdef.rs` | 236 | ROS message definitions, compiled to the column layout they decode into. |
 | `robotics/ros.rs` | 444 | A column of encoded ROS messages in, one typed column per message field out. |

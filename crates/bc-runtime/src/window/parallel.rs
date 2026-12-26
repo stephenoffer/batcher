@@ -155,6 +155,16 @@ fn run_buckets(
                 .iter()
                 .map(|(a, o)| Ok((take(a.as_ref(), &idx_arr, None)?, *o)))
                 .collect::<Result<_, RuntimeError>>()?;
+            // Functions over one column share its array, so it is gathered once for all of them.
+            let mut gathered: Vec<(&ArrayRef, ArrayRef)> = Vec::new();
+            let mut gather_once = |a| -> Result<ArrayRef, RuntimeError> {
+                if let Some((_, done)) = gathered.iter().find(|(seen, _)| Arc::ptr_eq(seen, a)) {
+                    return Ok(Arc::clone(done));
+                }
+                let taken = g(a)?;
+                gathered.push((a, Arc::clone(&taken)));
+                Ok(taken)
+            };
             let bc: Vec<WindowCall> = funcs
                 .iter()
                 .map(|c| -> Result<WindowCall, RuntimeError> {
@@ -166,7 +176,7 @@ fn run_buckets(
                         half_life: c.half_life,
                         ignore_nulls: c.ignore_nulls,
                         opts: c.opts.clone(),
-                        values: c.values.as_ref().map(g).transpose()?,
+                        values: c.values.as_ref().map(&mut gather_once).transpose()?,
                     })
                 })
                 .collect::<Result<_, _>>()?;

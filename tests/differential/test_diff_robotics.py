@@ -374,3 +374,141 @@ def test_projection_inverts_and_distortion_matches_the_published_model() -> None
     u = 800.0 * (a * radial + 2 * p1 * a * b + p2 * (r2 + 2 * a**2)) + 640.0
     v = 810.0 * (b * radial + p1 * (r2 + 2 * b**2) + 2 * p2 * a * b) + 360.0
     np.testing.assert_allclose([out["u"], out["v"]], [u, v], rtol=1e-12)
+
+
+def _rotations():
+    """Random rotations plus the ones where a formula divides by nothing."""
+    rotation = pytest.importorskip("scipy.spatial.transform").Rotation
+    edge = [[0, 0, 0], [math.pi, 0, 0], [0, -math.pi, 0], [1e-9, 0, 0], [0, 0, math.pi - 1e-7]]
+    return rotation.concatenate([rotation.random(300, rng=3), rotation.from_rotvec(edge)])
+
+
+def _columns_of(values: np.ndarray, names: list[str]) -> bt.Dataset:
+    return bt.from_pydict({n: values[:, i].tolist() for i, n in enumerate(names)})
+
+
+def _matrix(ds: bt.Dataset, exprs: dict) -> np.ndarray:
+    return np.array(list(ds.select(**exprs).to_pydict().values()), dtype=float).T
+
+
+def _same_rotation(got: np.ndarray, want: np.ndarray) -> None:
+    signs = np.sign((got * want).sum(axis=1, keepdims=True))
+    np.testing.assert_allclose(got * signs, want, atol=1e-7)
+
+
+QUAT = ("qx", "qy", "qz", "qw")
+
+
+@pytest.mark.parametrize("scale", [1.0, -3.0])
+def test_rotation_vectors_match_scipy_in_both_directions(scale):
+    want = _rotations()
+    # A negated or unnormalized quaternion is the same rotation.
+    vectors = _matrix(_columns_of(want.as_quat() * scale, list(QUAT)), bt.quat_to_rotvec(QUAT))
+    lengths = np.linalg.norm(vectors, axis=1)
+    np.testing.assert_allclose(lengths, want.magnitude(), atol=1e-12)
+    # Compared as rotations: at exactly pi, v and -v are both right.
+    np.testing.assert_allclose(
+        type(want).from_rotvec(vectors).as_matrix(), want.as_matrix(), atol=1e-9
+    )
+    names = ["rx", "ry", "rz"]
+    back = _matrix(_columns_of(want.as_rotvec(), names), bt.quat_from_rotvec(*names))
+    _same_rotation(back, want.as_quat())
+
+
+def test_rot6d_is_the_first_two_matrix_rows_and_comes_back():
+    want = _rotations()
+    six = _matrix(_columns_of(want.as_quat(), list(QUAT)), bt.quat_to_rot6d(QUAT))
+    np.testing.assert_allclose(six, want.as_matrix()[:, :2].reshape(-1, 6), atol=1e-12)
+    names = [f"r{i}" for i in range(6)]
+    _same_rotation(
+        _matrix(_columns_of(six, names), bt.quat_from_rot6d(tuple(names))), want.as_quat()
+    )
+
+
+def test_a_raw_rot6d_prediction_is_orthonormalized_first_row_first():
+    raw = np.random.default_rng(5).normal(size=(200, 6))
+    rows = []
+    for a, b in zip(raw[:, :3], raw[:, 3:], strict=True):
+        x = a / np.linalg.norm(a)
+        y = b - (x @ b) * x
+        y /= np.linalg.norm(y)
+        rows.append([x, y, np.cross(x, y)])
+    rotation = pytest.importorskip("scipy.spatial.transform").Rotation
+    names = [f"r{i}" for i in range(6)]
+    got = _matrix(_columns_of(raw, names), bt.quat_from_rot6d(tuple(names)))
+    _same_rotation(got, rotation.from_matrix(np.array(rows)).as_quat())
+
+
+def test_values_that_name_no_rotation_are_null():
+    zero = bt.from_pydict({c: [0.0] for c in QUAT})
+    assert zero.select(**bt.quat_to_rotvec(QUAT)).to_pydict() == {
+        "rx": [None],
+        "ry": [None],
+        "rz": [None],
+    }
+    names = tuple(f"r{i}" for i in range(6))
+    bad = bt.from_pydict(
+        dict(
+            zip(
+                names,
+                [[0.0, 1.0], [0.0, 0.0], [0.0, 0.0], [1.0, 2.0], [0.0, 0.0], [0.0, 0.0]],
+                strict=True,
+            )
+        )
+    )
+    assert bad.select(**bt.quat_from_rot6d(names)).to_pydict() == {c: [None, None] for c in QUAT}
+
+
+@pytest.mark.parametrize("fn", ["lag", "lead"])
+@pytest.mark.parametrize("kind", ["BIGINT", "DOUBLE", "TIMESTAMP", "DECIMAL(9,2)", "VARCHAR"])
+def test_a_shift_matches_duckdb_on_every_kind_of_value(fn, kind):
+    rng = np.random.default_rng(11)
+    n = 90_000  # Past the size at which partitions are spread over cores.
+    base = pa.table(
+        {"g": rng.integers(0, 700, n), "i": np.arange(n), "v": rng.integers(0, 9999, n)}
+    )
+    con = duckdb.connect()
+    con.register("base", base)
+    # A time needs an epoch; everything else casts from the integer.
+    cast = "make_timestamp(v * 1000000)" if kind == "TIMESTAMP" else f"v::{kind}"
+    table = con.execute(
+        f"SELECT g, i, CASE WHEN v % 9 <> 0 THEN {cast} END AS v FROM base ORDER BY hash(i)"
+    ).to_arrow_table()
+    con.register("t", table)
+    offsets = [1, 3, 500, -2]
+    got = bt.from_arrow(table).with_columns(
+        **{
+            f"o{k}": getattr(bt, fn)("v", o).over(partition_by="g", order_by="i")
+            for k, o in enumerate(offsets)
+        }
+    )
+    sql = ", ".join(
+        f"{fn}(v, {o}) OVER (PARTITION BY g ORDER BY i) AS o{k}" for k, o in enumerate(offsets)
+    )
+    want = con.sql(f"SELECT *, {sql} FROM t")
+    assert got.schema.field("o0").type == got.schema.field("v").type
+    assert_same(got.collect(), want)
+
+
+@pytest.mark.parametrize(
+    ("fn", "args"),
+    [
+        (bt.quat_to_rotvec, 4),
+        (bt.quat_to_rot6d, 4),
+        (bt.quat_from_rot6d, 6),
+        (lambda v, **kw: bt.quat_from_rotvec(*v, **kw), 3),
+    ],
+    ids=["to_rotvec", "to_rot6d", "from_rot6d", "from_rotvec"],
+)
+def test_a_null_component_nulls_the_whole_rotation(fn, args):
+    """Half a rotation reads as a different one, so no output may survive a missing input."""
+    names = tuple(f"c{i}" for i in range(args))
+    values = [0.5, -0.25, 0.75, 0.1, 0.9, -0.3][:args]
+    # Row 0 is whole; row k + 1 is missing component k. The second set is zero elsewhere.
+    for given in (values, [0.0] * args):
+        rows = [given, *([None if i == k else v for i, v in enumerate(given)] for k in range(args))]
+        ds = bt.from_pydict({n: [r[i] for r in rows] for i, n in enumerate(names)})
+        ds = ds.with_columns(**{n: col(n).cast("float64") for n in names})
+        for name, out in ds.select(**fn(names)).to_pydict().items():
+            assert out[1:] == [None] * args, name
+            assert given != values or out[0] is not None, name

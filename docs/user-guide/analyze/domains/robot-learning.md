@@ -124,6 +124,30 @@ LeRobot writes its `delta_timestamps` in seconds. Multiply by the dataset's fram
 
 The result is an ordinary dataset. Hand it to {doc}`the training loaders </ml/training/index>`, or write it out once and train from the files.
 
+## Give a policy a rotation it can predict
+
+A quaternion is a poor training target. `q` and `-q` are the same rotation, and a network's four outputs almost never have length one. Policies that predict an end-effector pose usually predict six numbers instead, the first two rows of the rotation matrix. {py:func}`quat_to_rot6d <batcher.quat_to_rot6d>` writes that target, and {py:func}`quat_from_rot6d <batcher.quat_from_rot6d>` turns a prediction back into a rotation, orthonormalizing it on the way:
+
+```python
+predicted = bt.from_pydict(
+    {"r0": [2.0], "r1": [0.0], "r2": [0.0], "r3": [1.0], "r4": [3.0], "r5": [0.0]}
+)
+six = ("r0", "r1", "r2", "r3", "r4", "r5")
+print(predicted.select(**bt.quat_from_rot6d(six)).to_pydict())
+# {'qx': [0.0], 'qy': [0.0], 'qz': [0.0], 'qw': [1.0]}
+```
+
+The rows follow PyTorch3D's layout. Code that stacks the first two columns instead wants the same call on {py:func}`quat_inverse <batcher.quat_inverse>`'s result. A controller that takes an axis-angle command gets one from {py:func}`quat_to_rotvec <batcher.quat_to_rotvec>`. {py:func}`quat_from_rotvec <batcher.quat_from_rotvec>` reads one back, such as the end-effector orientation a robot arm logs:
+
+```python
+import math
+
+logged = bt.from_pydict({"rx": [0.0], "ry": [0.0], "rz": [math.pi]})
+turned = logged.select(**bt.quat_from_rotvec("rx", "ry", "rz"))
+print(turned.select(**{c: bt.col(c).round(6) for c in turned.columns}).to_pydict())
+# {'qx': [0.0], 'qy': [0.0], 'qz': [1.0], 'qw': [0.0]}
+```
+
 ## Score a trajectory
 
 Three functions compare what a robot estimated or did with what it should have. Each returns one row per run:

@@ -2591,6 +2591,7 @@ bt.quat_from_euler_w
 bt.quat_from_euler_x
 bt.quat_from_euler_y
 bt.quat_from_euler_z
+bt.quat_from_rot6d
 bt.quat_from_rotmat_nearest
 bt.quat_from_rotmat_nearest_w
 bt.quat_from_rotmat_nearest_x
@@ -2600,6 +2601,7 @@ bt.quat_from_rotmat_w
 bt.quat_from_rotmat_x
 bt.quat_from_rotmat_y
 bt.quat_from_rotmat_z
+bt.quat_from_rotvec
 bt.quat_inverse
 bt.quat_inverse_rotate_x
 bt.quat_inverse_rotate_y
@@ -2634,6 +2636,8 @@ bt.quat_to_euler_seq_second
 bt.quat_to_euler_seq_third
 bt.quat_to_pitch
 bt.quat_to_roll
+bt.quat_to_rot6d
+bt.quat_to_rotvec
 bt.quat_to_yaw
 bt.query_history
 bt.question_rate

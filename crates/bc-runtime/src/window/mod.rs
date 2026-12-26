@@ -33,6 +33,7 @@ mod partition_agg;
 mod qcut;
 mod running_par;
 mod series;
+mod shift;
 mod topk;
 
 use std::sync::Arc;
@@ -738,6 +739,14 @@ fn value_window(
 ) -> Result<ArrayRef, RuntimeError> {
     if func.is_fill() {
         return crate::window::fill::fill_window(func, ordered, values, num_rows);
+    }
+    let ahead = match func {
+        WindowFn::Lead => Some(offset),
+        WindowFn::Lag => offset.checked_neg(),
+        _ => None,
+    };
+    if let Some(out) = ahead.and_then(|by| shift::shift_numbers(ordered, values, by)) {
+        return Ok(out);
     }
     let mut src: Vec<Option<u32>> = vec![None; num_rows];
     for part in ordered {

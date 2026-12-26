@@ -32221,4 +32221,15 @@ and does not sort again; the frames are unordered.
 partitions were 80,000 rounds of stealing single rows. Building a list from numeric columns went
 through `interleave`, which takes a 16-byte address per element. And the optimizer's window
 reordering left a projection between the windows it had brought together, so two specs were ordered
-three or four times instead of twice. Chunking ties DuckDB and does not beat it.
+three or four times instead of twice. That
+brought chunking level with DuckDB.
+
+The next change took it past. Each of the sixteen `lead`s built a row index and gathered through it,
+and each worker gathered the same source column once per `lead`. A `lag` or `lead` over numbers is now
+written straight into place, and functions over one column share one gather. Same command, shape and
+engine versions, dirty tree on `99ea3da0`, job `prodjob_msb4t8rkqkrmd1f4rrp1vvtxng`:
+
+| step | `99ea3da0` | this change, two runs | reference, same job |
+|---|---:|---:|---:|
+| chunk, 20M steps by 16 actions | 775 / 747 ms | **617 / 642 ms** | DuckDB 769 / 762 ms, NumPy 3,376 / 3,392 ms |
+| control: sync | 53 / 51 ms | 52 / 52 ms | DuckDB 358 / 357 ms |

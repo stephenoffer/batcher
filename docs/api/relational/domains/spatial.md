@@ -52,11 +52,15 @@ functions below and add no new engine surface.
 
    pose_interpolate
    quat_from_euler
+   quat_from_rot6d
+   quat_from_rotvec
    quat_inverse
    quat_multiply
    quat_normalize
    quat_slerp
    quat_to_euler
+   quat_to_rot6d
+   quat_to_rotvec
    se3_compose
    se3_inverse
    se3_inverse_transform

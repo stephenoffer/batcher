@@ -12,7 +12,8 @@ or a matrix, `rotate` composes and interpolates rotations and applies one to a v
 whole-rotation and whole-pose helpers that return a mapping of column name to
 expression, `vectors` measures the distances and directions a point cloud is
 filtered by, `sequences` reads and writes Euler angles in any axis sequence, and `repair`
-measures and repairs a drifted rotation matrix and gives each rotation one sign. `boxes`
+measures and repairs a drifted rotation matrix and gives each rotation one sign. `forms`
+converts to the rotation vectors and 6D rotations controllers and policies use. `boxes`
 scores the overlap of upright 3D boxes, and `camera` moves between points and pixels.
 
 The conventions — quaternions in ``(x, y, z, w)`` order with the scalar last, intrinsic
@@ -28,6 +29,7 @@ higher façades, `plan/functions/__init__.py` and `api/functions.py`, splice thi
 from __future__ import annotations
 
 from batcher.plan.functions.spatial import (
+    forms,
     frames,
     pose,
     quaternion,
@@ -41,6 +43,7 @@ from batcher.plan.functions.spatial.boxes import box_3d_iou as box_3d_iou
 from batcher.plan.functions.spatial.boxes import box_3d_iou_bev as box_3d_iou_bev
 from batcher.plan.functions.spatial.camera import camera_project as camera_project
 from batcher.plan.functions.spatial.camera import camera_unproject as camera_unproject
+from batcher.plan.functions.spatial.forms import *  # noqa: F403
 from batcher.plan.functions.spatial.frames import *  # noqa: F403
 from batcher.plan.functions.spatial.pose import *  # noqa: F403
 from batcher.plan.functions.spatial.quaternion import *  # noqa: F403
@@ -56,6 +59,7 @@ __all__ = sorted(
         "box_3d_iou_bev",
         "camera_project",
         "camera_unproject",
+        *forms.__all__,
         *frames.__all__,
         *pose.__all__,
         *quaternion.__all__,
