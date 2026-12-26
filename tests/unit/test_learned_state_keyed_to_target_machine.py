@@ -26,7 +26,7 @@ import pytest
 from batcher._internal.hardware import fingerprint
 from batcher.metadata import MetadataHub
 from batcher.metadata.backends.in_process import InProcessBackend
-from batcher.metadata.hardware_scope import planning_for, scoped
+from batcher.metadata.hardware_scope import planning_for, run_scoped, scoped
 
 pytestmark = pytest.mark.unit
 
@@ -77,7 +77,7 @@ def _arm_evidence(hub, signature: str) -> float:
     from batcher.kyber.learned_tuning.bandit import _NS_ARM
     from batcher.metadata.outcome_context import outcome_keys
 
-    stats = hub.get_keyed_param(scoped(_NS_ARM), outcome_keys(signature)[-1]) or {}
+    stats = hub.get_keyed_param(run_scoped(_NS_ARM), outcome_keys(signature)[-1]) or {}
     return sum(float(s.get("n", 0.0)) for s in stats.values() if isinstance(s, dict))
 
 
@@ -114,10 +114,10 @@ def test_two_worker_classes_do_not_blend():
         for _ in range(40):
             record_join_strategy(hub, "sig", "sort_merge", wall_ms=5.0, input_rows=1e6)
     with planning_for(_WORKERS):
-        arms = hub.get_keyed_param(scoped(_NS_ARM), key) or {}
+        arms = hub.get_keyed_param(run_scoped(_NS_ARM), key) or {}
         assert set(arms) == {"broadcast"}, "the other class's arm must not be visible here"
     with planning_for(_OTHER):
-        arms = hub.get_keyed_param(scoped(_NS_ARM), key) or {}
+        arms = hub.get_keyed_param(run_scoped(_NS_ARM), key) or {}
         assert set(arms) == {"sort_merge"}
 
 
@@ -131,8 +131,8 @@ def test_the_crossover_loop_is_scoped_too():
     with planning_for(_WORKERS):
         for i in range(60):
             record_broadcast_timing(hub, "broadcast", float(i) * 1e5, 10.0 + i)
-        assert hub.get_keyed_param(scoped(_NS_BCAST), key)
-    assert not hub.get_keyed_param(scoped(_NS_BCAST), key)
+        assert hub.get_keyed_param(run_scoped(_NS_BCAST), key)
+    assert not hub.get_keyed_param(run_scoped(_NS_BCAST), key)
 
 
 def test_a_single_node_run_keys_everything_locally():

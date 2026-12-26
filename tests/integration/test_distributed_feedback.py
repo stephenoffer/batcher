@@ -150,6 +150,7 @@ def test_distributed_adaptive_records_its_route():
     what this asserts is that the distributed run reaches it at all.
     """
     from batcher import core
+    from batcher.api.orchestration.sizing import run_scope
     from batcher.kyber.learned_tuning import learned_adaptive_route
     from batcher.kyber.signature import plan_signature
 
@@ -164,9 +165,10 @@ def test_distributed_adaptive_records_its_route():
         got = query.collect(distributed=True, num_workers=_WORKERS, adaptive=True)
         assert got.num_rows == 32
 
-    assert learned_adaptive_route(hub, sig) is not None, (
-        "the distributed adaptive run never reached the route bandit"
-    )
+    # A fleet's timings are kept apart from this process's, so look where a fleet run looks.
+    with run_scope(True, _WORKERS):
+        route = learned_adaptive_route(hub, sig)
+    assert route is not None, "the distributed adaptive run never reached the route bandit"
 
 
 @pytest.mark.integration

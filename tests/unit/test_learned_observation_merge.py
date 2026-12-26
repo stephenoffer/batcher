@@ -191,7 +191,7 @@ def _recorders() -> dict[str, tuple[Callable[[MetadataHub, int], object], str, C
         ),
         "partition sizing ema": (
             lambda hub, i: _ema(hub, "test.f1.ema", "k", 1.0 + i),
-            scoped("test.f1.ema"),
+            "test.f1.ema",
             _count_is_two("n"),
         ),
         "udf sizing ema": (

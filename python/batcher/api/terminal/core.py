@@ -18,6 +18,7 @@ from batcher._internal import events as _events
 from batcher._internal.errors import PlanError
 from batcher._internal.optional import require
 from batcher.api.orchestration import with_auto_config
+from batcher.api.orchestration.sizing import run_scope
 from batcher.api.terminal.metadata_answer import (
     metadata_aggregate_table,
     metadata_count,
@@ -343,9 +344,10 @@ def _collect(
     from batcher import core
     from batcher.api.adaptive import resolve_adaptive
 
-    adaptive = resolve_adaptive(
-        adaptive, plan, sources, core.default_hub(), distributed=distributed
-    )
+    with run_scope(distributed, num_workers):
+        adaptive = resolve_adaptive(
+            adaptive, plan, sources, core.default_hub(), distributed=distributed
+        )
 
     # `head(n)` / `limit(n)` over a breaker-free pipeline reads the source only until
     # `n` rows are produced, then stops — no whole-source scan (Ray's `limit` does not
@@ -483,7 +485,8 @@ def _collect(
     # Both arms of the route bandit are measured here, over the whole query rather than per
     # stage: what the routes differ in is the work outside any stage (materializing, re-planning,
     # and the fusion and parallel width a pipeline loses by being cut at every breaker).
-    record_adaptive_route(ctx.hub, plan, bool(adaptive), total_ms, misses)
+    with run_scope(distributed, num_workers):
+        record_adaptive_route(ctx.hub, plan, bool(adaptive), total_ms, misses)
     return table
 
 

@@ -11,6 +11,7 @@ that runs a machine out of memory.
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
@@ -18,10 +19,12 @@ import pyarrow as pa
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.logging import note_suppressed
 from batcher._internal.registry import MISSING, IdentityMemo, KeyedMemo
+from batcher.metadata.hardware_scope import planning_for
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterator
 
+    from batcher._internal.hardware import HardwareProfile
     from batcher.io.source import Source
     from batcher.plan.logical import LogicalPlan
     from batcher.plan.physical import PhysicalPlan
@@ -36,6 +39,7 @@ __all__ = [
     "projected_input_bytes",
     "proven_empty_table",
     "resident_input_bytes",
+    "run_scope",
 ]
 
 # When the user leaves a knob unset, fill it from the same analyses Kyber and Carbonite
@@ -50,12 +54,43 @@ def _clamp_partitions(n: int) -> int:
     return max(_MIN_PARTITIONS, min(_MAX_PARTITIONS, n))
 
 
-def distributed_hardware():
+@contextlib.contextmanager
+def run_scope(
+    distributed: bool, num_workers: int | None = None
+) -> Iterator[HardwareProfile | None]:
+    """The machine a run plans for, with everything it learns or reads keyed to that machine.
+
+    Wrap every span that plans a run, routes it or records its outcome. A distributed run is
+    the workers' from its first query on, so this attaches to Ray before it looks at them.
+
+    Args:
+        distributed: Whether the cluster runs it. A single-node run is this process's own, and
+            this does nothing.
+        num_workers: The run's fan-out, or `None` for the default.
+
+    Yields:
+        The binding worker's profile, or `None` for this machine.
+    """
+    if not distributed:
+        yield None
+        return
+    hardware = distributed_hardware(attach_with=num_workers or available_cpu_count())
+    with planning_for(getattr(hardware, "fingerprint", "") or ""):
+        yield hardware
+
+
+def distributed_hardware(*, attach_with: int | None = None):
     """The cluster's `HardwareProfile` for planning, or `None` if the topology is unreadable.
 
     Isolated so the `dist` import stays lazy — a single-node run never touches Ray — and so
     a topology read that fails (Ray down, no worker nodes) degrades to `None`, leaving the
     optimizer to plan against the local machine rather than a fabricated cluster.
+
+    Args:
+        attach_with: The fan-out of a run about to execute on the cluster, which attaches to
+            Ray first. The topology is unreadable until then, so without it the first
+            distributed query of every process was planned for the driver's machine, and read
+            the driver's history. `None` reports on Ray as it stands and never starts it.
 
     Returns:
         The cluster profile, or `None`.
@@ -63,6 +98,10 @@ def distributed_hardware():
     try:
         from batcher.dist.executors.ray_runtime.scaling import cluster_hardware_profile
 
+        if attach_with is not None:
+            from batcher.dist.executors.ray_runtime import _ensure_ray
+
+            _ensure_ray(attach_with)
         return cluster_hardware_profile()
     except Exception:  # pragma: no cover - Ray optional / topology unreadable
         return None

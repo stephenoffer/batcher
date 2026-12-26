@@ -52,7 +52,7 @@ from collections.abc import Iterator
 
 from batcher._internal.hardware import fingerprint
 
-__all__ = ["local_or_planned_fingerprint", "planning_for", "scoped"]
+__all__ = ["local_or_planned_fingerprint", "planning_for", "run_scoped", "scoped"]
 
 # The machine class the enclosing scope is planning *for*, when that is not this process.
 #
@@ -124,17 +124,11 @@ def scoped(namespace: str, hw_fingerprint: str = "") -> str:
     device capacities, or sizes chosen against them. Do not use for data statistics, which
     describe the data and transfer across machines unchanged.
 
-    **Whose machine is not always this one.** A value written and read on the process that
-    *executed* the work is correctly keyed by the local fingerprint, and that covers the UDF,
-    autobatch and device-utilization loops. It does not cover the loops that run on the
-    **driver** about work done on the **workers** — the join-strategy bandit and the broadcast
-    and sort-merge crossovers. Those are self-consistent under the local key
-    (nothing is dropped, unlike the `op_stats` view this mirrors) but they name the wrong
-    machine: a fleet that autoscales from one worker type to another files both under one key,
-    and two drivers of different classes against identical workers fragment what should be one
-    model. Such a caller passes the class it is planning *for*. The device tier's timings are
-    the sharpest case, because the workers' class is the only one that carries their
-    accelerator driver, so the GPU route runs inside `planning_for` the device workers.
+    **Whose machine is not always this one.** A loop that runs on the driver about work done on
+    the workers must name the workers, or a fleet that moves from one worker type to another
+    files both under one key and the driver's own runs answer for the fleet. The conductor
+    does that once for a whole distributed run, by entering `planning_for`, so a caller here
+    seldom passes a class itself. A value timed over a whole query uses `run_scoped`.
 
     Examples:
         .. doctest::
@@ -154,3 +148,22 @@ def scoped(namespace: str, hw_fingerprint: str = "") -> str:
         The namespace qualified with that machine class's fingerprint.
     """
     return f"{namespace}{_SEPARATOR}{hw_fingerprint or local_or_planned_fingerprint()}"
+
+
+def run_scoped(namespace: str) -> str:
+    """`scoped`, for a value fitted from a **whole query's** wall time.
+
+    Such a time depends on who ran the query as well as on what they ran on. A driver of the
+    workers' own class shares their fingerprint, so one join timed here and then across a
+    fleet of the same machines fed one fit: the bandit ranked a shuffle over the network
+    against an in-memory hash table, and a broadcast threshold learned from the network
+    steered joins that never left the process. An operator's own time needs no such split,
+    because a core does the same work either way.
+
+    Args:
+        namespace: The unscoped namespace name.
+
+    Returns:
+        The scoped name, marked when the enclosing `planning_for` says workers run the query.
+    """
+    return scoped(namespace) + ("+fleet" if _PLANNING_FOR.get() else "")

@@ -28,11 +28,11 @@ from batcher.api.orchestration.run.planning import _admit, _optimize
 from batcher.api.orchestration.sizing import (
     DEFAULT_PARTITIONS,
     carried_columns,
-    distributed_hardware,
     partitions_from_physical,
     projected_input_bytes,
     proven_empty_table,
     resident_input_bytes,
+    run_scope,
 )
 from batcher.api.orchestration.stages import (
     execute_distributed,
@@ -43,7 +43,6 @@ from batcher.api.orchestration.stages import (
 from batcher.api.orchestration.topn_seeding import run_seeded_topn
 from batcher.config import active_config, config_context
 from batcher.core.runtime import query_scope
-from batcher.metadata.hardware_scope import planning_for
 
 if TYPE_CHECKING:
     from batcher.core import ExecutionContext
@@ -87,6 +86,23 @@ def run_relational(
     Raises:
         PlanError: Carbonite's admission policy rejected the plan.
     """
+    # Outermost, because the resource manager below already reads what past runs learned.
+    with run_scope(distributed, ctx.num_workers) as hardware:
+        return _run_admitted(
+            plan, sources, ctx, hardware, distributed=distributed, materialize=materialize
+        )
+
+
+def _run_admitted(
+    plan: LogicalPlan,
+    sources: list[Source],
+    ctx: ExecutionContext,
+    hardware,
+    *,
+    distributed: bool,
+    materialize: bool,
+) -> tuple[pa.Table | Source, list[BuildSideDecision]]:
+    """`run_relational` inside the run's machine scope: admission, sizing, then the plan."""
     from batcher import carbonite
 
     # One manager for the whole query, not one per question. It carries a `PressureMonitor`
@@ -119,7 +135,13 @@ def run_relational(
                 sources,
                 ctx,
                 lambda target: _run_relational(
-                    target, sources, ctx, rm, distributed=distributed, materialize=materialize
+                    target,
+                    sources,
+                    ctx,
+                    rm,
+                    hardware,
+                    distributed=distributed,
+                    materialize=materialize,
                 ),
                 materialize=materialize,
             )
@@ -194,6 +216,7 @@ def _run_relational(
     sources: list[Source],
     ctx: ExecutionContext,
     owner,
+    hardware,
     *,
     distributed: bool = False,
     materialize: bool = True,
@@ -208,45 +231,43 @@ def _run_relational(
     ensure_configured()
     started = time.perf_counter()  # the join-strategy bandit's per-run reward clock
 
-    # The hardware Kyber plans for. Distributed runs plan against the cluster's *binding*
+    # `hardware` is what Kyber plans for. Distributed runs plan against the cluster's *binding*
     # worker (smallest cores and RAM), so a cache- or memory-sized threshold tracks the
     # workers rather than a possibly-fat driver.
     #
-    # Resolved **here**, once, because it does two jobs: it sizes the plan, and it names the
-    # machine class every machine-unit learned value in this run is keyed by. The bandit's
+    # Resolved once, by `run_scope`, because it does two jobs: it sizes the plan, and it names
+    # the machine class every machine-unit learned value in this run is keyed by. The bandit's
     # arm, the broadcast crossover and the build-side priors are all written after the run
     # and read while planning the next one, and both halves run on this driver about work
     # done on those workers. Keyed by the driver they name the wrong machine; keyed by two
     # independent lookups they can disagree across an autoscale, which files a value under a
     # key nothing ever reads. One resolution, one ambient scope, both halves inside it.
-    hardware = distributed_hardware() if distributed else None
     planned: list[tuple[LogicalPlan, list[BuildSideDecision]]] = []
-    with planning_for(getattr(hardware, "fingerprint", "") or ""):
-        try:
-            table, decisions = _run_relational_scoped(
-                plan,
-                sources,
-                ctx,
-                hardware,
-                started,
-                owner,
-                planned,
-                distributed=distributed,
-                materialize=materialize,
-            )
-        except BaseException as exc:
-            # The success closers run only when the body returns, so without this a run that
-            # ran out of memory left no trace and the next plan repeated it. Kept apart from
-            # every success statistic, inside the same machine scope they are written in.
-            from batcher.api.tuning import record_failed_run
+    try:
+        table, decisions = _run_relational_planned(
+            plan,
+            sources,
+            ctx,
+            hardware,
+            started,
+            owner,
+            planned,
+            distributed=distributed,
+            materialize=materialize,
+        )
+    except BaseException as exc:
+        # The success closers run only when the body returns, so without this a run that
+        # ran out of memory left no trace and the next plan repeated it. Kept apart from
+        # every success statistic, inside the same machine scope they are written in.
+        from batcher.api.tuning import record_failed_run
 
-            wall_ms = (time.perf_counter() - started) * 1000.0
-            record_failed_run(ctx.hub, plan, planned, exc, wall_ms)
-            raise
+        wall_ms = (time.perf_counter() - started) * 1000.0
+        record_failed_run(ctx.hub, plan, planned, exc, wall_ms)
+        raise
     return _as_declared(plan, table), decisions
 
 
-def _run_relational_scoped(
+def _run_relational_planned(
     plan: LogicalPlan,
     sources: list[Source],
     ctx: ExecutionContext,
@@ -258,7 +279,7 @@ def _run_relational_scoped(
     distributed: bool,
     materialize: bool,
 ) -> tuple[pa.Table | Source, list[BuildSideDecision]]:
-    """The body of `_run_relational`, inside the machine-scoping context it opens.
+    """The body of `_run_relational`.
 
     Appends the optimized plan and its join decisions to `planned` once they exist, so a
     failure after that point is charged to the strategies that ran.
