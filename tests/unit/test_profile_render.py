@@ -345,3 +345,26 @@ def test_an_empty_profile_renders_rather_than_raising():
 def test_render_options_expose_the_glyph_table_they_selected():
     assert RenderOptions(unicode=False).glyphs["tee"] == "|- "
     assert RenderOptions(unicode=True).glyphs["tee"] == "├─ "
+
+
+def test_a_distributed_profile_renders_its_worker_sub_plan():
+    """Every analyzed distributed run with worker metrics raised here instead of rendering.
+
+    The worker section unpacked `_rows` as two values after it grew a third, and only a
+    distributed run reaches it, which no CI lane executes.
+    """
+    workers = _join_plan().ops
+    profile = QueryProfile(
+        ops=(_op(0, "aggregate", 0, elapsed_ms=3.0),),
+        total_ms=400.0,
+        rows=1,
+        measured=True,
+        distributed=True,
+        worker_ops=workers,
+    )
+    text = render_profile(profile, analyze=True, unicode=False, width=120)
+    section = text.split("distributed map sub-plan (summed across workers):", 1)[1]
+    # Every worker operator gets a row in the section.
+    assert all(kind in section for kind in ("sort", "hash_join", "filter", "scan"))
+    # A branching worker plan draws the critical-path mark, so its footnote comes with it.
+    assert "marks the critical path" in section
