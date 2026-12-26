@@ -18,6 +18,7 @@ from typing_extensions import override
 
 from batcher._internal.optional import require
 from batcher.config.env import env_int
+from batcher.io._concurrent import read_each_file
 from batcher.io.base import FileSink, FileSource
 from batcher.io.filesystem import resolve_filesystem
 from batcher.io.formats.base import SINKS, SOURCES
@@ -364,9 +365,9 @@ class ORCSource(FileSource):
         if stats is None:
             return None
         try:
-            footers = [_orc_footer(path) for path in self._files()]
+            footers = read_each_file(self._fs, self._files(), lambda _fs, path: _orc_footer(path))
             stripes = sum(footer.nstripes for footer in footers)
-            size = sum(self._fs.size(path) for path in self._files())
+            size = self._total_byte_size()
         except Exception:
             # A footer or stat that cannot be read makes the *totals* partial, and a partial
             # total is worse than none (both consumers sum across sources and would silently

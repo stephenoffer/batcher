@@ -17,6 +17,7 @@ from typing import IO, Any
 import pyarrow as pa
 
 from batcher._internal.errors import FormatError, SchemaError
+from batcher.io._concurrent import live_sizes
 from batcher.io.base import FileSink
 from batcher.io.base._lines import iter_line_blocks, one_array
 from batcher.io.base._tolerance import ErrorPolicy
@@ -465,11 +466,7 @@ class TextSource:
 
             chunk = target_size or active_config().execution.split_bytes
             out: list[Split] = []
-            for f in files:
-                try:
-                    size = self._fs.size(f)
-                except (OSError, ValueError):
-                    size = None
+            for f, size in zip(files, live_sizes(self._fs, files), strict=True):
                 if size is None or size <= chunk:
                     out.append(WholeSourceSplit(TextSource(f, mode=self._mode)))
                     continue
