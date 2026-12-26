@@ -165,3 +165,20 @@ def test_empty_partition_set(monkeypatch):
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.parametrize(("max_pending", "peak"), [(None, 8), (2, 2)])
+def test_a_cluster_that_grows_mid_stage_is_given_more_tasks(monkeypatch, max_pending, peak):
+    """The window was read once, so nodes that joined a long map stage sat idle through it."""
+    from batcher.dist.executors.ray_runtime import gather_map_results
+    from batcher.dist.executors.ray_runtime.policies import _barrier
+
+    state, RayError, _ = _install_tracking_ray(monkeypatch)
+    _RAY_ERR[:] = [RayError]
+    windows = iter([2])
+    monkeypatch.setattr(_barrier, "_pending_window", lambda _cpus: next(windows, 8))
+    monkeypatch.setattr(_barrier, "_WINDOW_REFRESH_S", -1.0)
+    submit, _calls = _counting_submit(state)
+    out = gather_map_results(submit, 20, RecoveryPolicy(max_attempts=1), max_pending=max_pending)
+    assert out == [[i] for i in range(20)]
+    assert state["peak"] == peak

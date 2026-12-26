@@ -361,8 +361,8 @@ def test_engine_config_json_folds_envelope_budget():
 
     from batcher.config import MemoryConfig
     from batcher.dist.executors.ray_runtime import (
+        capacity,
         engine_config_json,
-        lifecycle,
         reset_scheduling_envelope,
         set_scheduling_envelope,
     )
@@ -380,9 +380,9 @@ def test_engine_config_json_folds_envelope_budget():
         cfg = json.loads(engine_config_json())
         # The grant enables spill, with headroom above it: the grant is Ray's *reservation*
         # and a point estimate, so making it the spill threshold too meant any under-estimate
-        # spilled. `_SPILL_HEADROOM` lifts the threshold and leaves the reservation alone.
+        # spilled. `SPILL_HEADROOM` lifts the threshold and leaves the reservation alone.
         assert cfg["memory_budget_bytes"] >= 4 << 20
-        assert cfg["memory_budget_bytes"] == lifecycle._spill_budget(4 << 20, 4)
+        assert cfg["memory_budget_bytes"] == capacity.spill_budget(4 << 20, 4)
         assert cfg["memory_budget_bytes"] < default_budget  # still bounded, still spills
         # The other knobs are still the driver's config (not lost in the merge).
         assert cfg["morsel_rows"] == base["morsel_rows"]
@@ -407,8 +407,8 @@ def test_engine_config_json_takes_tighter_of_envelope_and_global_cap():
 
     from batcher.config import Config, MemoryConfig, config_context
     from batcher.dist.executors.ray_runtime import (
+        capacity,
         engine_config_json,
-        lifecycle,
         reset_scheduling_envelope,
         set_scheduling_envelope,
     )
@@ -424,7 +424,7 @@ def test_engine_config_json_takes_tighter_of_envelope_and_global_cap():
         token = set_scheduling_envelope(small)
         try:
             budget = json.loads(engine_config_json())["memory_budget_bytes"]
-            assert budget == min(global_cap, lifecycle._spill_budget(1 << 20, 4))
+            assert budget == min(global_cap, capacity.spill_budget(1 << 20, 4))
             assert budget <= global_cap  # the cap is never exceeded by the headroom
         finally:
             reset_scheduling_envelope(token)
@@ -861,3 +861,39 @@ def test_shuffle_session_adaptive_window_consumes_pressure():
     assert session._window() == fc.window
     fc.observe(congested=True)
     assert session._window() == fc.window  # window tracks the controller
+
+
+@pytest.fixture
+def worker_nodes(monkeypatch):
+    """Four 64 GB worker nodes of one worker each, scheduled from a driver short of memory."""
+    from batcher.carbonite.memory import probe
+    from batcher.dist import executor
+    from batcher.dist.executors.ray_runtime import capacity
+
+    monkeypatch.setattr(probe, "available_bytes", lambda: 4 << 30)
+    monkeypatch.setattr(capacity, "worker_node_memory_bytes", lambda: 64 << 30)
+    monkeypatch.setattr(executor, "_worker_node_cpus", lambda: [16.0] * 4)
+    return capacity
+
+
+def test_the_spill_headroom_survives_the_calls_a_worker_overlaps(worker_nodes):
+    """Headroom divided among four calls left each one the bare estimate, so every join spilled."""
+    from batcher.dist.executors.ray_runtime.scheduling import FLEET_CONCURRENCY
+
+    estimate = 150 << 20
+    each = worker_nodes.spill_budget(estimate, 4, 15.0) // FLEET_CONCURRENCY
+    assert each == worker_nodes.SPILL_HEADROOM * estimate
+
+
+def test_a_larger_fleet_does_not_shrink_what_each_worker_may_hold(worker_nodes):
+    budgets = {worker_nodes.spill_budget(150 << 20, n, 15.0) for n in (4, 100)}
+    assert len(budgets) == 1
+
+
+def test_the_spill_headroom_stops_at_the_workers_share_of_its_node(worker_nodes):
+    from batcher.config import active_config
+
+    usable = int((64 << 30) * active_config().memory.soft_limit)
+    assert worker_nodes.spill_budget(8 << 30, 4, 15.0) == usable
+    # Sixteen one-core tasks to a node share it.
+    assert worker_nodes.spill_budget(3 << 30, 64, 1.0) == usable // 16

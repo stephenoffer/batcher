@@ -522,8 +522,7 @@ def aggregate_reducer_count(agg, base_reducers: int, floor: int = 1, sources=Non
     # truncated to an int or the whole count becomes a float and `partition_batches` — whose
     # `num_partitions` is a Rust `usize` — raises at the FFI boundary on the worker.
     want = max(1, math.ceil(rows / target), _busy_floor(floor, rows))
-    cap = active_config().distributed.max_shuffle_partitions
-    return min(want, cap) if cap > 0 else want
+    return _capped(want, floor)
 
 
 def record_aggregate_cardinality(agg, output_rows: int) -> None:
@@ -542,8 +541,34 @@ def record_aggregate_cardinality(agg, output_rows: int) -> None:
         return
 
 
+def _capped(want: int, workers: int) -> int:
+    """`want` lined up with the fleet where that fits under `distributed.max_shuffle_partitions`."""
+    from batcher.dist.executors.ray_runtime import colocated_buckets
+
+    cap = active_config().distributed.max_shuffle_partitions
+    lined_up = colocated_buckets(want, workers)
+    if cap <= 0 or lined_up <= cap:
+        return lined_up
+    return min(want, cap)
+
+
+def _estimated_width(node, sources) -> float:
+    """Kyber's bytes for one row of `node`'s output, or 0 when it cannot be had."""
+    if not sources:
+        return 0.0
+    try:
+        from batcher.kyber.cardinality import CardinalityEstimator
+
+        opt = active_config().optimizer
+        est = CardinalityEstimator(list(sources), {}, opt.cardinality)
+        return float(est.row_width(node, opt.row_bytes))
+    except Exception as exc:  # sizing must never break a query
+        note_suppressed("dist", "estimate a shuffled row's width", exc)
+        return 0.0
+
+
 def row_shuffle_reducer_count(
-    map_plan, base_reducers: int, sources=None, source_id: int = 0
+    map_plan, base_reducers: int, sources=None, source_id: int = 0, workers: int = 1
 ) -> int:
     """Reducer count for an exchange that shuffles **raw rows** — join, sort, window, distinct.
 
@@ -570,6 +595,11 @@ def row_shuffle_reducer_count(
     low-cardinality case where trimming is right — every input row lands in some bucket. The
     surplus buckets cost scheduling, not memory: Ray queues them across the same workers.
 
+    **Rows are half of the volume.** The row target assumes a narrow row, so 30M rows carrying
+    a 768-dim embedding came out at one bucket per worker, over 10 GB each on eight. The bytes
+    are divided by `optimizer.target_bytes_per_task` as well and the larger count wins, which is
+    what Kyber's own parallelism does.
+
     The count is capped by `distributed.max_shuffle_partitions`, because an exchange opens
     `mappers x reducers` streams and that product is what a very large cluster cannot afford.
 
@@ -583,6 +613,9 @@ def row_shuffle_reducer_count(
             query — every caller relabels its plan, and every one of them had to remember to
             pass `[sources[its own id]]` or silently size the exchange from whichever table
             happened to be source 0.
+        workers: How many workers reduce a **hash** exchange, to line its buckets up with the
+            exchanges around it (`colocated_buckets`). Left at 1 by a range exchange, whose
+            buckets are key ranges and match nothing else's.
 
     Returns:
         The reducer count, at least `base_reducers`. Any count is result-identical under the
@@ -596,7 +629,8 @@ def row_shuffle_reducer_count(
     rows = _sizing_rows(map_plan, narrowed)
     if rows is None:
         return base_reducers
-    target = max(1, active_config().optimizer.target_rows_per_task)
-    want = max(base_reducers, math.ceil(rows / target))
-    cap = active_config().distributed.max_shuffle_partitions
-    return min(want, cap) if cap > 0 else want
+    opt = active_config().optimizer
+    by_rows = math.ceil(rows / max(1, opt.target_rows_per_task))
+    volume = rows * _estimated_width(map_plan, narrowed)
+    by_bytes = math.ceil(volume / max(1, opt.target_bytes_per_task))
+    return _capped(max(base_reducers, by_rows, by_bytes), workers)

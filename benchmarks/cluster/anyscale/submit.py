@@ -52,6 +52,18 @@ SHAPES: dict[str, dict] = {
             }
         ],
     },
+    # Starts at one worker and may grow to four, for what a query does while nodes arrive.
+    "scale4": {
+        "head_node": {"instance_type": "m6i.2xlarge", "resources": {"CPU": 0}},
+        "worker_nodes": [
+            {
+                "instance_type": "m6id.4xlarge",
+                "min_nodes": 1,
+                "max_nodes": 4,
+                "market_type": "ON_DEMAND",
+            }
+        ],
+    },
     "dist8": {
         "head_node": {"instance_type": "m6i.2xlarge", "resources": {"CPU": 0}},
         "worker_nodes": [
@@ -140,6 +152,7 @@ def main() -> None:
     p.add_argument("--step", action="append", required=True, help="one plan line (repeatable)")
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the job (repeatable)")
     p.add_argument("--pip", default="", help="extra pip requirements, space separated")
+    p.add_argument("--image", help="image to run on, for a job that needs another Ray version")
     p.add_argument("--timeout-h", type=float, default=6.0)
     p.add_argument("--examples", action="store_true", help="also upload examples/")
     p.add_argument("--docs", action="store_true", help="also upload docs/")
@@ -164,7 +177,7 @@ def main() -> None:
     stage(work, {top for top in ("docs", "examples") if getattr(args, top)})
     config = {
         "name": f"bt-{run_name}",
-        "image_uri": GPU_IMAGE if args.shape.startswith("gpu") else CPU_IMAGE,
+        "image_uri": args.image or (GPU_IMAGE if args.shape.startswith("gpu") else CPU_IMAGE),
         "compute_config": {"cloud": CLOUD, **shape},
         "working_dir": str(work),
         "requirements": NODE_REQUIREMENTS
@@ -180,13 +193,15 @@ def main() -> None:
     if args.dry_run:
         print(cfg_path.read_text())
         return
-    # The command returns once the copy is uploaded, and a copy is tens of MB: left behind, a few
-    # hundred jobs filled the disk they were submitted from.
+    # `anyscale job submit` has uploaded the staged copy by the time it returns, so it is garbage
+    # afterwards, whether or not the submit succeeded. Kept, it is a copy of the worktree per job
+    # in the system temp directory: 298 of them held 10 GB on one machine, enough to fill its
+    # disk and fail spilling tests with ENOSPC.
     try:
         subprocess.run(["anyscale", "job", "submit", "-f", str(cfg_path)], check=True)
     finally:
-        shutil.rmtree(work)
-        cfg_path.unlink()
+        shutil.rmtree(work, ignore_errors=True)
+        cfg_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -80,7 +80,7 @@ Kernel dispatch is per batch, not per row, so its overhead amortizes over 16,384
 
 ## Type promotion and null semantics
 
-Promotion follows Arrow: if either operand of an arithmetic or comparison node is a float, the node computes in `Float64`, otherwise in `Int64`. The FFI boundary widens `Int8/16/32 → Int64` and `Float16/32 → Float64` once, in [`crates/bc-py/src/normalize.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/normalize.rs), so the kernels see a small set of types.
+Promotion follows Arrow: if either operand of an arithmetic or comparison node is a float, the node computes in `Float64`, otherwise in `Int64`. The FFI boundary widens `Int8/16/32 → Int64` and `Float16/32 → Float64` once, in [`crates/bc-py/src/normalize/mod.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/normalize/mod.rs), so the kernels see a small set of types.
 
 Nulls propagate the way SQL says:
 
@@ -180,7 +180,7 @@ compiled once per (expr, column types, simd) and reused across every morsel
 - [`crates/bc-expr/src/eval/dispatch.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-expr/src/eval/dispatch.rs): `Expr::eval`, the oracle
 - [`crates/bc-expr/src/eval/`](https://github.com/stephenoffer/batcher/tree/main/crates/bc-expr/src/eval): one module per function family
 - [`crates/bc-expr/src/analyze.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-expr/src/analyze.rs): static predicates over a tree, touching no data
-- [`crates/bc-py/src/normalize.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/normalize.rs): the boundary type normalization the kernels rely on
+- [`crates/bc-py/src/normalize/mod.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-py/src/normalize/mod.rs): the boundary type normalization the kernels rely on
 :::
 
 ## See also

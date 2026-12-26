@@ -1,6 +1,111 @@
 # Batcher CPU benchmark results
 
-## Out-of-core sorts, set operations without a shared disk, and scratch on one (2026-12-24, latest)
+## A warm shuffle fleet beside a worker pool on a four-CPU Ray (2026-12-25, latest)
+
+A correctness run, not a timing. Base is `99f424e3` plus the change in `1c7d41b5`, where GitHub's distributed shard 2 failed. A pool of two 2-CPU workers was sized while the fleet of an earlier query sat idle on all four CPUs. The pool evicted other idle pools but not the fleet, waited, and ran as one worker. It now hands the idle fleet back first.
+
+On `single32` with `taskset -c 0-3` and `RAY_OVERRIDE_RESOURCES` set to 4 CPUs and 10.5 GB for every Ray started. The environment used in the section below bounds only a Ray the test itself sizes. One that Batcher starts with `RAY_ADDRESS=local` took all 32 CPUs there, and the base passed.
+
+| | Base | With the change |
+|---|---|---|
+| `test_shared_provider_limit.py` after four suites that share its Ray | 1 failed, 60 passed (`prodjob_nhrwm51hcn1p3j7htqvhh36p3c`) | 61 passed (`prodjob_2gtgcntwyij1mk65tb8hzqg9vu`) |
+| CPUs free and workers started | 0 free, 1 of 2 | 4 free, 2 of 2 |
+
+GitHub's four Ray shards on the changed build, same setting: 530, 632, 656 and 1143 passed (`prodjob_b1kkx8zdpep3rvm7ril55igsi4`, `prodjob_mzp9j85xeu4refvcztadb2q6im`, `prodjob_whii3aq7fpqrpnlvuui1nvbc5s`, `prodjob_d7t22kg9k4q4bgl3r2m328cvmx`).
+
+## Two hangs on a four-CPU Ray (2026-12-25)
+
+A correctness run, not a timing. Base is `99f424e3`, where GitHub's distributed shards 1 and 4 hung. Four one-CPU fleet workers held every CPU, and the next stage's tasks had nowhere to run. A worker now claims 0.875 of its CPU, and a write shard asks for no more than a worker leaves free.
+
+Reproduced on `single32` with `env -u RAY_OVERRIDE_RESOURCES RAY_ADDRESS=local`. Without the `-u`, the job's environment gives every local Ray 32 CPUs, the workers get eight each, and the base passes.
+
+| | Base | With the change |
+|---|---|---|
+| Range join over Flight, aggregate above it | hung (`prodjob_24f9wjxnz399yxpn6by4wecy9s`) | 5 passed (`prodjob_5qqkc7s5ix9hmpz2vqlz1qlpis`) |
+| `test_shuffle_tls_on_the_wire.py` (a distributed write) | hung (`prodjob_ct5snkrlvwzlnbhtzg5tkpvlzl`) | 7 passed (`prodjob_439idecv996j9ymq7ir3qdylij`) |
+
+GitHub's four Ray shards on the changed build, same setting: 530, 632, 656 and 1143 passed (`prodjob_g943bfktxp4nfhd59crfepvjbi`, `prodjob_z9lt4iisilcuf9ir7dts45u9px`, `prodjob_s182urtfd5rzgih8fnacsxf7hv`, `prodjob_vcf3nrrxdqqdt8111tbmgrdjsq`). The distributed suites on `dist4`: 553 passed, 7 skipped.
+
+## Repeated shuffles, a route that picks wrong, and clusters that grow (2026-12-25)
+
+Base is `1c8d6d06`. The changed build is `perf/locality-autoscale` merged with `f58ec92f`, except where a job is named as an earlier build of it. On the merged tree the distributed suites passed on `dist4` (553 tests), and so did the Rust suites of `bc-arrow`, `bc-runtime`, `bc-transport`, `bc-io` and `bc-interp`. The unit, differential and I/O suites passed 51,578 tests; the 170 that failed or errored had all failed before this work.
+
+### Repeated shuffles of 200M rows (`dist4`)
+
+`python benchmarks/scenarios/scaling/raydata_shuffle.py`, four workers, answers checked, four runs, seconds.
+
+| | Base (`prodjob_1zsr37qnzc4q9vstqw7bkqul13`) | With the change (`prodjob_gm45iu15hgpkn1nig2daewqmlp`) |
+|---|---|---|
+| Group-by, ten rows to a key | 5.8 / 3.3 / 3.3 / 3.3 | 5.2 / 2.8 / 2.6 / 2.6 |
+| The same on a string key | 6.3 / 5.9 / 6.2 / 5.8 | 4.9 / 4.7 / 4.6 / 4.5 |
+| Join of two large tables | 2.1 / 1.5 / 2.0 / 1.5 | 2.0 / 2.0 / 1.4 / 1.5 |
+| That join, then one on the same key (runs 2 and 3) | 7.9 / 7.5 | 7.6 / 7.5 |
+
+The merged build, with the larger memory allowance below, was timed against that one on two clusters each (`prodjob_ijsxrbw3dkkg2nwev79gibf19w` and `prodjob_dyj6vq2m32rcvw8qcqhynntd2y` against `prodjob_qnym64aancgx151utn5k1rzxan` and `prodjob_73ucw3ftl43gcc3siuw8nximsn`). Repeat runs took 2.5 to 2.8 s against 2.7 to 3.0 s for the group-by, and 4.3 to 4.9 s against 4.7 to 5.0 s on the string key. A fifth cluster gave 3.0 to 3.2 s and 5.1 to 5.3 s for the same merged build, so clusters differ by more than the change does.
+
+The joins did not change. Lining up the bucket counts was expected to help the last row and could not here: a fleet of four already got power-of-two counts, and this query does not take the shuffle at all.
+
+### The aligned route against the shuffle (`dist4`)
+
+The same tables, with `distributed.aligned_execution` on and off, three runs, seconds. Before is `prodjob_8luwmqi5xf2zc7ufj1wpatnby6`, after is `prodjob_ztpvjmjnmi3zmz425jkpx6yng6`.
+
+| | On (the default), before | On, after | Off, before | Off, after |
+|---|---|---|---|---|
+| Fact joined to a dimension, then to its own counts | 21.1 / 7.7 / 7.4 | 21.3 / 7.8 / 7.9 | 15.7 / 13.0 / 12.8 | 9.7 / 8.8 / 8.6 |
+| Fact joined to its own counts | 6.6 / 6.1 / 6.2 | 5.7 / 2.4 / 2.3 | 2.4 / 2.3 / 2.3 | 2.4 / 2.4 / 2.5 |
+
+Two changes made the difference.
+
+The aligned route was the wrong choice for the second query. It weighed what each worker reads and not what it sends back: every unit returned nearly as many partial groups as there are groups, and one driver gathered and merged them. A run now stops once those groups pass what a shuffle would move per node, and later runs of the plan in that process go straight to the shuffle. The first run still pays for finding out.
+
+Off, the joins whose output stays on the workers staged every bucket to disk. In the traced run (`prodjob_2ftp9ssm91y12xrlbyrvnpxvck`) a bucket held 660 MB to 1.2 GB against an allowance of 290 to 611 MB, on nodes with memory free. The allowance was the query's estimate times sixteen, capped by the driver's free memory over the size of the fleet, and then divided among the four calls a worker overlaps.
+
+### A cluster that grows for a long query
+
+A cluster of two nodes grew to five for a long query (49.7 s) and stayed at two for a short one. A query's fan-out was sized from the nodes that were up, so a cluster that started small stayed small however much was read.
+
+## A Parquet scan's last row-group ranges are single row groups, started in order: TPC-H sf10 over Parquet 3.4% faster (2026-12-25)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `10d968fe`. Job `ab-guided4` (`prodjob_ejhk5eijqf8pw8tllcm9lieicp`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB. Both arms also carried a late-filter sampling change that was then dropped: the step meant to remove it held an older copy of its patch and did not apply, so the arms differ by this change alone, measured over that one. The capped form of the same cut with a different scheduler, run on the plain base (`ab-guided2`, `prodjob_s66bxqph3cjv3bajucc84d3qub`), moved TPC-H by the same amount: 1.037 over sf10 Parquet and 1.017 at sf100.
+
+The chunked executor cut a scan's row groups into eight equal ranges per worker and ran them as a parallel iterator, so the scan ended on whichever full-length range started last; a trace put that tail at about 66 ms of q6's 696 at sf100. `unit_ranges` (`crates/bc-interp/src/stream/chunked/schedule.rs`) now gives each range `1 / workers` of the row groups still unassigned, capped at the old equal length, so the ranges never grow and the last are single row groups, and `claim_in_order` runs one first-in first-out task per range so they start in that order. The cap is load-bearing: uncapped, the first ranges were `1 / (2 * workers)` of the table, a date-clustered band of expensive row groups fell into two or three of them, and TPC-DS q21, q37, q72 and q82 ran 15-25% slower over `inventory` (`ab-guided`, `prodjob_qb7qxq497l4dfi2gz9n54fl8ie`). A loop that claimed ranges until none were left still cost q21 about 17%, 51.1 and 48.8 ms against 40.4 and 44.5, plausibly because a worker waiting inside a range stole a whole claim loop; with a task per range q21 ran 42.1 and 44.3 against 43.4 and 44.4. The ranges are fixed before any runs and only which worker takes each is dynamic, so the partials still combine in range order and a float sum does not depend on timing.
+
+Base time over new: TPC-H sf10 Parquet 1.034, sf100 1.016, TPC-DS sf10 1.010. Over sf10 Parquet q20 ran 119.6 and 120.1 ms against 128.4 and 139.1, now ahead of DuckDB's 124.2 to 125.2, and q1 145.7 and 147.9 against 154.5 and 155.1, still 1.06x to 1.07x behind DuckDB, as q6 is by 1.03x to 1.05x; Batcher lost two or three of the 22 queries per new run against four per base run. TPC-DS losses fell from 42 and 43 of 97 per base run to 39 and 40. Two TPC-DS queries were slower in both new runs, both well ahead of DuckDB: q16 at 39.2 and 42.8 ms against 35.9 and 39.7 (DuckDB 65 to 72) and q32 at 34.5 and 35.0 against 33.2 and 32.6 (DuckDB 48 to 50). At sf100 the per-query moves sit inside the two-cluster spread the entries below describe: the 10% q20 gap is one base run at 813.9 ms, the other at 931.0 against the new 909.1 and 915.0.
+
+
+## A key of several small dictionaries groups as one composite code: TPC-H q1 over Parquet about 2% faster (2026-12-25)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `3aecf6f2`. Job `ab-comp` (`prodjob_qsji2en6trn8ymweemudqrxrtv`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+A flat profile of q1 at sf100 (`diag-q1q6`, `prodjob_yqezhyem9ex4uqkzgkkk8jzine`) put 3.4% of its CPU in widening `l_returnflag`'s and `l_linestatus`'s dictionary codes from `Int32` to `Int64` on every morsel, zeroed allocation included (`agg::group::codes::encode`), and 7.1% in the multi-column integer grouping they then went through, which scans every column for its range before indexing a direct map. A key whose every column is a dictionary with `Int32` codes, no null code and distinct non-null values is now coded as one `Int64` column, each row's codes the digits of a mixed-radix number, and grouped on the single-integer path; its groups are split back into each column's code and looked up in that column's dictionary. Two rows share a composite code exactly when they share every column's code, so the groups and their order are the ones the column-by-column coding gives. `dictionaries_with_no_null_code_group_as_one_composite_column` checks the coding is taken and matches grouping on the decoded values.
+
+Base time over new: TPC-H sf1 in memory 1.009, sf10 in memory 0.997, sf10 Parquet 0.999, sf100 1.008, TPC-DS sf10 1.000. q1 over sf10 Parquet ran 154.7 and 156.5 ms against 159.1 and 160.2 (medians 158.4 and 157.6 against 161.5 and 161.2), and at sf100 1,428.8 and 1,420.9 ms against 1,456.8 and 1,470.8, both new runs ahead of both base runs at each scale. DuckDB was also about 2% faster in the new arm's sf100 steps, so part of that gap is the machine, and q1 still trails DuckDB by 1.09x to 1.17x. The sf100 suite figure moves with q3, q14 and q20, whose single runs per step fall in two clusters whatever the arm (q20 and q14 in the entries below, q3 at 1,055 or 1,139 to 1,149 ms in `ab-fold`).
+
+
+## A large build with few repeated keys fills its chain across the pool: TPC-H q7 at sf10 in memory 7% faster (2026-12-25)
+
+Same job and machine as the next entry down (`ab-ls`, `prodjob_8e4uap9udxbf4efu1rpyde5iwq`), measured on top of that entry's change: its first and last arms against its second and fifth. A per-thread profile of q7 at sf10 in memory (`diag-pthreads3`, `prodjob_vks9j9htqdpbb2vwe1djmpf1g4`, 1 ms buckets) showed one thread in `JoinTable::build` for several milliseconds with the rest of the pool idle, building the 1.46M-row `orders` side, and a step trace had put 2.4 ms of that build's 7.9 outside its parallel partition and table steps (`diag-pb`, `prodjob_l3wml94yatlf7cr3btd2qtmj9m`). Its key repeats on a few rows, so it has a chain, but fewer than 262,144 links, and `stitch_chain` took its serial path on the link count alone. That path writes `u32::MAX` into every one of the build's slots before the first link: a 5.8 MB fill on one thread. It now takes the parallel path from 262,144 rows as well (`PARALLEL_STITCH_MIN_ROWS` in `crates/bc-runtime/src/join/build.rs`); the array is the same either way.
+
+Without the change over with it: TPC-H sf1 0.996, sf10 in memory 1.002, sf10 Parquet 1.000, sf100 1.008, TPC-DS 0.998, H2O group-by 1.016. q7 at sf10 in memory ran 44.5 and 47.7 ms against 48.0 and 50.2 (medians 46.5 and 47.9 against 49.4 and 52.7), beside DuckDB's 47.0 and 43.5. With both entries' changes the two new runs lost two queries to DuckDB at sf10 in memory (q6 1.22x, q7 1.02x on the best of each) and two at sf1 (q6 1.42x, q21 1.02x).
+
+
+## A worker reads the tables beside its driver shared instead of copied: TPC-H sf1 2.0% and sf10 in memory 1.6% faster (2026-12-25)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `9a9c35da`. Job `ab-ls` (`prodjob_8e4uap9udxbf4efu1rpyde5iwq`) ran three arms in the order new with the next entry's change, new, base, base, new, new with the next entry's change, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+`365931be` stopped each worker's view from copying the driving relation, but a plan with joins still copied every other source's batch list into every worker's view, about 160 batches a worker in q7. With one scanned driver and other sources beside it, a worker now reads the shared `sources` and its own pieces of the driver through the lazy scan the chunked executor already reads Parquet with (`Pieces`, an in-memory `UnitSource`, in `stream/parallel.rs`). A plan with nothing beside its driver keeps its own view, which copies nothing there; an earlier job that read every plan lazily (`ab-lk`, `prodjob_ar682gyrpcr3vmaphldzpeg5is`) measured the single-table H2O group-bys about 2% slower that way and TPC-H sf10 q6 1 to 3%. An in-memory unit source never drops rows while it reads, so its scan is not marked runtime-filtered (`UnitSource::drops_refuted_rows`) and its count still reaches the learning loop as the relation's; `a_sharded_in_memory_scan_is_not_reported_as_runtime_filtered` fails if it is.
+
+Base time over new: TPC-H sf1 in memory 1.020, sf10 in memory 1.016, sf10 Parquet 0.995, sf100 0.991, TPC-DS sf10 0.996, H2O group-by 0.997. At sf10 in memory q20 ran 32.5 against 35.9 ms and q3 44.6 against 48.0. The sf100 figure is q14 and q20, whose one run per step lands in one of two clusters whatever the arm: q20 ran 812 to 839 ms or 953 to 962 ms in every arm of this job and of `ab-lk`, and q14 726 to 744 ms in all but one base run of 634.
+
+### Measured, not landed: four shards per worker for an aggregate over a multiset
+
+`ab-lk` also cut an order-insensitive root aggregate's driving relation into four shards per worker, each folding into its own partials and all of them combined in shard order, on top of the lazy scan. It lost everywhere: TPC-H sf1 0.994, sf10 in memory 0.982, sf10 Parquet 1.002, sf100 0.989, TPC-DS 0.994, H2O group-by 0.933. q6 at sf10 in memory did not move (16.2 against 15.7 ms), though its fold's workers finish their equal shards anywhere from 6.4 to 9.6 ms (`diag-pw`, `prodjob_8pb34u6wple5pccnjav1xdf5ru`); why a finer cut does not recover that spread was not established. This repeats `ab-overshard`, recorded further down, now that a shard's view no longer copies the sources.
+
+### Measured, not landed: transparent huge pages for the engine's allocator
+
+Building a large join side faults its fresh pages in under the kernel's page-table lock (`native_queued_spin_lock_slowpath` and `clear_page_erms` beside the copies in a per-thread profile of q7, `diag-pthreads3`). `MIMALLOC_ALLOW_LARGE_OS_PAGES=1`, on a box whose transparent huge pages are in `madvise` mode, was neutral to slightly worse (`ab-thp`, `prodjob_pj18bpqx5v847lt7cuzdlelhh9`): base time over new TPC-H sf1 0.997, sf10 in memory 0.991, sf10 Parquet 0.994, sf100 1.005. Its TPC-DS steps were refused by the harness's busy-box guard in both arms.
+
+## Out-of-core sorts, set operations without a shared disk, and scratch on one (2026-12-24)
 
 Base is `da5f98fa`. The changed build is the uncommitted tree of `perf/cross-node` on `ee95856e`, so what main gained between the two is in the difference as well. The tree has since moved to `d579aa87`, and the test suites named at the end ran there.
 
@@ -184,6 +289,101 @@ A query leaves out worker start-up and the driver. Start-up is large on the disk
 
 To reproduce, write the source as below and run `python benchmarks/cluster/cpu_attribution.py` on `dist4`, or with `--device` and `--pip cudf-cu13==26.8.1` on `gpu4`.
 
+## A dense `DISTINCT`'s bitmaps sized to each worker's own keys: `op-distinct-high-card` 59.6 -> 8.4 ms, under DuckDB, and TPC-H q18 23.6 -> 16.4 ms (2026-12-24)
+
+One 64-core Anyscale node, the `single64` shape. Job `dense-distinct-ab` (`prodjob_3hhivkg7bdhyxet4854dtw2wpr`) alternated two engines built from `0545fefc`, one with the change to `bc_runtime::agg::distinct_dense` and one without, and every answer passed the harness's check against DuckDB. It ran three fresh processes per arm, each timing `op-distinct-high-card` (`SELECT DISTINCT l_orderkey FROM lineitem`, sf1) 40 times back to back, then two rounds per arm of twelve distinct, set-operation and grouping cases and TPC-H sf1.
+
+Medians, in milliseconds:
+
+| Case (sf1) | Before | After | DuckDB |
+|---|---:|---:|---:|
+| `op-distinct-high-card`, runs 0-19 of a fresh process (60 per arm) | 52.8 | **8.1** | |
+| `op-distinct-high-card`, runs 20-39 of a fresh process (60 per arm) | 16.3 | **6.6** | |
+| `op-distinct-high-card`, harness | 59.63 | **8.39** | 11.54 |
+| `op-union-distinct` | 15.15 | **9.55** | 17.80 |
+| `op-intersect` | 22.98 | **19.32** | 29.64 |
+| `op-distinct-limit` | 3.15 | **2.38** | 1.86 |
+| TPC-H q18 | 23.59 | **16.44** | 23.88 |
+
+**Why a fresh process was slow.** Before this change, every `DISTINCT` over one dense `Int64` column gave each worker a presence bitmap over the whole key range, 750 KB for sf1's `l_orderkey`, and OR-reduced them pairwise across cores. A fresh allocation is zero pages the kernel maps on first touch. On a clustered key each worker wrote only its own stretch of its bitmap, so the reduce's parallel OR took the faults for the rest, with every core writing the same bitmap behind one page-table lock. Three probes on `0545fefc` measured it:
+
+- `warmup-probe` (`prodjob_ld1cj32y5wr1ebkfejhugsssr5`): the plan and the engine config were byte-identical across 40 runs of a fresh process, so nothing the control plane sent changed.
+- `warmup-probe2` (`prodjob_7fd686vyw35r2gbnqwvv4hl8sk`): the cgroup throttled no period, and the runs over 40 ms spent 1.8-3.5 s of kernel CPU each, against 23-500 ms in the runs under 20 ms. They lasted 17 to 25 runs whether the runs were back to back or 1.2 s apart.
+- `sysprof-distinct` (`prodjob_zelln5vfew16ihysuwuahtbjll`): over the first second after a fresh process's first run, 40.5% of samples were `native_queued_spin_lock_slowpath` under `__pte_offset_map_lock`, reached from page faults (`do_anonymous_page`, `wp_page_copy`) inside the reduce's `zip` over the bitmaps.
+
+The slow mode faded only as the allocator came to hand back memory the process had already touched, which is why the harness's samples for this case, taken after its own warm-up, split into two modes.
+
+**The change.** Each worker's bitmap covers the words its own parts' keys fall in, read from per-part bounds that pass 1 now keeps. The bitmaps then merge in one pass, in which each stripe of the result is written by one task. On a clustered key a worker's bitmap is its own stretch, which it writes itself, and on an unclustered one it is as wide as before. The output is the same set of values, ascending. A new test, `dense_distinct_merges_pieces_over_their_own_ranges`, places pieces that start mid-word, overlap, leave gaps and include an empty part, at pool widths 1 to 64. It fails when the pieces' word offset is computed from the unaligned minimum.
+
+**Checked.** The 26 differential files on distinct, dedup, set operations and the execution-mode and operator matrices: 3,986 passed on each engine, none failed. `bc-interp` and `bc-runtime`'s tests, clippy and fmt passed in the job.
+
+**What did not move.** TPC-H sf1's geomean, after over before, was 0.975; no query other than q18 moved past what its two rounds overlap. `op-except` runs at about 15-20 ms or about 30-35 ms on both engines, so its medians (28.88 before, 30.87 after) compare mixtures of the two modes rather than the change. It is the next case to look at.
+
+## A fold round that cannot halve is skipped, and the combine's bucket ids are not zeroed first: TPC-H sf100 2.2% faster, q15 at sf10 in memory level with DuckDB (2026-12-24)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `365931be`. Job `ab-fold` (`prodjob_fi1rd8i7a8ggn8mi3ytli5c7ce`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+Step timings in q15 at sf10 in memory (`diag-pb`, `prodjob_l3wml94yatlf7cr3btd2qtmj9m`) found two costs. Every one of the 45 shards folded its first 32 morsel partials, ~17,000 rows over 100,000 suppliers, and kept 92% of them: 1.5 to 2 ms per shard, after which the fold stops because the key does not reduce. And the combine's first step, bucketing 2.19M partial rows by key, took 2.4 ms, most of it a `vec![0u64; n]` zeroed on one thread before a parallel pass overwrote every word. A shard now skips that first fold when its first morsel holds at least 256 live rows and projects that a round would not halve (`round_would_reduce` in `stream/folds.rs`, the same coupon-collector projection `shard_would_reduce` uses), and the bucket ids are written straight into uninitialized memory by the worker that computes each partial's span (`flatten_per_partial` in `agg/group/hash.rs`).
+
+Base time over new: TPC-H sf1 in memory 0.994, sf10 in memory 1.009, sf10 Parquet 1.016, sf100 1.022, TPC-DS sf10 1.005. q15 at sf10 in memory ran 22.2 and 22.5 ms against 24.3 and 24.8, beside DuckDB's 22.2 and 24.6. q13 at sf100 ran 1,253 and 1,259 ms against 1,548 and 1,559 (DuckDB 1,659 and 1,679), and 141 and 143 against 153 and 154 at sf10 Parquet. The sf1 figure is q15 again, from one fast base run (4.8 ms against 5.7 to 6.0 in the other three); a shard there holds fewer than 32 morsels, so the skipped fold never ran in either arm. The new runs lost one query to DuckDB at sf10 in memory and at sf1, q6 both times (1.19x and 1.48x), three at sf10 Parquet (q1, q6, q20) and nine at sf100.
+
+
+## A worker builds its view from its own pieces and frees it itself: TPC-H sf10 in memory 8.3% faster (2026-12-24)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `5024e542`. Job `ab-views` (`prodjob_f3g4bk6m9iktexesixl6fnv6pn`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+Step timings in the sharded run of `stream/parallel.rs` (temporary marks, `diag-ps`, `prodjob_gjkttuyg4ecyrilnc5piajludb`) found two costs that belong to no query's work. `Shard::of` started each worker's view as a clone of every source's batch list, the driving relation included, and then replaced the driving relation with the worker's pieces. At sf10 in memory that cloned `lineitem`'s 490 row-group batches 45 times, with every worker bumping the same reference counts at once: 1.1 ms of q6, and 0.6 to 1.2 ms of each sharded run in q1, q7, q15 and q20. After the fold, the views, the cut pieces and the partials were then freed on one thread: 0.7 ms in q6, and 3.1 ms in q15, whose key leaves 2,732 partials. A view now clones only the sources no driver replaces and takes the worker's pieces by value, each worker frees its own view when its pipeline ends, and the aggregate's partials are freed across the pool. The Parquet suites read through the chunked executor, which builds no such views.
+
+Base time over new: TPC-H sf1 in memory 1.033, sf10 in memory 1.083, sf10 Parquet 1.006, sf100 1.005, TPC-DS sf10 0.998. At sf10 in memory q5 ran 39.6 and 44.9 ms against 47.6 and 46.8, q10 67.5 and 71.7 against 94.6 and 77.4, q19 24.9 and 22.9 against 29.4 and 26.7, and q20 35.1 and 36.1 against 45.5 and 42.6, now under DuckDB's 37.9 and 38.8. TPC-DS q36 and q46 read slower on the best of two, each from one fast base run; their medians were 94.6 to 98.9 and 108.8 to 111.1 ms in both arms. The new runs lost q6, q15 and q7 to DuckDB at sf10 in memory (1.19x, 1.08x and 1.03x, best of each), and q6 and q4 at sf1.
+
+### Measured: the in-memory losers spend less CPU than DuckDB and keep fewer cores busy
+
+Warm runs at sf10 in memory with the process's CPU time read around them (`diag-throttle2`, `prodjob_hchaccgh13z6ughh17c4jgce7z`, medians of 30): q6 took 15.4 ms and 417 ms of CPU against DuckDB's 13.1 and 467, q15 28.3 and 563 against 26.6 and 632, q20 43.3 and 745 against 38.4 and 906. q7 is the exception, at 1,400 ms of CPU against 1,066. The cgroup's `cpu.stat` recorded no throttling (its `cpu.max` is 60 cores over a one-second period). So these queries lose on how many cores stay busy, 17 to 27 on average against DuckDB's 23 to 35, rather than on work per row.
+
+Two causes measured so far. Per-worker fold spans (`diag-pw`, `prodjob_8pb34u6wple5pccnjav1xdf5ru`) split in two in every in-memory aggregate: about 40% of the 45 workers finish their equal shard about 35% sooner than the rest (q6 at sf10: 6.4 ms against 9.1 to 9.6), which matches 45 threads on 32 physical cores, where 13 cores carry two. The fold waits for the slow ones. And a pool left idle for 200 us or more takes about a millisecond to put all 45 threads to work: a 45-task `par_iter` of 300 us tasks took a median of 1.3 to 1.45 ms after idling, against 0.32 ms hot (`diag-wake`, a throwaway `rayon` benchmark on the same shape).
+
+
+## Each worker cuts its own shard: TPC-H sf10 in memory 3.5% faster (2026-12-24)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `d0aacce9`. Job `ab-pshard` (`prodjob_a1leqqesipe48pmz9hjpudxttr`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+The streaming executor cut the driving relation into shards on the driver before any worker started: `interleaved_shards` sliced `lineitem` into ~1,800 pieces at sf10 and `Shard::of` built each worker's view, all on one core. A step trace (temporary `BT_PHASE_TRACE` marks in `stream/parallel.rs`, `diag-ptrace`, `prodjob_ruq1jseijx37wqhn4anbnk9cb4`) put the step from the cut to the first fold at 2.3 ms of q6's 16.5 ms engine call, and at 1.8 to 3.0 ms in q15, q20, q3, q7 and q21. A piece is a fixed row range of the concatenated relation, so each worker now cuts its own from the row counts (`shards_cut_in_parallel`), and the views are built across the pool; the slices and their order are the serial cut's (`shards_cut_in_parallel_are_the_serial_cut`). The same step then measured 1.7 ms for q6 (`diag-ptrace2`), what is left being, as far as the trace can tell, the pool waking.
+
+Base time over new: TPC-H sf1 in memory 1.023, sf10 in memory 1.035, sf10 Parquet 1.004, sf100 1.006, TPC-DS sf10 1.013. At sf10 in memory q15 ran 29.3 and 27.8 ms against 30.2 and 31.6, q21 95.8 and 99.5 against 102.3 and 102.0, and q3 53.0 and 52.8 against 55.3 and 56.4. The two new runs lost 5 queries each to DuckDB there: q6, q15, q20, q7, and q3 or q21.
+
+The same traces show where those losses are. q3, q7 and q21 spend most of their engine call preparing join builds: q7's `orders` side, 1.46M rows, took 34 ms, 21.5 of it running the build pipeline over 15M `orders` rows, 3.8 concatenating its 3,965 output batches and 8.1 hashing. q15 spends 6.9 ms combining partials of its 100,000 groups.
+
+
+## A fused aggregate gathers only the columns it reads: TPC-H q13 at sf10 in memory 122 -> 66 ms, ahead of DuckDB's 110 (2026-12-24)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1. Job `ab-narrow` (`prodjob_7gb5myv41yal8c761qu4r1i56z`) ran new, base, base, new over `b964708e`, rebuilding the engine between arms (both arms also carried the conjunct-gathering trial below, which was then dropped), best of two runs per arm, every answer checked against DuckDB.
+
+q13's `o_comment NOT LIKE '%special%requests%'` keeps 98.9% of `orders`, and its aggregate by `o_custkey` runs on the materializing executor's fused path (`exec_agg_fused` in `crates/bc-interp/src/par.rs`). The filter that ends the fused chain copied every column of the rows it kept, `o_comment` included, and the aggregate's non-reducing shape then partitioned that copy, though it reads only `o_custkey` and `o_orderkey`. A `perf` timeline over 20 warm runs at sf10 in memory (`diag-tl10`, `prodjob_p62hqupr82nc6pcvef1qh1bige`) put `memmove` at 30% of q13's CPU. The chain's last filter now evaluates its mask over the whole batch and gathers only the columns the aggregate reads (`ops::gather_read`, the streaming fold's own helper, moved from `stream/folds.rs` to `ops` so both executors share it).
+
+| Query | Base | New | DuckDB |
+|---|---:|---:|---:|
+| q13, sf10 in memory | 122.4 / 124.0 ms | **66.1 / 70.7** ms | 109.6 to 114.3 ms |
+| q13, sf1 in memory | 22.7 / 23.5 ms | **14.2 / 16.5** ms | 27.1 / 27.5 ms |
+
+Base time over new: TPC-H sf1 in memory 1.032, sf10 in memory 1.024, sf10 Parquet 1.006, sf100 1.004, TPC-DS sf10 0.992. Reading Parquet, q13 takes another route and did not move. TPC-DS q36 read 77.8 ms in one base run against 90.3 and 93.3 in the new arm. Its medians were 92.0 to 98.4 ms in every arm, and an A/B of an unrelated change in the same job layout (`ab-gather`) put the same 90-93 ms in its first TPC-DS step.
+
+### Measured, not landed: gathering a conjunct's columns only when it comes up
+
+The streaming filter's short circuit gathers the columns of every remaining conjunct when it compacts, so after q6's date range keeps a seventh of `lineitem`, `l_quantity` was gathered beside `l_discount` though only the ~4% the discount range keeps are compared on it. Gathering only the next conjunct's columns, and a later conjunct's when it comes up, was neutral (job `ab-gather`, `prodjob_7fnprd7tkeuh6r5p2ly8dd973k`, base `b964708e`). Base time over new: TPC-H sf1 1.030, sf10 in memory 1.002, sf10 Parquet 0.995, sf100 0.986, TPC-DS 0.993. q6 at sf10 in memory ran 17.4 against 18.2 ms, and at sf1 5.2 against 4.8. The patch is not in the tree.
+
+### Measured, not landed: a few groups' float sums in lanes
+
+The same job timed a scatter-add over q1-shaped group ids (four groups in runs of one to seven rows, eight `Float64` sums): 1.44 ns a row per sum into one slot per group, 1.01 into two lanes, 0.87 into four, the lanes reassociating the additions (largest relative difference 1.2e-13). Lanes picked by row position break `agg::masked`'s contract, though: a masked partial must equal the partial of the gathered rows exactly, and a kept row sits at a different position in the two batches. A form that keeps the contract needs lanes by each group's own row count, carried across blocks. It was not built.
+
+
+## A query over in-memory tables no longer asks the chunked executor, which cannot run it: TPC-H sf1 4.7% faster (2026-12-24)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `127e78a0`. Job `ab-chunkgate` (`prodjob_qndr7in1p8m9h5kc4kk11hqup5`) alternated new, base, base, new, new, base, best of the three runs per arm, every answer checked against DuckDB.
+
+`run_chunked` (`python/batcher/api/orchestration/chunked.py`) handed every query whose input cleared 1 MiB to `execute_chunked`. Without control-plane chunks, that executor can stream only a Parquet source read row group by row group. So a query over in-memory tables always came back `None`, after the staged routes had analyzed its plan, deep copies of the IR included. The phase profile of warm TPC-H sf1 queries in memory (`diag-phases-sf1b`, `prodjob_n8adyndgcnlpcl6xde4pwkcuax`, medians of 50 runs) put `core.execute.chunked` at 1.04 ms of q21's 27.6, and at 0.27 to 0.54 ms of q4, q5, q12 and q14. It now asks only when the plan scans a Parquet source.
+
+Base time over new: TPC-H sf1 in memory 1.047, sf10 in memory 1.015. At sf1, q2, q3, q5, q7, q9, q12, q15, q18, q20 and q21 ran 6 to 13% faster, and q14 4% slower. The three base runs lost 4, 4 and 2 queries to DuckDB, and the three new runs lost 1, 3 and 1. q6 lost in every run of both arms. q21 lost in all three base runs and in one new run, at 1.07x.
+
 ## Whether the CPU figures can be believed: overlap, the learning loop, and workers (2026-12-23)
 
 An audit of the measurements the adaptive code reads. "Before" is `bd0e1517`; "after" is the hardware-measurement change on top of it. `benchmarks/internals/measurement_trust.py` is new and exits non-zero when a check fails. `single64` is a 64-CPU Xeon 8375C whose cgroup grants 45 cores (`cpu.max` `45000000 1000000`), which is why the engine reports 45.
@@ -226,6 +426,71 @@ python benchmarks/cluster/anyscale/submit.py --name fidelity --shape dist4 \
   --step "sh python benchmarks/cluster/cpu_metrics_fidelity.py"
 ```
 
+## A sortedness check that samples in parallel, and an output merge on the query's own pool: `op-value-counts` under DuckDB, `op-having` 15 -> 12 ms (2026-12-23)
+
+One 64-core Anyscale node (45 cores granted, Xeon Platinum 8375C), DuckDB 2.0.1. Three jobs alternated, on that node, two engines built from main `da5f98fa`, one with the change and one without, and every answer passed the harness's check against DuckDB. `pool-ab` (`prodjob_lhq68f9deq1g772561p14egiar`) and `pool-ab2-guard` (`prodjob_t84xsy3x5czxm7mvvk5zxddlw1`) ran 27 operator cases twice per arm at sf1; the first ran TPC-H sf1 once per arm and the second three times. `bimodal-probe` (`prodjob_dp6nn2yk1iv4jn6iukepqvths5`) ran six processes per arm, each timing three cases 30 times back to back. The first job ran the change without the integer-type check described below; the other two ran it with the check.
+
+Medians of every sample, in milliseconds:
+
+| Case (sf1) | Job | Before | After | DuckDB |
+|---|---|---:|---:|---:|
+| `op-having` | `bimodal-probe`, 180 runs per arm | 14.65 | **11.79** | |
+| `op-having` | `pool-ab2-guard` | 15.1 | **11.8** | 7.5 |
+| `op-value-counts` | `bimodal-probe`, 180 runs per arm | 17.87 | **15.25** | |
+| `op-value-counts` | `pool-ab2-guard` | 18.1 | **14.8** | 17.3 |
+| `op-filter-project` | `pool-ab`, `pool-ab2-guard` | 8.1, 7.5 | **7.4, 6.8** | 4.3, 4.0 |
+| `op-groupby-multi-int` | `pool-ab`, `pool-ab2-guard` | 46.3, 43.6 | **42.5, 41.3** | 49.0, 49.2 |
+
+**The sortedness check.** Before an aggregate partitions its input, `agg_par::key_disjoint_runs` asks whether the key arrives ordered, by reading the bounds of a sample of morsel pairs. It read them one after another, each pair a pass over 256 KiB of key that is not in cache. Probe builds of the earlier main `bd0e1517` with timing markers, which were never committed, measured it: in `phase-probe` (`prodjob_t3z79c3ylngmu4pe7twi6tbdas`) 90 samples took 2,994 µs of the 12.7 ms the engine spent on `op-having`, all of it before declining, since `lineitem`'s `l_suppkey` is not ordered. Read in parallel, as they are now, they took 393 µs in `phase-probe2` (`prodjob_s462pxgf8us7qb3ws9bcgujkjt`). A key that is not `Int64` declines before any sample is sent out, because the first sample always reads morsel 0 and every morsel carries the relation's schema.
+
+**The output merge.** `coalesce_small_batches` runs after the executor returns, outside every pool, so its `par_iter` reached rayon's global pool: a second set of threads beside the engine's, sized by rayon. A merge large enough to fan out now runs on the engine's cached pool at the width the query ran on. `bc-py` passes that width from `prepare_exec` and from the chunked executors.
+
+**Checked.** In `pool-ab`, the full differential suite, 719 files, ran on both engines: the same 52 tests failed on each, on division, decimal rounding, geodesy and string edge cases this change does not reach. In `pool-ab2-guard`, the 89 aggregate, group-by, distinct and execution-matrix files ran on both: the same two failed on each, `test_nan_folds_which_is_a_deliberate_difference_from_duckdb` and one conditional pre-aggregation case. `bc-interp` and `bc-runtime`'s tests, clippy and fmt passed in both jobs.
+
+**What did not move.** TPC-H sf1's geomean, after over before, was 1.002 in `pool-ab` and 1.017 in `pool-ab2-guard`; without q18 the second is 1.007. q18 runs at about 16 ms or about 33 ms on both engines, and one of its three after-rounds sat between the two. The other operator cases read within run-to-run noise in both jobs.
+
+**`op-distinct-high-card` warms up over about 30 runs, on both engines.** `pool-ab2-guard` put this case's after-median at 25.8 ms against 10.1 ms before. `bimodal-probe` shows that is not the change. Run back to back, `DISTINCT l_orderkey` starts at 50-100 ms and settles near 12 ms by the thirtieth run, in every process on both engines, and the two engines' medians over 180 runs each are 34.45 ms before and 35.47 ms after. The route is the same in every run, streaming. What moves is the distinct's own CPU: 3,047 ms on the first run of a process and 233 ms on the thirtieth, for 72.7 and 8.8 ms of operator time. The harness's five samples after its warm-up land wherever that curve has reached, which is why this case's samples split into two modes.
+
+## A larger build restricts a smaller one, and join order sees implied equalities: TPC-H q9 and q5 at sf10 in memory and TPC-DS q85 under DuckDB (2026-12-23)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `43284a2c`. Job `ab-gate` (`prodjob_3lynw2f6ysb6mf6748gx77vuya`) alternated new, base, base, new, best of two runs per arm, every answer checked against DuckDB. The only TPC-DS case not OK in any run is q78, as in earlier runs.
+
+Two changes. `restrict_by_larger` (`crates/bc-interp/src/stream/runtime_filter/restrict.rs`) lets a larger build side restrict a smaller one on a column it hands up the probe spine, provided the smaller one also joins on a key whose values come from elsewhere: that key's runtime filter is the one the restriction makes more selective. And join ordering adds an edge between two leaves that a chain of written equalities makes equal (`_with_implied_edges` in `python/batcher/kyber/rules/joins/order.py`), within an equality class of at most three leaves.
+
+Base time over new time, above 1 meaning faster: TPC-H sf1 in memory 1.011, sf10 in memory 1.022, sf10 Parquet 1.009, sf100 Parquet 0.996; TPC-DS sf10 1.002.
+
+| Query | Base ms | New ms | DuckDB ms, same steps as new |
+|---|---|---|---|
+| TPC-H q9, sf10 in memory | 145.7, 151.5 | 94.0, 91.5 | 123.5, 124.2 |
+| TPC-H q5, sf10 in memory | 62.3, 62.5 | 53.3, 50.6 | 54.1, 54.6 |
+| TPC-H q5, sf100 Parquet | 1,288.0, 1,231.4 | 1,251.2, 1,222.9 | 1,075.5, 1,090.1 |
+| TPC-H q10, sf100 Parquet | 1,486.9, 1,520.8 | 1,514.5, 1,526.4 | 1,215.1, 1,227.1 |
+| TPC-DS q85, sf10 Parquet | 76.1, 74.6 | 54.7, 53.3 | 71.7, 74.4 |
+
+q85's gain is the restriction's: the previous job, `ab-larger` (`prodjob_h45krn4x8ycmsiiyzf961pd53x`), ran the pass without the edges as a third arm and measured 57.6 ms against 75.0. q5 and q10 at sf100 still lose.
+
+What `ab-gate` measured is not quite what is committed:
+
+- **The edges ran without the three-leaf cap.** Uncapped, TPC-DS q31 ran 167.7 and 162.2 ms against 130.8 and 131.9. Its six CTE instances on `ca_county` gained ten implied edges, the join search built 325 join plans instead of 68 (counted locally at sf1), and its operators' own time in `explain(analyze=True)` did not rise (94 ms against 105). Counted locally over every query, the cap changes no TPC-H query, where q5 and q9 are the only ones with implied edges (one and two), and seven TPC-DS queries: q4 and q31 go from ten implied edges to none, q11 and q74 from three to none, q17, q25 and q29 from four to one.
+- **The gate on the pass is what `ab-larger` called for.** Without it, q10 at sf100 ran 1,528 to 1,557 ms against the base's 1,453 to 1,490 in both arms with the pass: `customer`, keyed only on an `o_custkey` handed up from the larger `orders` build, waited for `orders` only to shrink its own hash table.
+
+Job `ab-confirm` (`prodjob_sxm4zgs2ncp6ys3qg5jmmm14bh`) then ran the committed code against `32b83803` the same way, new, base, base, new, again with q78 the only case not OK: TPC-H sf1 in memory 1.021, sf10 in memory 1.024, sf10 Parquet 0.995, sf100 Parquet 0.999; TPC-DS sf10 1.001.
+
+| Query | Base ms | New ms | DuckDB ms, same steps as new |
+|---|---|---|---|
+| TPC-H q9, sf10 in memory | 151.4, 153.4 | 88.6, 94.5 | 122.3, 125.1 |
+| TPC-H q5, sf10 in memory | 61.3, 59.3 | 48.3, 50.3 | 54.4, 58.4 |
+| TPC-H q5, sf100 Parquet | 1,253.8, 1,251.8 | 1,254.4, 1,233.3 | 1,095.2, 1,138.2 |
+| TPC-DS q31, sf10 Parquet | 136.4, 137.5 | 135.1, 127.4 | 185.7, 180.3 |
+| TPC-DS q85, sf10 Parquet | 79.6, 74.7 | 60.3, 61.8 | 69.5, 70.1 |
+
+q5 at sf100 did not move here, so its gain in `ab-gate` is not one to count on. The seven TPC-DS queries the cap changes moved within their spread between runs of one arm.
+
+### Measured, not landed: the streaming filter's JIT for a conjunction of cheap comparisons
+
+In memory, TPC-H q6 at sf10 spends about 35% of its time in `take_native`, the gathers the streaming filter's short circuit makes between conjuncts, and 17% in `int_range`. That was measured with `perf` over 300 warm runs (`diag-q6mem`, `prodjob_anikyze16xgk9c28x2ffran7ek`). The streaming filter never uses the JIT, which does compile q6's predicate into one vectorized pass. So the trial compiled a filter's predicate when it was an `AND` of at least two units no costlier than a comparison, once per query and shared by every shard.
+
+It lost. Job `ab-jit` (`prodjob_riz1rjqubhj6pat8a276dwrgpu`) ran it against `59fbc94a`, new, base, base, new, with every answer matching DuckDB. Base time over new: TPC-H sf1 in memory 0.988, sf10 in memory 0.982, sf10 Parquet 0.995, sf100 1.011; TPC-DS sf10 1.002. q6 at sf10 in memory ran 24.6 and 24.0 ms against 20.4 and 20.3 (DuckDB 13.0-13.2), and at sf1 11.8 and 9.0 against 9.4 and 8.3. One fused pass over every column costs more than the range kernel and the gathers it replaces. The patch is not in the tree.
 
 ## D2 on eight nodes: the shuffle window learns from its receivers, and a driver's contention cut stops narrowing every worker (2026-12-23)
 

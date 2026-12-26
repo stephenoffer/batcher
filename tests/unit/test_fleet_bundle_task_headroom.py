@@ -27,13 +27,13 @@ from batcher.dist.executors.ray_runtime import scheduling
 pytestmark = pytest.mark.unit
 
 
-def test_headroom_is_a_percent_of_a_node_sized_grant_and_never_takes_the_actor_below_a_core():
-    """One core out of 96 bounds the hang; a one-core worker has nothing to spare."""
+def test_headroom_is_a_percent_of_a_node_sized_grant_and_an_eighth_of_a_small_one():
+    """One core out of 96 bounds the hang; below a core no task would fit in the sliver."""
     assert scheduling.fleet_task_headroom(96.0) == 1.0
     assert scheduling.fleet_task_headroom(48.0) == 1.0
     assert scheduling.fleet_task_headroom(8.0) == 1.0
     assert scheduling.fleet_task_headroom(4.0) == 0.5
-    assert scheduling.fleet_task_headroom(1.0) == 0.0
+    assert scheduling.fleet_task_headroom(1.0) == 0.125
     assert scheduling.fleet_task_headroom(0.5) == 0.0
 
 
@@ -48,6 +48,18 @@ def test_an_actor_claims_less_than_its_bundle_reserves(monkeypatch):
     assert [o["num_cpus"] for o in opts] == [95.0, 95.0]
     # Memory is untouched: see the module docstring — the fix for it is on the task side.
     assert {o["memory"] for o in opts} == {1 << 20}
+
+
+def test_one_core_workers_leave_room_for_the_smallest_task(monkeypatch):
+    """Four of them filled a four-core machine, and the next stage's tasks never started."""
+    from batcher.dist.executors.map import _MIN_TASK_CPU
+
+    monkeypatch.setattr(scheduling, "task_options", lambda _env: {"num_cpus": 1.0})
+    monkeypatch.setattr(scheduling, "current_envelope", lambda: None)
+    monkeypatch.setattr(scheduling, "placement_actor_options", lambda pg, i, base: dict(base))
+
+    for opts in scheduling.fleet_actor_options(object(), 4):
+        assert 1.0 - opts["num_cpus"] >= _MIN_TASK_CPU
 
 
 def test_without_a_placement_group_the_grant_is_untouched(monkeypatch):

@@ -332,11 +332,11 @@ class StreamingQueryEngine:
             if self._checkpoint is not None:
                 with contextlib.suppress(Exception):
                     self._checkpoint.close()
-            # A spilling fold owns a scratch directory with the same lifetime as this loop.
-            with contextlib.suppress(Exception):
-                close = getattr(self._runner, "close", None)
-                if close is not None:
-                    close()
+            # A spilling fold holds scratch, and a file source an open database, for this loop.
+            for owner in (self._runner, self._source):
+                with contextlib.suppress(Exception):
+                    if (close := getattr(owner, "close", None)) is not None:
+                        close()
 
     def _run_resilient(self) -> None:
         """Run the micro-batch loop, restarting from the checkpoint on a transient fault.

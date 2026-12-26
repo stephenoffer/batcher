@@ -38,6 +38,7 @@ pub use dictionary_keys::dictionary_group_keys;
 pub use drive::{execute_chunked, execute_chunked_metered};
 pub use partial::partial_aggregate_units;
 pub use schedule::map_largest_first;
+use schedule::{claim_in_order, unit_ranges};
 pub(crate) mod units;
 
 use arrow::array::RecordBatch;
@@ -331,35 +332,6 @@ fn post_ids(plan: &RelOp, path: &[usize]) -> Vec<Option<u32>> {
     walk(plan, Some(path), &mut 0, &mut out);
     out
 }
-
-/// `units` split into contiguous, in-order ranges for `workers` workers.
-///
-/// [`PIECES_PER_WORKER`] ranges per worker rather than one: units differ in cost (a row group a
-/// predicate empties decodes one column, a full one every column), and with one range each the
-/// slowest worker sets the time. Rayon hands the spare ranges to whichever worker finishes
-/// first, so the tail a query waits on at the end of its scan is about one range long.
-///
-/// The ranges are fixed before any runs, never claimed dynamically, and that is load-bearing:
-/// each range folds into its own partial and the partials combine in range order, so a float
-/// aggregate sums in an order that depends on the plan and the machine, never on timing. TPC-H
-/// q15 compares two executions' sums for equality and needs exactly that.
-fn unit_ranges(units: usize, workers: usize) -> Vec<std::ops::Range<usize>> {
-    let pieces = (workers * PIECES_PER_WORKER).clamp(1, units.max(1));
-    (0..pieces)
-        .map(|k| (k * units / pieces)..((k + 1) * units / pieces))
-        .filter(|r| !r.is_empty())
-        .collect()
-}
-
-/// Ranges per worker for a streamed core, spine or aggregate alike.
-///
-/// At two per worker, sf100's ranges were ~7 row groups each and the last one to start set a
-/// 300-400 ms tail with most of a 64-core box idle. A spine pays one pipeline set-up per range
-/// and nothing else; an aggregate also pays one more partial to combine, which is why this was
-/// measured on the near-unique keys too. A/B on TPC-H over three rounds (c4-ab-par1, 64 cores):
-/// 2 -> 8 took sf100 from 31.6 to 29.2 s summed (geomean 0.91-0.93) and sf10 0.96-0.99, with
-/// q13 and q18, the ~150M-group aggregates, unchanged within noise.
-const PIECES_PER_WORKER: usize = 8;
 
 /// The node reached from `plan` by following the child indices in `path`.
 fn node_at<'a>(plan: &'a mut RelOp, path: &[usize]) -> &'a mut RelOp {
@@ -685,22 +657,19 @@ impl Run<'_> {
         let partials: Vec<agg::Partial> = self
             .pool
             .install(|| {
-                lazies
-                    .par_iter()
-                    .map(|lazy| {
-                        let ctx = Ctx::new(srcs, &cache, meter, self.budget).with_lazy(lazy);
-                        // Polled per morsel: a range is a whole worker's share of the
-                        // partition, so the check above alone let a cancel wait for all of it.
-                        let morsels = with_cancellation(
-                            masked_stream(input, ctx, group_keys.is_empty())?,
-                            cancel,
-                            0,
-                        );
-                        let (partials, n) = fold_partials(morsels, group_keys, aggregates, &jit)?;
-                        rows_in.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-                        Ok(partials)
-                    })
-                    .collect::<Result<Vec<_>, InterpError>>()
+                claim_in_order(&lazies, |lazy| {
+                    let ctx = Ctx::new(srcs, &cache, meter, self.budget).with_lazy(lazy);
+                    // Polled per morsel: a range can be a large share of the partition, so
+                    // the check above alone let a cancel wait for all of it.
+                    let morsels = with_cancellation(
+                        masked_stream(input, ctx, group_keys.is_empty())?,
+                        cancel,
+                        0,
+                    );
+                    let (partials, n) = fold_partials(morsels, group_keys, aggregates, &jit)?;
+                    rows_in.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                    Ok(partials)
+                })
             })?
             .into_iter()
             .flatten()
@@ -737,26 +706,22 @@ impl Run<'_> {
         let held = std::sync::atomic::AtomicUsize::new(0);
         let lazies = self.lazies(src, ranges);
         let pieces = self.pool.install(|| {
-            lazies
-                .par_iter()
-                .map(|lazy| {
-                    let ctx = Ctx::new(srcs, &cache, meter, self.budget).with_lazy(lazy);
-                    let keep = |batch: Result<RecordBatch, InterpError>| {
-                        let batch = batch?;
-                        let bytes = crate::column_bytes(batch.columns()) as usize;
-                        let total =
-                            held.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed) + bytes;
-                        self.over_budget(total, "the chunked spine's output is held in memory")?;
-                        Ok(batch)
-                    };
-                    let out: Vec<RecordBatch> =
-                        with_cancellation(build_with(node, ctx)?, self.opts.cancel.as_ref(), 0)
-                            .map(keep)
-                            .filter(|b| b.as_ref().map_or(true, |b| b.num_rows() > 0))
-                            .collect::<Result<_, InterpError>>()?;
-                    Ok(out)
-                })
-                .collect::<Result<Vec<_>, InterpError>>()
+            claim_in_order(&lazies, |lazy| {
+                let ctx = Ctx::new(srcs, &cache, meter, self.budget).with_lazy(lazy);
+                let keep = |batch: Result<RecordBatch, InterpError>| {
+                    let batch = batch?;
+                    let bytes = crate::column_bytes(batch.columns()) as usize;
+                    let total = held.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed) + bytes;
+                    self.over_budget(total, "the chunked spine's output is held in memory")?;
+                    Ok(batch)
+                };
+                let out: Vec<RecordBatch> =
+                    with_cancellation(build_with(node, ctx)?, self.opts.cancel.as_ref(), 0)
+                        .map(keep)
+                        .filter(|b| b.as_ref().map_or(true, |b| b.num_rows() > 0))
+                        .collect::<Result<_, InterpError>>()?;
+                Ok(out)
+            })
         })?;
         let out: Vec<RecordBatch> = pieces.into_iter().flatten().collect();
         if out.is_empty() {

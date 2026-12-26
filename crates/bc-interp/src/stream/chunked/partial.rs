@@ -21,7 +21,8 @@ use bc_ir::{AggregateItem, ProjectionItem, RelOp};
 use bc_runtime::agg;
 
 use super::orient::orient_counted;
-use super::{oriented_core, unit_ranges, units, Core, Run};
+use super::schedule::unit_ranges;
+use super::{oriented_core, units, Core, Run};
 use crate::error::InterpError;
 use crate::ops;
 use crate::par::ExecOptions;

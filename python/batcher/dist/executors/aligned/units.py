@@ -19,16 +19,21 @@ import dataclasses
 import datetime
 import itertools
 import operator
+from collections.abc import Callable
 from typing import Any
 
 from batcher._internal.logging import note_suppressed
+from batcher.dist.executors.partition_io import source_pushdown
 from batcher.io.source import Source
+from batcher.plan.logical import LogicalPlan
+from batcher.plan.visitor import scanned_source_ids
 
 __all__ = [
     "Unit",
     "clustered",
     "footer_columns",
     "implied_by_bounds",
+    "plan_input_bytes",
     "plan_units",
     "projected_bytes",
     "projected_share",
@@ -177,6 +182,29 @@ def projected_bytes(source: Source, projection: list[str] | None) -> int | None:
         width = 0
     share = 1.0 if projection is None or not width else min(1.0, len(projection) / width)
     return int(size * share)
+
+
+def plan_input_bytes(
+    plan: LogicalPlan, sources: list[Source], identity: Callable[[Source], object] = id
+) -> int | None:
+    """Decoded bytes of the columns an optimized `plan` reads, or None when a source cannot say.
+
+    Args:
+        plan: The optimized plan, so that projection pushdown has pruned what is read.
+        sources: The plan's bound sources.
+        identity: What tells two handles on one table apart from two tables. Each table is
+            counted once, at the widest projection that reads it.
+    """
+    by_table: dict[object, int] = {}
+    for sid in scanned_source_ids(plan):
+        if sid >= len(sources):
+            continue
+        size = projected_bytes(sources[sid], source_pushdown(plan, sid)[0])
+        if size is None:
+            return None
+        table = identity(sources[sid])
+        by_table[table] = max(by_table.get(table, 0), size)
+    return sum(by_table.values())
 
 
 #: Projected bytes a round of units must give each stream before a small input is cut into

@@ -35,6 +35,7 @@ from batcher.dist.executor import (
 from batcher.dist.executors.partition_io import consumer_pushdown, partition_descriptors
 from batcher.dist.executors.plan_analysis import aggregate_branches
 from batcher.dist.executors.ray_runtime import (
+    bucket_host,
     engine_config_json,
     gather_in_windows,
     kill_workers,
@@ -517,16 +518,16 @@ def _reduce_with_recovery(
 
     def _host_for(r: int, avoid: set[int]) -> int:
         # The locality-aware host when given (a reducer placed near its data), else the
-        # default round-robin `reducer r → actor r % workers`; a dead/avoided host falls
+        # default `bucket_host`; a dead/avoided host falls
         # back to any survivor. `avoid` lets a straggler's backup land on a *different*
         # live worker than the slow original (so the backup can actually win the race).
         #
-        # The modulo is what lets a shuffle have MORE buckets than workers. Indexing
+        # Hosting several buckets a worker is what lets a shuffle have MORE of them. Indexing
         # `actors[r]` directly capped the reducer count at the worker count, which is what
         # made every bucket's skew a straggler with no way to average it out — see
         # `shuffle_partitions`. `assign_reducer_hosts` already round-robins the same way,
         # so the locality branch needed no change.
-        h = reducer_hosts[r] if reducer_hosts is not None else r % workers
+        h = reducer_hosts[r] if reducer_hosts is not None else bucket_host(r, n_reducers, workers)
         return h if h not in dead and h not in avoid else _pick_live(avoid)
 
     def attempt():

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from batcher._internal.errors import PlanError
 from batcher._internal.optional import require
+from batcher.plan.types import empty_table
 
 if TYPE_CHECKING:
     from batcher.api.dataset import Dataset
@@ -160,7 +161,7 @@ class DirectoryBackend:
             partition_by = kept
         _deltalake().write_deltalake(
             uri,
-            data.schema.empty_table(),
+            empty_table(data.schema),
             mode="overwrite",
             schema_mode="overwrite",
             partition_by=partition_by or [],

@@ -21,7 +21,83 @@ from __future__ import annotations
 from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
 
-__all__ = ["map_partitions", "memory_bounded_map_partitions", "shuffle_partitions"]
+__all__ = [
+    "bucket_host",
+    "colocated_buckets",
+    "launch_order",
+    "map_partitions",
+    "memory_bounded_map_partitions",
+    "shuffle_partitions",
+]
+
+
+def _is_power_of_two(n: int) -> bool:
+    return n > 0 and n & (n - 1) == 0
+
+
+def colocated_buckets(n_buckets: int, workers: int) -> int:
+    """`n_buckets`, raised to a count that keeps a key on one worker from shuffle to shuffle.
+
+    Each exchange picks its own bucket count from its own volume, so two in a row on one key
+    (a join feeding a join, a window or a group-by) used to send most rows to a different
+    worker the second time. `bc-runtime`'s `bucket_of` takes the low bits of the hash for a
+    power of two and its high bits otherwise. Within either family a key's worker depends only
+    on its hash, provided the count is a power of two for a power-of-two fleet and a multiple of
+    the fleet for any other. With `bucket_host` placing the buckets, rows already on the right
+    worker stay there.
+
+    A count at or below `workers` is returned as it is: one bucket a worker already lines up,
+    and fewer is a deliberate choice for a small result.
+
+    Args:
+        n_buckets: The count the exchange's volume asks for.
+        workers: How many workers reduce it.
+
+    Returns:
+        A count of at least `n_buckets`, and less than `n_buckets + workers` unless `workers`
+        is a power of two, where it is less than twice `n_buckets`.
+    """
+    if workers <= 1 or n_buckets <= workers:
+        return n_buckets
+    if _is_power_of_two(workers):
+        return 1 << (n_buckets - 1).bit_length()
+    return -(-n_buckets // workers) * workers
+
+
+def _run_length(n_buckets: int, workers: int) -> int:
+    """How many consecutive buckets one worker hosts (1 when they are dealt in turn)."""
+    if n_buckets % workers or _is_power_of_two(workers):
+        return 1
+    return n_buckets // workers
+
+
+def bucket_host(bucket: int, n_buckets: int, workers: int) -> int:
+    """The worker that reduces `bucket` when nothing has moved it.
+
+    Dealt in turn, except for a multiple of a fleet that is not a power of two: there the
+    bucket number is the hash's high bits, so a run of consecutive buckets is what stays with
+    one worker at every count (see `colocated_buckets`).
+
+    Args:
+        bucket: The bucket's index.
+        n_buckets: How many buckets the exchange has.
+        workers: How many workers reduce them.
+
+    Returns:
+        A worker index in `range(workers)`.
+    """
+    run = _run_length(n_buckets, workers)
+    return bucket // run if run > 1 else bucket % workers
+
+
+def launch_order(n_buckets: int, workers: int) -> list[int]:
+    """Every bucket, ordered so that each `workers` launched in a row go to different workers.
+
+    A reduce is submitted a window at a time, so buckets hosted in runs and launched in index
+    order would fill a window with a few workers' buckets and leave the rest idle.
+    """
+    run = _run_length(n_buckets, workers)
+    return sorted(range(n_buckets), key=lambda b: (b % run, b))
 
 
 def shuffle_partitions(workers: int) -> int:

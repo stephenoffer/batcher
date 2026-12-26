@@ -17,16 +17,22 @@ import time
 import pytest
 
 from batcher.config import active_config, config_context
-from batcher.dist.executors.ray_runtime import readiness, scaling
+from batcher.dist.executors.ray_runtime import autoscale_request, readiness, scaling
 
 pytestmark = pytest.mark.unit
 
 
+#: The real reading, which the fixture below replaces.
+_CLUSTER_LIMIT = autoscale_request.cluster_limit
+
+
 @pytest.fixture(autouse=True)
-def _fresh_ceiling():
+def _fresh_ceiling(monkeypatch):
     # The learned ceiling is process-global; reset it before each test so one test's fixed
     # cluster doesn't cap another's. The persistence tests drive their own two `_run` calls
     # within a single test, so this per-test reset doesn't undercut them.
+    # The cluster running the suite may have a maximum of its own; these tests set theirs.
+    monkeypatch.setattr(autoscale_request, "cluster_limit", lambda: None)
     readiness._reset_capacity_ceiling()
     yield
     readiness._reset_capacity_ceiling()
@@ -195,7 +201,7 @@ def test_a_ceiling_one_driver_learned_spares_the_next_drivers_wait(monkeypatch):
     store = _shared_store(monkeypatch)
     _r1, e1 = _run(monkeypatch, lambda _t: 8, target=32, wait=180.0, poll=5.0, startup=12.0)
     assert e1 > 0.0
-    assert store[readiness._CEILING_KEY] == b"8"
+    assert store[readiness._CEILING_KEY].startswith(b"8@")
     _forget_in_this_process()
     _r2, e2 = _run(monkeypatch, lambda _t: 8, target=64, wait=180.0, poll=5.0, startup=12.0)
     assert e2 == 0.0
@@ -209,7 +215,7 @@ def test_a_grown_cluster_lifts_the_shared_ceiling(monkeypatch):
     # bound every other driver would read is dropped.
     _r, e = _run(monkeypatch, lambda _t: 40, target=64, wait=180.0, poll=5.0, startup=12.0)
     assert e > 0.0
-    assert store.get(readiness._CEILING_KEY) in (None, b"40")
+    assert store.get(readiness._CEILING_KEY, b"40@").startswith(b"40@")
 
 
 def test_disabled_wait_is_immediate(monkeypatch):
@@ -240,3 +246,60 @@ def test_await_autoscale_noop_when_target_nonpositive(monkeypatch):
     )
     with config_context(base.replace(distributed=dc)):
         readiness.await_autoscale(0, 0.0)
+
+
+def test_a_cluster_with_room_waits_long_enough_for_a_node_to_boot(monkeypatch):
+    """Anyscale's nodes registered 45 s after the request, long past the 12 s startup grace."""
+
+    def series(t):
+        return 48 if t >= 45 else 16
+
+    monkeypatch.setattr(autoscale_request, "cluster_limit", lambda: (64.0, 0.0))
+    assert _run(monkeypatch, series, target=48) == (48, 45.0)
+    # The control: with no configured maximum to go by, the short grace still applies.
+    readiness._reset_capacity_ceiling()
+    monkeypatch.setattr(autoscale_request, "cluster_limit", lambda: None)
+    result, elapsed = _run(monkeypatch, series, target=48)
+    assert result == 16
+    assert elapsed < 20
+
+
+def test_a_cluster_at_its_maximum_is_not_waited_on(monkeypatch):
+    monkeypatch.setattr(autoscale_request, "cluster_limit", lambda: (64.0, 0.0))
+    assert _run(monkeypatch, lambda t: 64, target=1000) == (64, 0.0)
+
+
+def test_a_learned_ceiling_expires(monkeypatch):
+    """One zone out of machines for a minute must not hold a cluster at its size for good."""
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(readiness.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(readiness, "_share_ceiling", lambda cpus: None)
+    readiness._note_ceiling(16)
+    readiness._expire_ceilings()
+    assert readiness._reachable_ceiling == 16
+    clock["t"] += readiness._CEILING_TTL_S + 1
+    readiness._expire_ceilings()
+    assert readiness._reachable_ceiling == float("inf")
+
+
+def test_a_request_is_cut_to_what_the_cluster_may_hold(monkeypatch):
+    """The autoscaler drops a request it cannot meet in full, so 1,000 cores brought none."""
+    asked = []
+    monkeypatch.setattr(autoscale_request, "_apply_autoscale_floor", lambda *a: asked.append(a))
+    monkeypatch.setattr(autoscale_request, "cluster_limit", lambda: (64.0, 2.0))
+    autoscale_request.request_autoscale(1000, 8.0)
+    autoscale_request.release_autoscale()
+    assert asked[0][:2] == (64, 2)
+
+
+def test_the_limit_leaves_out_the_head(monkeypatch):
+    import ray._private.state as ray_state
+
+    head = {"Alive": True, "Resources": {"CPU": 8.0, scaling._HEAD_MARKER: 1.0}}
+    worker = {"Alive": True, "Resources": {"CPU": 16.0}}
+    monkeypatch.setattr(scaling, "_live_alive_nodes", lambda: [head, worker])
+    most = {"CPU": 72, "GPU": 0}
+    monkeypatch.setattr(
+        ray_state.state, "get_max_resources_from_cluster_config", lambda: most, raising=False
+    )
+    assert _CLUSTER_LIMIT() == (64.0, 0.0)

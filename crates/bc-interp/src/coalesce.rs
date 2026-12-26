@@ -30,7 +30,9 @@ use arrow::array::RecordBatch;
 use arrow::compute::concat_batches;
 use rayon::prelude::*;
 
+use crate::error::InterpError;
 use crate::ops::sliced_batch_bytes;
+use crate::par::install_on_pool;
 
 /// Bytes one merged batch is built up to.
 const TARGET_BYTES: usize = 1 << 20;
@@ -92,21 +94,36 @@ const GROUPS_PER_ROUND: usize = 64;
 ///
 /// Order is preserved exactly — a sorted result stays sorted. A group that fails to
 /// concatenate (a schema the kernel refuses) is returned as it arrived rather than dropped.
-pub fn coalesce_small_batches(batches: Vec<RecordBatch>) -> Vec<RecordBatch> {
+///
+/// A large merge runs on the engine's cached pool of `width` threads, the width the caller
+/// sized the query by. This is called after the executor returns, outside every pool, where a
+/// bare `par_iter` reaches rayon's *global* pool instead: a second set of threads beside the
+/// engine's, sized by rayon rather than by the caller.
+///
+/// # Errors
+/// [`InterpError::ThreadPool`] when a merge large enough to fan out cannot build its pool.
+pub fn coalesce_small_batches(
+    batches: Vec<RecordBatch>,
+    width: usize,
+) -> Result<Vec<RecordBatch>, InterpError> {
     if batches.len() < 2 {
-        return batches;
+        return Ok(batches);
     }
     let (groups, merge_bytes) = group_by_target(batches);
     // Nothing to merge: every batch was already at or above the ceiling, so a concatenation
     // would copy without removing a single conversion.
     if groups.iter().all(|group| group.len() < 2) {
-        return groups.into_iter().flatten().collect();
+        return Ok(groups.into_iter().flatten().collect());
     }
-    let mut out: Vec<RecordBatch> = Vec::with_capacity(groups.len());
     if merge_bytes < PARALLEL_MIN_BYTES {
-        out.extend(groups.into_iter().flat_map(concat_group));
-        return out;
+        return Ok(groups.into_iter().flat_map(concat_group).collect());
     }
+    install_on_pool(width, || merge_in_rounds(groups))
+}
+
+/// Every group concatenated across the current pool, [`GROUPS_PER_ROUND`] at a time.
+fn merge_in_rounds(groups: Vec<Vec<RecordBatch>>) -> Vec<RecordBatch> {
+    let mut out: Vec<RecordBatch> = Vec::with_capacity(groups.len());
     let mut rounds = groups.into_iter().peekable();
     while rounds.peek().is_some() {
         let round: Vec<Vec<RecordBatch>> = rounds.by_ref().take(GROUPS_PER_ROUND).collect();
@@ -216,7 +233,7 @@ mod tests {
         // eight-column one, so it merges; the same bytes in one column do not.
         let wide: Vec<RecordBatch> = (0..4).map(|_| wide_batch(8, 1_500)).collect();
         assert!(sliced_batch_bytes(&wide[0]) > MERGE_MAX_BYTES);
-        let merged = coalesce_small_batches(wide.clone());
+        let merged = coalesce_small_batches(wide.clone(), 2).unwrap();
         assert_eq!(
             merged.len(),
             1,
@@ -230,7 +247,7 @@ mod tests {
         let narrow: Vec<RecordBatch> = (0..4).map(|_| wide_batch(1, 12_000)).collect();
         assert!(sliced_batch_bytes(&narrow[0]) > merge_max_bytes(1));
         assert_eq!(
-            coalesce_small_batches(narrow).len(),
+            coalesce_small_batches(narrow, 2).unwrap().len(),
             4,
             "a 96 KB one-column batch is not copied"
         );
@@ -240,15 +257,15 @@ mod tests {
     fn merging_preserves_every_row_in_order() {
         let input: Vec<RecordBatch> = (0..50).map(|i| batch(&[i, i + 100, i + 200])).collect();
         let expected = rows_of(&input);
-        let out = coalesce_small_batches(input);
+        let out = coalesce_small_batches(input, 2).unwrap();
         assert_eq!(rows_of(&out), expected);
         assert!(out.len() < 50, "50 three-row batches should merge");
     }
 
     #[test]
     fn one_batch_and_none_are_returned_untouched() {
-        assert!(coalesce_small_batches(vec![]).is_empty());
-        let single = coalesce_small_batches(vec![batch(&[1, 2, 3])]);
+        assert!(coalesce_small_batches(vec![], 2).unwrap().is_empty());
+        let single = coalesce_small_batches(vec![batch(&[1, 2, 3])], 2).unwrap();
         assert_eq!(rows_of(&single), vec![1, 2, 3]);
     }
 
@@ -261,7 +278,7 @@ mod tests {
             .iter()
             .map(|b| b.column(0).to_data().buffers()[0].as_ptr())
             .collect();
-        let out = coalesce_small_batches(input);
+        let out = coalesce_small_batches(input, 2).unwrap();
         assert_eq!(out.len(), 2);
         let ptr_after: Vec<*const u8> = out
             .iter()
@@ -312,7 +329,7 @@ mod tests {
             .unwrap()
         };
         let input: Vec<RecordBatch> = ["a", "bb", "ccc"].iter().map(|v| make(v)).collect();
-        let out = coalesce_small_batches(input);
+        let out = coalesce_small_batches(input, 2).unwrap();
         assert_eq!(out.len(), 1);
         let col = out[0]
             .column(0)
@@ -323,5 +340,20 @@ mod tests {
             col.iter().flatten().collect::<Vec<_>>(),
             vec!["a", "a", "bb", "bb", "ccc", "ccc"]
         );
+    }
+
+    #[test]
+    fn a_merge_large_enough_to_fan_out_keeps_every_row_in_order() {
+        // 600 batches of 1,000 `int64` rows is ~4.8 MB of merge candidates, over
+        // `PARALLEL_MIN_BYTES`, so this takes the branch that runs on the engine pool.
+        let input: Vec<RecordBatch> = (0..600)
+            .map(|i| batch(&(i * 1_000..(i + 1) * 1_000).collect::<Vec<i64>>()))
+            .collect();
+        let candidate_bytes: usize = input.iter().map(sliced_batch_bytes).sum();
+        assert!(candidate_bytes >= PARALLEL_MIN_BYTES, "{candidate_bytes}");
+        let expected = rows_of(&input);
+        let out = coalesce_small_batches(input, 3).unwrap();
+        assert_eq!(rows_of(&out), expected);
+        assert!(out.len() < 600, "600 eight-kilobyte batches should merge");
     }
 }

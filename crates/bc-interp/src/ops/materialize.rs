@@ -6,9 +6,9 @@
 //! saturating memory bandwidth where arrow's serial per-chunk `concat` (~3 GB/s) does
 //! not. The result is byte-identical to `concat_batches`.
 
-use arrow::array::{Array, ArrayRef, RecordBatch};
+use arrow::array::{Array, ArrayRef, AsArray, OffsetSizeTrait, RecordBatch};
 use arrow::compute::concat_batches;
-use arrow::datatypes::{Field, Schema, SchemaRef};
+use arrow::datatypes::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -66,8 +66,7 @@ pub(crate) fn materialize(batches: &[RecordBatch]) -> Result<RecordBatch, Interp
 
 /// `schema` with each field's type replaced by the concatenated column's actual type.
 ///
-/// Only a `Utf8`/`Binary` column that overflowed 32-bit offsets differs (see
-/// [`concat_column`]); every other field is returned unchanged, so this is a no-op on the
+/// Only a column that overflowed 32-bit offsets differs (see [`widened_type`]); every other field is returned unchanged, so this is a no-op on the
 /// overwhelming majority of batches. Field names, nullability, and metadata are preserved.
 fn widened_schema(schema: &SchemaRef, columns: &[ArrayRef]) -> SchemaRef {
     if schema
@@ -91,47 +90,103 @@ fn widened_schema(schema: &SchemaRef, columns: &[ArrayRef]) -> SchemaRef {
 /// The last offset must be representable as an `i32`.
 const OFFSET32_BYTE_LIMIT: usize = i32::MAX as usize;
 
-/// Whether concatenating column `c` would overflow a 32-bit offset buffer.
+/// The type `arrays` must be widened to before they are concatenated, or `None` when they fit.
 ///
-/// `arrow::compute::concat` builds the output through a `GenericBytesBuilder`, which adds
-/// each value's length to a running `i32` offset and **panics on overflow** rather than
-/// returning an error (`attempt to add with overflow`). Because `materialize` runs on data
-/// — it is the first step of every pipeline breaker — that abort is reachable from a user
-/// query, which the crate's rules forbid. Detecting the overflow here lets the column be
+/// `arrow::compute::concat` builds a `Utf8`/`Binary` output through a `GenericBytesBuilder`,
+/// which adds each value's length to a running `i32` offset and **panics on overflow** rather
+/// than returning an error (`attempt to add with overflow`). Because `materialize` runs on
+/// data -- it is the first step of every pipeline breaker -- that abort is reachable from a
+/// user query, which the crate's rules forbid. Detecting the overflow here lets the column be
 /// widened instead (see `concat_widened`).
 ///
-/// Only `Utf8`/`Binary` are checked: `LargeUtf8`/`LargeBinary` already use 64-bit offsets,
-/// and fixed-width columns cannot overflow an offset buffer they do not have.
-fn offset32_overflow(batches: &[RecordBatch], c: usize) -> Option<usize> {
-    offset32_overflow_with(batches, c, OFFSET32_BYTE_LIMIT)
+/// It recurses, because the payloads that reach two gigabytes are mostly nested ones: a decoded
+/// image is a struct of its bytes and its path, a video a list of frames. Only the part that
+/// overflows is widened. A map is not covered, and neither are batches whose types disagree,
+/// which `concat` refuses by name.
+fn widened_type(arrays: &[ArrayRef], limit: usize) -> Option<DataType> {
+    let dt = arrays.first()?.data_type();
+    if arrays.iter().any(|a| a.data_type() != dt) {
+        return None;
+    }
+    match dt {
+        DataType::Utf8 => {
+            let total = total_bytes(arrays, |a| {
+                value_bytes(a.as_string::<i32>().value_offsets())
+            });
+            (total > limit).then_some(DataType::LargeUtf8)
+        }
+        DataType::Binary => {
+            let total = total_bytes(arrays, |a| {
+                value_bytes(a.as_binary::<i32>().value_offsets())
+            });
+            (total > limit).then_some(DataType::LargeBinary)
+        }
+        DataType::Struct(fields) => {
+            let mut widened = false;
+            let fields: Fields = fields
+                .iter()
+                .enumerate()
+                .map(|(i, field)| {
+                    let children: Vec<ArrayRef> = arrays
+                        .iter()
+                        .map(|a| Arc::clone(a.as_struct().column(i)))
+                        .collect();
+                    let child = widened_type(&children, limit);
+                    widened |= child.is_some();
+                    retyped(field, child)
+                })
+                .collect();
+            widened.then_some(DataType::Struct(fields))
+        }
+        DataType::List(field) => {
+            let children = list_children::<i32>(arrays);
+            let child = widened_type(&children, limit);
+            // The list's own offsets count elements, and overflow in the same way.
+            if total_bytes(&children, |a| a.len()) > limit {
+                Some(DataType::LargeList(retyped(field, child)))
+            } else {
+                child.map(|child| DataType::List(retyped(field, Some(child))))
+            }
+        }
+        DataType::LargeList(field) => {
+            let child = widened_type(&list_children::<i64>(arrays), limit)?;
+            Some(DataType::LargeList(retyped(field, Some(child))))
+        }
+        DataType::FixedSizeList(field, size) => {
+            let children: Vec<ArrayRef> = arrays
+                .iter()
+                .map(|a| Arc::clone(a.as_fixed_size_list().values()))
+                .collect();
+            let child = widened_type(&children, limit)?;
+            Some(DataType::FixedSizeList(retyped(field, Some(child)), *size))
+        }
+        _ => None, // no 32-bit offset buffer to overflow
+    }
 }
 
-/// [`offset32_overflow`] against an explicit `limit`, so the check is testable without
-/// allocating two gigabytes of strings.
-fn offset32_overflow_with(batches: &[RecordBatch], c: usize, limit: usize) -> Option<usize> {
-    use arrow::array::{BinaryArray, StringArray};
-    use arrow::datatypes::DataType;
-
-    let mut bytes: usize = 0;
-    for batch in batches {
-        let col = batch.column(c);
-        let len = match col.data_type() {
-            DataType::Utf8 => col
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .map(|a| value_bytes(a.value_offsets())),
-            DataType::Binary => col
-                .as_any()
-                .downcast_ref::<BinaryArray>()
-                .map(|a| value_bytes(a.value_offsets())),
-            _ => return None, // no 32-bit offset buffer to overflow
-        };
-        bytes = bytes.saturating_add(len?);
-        if bytes > limit {
-            return Some(bytes);
-        }
+/// `field` carrying `widened` as its type, or unchanged when there is none.
+fn retyped(field: &FieldRef, widened: Option<DataType>) -> FieldRef {
+    match widened {
+        Some(dt) => Arc::new(field.as_ref().clone().with_data_type(dt)),
+        None => Arc::clone(field),
     }
-    None
+}
+
+/// The elements each list array holds, without those its parent buffer keeps outside the slice.
+fn list_children<O: OffsetSizeTrait>(arrays: &[ArrayRef]) -> Vec<ArrayRef> {
+    arrays
+        .iter()
+        .map(|a| {
+            let list = a.as_list::<O>();
+            let offsets = list.value_offsets();
+            list.values()
+                .slice(offsets[0].as_usize(), value_bytes(offsets))
+        })
+        .collect()
+}
+
+fn total_bytes(arrays: &[ArrayRef], of: impl Fn(&ArrayRef) -> usize) -> usize {
+    arrays.iter().map(of).fold(0, usize::saturating_add)
 }
 
 /// The value bytes an array actually holds: `offsets[len] - offsets[0]`.
@@ -142,7 +197,7 @@ fn offset32_overflow_with(batches: &[RecordBatch], c: usize, limit: usize) -> Op
 /// 3,663 morsels of a 60M-row `lineitem` counts one 264 MB buffer 3,663 times and declares
 /// a 966 GB "overflow" on a column that fits comfortably. The offsets are the only honest
 /// measure of a slice's own bytes.
-fn value_bytes<O: arrow::array::OffsetSizeTrait>(offsets: &[O]) -> usize {
+fn value_bytes<O: OffsetSizeTrait>(offsets: &[O]) -> usize {
     match (offsets.first(), offsets.last()) {
         (Some(&first), Some(&last)) => last.as_usize() - first.as_usize(),
         _ => 0, // an empty array carries no offsets
@@ -154,9 +209,10 @@ fn value_bytes<O: arrow::array::OffsetSizeTrait>(offsets: &[O]) -> usize {
 /// pre-sized buffer; any other column (nulls, strings, nested) uses arrow's `concat`,
 /// byte-identical.
 fn concat_column(batches: &[RecordBatch], c: usize) -> Result<ArrayRef, InterpError> {
-    use arrow::datatypes::{DataType, Float64Type, Int64Type};
-    if let Some(bytes) = offset32_overflow(batches, c) {
-        return concat_widened(batches, c, bytes);
+    use arrow::datatypes::{Float64Type, Int64Type};
+    let arrays: Vec<ArrayRef> = batches.iter().map(|b| Arc::clone(b.column(c))).collect();
+    if let Some(target) = widened_type(&arrays, OFFSET32_BYTE_LIMIT) {
+        return concat_widened(&arrays, &target);
     }
     let no_nulls = batches.iter().all(|b| b.column(c).null_count() == 0);
     if no_nulls {
@@ -176,42 +232,22 @@ fn concat_column(batches: &[RecordBatch], c: usize) -> Result<ArrayRef, InterpEr
     Ok(bc_runtime::gather::concat_columns(&cols)?)
 }
 
-/// Concatenate a `Utf8`/`Binary` column that no longer fits 32-bit offsets by widening it
-/// to its 64-bit-offset counterpart first.
+/// Concatenate a column that no longer fits 32-bit offsets by casting it to `target`, its
+/// 64-bit-offset counterpart (see [`widened_type`]), first.
 ///
-/// Arrow's `concat` builds the output through a `GenericBytesBuilder`, which accumulates
-/// each value's length into an `i32` and **panics on overflow** instead of erroring. Since
-/// `materialize` is the first step of every pipeline breaker, that abort is reachable from
-/// an ordinary query. Widening keeps the data addressable — every value is preserved and
-/// the column's *logical* contents are unchanged; only its offset width grows. Refusing the
-/// batch instead would make a legal plan unrunnable.
+/// Widening keeps the data addressable -- every value is preserved and the column's *logical*
+/// contents are unchanged; only its offset width grows. Refusing the batch instead would make a
+/// legal plan unrunnable.
 ///
 /// The widened type propagates in the rebuilt schema (`widened_schema`). Widening is a last
 /// resort, not a routine path: it changes the column's Arrow type, and the scalar kernels in
 /// `bc-expr` accept `Utf8` only (a `starts_with` or an `==` against a `Utf8` literal fails on
-/// a `LargeUtf8` argument). Teaching those kernels both offset widths — or, better, not
-/// materializing a whole relation at a breaker at all — is the durable fix.
-fn concat_widened(
-    batches: &[RecordBatch],
-    c: usize,
-    bytes: usize,
-) -> Result<ArrayRef, InterpError> {
-    use arrow::datatypes::DataType;
-    let target = match batches[0].column(c).data_type() {
-        DataType::Utf8 => DataType::LargeUtf8,
-        DataType::Binary => DataType::LargeBinary,
-        // `offset32_overflow` only reports the two 32-bit-offset byte types.
-        _ => {
-            return Err(InterpError::MaterializeOffsetOverflow {
-                column: batches[0].schema().field(c).name().clone(),
-                bytes,
-                limit: OFFSET32_BYTE_LIMIT,
-            })
-        }
-    };
-    let widened: Vec<ArrayRef> = batches
+/// a `LargeUtf8` argument). Teaching those kernels both offset widths -- or, better, not
+/// materializing a whole relation at a breaker at all -- is the durable fix.
+fn concat_widened(arrays: &[ArrayRef], target: &DataType) -> Result<ArrayRef, InterpError> {
+    let widened: Vec<ArrayRef> = arrays
         .iter()
-        .map(|b| arrow::compute::cast(b.column(c), &target))
+        .map(|a| arrow::compute::cast(a, target))
         .collect::<Result<_, _>>()?;
     let cols: Vec<&dyn Array> = widened.iter().map(|a| a.as_ref()).collect();
     Ok(arrow::compute::concat(&cols)?)
@@ -233,7 +269,6 @@ where
     T: arrow::datatypes::ArrowPrimitiveType,
     T::Native: Copy,
 {
-    use arrow::array::AsArray;
     let chunks: Vec<&arrow::array::PrimitiveArray<T>> = batches
         .iter()
         .map(|b| b.column(c).as_primitive::<T>())
@@ -289,16 +324,85 @@ mod tests {
         .unwrap()
     }
 
+    fn first_column(batches: &[RecordBatch]) -> Vec<ArrayRef> {
+        batches.iter().map(|b| Arc::clone(b.column(0))).collect()
+    }
+
+    fn widened_at(batches: &[RecordBatch], limit: usize) -> Option<DataType> {
+        widened_type(&first_column(batches), limit)
+    }
+
+    /// The four shapes a payload is nested in, over the same four values.
+    fn nested() -> Vec<ArrayRef> {
+        use arrow::array::{
+            BinaryArray, FixedSizeListArray, LargeListArray, ListArray, StructArray,
+        };
+        use arrow::buffer::OffsetBuffer;
+
+        let bytes = BinaryArray::from_vec(vec![b"aaaa", b"bbbb", b"cccc", b"dddd"]);
+        let bytes: ArrayRef = Arc::new(bytes);
+        let item = Arc::new(Field::new("item", DataType::Binary, true));
+        let ids: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3, 4]));
+        let id = Arc::new(Field::new("id", DataType::Int64, true));
+        let pair = vec![(id, ids), (Arc::clone(&item), Arc::clone(&bytes))];
+        let one = || std::iter::repeat_n(1, 4);
+        vec![
+            Arc::new(StructArray::from(pair)),
+            Arc::new(ListArray::new(
+                Arc::clone(&item),
+                OffsetBuffer::from_lengths(one()),
+                Arc::clone(&bytes),
+                None,
+            )),
+            Arc::new(LargeListArray::new(
+                Arc::clone(&item),
+                OffsetBuffer::from_lengths(one()),
+                Arc::clone(&bytes),
+                None,
+            )),
+            Arc::new(FixedSizeListArray::new(item, 1, bytes, None)),
+        ]
+    }
+
+    /// A payload inside a struct or a list is widened there, its values and its siblings kept.
+    #[test]
+    fn a_nested_payload_is_widened_in_place() {
+        for whole in nested() {
+            let parts = [whole.slice(0, 1), whole.slice(1, 3)];
+            assert_eq!(widened_type(&parts, 16), None, "{}", whole.data_type());
+            let target = widened_type(&parts, 15).expect("16 bytes do not fit 15");
+            let got = concat_widened(&parts, &target).unwrap();
+            assert_eq!(got.data_type(), &target);
+            let back = arrow::compute::cast(&got, whole.data_type()).unwrap();
+            assert_eq!(back.as_ref(), whole.as_ref());
+            // A slice counts the bytes it holds, not those its parent's buffers keep.
+            assert_eq!(widened_type(&[whole.slice(2, 1)], 4), None);
+        }
+    }
+
+    /// A list's own offsets count elements, which can outgrow 32 bits when its values do not.
+    #[test]
+    fn a_list_of_too_many_elements_is_widened() {
+        use arrow::array::ListArray;
+        use arrow::datatypes::Int64Type;
+
+        let list = ListArray::from_iter_primitive::<Int64Type, _, _>([Some([Some(1), Some(2)])]);
+        let lists: [ArrayRef; 1] = [Arc::new(list)];
+        assert_eq!(widened_type(&lists, 2), None);
+        let target = widened_type(&lists, 1);
+        assert!(matches!(target, Some(DataType::LargeList(_))), "{target:?}");
+    }
+
     /// The value bytes accumulate across morsels: no single morsel need exceed the limit
     /// for the concatenated array to.
     #[test]
     fn overflow_is_detected_across_morsels() {
         let batches = [str_batch(&["aaaa", "bbbb"]), str_batch(&["cccc"])];
-        assert_eq!(offset32_overflow_with(&batches, 0, 100), None);
-        assert_eq!(offset32_overflow_with(&batches, 0, 8), Some(12));
+        assert_eq!(widened_at(&batches, 100), None);
+        assert_eq!(widened_at(&batches, 8), Some(DataType::LargeUtf8));
         // Exactly at the limit is representable; one byte past is not.
-        assert_eq!(offset32_overflow_with(&batches, 0, 12), None);
-        assert_eq!(offset32_overflow_with(&batches, 0, 11), Some(12));
+        assert_eq!(widened_at(&batches, 12), None);
+        assert_eq!(widened_at(&batches, 11), Some(DataType::LargeUtf8));
     }
 
     /// A morsel is a zero-copy slice of its source batch; its byte count must be its own,
@@ -310,32 +414,32 @@ mod tests {
         let source = str_batch(&["aaaa", "bbbb", "cccc", "dddd"]); // 16 bytes of values
         let morsels: Vec<RecordBatch> = (0..4).map(|i| source.slice(i, 1)).collect();
         // Each morsel holds 4 bytes, so the four together hold 16 — not 4 x 16.
-        assert_eq!(offset32_overflow_with(&morsels, 0, 16), None);
-        assert_eq!(offset32_overflow_with(&morsels, 0, 15), Some(16));
+        assert_eq!(widened_at(&morsels, 16), None);
+        assert_eq!(widened_at(&morsels, 15), Some(DataType::LargeUtf8));
         // A single morsel is 4 bytes, not the source's 16.
-        assert_eq!(offset32_overflow_with(&morsels[..1], 0, 4), None);
-        assert_eq!(offset32_overflow_with(&morsels[..1], 0, 3), Some(4));
+        assert_eq!(widened_at(&morsels[..1], 4), None);
+        assert_eq!(widened_at(&morsels[..1], 3), Some(DataType::LargeUtf8));
     }
 
     /// An empty array carries no values and cannot overflow anything.
     #[test]
     fn empty_array_counts_zero_bytes() {
         let empty = str_batch(&[]);
-        assert_eq!(offset32_overflow_with(&[empty], 0, 0), None);
+        assert_eq!(widened_at(&[empty], 0), None);
     }
 
     /// Fixed-width columns have no offset buffer, so they can never overflow one.
     #[test]
     fn fixed_width_columns_never_overflow() {
         let batches = [int_batch(&[1, 2, 3]), int_batch(&[4])];
-        assert_eq!(offset32_overflow_with(&batches, 0, 0), None);
+        assert_eq!(widened_at(&batches, 0), None);
     }
 
     /// The real limit admits an ordinary string relation untouched.
     #[test]
     fn ordinary_strings_are_not_flagged() {
         let batches = [str_batch(&["hello", "world"])];
-        assert_eq!(offset32_overflow(&batches, 0), None);
+        assert_eq!(widened_at(&batches, OFFSET32_BYTE_LIMIT), None);
         assert!(materialize(&batches).is_ok());
     }
 
@@ -344,12 +448,12 @@ mod tests {
     #[test]
     fn overflowing_column_is_widened_not_refused() {
         use arrow::array::LargeStringArray;
-        use arrow::datatypes::DataType;
 
         let batches = [str_batch(&["aaaa", "bbbb"]), str_batch(&["cccc"])];
         // `concat_widened` is what the guard dispatches to; drive it directly, since no
         // test-sized input can reach the real `OFFSET32_BYTE_LIMIT`.
-        let widened = concat_widened(&batches, 0, 12).expect("utf8 widens to large_utf8");
+        let widened = concat_widened(&first_column(&batches), &DataType::LargeUtf8)
+            .expect("utf8 widens to large_utf8");
         assert_eq!(widened.data_type(), &DataType::LargeUtf8);
         let values = widened
             .as_any()
@@ -366,7 +470,6 @@ mod tests {
     #[test]
     fn schema_follows_the_widened_columns() {
         use arrow::array::LargeStringArray;
-        use arrow::datatypes::DataType;
 
         let batches = [str_batch(&["a"])];
         let schema = batches[0].schema();

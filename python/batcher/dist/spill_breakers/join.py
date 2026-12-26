@@ -51,6 +51,7 @@ from batcher.dist.spill.scratch import iter_spill_chunks, spill_chunk_bytes
 from batcher.io.source import Source
 from batcher.plan.ir_specs import task_scan_ir
 from batcher.plan.logical import AsofJoin, Join
+from batcher.plan.types import empty_batch
 
 #: The two node types this path serves, and how to read their equi-keys. An ASOF join's
 #: hashable keys are its `by` columns; its `on` column is an *inequality* and is resolved
@@ -304,7 +305,7 @@ def _hand_out(out: list[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
 def _maybe_empty(schema: pa.Schema | None) -> list[pa.RecordBatch]:
     """A one-element schema-bearing empty batch list, or `[]` when no schema was seen
     (the side had no data at all — the native join infers types from the other side)."""
-    return [_empty_batch(schema)] if schema is not None else []
+    return [empty_batch(schema)] if schema is not None else []
 
 
 def _spill_paths_to_subbuckets(nat, paths, key_names, n, work_dir, tag):
@@ -359,10 +360,6 @@ def _side_schema(nat, sub_ir: str, source: Source, engine_config: str) -> pa.Sch
     empty = pa.RecordBatch.from_pylist([], schema=source.schema())
     out = nat.execute_plan(sub_ir, [[empty]], engine_config)
     return out[0].schema if out else source.schema()
-
-
-def _empty_batch(schema: pa.Schema) -> pa.RecordBatch:
-    return pa.RecordBatch.from_pylist([], schema=schema)
 
 
 def _spill_side(
@@ -456,7 +453,7 @@ def _join_bucket_pair(
         with reserved_buckets(store, lh, rh) as (left_b, right_b):
             out = nat.execute_plan(
                 join_ir,
-                [left_b or [_empty_batch(left_schema)], right_b or [_empty_batch(right_schema)]],
+                [left_b or [empty_batch(left_schema)], right_b or [empty_batch(right_schema)]],
                 cfg_json,
             )
         yield from _hand_out(out)

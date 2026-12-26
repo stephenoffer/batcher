@@ -41,9 +41,10 @@ use rayon::prelude::*;
 
 use bc_runtime::agg;
 
+use super::chunked::units::LazyScan;
 use super::{
     build_with, combine_and_finalize, fold_partials, limit_stream, node_key, strip_empties,
-    BuildCache, Ctx, MatCache, Meter,
+    BuildCache, Ctx, MatCache, Meter, UnitSource,
 };
 use crate::ops;
 use crate::{ExecMetrics, InterpError};
@@ -706,18 +707,26 @@ fn run_with_cache(
     let per_source: Vec<Vec<Vec<RecordBatch>>> = driving
         .iter()
         .map(|d| {
-            let batches = d.batches(sources, mats);
-            let mut sh = if interleave {
-                interleaved_shards(batches, shard_workers)
-            } else {
-                shard(batches, shard_workers)
-            };
+            let mut sh =
+                shards_cut_in_parallel(d.batches(sources, mats), shard_workers, interleave);
             sh.resize_with(shard_workers, Vec::new);
             sh
         })
         .collect();
-    let shard_sources: Vec<Shard> = (0..shard_workers)
-        .map(|k| Shard::of(k, sources, mats, &driving, &per_source))
+    // Worker `k`'s pieces of every driver, moved out of the cut rather than cloned from it.
+    let mut pieces: Vec<Vec<Vec<RecordBatch>>> = (0..shard_workers)
+        .map(|_| Vec::with_capacity(per_source.len()))
+        .collect();
+    for shards in per_source {
+        for (k, mine) in shards.into_iter().enumerate() {
+            pieces[k].push(mine);
+        }
+    }
+    // Each worker takes its view by value below and frees it on its own thread when its pipeline
+    // ends, instead of all of them being freed on this one after the last worker finishes.
+    let shard_sources: Vec<Shard> = pieces
+        .into_par_iter()
+        .map(|mine| Shard::of(sources, mats, &driving, mine))
         .collect();
 
     // (3)+(4) One streaming pipeline per shard; combine at the root.
@@ -739,10 +748,12 @@ fn run_with_cache(
             // shard to see a row) rather than once per core.
             let jit: std::sync::OnceLock<ops::AggJit> = std::sync::OnceLock::new();
             let folded: Vec<(Vec<agg::Partial>, u64)> = shard_sources
-                .par_iter()
+                .into_par_iter()
                 .map(|sh| {
-                    let ctx = sh.ctx(cache, meter, budget, mats);
-                    fold_partials(
+                    let scan = sh.scan();
+                    let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
+                    // Bound before it is returned: the stream borrows `scan`, which must outlive it.
+                    let folded = fold_partials(
                         with_cancellation(
                             super::pipeline::masked_stream(input, ctx, group_keys.is_empty())?,
                             cancel,
@@ -751,7 +762,8 @@ fn run_with_cache(
                         group_keys,
                         aggregates,
                         &jit,
-                    )
+                    );
+                    folded
                 })
                 .collect::<Result<Vec<_>, InterpError>>()?;
 
@@ -796,6 +808,10 @@ fn run_with_cache(
                     t.elapsed().as_nanos() as u64,
                 );
             }
+            // Freed across the pool: a key that does not reduce leaves a partial per morsel
+            // (2,732 of them at TPC-H sf10 q15), and freeing those on this thread took 2.1 ms
+            // after the answer was already in hand.
+            partials.into_par_iter().for_each(drop);
             Ok(out)
         }
         // A dedup over a shard is a *partial* dedup, so each worker runs the pipeline below the
@@ -841,9 +857,10 @@ fn run_with_cache(
                 // sixteen morsels of wasted hashing rather than a second pass over the source.
                 type Probe = (Option<RecordBatch>, Vec<RecordBatch>, bool);
                 let probes: Vec<Probe> = shard_sources
-                    .par_iter()
+                    .into_par_iter()
                     .map(|sh| {
-                        let ctx = sh.ctx(cache, meter, budget, mats);
+                        let scan = sh.scan();
+                        let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
                         let mut acc = bc_runtime::agg::DistinctPrefix::new(*k);
                         let mut held: Vec<RecordBatch> = Vec::new();
                         let mut gave_up = false;
@@ -923,11 +940,14 @@ fn run_with_cache(
             }
 
             let parts: Vec<Vec<RecordBatch>> = shard_sources
-                .par_iter()
+                .into_par_iter()
                 .map(|sh| {
-                    let ctx = sh.ctx(cache, meter, budget, mats);
-                    with_cancellation(build_with(input, ctx)?, cancel, budget)
-                        .collect::<Result<Vec<_>, _>>()
+                    let scan = sh.scan();
+                    let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
+                    // Bound before it is returned: the stream borrows `scan`, which must outlive it.
+                    let rows = with_cancellation(build_with(input, ctx)?, cancel, budget)
+                        .collect::<Result<Vec<_>, _>>();
+                    rows
                 })
                 .collect::<Result<Vec<_>, InterpError>>()?;
             let batches: Vec<RecordBatch> = parts.into_iter().flatten().collect();
@@ -963,11 +983,14 @@ fn run_with_cache(
         }
         _ => {
             let parts: Vec<Vec<RecordBatch>> = shard_sources
-                .par_iter()
+                .into_par_iter()
                 .map(|sh| {
-                    let ctx = sh.ctx(cache, meter, budget, mats);
-                    with_cancellation(build_with(plan, ctx)?, cancel, budget)
-                        .collect::<Result<Vec<_>, _>>()
+                    let scan = sh.scan();
+                    let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
+                    // Bound before it is returned: the stream borrows `scan`, which must outlive it.
+                    let rows = with_cancellation(build_with(plan, ctx)?, cancel, budget)
+                        .collect::<Result<Vec<_>, _>>();
+                    rows
                 })
                 .collect::<Result<Vec<_>, InterpError>>()?;
             // Shards are contiguous, in-order row ranges, so concatenating them in shard order
@@ -1146,50 +1169,125 @@ impl Driving {
     }
 }
 
-/// One worker's view of the plan's inputs: every source, with the driving ones replaced by this
-/// worker's shard, and -- when a materialized leaf drives -- the [`MatCache`] with that leaf's
-/// entry replaced the same way. `None` when no leaf drives, so the shared cache is used as is.
+/// One worker's view of the plan's inputs.
+///
+/// With one scanned driver and other sources beside it, the worker reads the shared `sources`
+/// and its own pieces of the driver through a lazy scan ([`Pieces`]), so the other sources are
+/// not copied per worker. Every other shape keeps a view of its own: every source, with the
+/// driving ones replaced by this worker's shard, and -- when a leaf drives -- the [`MatCache`]
+/// with that leaf's entry replaced the same way. With nothing beside the driver that view copies
+/// nothing either, and it is the cheaper of the two there: with the lazy scan's per-unit reads,
+/// the single-table H2O group-bys measured about 2% slower and TPC-H sf10 q6 1-3%.
 struct Shard {
-    sources: Vec<Vec<RecordBatch>>,
+    /// The worker's own copy of the sources, or `None` when it reads the shared ones.
+    sources: Option<Vec<Vec<RecordBatch>>>,
     mats: Option<MatCache>,
+    /// The one driving source's id and this worker's pieces of it, read lazily.
+    pieces: Option<(usize, Pieces)>,
 }
 
 impl Shard {
-    /// Worker `k`'s view, given each driver's shards in `per_driver` (same order as `driving`).
+    /// A worker's view, given its share of each driver in `mine` (same order as `driving`).
+    ///
+    /// A copied view clones only the sources no driver replaces. Cloning all of `sources` and
+    /// then overwriting the driven ones copied the largest relation's batch list once per worker
+    /// for nothing, with every worker bumping the same refcounts at once: 490 batches of
+    /// `lineitem`, 45 times over, was 1.1 ms of TPC-H sf10 q6's 15. A plan with joins still
+    /// paid that for its other sources, ~160 batches a worker in q7, which is what the lazy
+    /// scan of a single driver removes.
     fn of(
-        k: usize,
         sources: &[Vec<RecordBatch>],
         mats: Option<&MatCache>,
         driving: &[Driving],
-        per_driver: &[Vec<Vec<RecordBatch>>],
+        mine: Vec<Vec<RecordBatch>>,
     ) -> Self {
-        let mut view = sources.to_vec();
+        if let ([Driving::Source(id)], true) = (driving, sources.len() > 1) {
+            return Self {
+                sources: None,
+                mats: None,
+                pieces: Some((*id, Pieces(mine.into_iter().next().unwrap_or_default()))),
+            };
+        }
+        let mut driven: Vec<Option<Vec<RecordBatch>>> = sources.iter().map(|_| None).collect();
         let mut overlay: Option<MatCache> = None;
-        for (slot, d) in per_driver.iter().zip(driving) {
+        for (share, d) in mine.into_iter().zip(driving) {
             match *d {
-                Driving::Source(id) => view[id] = slot[k].clone(),
+                Driving::Source(id) => driven[id] = Some(share),
                 Driving::Leaf(key) => {
                     overlay
                         .get_or_insert_with(|| mats.cloned().unwrap_or_default())
-                        .insert(key, std::sync::Arc::new(slot[k].clone()));
+                        .insert(key, std::sync::Arc::new(share));
                 }
             }
         }
+        let view = sources
+            .iter()
+            .zip(driven)
+            .map(|(all, share)| share.unwrap_or_else(|| all.clone()))
+            .collect();
         Self {
-            sources: view,
+            sources: Some(view),
             mats: overlay,
+            pieces: None,
         }
     }
 
-    /// The streaming context this worker runs its pipeline in.
+    /// The lazy scan over this worker's pieces, when it reads the shared sources.
+    fn scan(&self) -> Option<LazyScan<'_>> {
+        self.pieces.as_ref().map(|(id, pieces)| LazyScan {
+            source_id: *id,
+            src: pieces,
+            units: 0..pieces.0.len(),
+        })
+    }
+
+    /// The streaming context this worker runs its pipeline in, `scan` being [`Shard::scan`].
+    #[allow(clippy::too_many_arguments)]
     fn ctx<'a>(
         &'a self,
+        sources: &'a [Vec<RecordBatch>],
         cache: &'a BuildCache,
         meter: Option<&'a Meter>,
         budget: usize,
         mats: Option<&'a MatCache>,
+        scan: Option<&'a LazyScan<'a>>,
     ) -> Ctx<'a> {
-        Ctx::new(&self.sources, cache, meter, budget).with_mats(self.mats.as_ref().or(mats))
+        let ctx = Ctx::new(
+            self.sources.as_deref().unwrap_or(sources),
+            cache,
+            meter,
+            budget,
+        )
+        .with_mats(self.mats.as_ref().or(mats));
+        match scan {
+            Some(scan) => ctx.with_lazy(scan),
+            None => ctx,
+        }
+    }
+}
+
+/// One worker's pieces of an in-memory driving relation, read one batch per unit.
+///
+/// The pipeline reads its driving scan from these instead of from `sources`, which every worker
+/// then shares as it is. The pieces are the worker's own slices, so reading one clones a batch
+/// no other worker touches.
+struct Pieces(Vec<RecordBatch>);
+
+impl UnitSource for Pieces {
+    fn units(&self) -> usize {
+        self.0.len()
+    }
+
+    fn rows(&self) -> Option<usize> {
+        Some(self.0.iter().map(RecordBatch::num_rows).sum())
+    }
+
+    fn read(&self, unit: usize) -> Result<Vec<RecordBatch>, InterpError> {
+        Ok(vec![self.0[unit].clone()])
+    }
+
+    fn drops_refuted_rows(&self) -> bool {
+        false
     }
 }
 
@@ -1243,6 +1341,95 @@ pub(super) fn morsel_pieces(batches: &[RecordBatch], pieces: usize) -> Vec<Vec<R
     let total: usize = batches.iter().map(|b| b.num_rows()).sum();
     let m = bc_arrow::DEFAULT_MORSEL_ROWS;
     cut(batches, total.div_ceil(pieces.max(1)).div_ceil(m) * m)
+}
+
+/// [`interleaved_shards`] when `interleave`, else [`shard`], with each shard cut on its own thread.
+///
+/// The driver used to cut every shard itself before any worker started: at TPC-H sf10 in memory,
+/// the step from the cut to the first fold, `lineitem`'s ~1,800 pieces and the views over them,
+/// was 2.3 ms of a 16.5 ms q6 on one core while the pool waited, and 1.7 ms with each worker
+/// cutting its own (a step trace on Anyscale's single64). A piece is a fixed row range of the
+/// concatenated relation, so a shard's slices follow from the row counts alone: every worker cuts
+/// the same slices, in the same order, as the serial cut.
+fn shards_cut_in_parallel(
+    batches: &[RecordBatch],
+    workers: usize,
+    interleave: bool,
+) -> Vec<Vec<RecordBatch>> {
+    let total: usize = batches.iter().map(|b| b.num_rows()).sum();
+    if total == 0 {
+        // The empty relation keeps the serial form, which carries its schema.
+        return if interleave {
+            interleaved_shards(batches, workers)
+        } else {
+            shard(batches, workers)
+        };
+    }
+    let m = bc_arrow::DEFAULT_MORSEL_ROWS;
+    let pieces = workers
+        .saturating_mul(INTERLEAVE_PIECES_PER_WORKER)
+        .min(total / m);
+    // `interleaved_shards` deals pieces round-robin only when it cuts more pieces than workers;
+    // otherwise it is `shard`, one contiguous piece per worker.
+    let deal = interleave && pieces > workers;
+    let per = if deal {
+        total.div_ceil(pieces).div_ceil(m) * m
+    } else {
+        total.div_ceil(workers.max(1))
+    }
+    .max(1);
+    let count = total.div_ceil(per);
+    let mut starts = Vec::with_capacity(batches.len() + 1);
+    starts.push(0usize);
+    for b in batches {
+        starts.push(starts[starts.len() - 1] + b.num_rows());
+    }
+    let lists = if deal { workers } else { count };
+    (0..lists)
+        .into_par_iter()
+        .map(|k| {
+            let mut out = Vec::new();
+            let mut i = k;
+            while i < count {
+                slice_rows(
+                    batches,
+                    &starts,
+                    i * per,
+                    ((i + 1) * per).min(total),
+                    &mut out,
+                );
+                if !deal {
+                    break;
+                }
+                i += workers;
+            }
+            out
+        })
+        .collect()
+}
+
+/// Append to `out` the slices of `batches` covering rows `lo..hi` of their concatenation, one
+/// per batch the range overlaps, as [`cut`] makes them. `starts[b]` is batch `b`'s first row.
+fn slice_rows(
+    batches: &[RecordBatch],
+    starts: &[usize],
+    lo: usize,
+    hi: usize,
+    out: &mut Vec<RecordBatch>,
+) {
+    let first = starts[1..].partition_point(|&end| end <= lo);
+    for (b, batch) in batches.iter().enumerate().skip(first) {
+        if starts[b] >= hi {
+            break;
+        }
+        let (s, e) = (
+            lo.max(starts[b]) - starts[b],
+            hi.min(starts[b + 1]) - starts[b],
+        );
+        if e > s {
+            out.push(batch.slice(s, e - s));
+        }
+    }
 }
 
 pub(super) fn shard(batches: &[RecordBatch], workers: usize) -> Vec<Vec<RecordBatch>> {
@@ -2263,6 +2450,49 @@ mod tests {
         );
     }
 
+    /// Cutting each shard on its own thread gives the serial cut exactly, slice for slice: over
+    /// batches of uneven sizes with empty ones among them, interleaved and contiguous, for widths
+    /// that deal pieces round-robin and widths that fall back to one piece per worker, and for a
+    /// relation with no rows, which keeps its schema-carrying form.
+    #[test]
+    fn shards_cut_in_parallel_are_the_serial_cut() {
+        use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
+
+        let m = bc_arrow::DEFAULT_MORSEL_ROWS;
+        let batch = |lo: usize, hi: usize| {
+            let r: ArrayRef = Arc::new(Int64Array::from_iter_values(lo as i64..hi as i64));
+            let s: ArrayRef = Arc::new(StringArray::from_iter_values(
+                (lo..hi).map(|i| format!("v{i}")),
+            ));
+            RecordBatch::try_from_iter(vec![("r", r), ("s", s)]).expect("batch")
+        };
+        let sizes = [0, 3 * m + 7, 5, 0, 7 * m + 123, 2 * m, 0, 11 * m + 1];
+        let mut input = Vec::new();
+        let mut at = 0;
+        for n in sizes {
+            input.push(batch(at, at + n));
+            at += n;
+        }
+        let small = vec![batch(0, 3 * m)];
+        let empty = vec![batch(0, 0)];
+        for rows in [&input, &small, &empty] {
+            for workers in [1, 2, 3, 8, 45] {
+                for interleave in [false, true] {
+                    let serial = if interleave {
+                        interleaved_shards(rows, workers)
+                    } else {
+                        shard(rows, workers)
+                    };
+                    let parallel = shards_cut_in_parallel(rows, workers, interleave);
+                    assert_eq!(
+                        parallel, serial,
+                        "{workers} workers, interleave {interleave}"
+                    );
+                }
+            }
+        }
+    }
+
     /// `interleaved_shards` deals whole pieces out round-robin: every row lands in exactly one
     /// shard, each shard keeps its rows in relation order, and a clustered run of morsels -- the
     /// survivors of a date-range join over a date-sorted fact table -- is spread over every
@@ -2531,5 +2761,80 @@ mod tests {
             );
             assert_eq!(rows(&oracle), rows(&got));
         }
+    }
+
+    /// A sharded worker reads its pieces of an in-memory relation lazily, and that scan still
+    /// reports the relation's own rows: a lazy scan is marked runtime-filtered only when its
+    /// source drops rows while reading, and in-memory pieces never do. A marked count is kept
+    /// out of the cardinality corrections, so marking this one would withhold a true count from
+    /// the learning loop. The `Project` and `Filter` between the placed filter and its join are
+    /// marked, which is the control showing a filter was placed at all.
+    #[test]
+    fn a_sharded_in_memory_scan_is_not_reported_as_runtime_filtered() {
+        use arrow::array::{ArrayRef, BooleanArray, Int64Array, RecordBatch};
+        use bc_expr::Expr;
+        use bc_ir::{
+            AggFunc, AggregateItem, JoinOutputCol, JoinSide, JoinStrategy, JoinType, ProjectionItem,
+        };
+
+        let n = 8 * bc_arrow::DEFAULT_MORSEL_ROWS as i64;
+        let col = |c: &str| Expr::Col { name: c.into() };
+        let fact: Vec<(&str, ArrayRef)> = vec![
+            ("fk", Arc::new(Int64Array::from_iter_values(0..n))),
+            (
+                "keep",
+                Arc::new(BooleanArray::from_iter((0..n).map(|i| Some(i % 3 != 0)))),
+            ),
+        ];
+        let dim: Vec<(&str, ArrayRef)> = vec![(
+            "dk",
+            Arc::new(Int64Array::from_iter_values((0..n).step_by(97))),
+        )];
+        let sources = vec![
+            vec![RecordBatch::try_from_iter(fact).expect("fact")],
+            vec![RecordBatch::try_from_iter(dim).expect("dim")],
+        ];
+        let probe = RelOp::Project {
+            input: Box::new(RelOp::Filter {
+                input: Box::new(RelOp::Scan { source_id: 0 }),
+                predicate: col("keep"),
+            }),
+            exprs: vec![ProjectionItem {
+                alias: "fk".into(),
+                expr: col("fk"),
+            }],
+        };
+        let plan = RelOp::Aggregate {
+            input: Box::new(RelOp::HashJoin {
+                left: Box::new(probe),
+                right: Box::new(RelOp::Scan { source_id: 1 }),
+                left_keys: vec!["fk".into()],
+                right_keys: vec!["dk".into()],
+                join_type: JoinType::Inner,
+                output: vec![JoinOutputCol {
+                    side: JoinSide::Left,
+                    name: "fk".into(),
+                    alias: "fk".into(),
+                }],
+                strategy: JoinStrategy::Hash,
+            }),
+            group_keys: Vec::new(),
+            aggregates: vec![AggregateItem {
+                alias: "n".into(),
+                func: AggFunc::CountStar,
+                input: None,
+                input2: None,
+                order_by: Vec::new(),
+                param: None,
+                interpolation: None,
+            }],
+        };
+        let (got, metrics) =
+            super::super::execute_streaming_parallel_metered(&plan, &sources, 4, 0, None)
+                .expect("streaming parallel");
+        let oracle = crate::execute(&plan, &sources).expect("oracle");
+        assert_eq!(got, oracle);
+        // Pre-order: aggregate 0, join 1, project 2, filter 3, scan 4, build scan 5.
+        assert_eq!(metrics.runtime_filtered, vec![2, 3]);
     }
 }

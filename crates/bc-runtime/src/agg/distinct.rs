@@ -137,9 +137,9 @@ pub fn distinct_prefix(
 /// partitioning, or materializing the input.
 ///
 /// When the column's value range is small (dictionary codes, dense ids, enums), "which
-/// values occur" is a presence bitmap indexed by `value - min`. Each morsel-chunk ORs into
-/// its own bitmap across cores, the bitmaps reduce with a word-wise OR, and the distinct
-/// values fall out of a scan of the set bits. That is two linear passes over the key and
+/// values occur" is a presence bitmap indexed by `value - min`. Each worker ORs its morsels
+/// into a bitmap over its own keys' range, the bitmaps merge stripe by stripe, and the
+/// distinct values fall out of a scan of the set bits. That is two linear passes over the key and
 /// nothing else — no `group_ids` buffer, no gather, no per-morsel partial to re-merge.
 ///
 /// Returns `None` (caller keeps its usual path) for anything else: more than one column, a
@@ -181,19 +181,25 @@ pub fn distinct_dense(parts: &[RecordBatch]) -> Result<Option<RecordBatch>, Runt
         return Ok(None);
     }
 
-    // Pass 1: the value range. `i128` so `i64::MIN..=i64::MAX` cannot overflow the span.
-    let (lo, hi) = cols
+    // Pass 1: each part's value range, kept per part so pass 2 can size a worker's bitmap to the
+    // keys it holds; the relation's range is their union. `i128` below so
+    // `i64::MIN..=i64::MAX` cannot overflow the span.
+    let ranges: Vec<Option<(i64, i64)>> = cols
         .par_iter()
-        .filter(|c| !c.is_empty())
         .map(|c| {
-            c.values()
-                .iter()
-                .fold((i64::MAX, i64::MIN), |(l, h), &v| (l.min(v), h.max(v)))
+            (!c.is_empty()).then(|| {
+                c.values()
+                    .iter()
+                    .fold((i64::MAX, i64::MIN), |(l, h), &v| (l.min(v), h.max(v)))
+            })
         })
-        .reduce(
-            || (i64::MAX, i64::MIN),
-            |(l1, h1), (l2, h2)| (l1.min(l2), h1.max(h2)),
-        );
+        .collect();
+    let union = |rs: &[Option<(i64, i64)>]| {
+        rs.iter()
+            .flatten()
+            .fold((i64::MAX, i64::MIN), |(l, h), &(a, b)| (l.min(a), h.max(b)))
+    };
+    let (lo, hi) = union(&ranges);
     let span_i = i128::from(hi) - i128::from(lo) + 1;
     let Ok(span) = usize::try_from(span_i) else {
         return Ok(None);
@@ -203,35 +209,66 @@ pub fn distinct_dense(parts: &[RecordBatch]) -> Result<Option<RecordBatch>, Runt
         return Ok(None);
     }
 
-    // Pass 2: one presence bitmap per **worker**, OR-reduced across cores. A bitmap per morsel
-    // (what this used to build) zeroes `span / 8` bytes for every 16,384 rows, which is what
-    // forced the budget down to a `u32` map's; per worker, the zeroing is `threads x span / 8`
-    // for the whole relation.
+    // Pass 2: one presence bitmap per **worker**, covering only the words its own keys fall in.
+    //
+    // A bitmap per morsel (what this first built) zeroed `span / 8` bytes for every 16,384 rows.
+    // A full-span bitmap per worker, OR-reduced pairwise, came next, and it was cheap only once
+    // the allocator was recycling memory the process had already touched. A fresh allocation is
+    // zero pages the kernel maps on first touch, and on a **clustered** key — TPC-H's
+    // `l_orderkey`, whose morsels each hold one stretch of the range — a worker wrote only its
+    // own stretch of its bitmap. The reduce's parallel OR then took the faults for the rest,
+    // every core writing the same bitmap behind one page-table lock. On single64 that lock was
+    // 40% of `DISTINCT l_orderkey`'s samples: its runs took 30-90 ms, with 1.8-3.5 s of kernel
+    // CPU each, until some twenty runs into a process recycled memory hid it, and ~12 ms after.
+    //
+    // Sized to its own range, a worker's bitmap on a clustered key is its stretch and little
+    // more, which it writes itself; on an unclustered key it is as wide as before.
     let words = span.div_ceil(64);
     let per = cols.len().div_ceil(threads).max(1);
-    let bits = cols
+    let pieces: Vec<(usize, Vec<u64>)> = cols
         .par_chunks(per)
-        .map(|chunk| {
-            let mut w = vec![0u64; words];
+        .zip(ranges.par_chunks(per))
+        .filter_map(|(chunk, rs)| {
+            let (clo, chi) = union(rs);
+            if clo > chi {
+                return None; // every part in this chunk is empty
+            }
+            let first = (clo.wrapping_sub(lo) as usize) >> 6;
+            let last = (chi.wrapping_sub(lo) as usize) >> 6;
+            let base = first << 6;
+            let mut w = vec![0u64; last - first + 1];
             for c in chunk {
                 for &v in c.values() {
-                    let i = (v.wrapping_sub(lo)) as usize;
+                    let i = (v.wrapping_sub(lo) as usize) - base;
                     w[i >> 6] |= 1u64 << (i & 63);
                 }
             }
-            w
+            Some((first, w))
         })
-        // `reduce_with`, not `reduce`: an identity bitmap per split would zero `span / 8` bytes
-        // for nothing, as many times as rayon splits.
-        .reduce_with(|mut a, b| {
-            a.par_iter_mut().zip(b).for_each(|(x, y)| *x |= y);
-            a
-        })
-        .unwrap_or_else(|| vec![0u64; words]);
+        .collect();
+
+    // The merge: each stripe of the result is written by one task, which ORs in the part of
+    // every piece that overlaps it. One pass over the pieces, and no word written twice.
+    let stripe = words.div_ceil(threads.saturating_mul(4)).max(1024);
+    let mut bits = vec![0u64; words];
+    bits.par_chunks_mut(stripe)
+        .enumerate()
+        .for_each(|(si, out)| {
+            let start = si * stripe;
+            for (first, w) in &pieces {
+                let from = start.max(*first);
+                let to = (start + out.len()).min(first + w.len());
+                if from < to {
+                    out[from - start..to - start]
+                        .iter_mut()
+                        .zip(&w[from - first..to - first])
+                        .for_each(|(o, x)| *o |= x);
+                }
+            }
+        });
 
     // Pass 3: the set bits, ascending, extracted across cores into one exactly-sized buffer —
     // a popcount per stripe fixes where each stripe's values land.
-    let stripe = words.div_ceil(threads.saturating_mul(4)).max(1024);
     let counts: Vec<usize> = bits
         .par_chunks(stripe)
         .map(|ws| ws.iter().map(|w| w.count_ones() as usize).sum())
@@ -925,6 +962,39 @@ mod dense_tests {
                 .install(|| distinct_dense(&parts))
                 .unwrap()
                 .expect("a bitmap over 1.5 M values must engage");
+            assert_eq!(values(&out), want, "threads={threads}");
+        }
+    }
+
+    /// A worker's bitmap covers only its own parts' range, so the merge places pieces that start
+    /// mid-word, overlap their neighbours and leave gaps, and an empty part has no range at all.
+    /// Clustered stretches like that, held to a sorted-set oracle at several pool widths.
+    #[test]
+    fn dense_distinct_merges_pieces_over_their_own_ranges() {
+        let mut chunks: Vec<Vec<Option<i64>>> = (0..40i64)
+            .map(|m| (m * 37 - 5..m * 37 + 40).map(Some).collect())
+            .collect();
+        chunks.push(Vec::new());
+        chunks.push((5_000..5_010).map(Some).collect());
+        chunks.push((-300..-290).map(Some).collect());
+        let want: Vec<i64> = chunks
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let parts = batches(chunks);
+        for threads in [1, 3, 8, 64] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let out = pool
+                .install(|| distinct_dense(&parts))
+                .unwrap()
+                .expect("a 5,310-value range over 1,820 rows takes the bitmap at any width");
             assert_eq!(values(&out), want, "threads={threads}");
         }
     }

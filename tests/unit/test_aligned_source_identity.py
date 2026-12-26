@@ -6,7 +6,7 @@ places, and both handed one relation's rows to a reader of the other:
 
 * `analysis.cut_signature`, which lets `run.run_plan` compute a repeated cut once, read two
   joins to different lookups of one shape as one computation;
-* `route._identity`, which `rewrite.shared_semi_scan` groups joins by, read two semi joins to
+* `route.table_identity`, which `rewrite.shared_semi_scan` groups joins by, read two semi joins to
   different lookups as one, and computed both from the first lookup.
 
 Each is paired with its control: the *same* lookup object read twice is still one table.
@@ -58,7 +58,7 @@ def _semi(sources: list, fact: int, lookup: int) -> Join:
 def test_two_semi_joins_share_one_scan_only_over_one_lookup(shared_lookup):
     sources = _sources(shared_lookup)
     plan = Union(inputs=(_semi(sources, 0, 1), _semi(sources, 2, 3)))
-    found = shared_semi_scan(plan, sources, lambda sid: route._identity(sources[sid]))
+    found = shared_semi_scan(plan, sources, lambda sid: route.table_identity(sources[sid]))
     assert (found is not None) is shared_lookup
 
 

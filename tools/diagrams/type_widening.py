@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draw `type_widening.svg` -- narrow numeric types widen at the FFI edge, and what comes back out.
 
-Source of truth: `crates/bc-py/src/normalize.rs` -- `widen_to` maps Int8/16/32 and
+Source of truth: `crates/bc-py/src/normalize/mod.rs` -- `widen_to` maps Int8/16/32 and
 UInt8/16/32/64 to Int64 and Float16/32 to Float64, and `normalize_to` decodes a Dictionary
 column to its value type -- and `docs/user-guide/transform/columns/type-system.md`, where the
 figure is embedded ("Narrow numerics widen at the boundary", "Get narrow types back on

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
-import sys
 from pathlib import Path
 
 import pyarrow as pa
@@ -183,7 +182,7 @@ def test_a_declined_broadcast_leaves_nothing_for_the_shuffle_to_learn(files, mon
     """The shuffle that replaces a declined broadcast learns its own reduce and nothing else.
 
     A broadcast probe raises `BroadcastOutputTooLarge` inside a worker, where a test cannot
-    patch, and the driver's gather raises it as soon as one probe has, with the others still
+    patch, and the driver's barrier raises it as soon as one probe has, with the others still
     running or queued. So the decline is raised here once the first probe has finished.
     Each probe reported all 32 build rows; the co-partition reduce that replaces them splits
     the 32 keys across its reducers. Without the drain on decline, the shuffle drained the
@@ -192,19 +191,21 @@ def test_a_declined_broadcast_leaves_nothing_for_the_shuffle_to_learn(files, mon
     """
     import ray
 
+    from batcher.dist import flight_broadcast
     from batcher.dist.flight_broadcast import BroadcastOutputTooLarge
 
-    real_get = ray.get
     declined: list[int] = []
 
-    def declining_get(refs, *args, **kwargs):
-        if sys._getframe(1).f_code.co_name != "execute_broadcast_join_flight":
-            return real_get(refs, *args, **kwargs)
-        declined.append(1)
-        ray.wait(list(refs), num_returns=1)
+    def declining_barrier(n, launch, *, workers, **_kwargs):
+        """The probes' gather, declining as soon as one has finished; the rest are cancelled."""
+        refs = [launch(i % workers, i) for i in range(n)]
+        _done, rest = ray.wait(refs, num_returns=1)
+        for ref in rest:
+            ray.cancel(ref)
+        declined.append(n)
         raise BroadcastOutputTooLarge("injected: a probe's output outgrew its node")
 
-    monkeypatch.setattr(ray, "get", declining_get)
+    monkeypatch.setattr(flight_broadcast, "map_barrier", declining_barrier)
     got = (
         bt.from_arrow(pq.read_table(files))
         .join(_dim(), on="k")

@@ -121,3 +121,22 @@ def test_kybers_unknown_rows_placeholder_is_not_an_estimate(cold, monkeypatch):
 def test_an_out_of_range_source_id_costs_the_estimate_not_the_query(cold):
     """Narrowing happens inside the sizing, so a bad id degrades instead of raising."""
     assert row_shuffle_reducer_count(_plan(), _BASE, sources=[], source_id=7) == _BASE
+
+
+def test_wide_rows_raise_the_count_their_number_would_not(cold, monkeypatch):
+    """30M rows are eight tasks' worth of narrow rows and far more of 768-dim embeddings."""
+    opt = active_config().optimizer
+    monkeypatch.setattr(sizing, "_estimated_rows", lambda node, sources: 3e7)
+    assert row_shuffle_reducer_count(_plan(), _BASE, sources=["a source"]) == _BASE
+    monkeypatch.setattr(sizing, "_estimated_width", lambda node, sources: 3072.0)
+    n = row_shuffle_reducer_count(_plan(), _BASE, sources=["a source"])
+    assert n == math.ceil(3e7 * 3072 / opt.target_bytes_per_task)
+
+
+def test_the_width_is_read_from_the_plan():
+    """The real estimator, not a stub: an embedding column is wider than two integers."""
+    narrow = bt.from_arrow(pa.table({"k": [1, 2], "v": [1, 2]}))
+    vectors = pa.FixedSizeListArray.from_arrays(pa.array([0.0] * 1536, pa.float32()), 768)
+    wide = bt.from_arrow(pa.table({"k": [1, 2], "e": vectors}))
+    assert sizing._estimated_width(wide._plan, wide._sources) >= 3072
+    assert sizing._estimated_width(narrow._plan, narrow._sources) < 100

@@ -43,6 +43,9 @@ __all__ = ["gather_map_results", "iter_map_results", "map_barrier"]
 #: every partition to the end, because nothing on this loop asked.
 _CANCEL_POLL_S = 0.5
 
+#: How often a stage with partitions still waiting asks whether the cluster has grown.
+_WINDOW_REFRESH_S = 5.0
+
 
 def _pending_window(task_cpus: float = 1.0) -> int:
     """The max map tasks kept in flight at once — a submit-ahead cap.
@@ -215,8 +218,9 @@ def iter_map_results(
         return
     budget = retry_budget() if budget is None else budget
     budget.record_attempt(n)
-    window = max_pending if (max_pending and max_pending > 0) else _pending_window(task_cpus)
-    window = max(1, min(window, n))
+    fixed = bool(max_pending and max_pending > 0)
+    window = max(1, min(max_pending if fixed else _pending_window(task_cpus), n))
+    window_read = time.monotonic()
     attempts = [0] * n
     pending: deque[int] = deque(range(n))  # indices awaiting (re)submission, in order
     inflight: dict = {}  # ref -> idx
@@ -226,7 +230,12 @@ def iter_map_results(
         # Top the window back up. When window >= n this submits every partition before
         # the first wait (the unchanged fast path); otherwise it keeps <= window in flight.
         # A partition waiting out its backoff is passed over, not waited for.
-        now = time.monotonic() if not_before else 0.0
+        nonlocal window, window_read
+        now = time.monotonic()
+        if pending and not fixed and now - window_read > _WINDOW_REFRESH_S:
+            # Nodes that joined since the stage began take tasks only if more are submitted.
+            window = min(n, max(window, _pending_window(task_cpus)))
+            window_read = now
         held = []
         while pending and len(inflight) < window:
             idx = pending.popleft()

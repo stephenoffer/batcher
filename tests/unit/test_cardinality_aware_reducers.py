@@ -184,4 +184,6 @@ def test_high_cardinality_still_overrides_the_bounded_floor(monkeypatch):
 
     monkeypatch.setattr(learned_tuning, "learned_signature_rows", lambda *a, **k: 1e9)
     target = active_config().optimizer.target_rows_per_task
-    assert aggregate_reducer_count(_agg_node(), 8, 8) == math.ceil(1e9 / target)
+    wanted = math.ceil(1e9 / target)
+    # Rounded up to the next power of two, so the exchange lines up with its neighbours'.
+    assert wanted <= aggregate_reducer_count(_agg_node(), 8, 8) < 2 * wanted
