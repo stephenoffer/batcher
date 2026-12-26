@@ -1260,7 +1260,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `common_subplan.py` | 522 | Plan-level common-subplan elimination: which repeated subplans to compute once. |
 | `correction.py` | 170 | What a window of measured q-errors means: a correction factor, and whether to trust it. |
 | `cpu_shares.py` | 201 | Adaptive per-task CPU share — turn measured CPU utilization into a `num_cpus`. |
-| `learning.py` | 770 | Cross-execution learning — the metadata feedback loop. |
+| `learning.py` | 776 | Cross-execution learning — the metadata feedback loop. |
 | `measured_fold.py` | 189 | The incremental per-signature fold the measured-quantity readers share. |
 | `measured_selectivity.py` | 78 | Filter selectivity derived from what Core measured, per plan signature. |
 | `measured_width.py` | 106 | Output row width derived from what Core measured, per plan signature. |

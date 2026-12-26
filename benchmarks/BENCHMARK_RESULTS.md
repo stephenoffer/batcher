@@ -13545,6 +13545,8 @@ every threshold downstream was calibrated while that input was ~10x low.
 
 ## The cross-query cardinality loop is writing to a key nothing reads — and correcting it regresses the suites, because everything downstream was calibrated on the gap (2026-08-16)
 
+> **Landed 2026-12-26.** The regression below no longer happens. With the count filed against the aggregate, on one `single64` with the two builds alternating twice: TPC-H sf10 0.999, TPC-DS sf1 1.000, Join Order Benchmark 1.005 by median and 1.000 by best run (`prodjob_t8s6x9t2x1zqlpa1tgzh61yx21`, `prodjob_kckwgwzzrd9c23k7cmmfwvt6ic`).
+
 Chasing why the executor router declines the one aggregate shape it should take turned into
 a finding about the loop `CLAUDE.md` calls the moat. It is recorded here rather than fixed,
 and the reason it was not fixed is the more useful half.
