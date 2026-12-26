@@ -602,10 +602,11 @@ def _may_get_devices(demand) -> bool:
 def _room_for_actors(plan0, key: tuple, registry: dict, grant: dict, want: int, have: int) -> int:
     """How many of `want` new pool actors to spawn: never more than the cluster can place.
 
-    Evicts idle foreign pools when short. A pool that already has actors runs narrower
-    rather than waiting on replicas that cannot place — pool width is parallelism, so the
-    result is identical. An empty pool that no node could ever host fails fast; one that is
-    merely short of free capacity (a co-tenant, an autoscaler) queues a single actor.
+    When short, hands back an idle shuffle fleet, then evicts idle foreign pools. A pool that
+    already has actors runs narrower rather than waiting on replicas that cannot place — pool
+    width is parallelism, so the result is identical. An empty pool that no node could ever
+    host fails fast; one that is merely short of free capacity (a co-tenant, an autoscaler)
+    queues a single actor.
 
     Raises:
         PlanError: When no node's nameplate can host one actor of `grant`. The same refusal
@@ -613,7 +614,14 @@ def _room_for_actors(plan0, key: tuple, registry: dict, grant: dict, want: int, 
             autoscaling one that check defers to the autoscaler, and this is where a request
             no node class could ever meet surfaces, so it carries the same type and remedy.
     """
-    fits = _free_actor_slots(grant, want, _EVICTION_SETTLE_S)
+    from batcher.dist.fleet import yield_session_fleet
+
+    fits = _free_actor_slots(grant, want)
+    if fits is not None and fits < want:
+        # An idle shuffle fleet reserves whole nodes and costs one spawn to rebuild, so it goes
+        # before any pool holding a loaded model.
+        yield_session_fleet(float(grant.get("num_cpus", 0.0)))
+        fits = _free_actor_slots(grant, want, _EVICTION_SETTLE_S)
     if fits is None or fits >= want:
         return want
     if _evict_foreign_pools(plan0, key, registry, grant):

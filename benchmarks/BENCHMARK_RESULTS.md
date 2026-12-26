@@ -1,6 +1,19 @@
 # Batcher CPU benchmark results
 
-## Two hangs on a four-CPU Ray (2026-12-25, latest)
+## A warm shuffle fleet beside a worker pool on a four-CPU Ray (2026-12-25, latest)
+
+A correctness run, not a timing. Base is `99f424e3` plus the change in `1c7d41b5`, where GitHub's distributed shard 2 failed. A pool of two 2-CPU workers was sized while the fleet of an earlier query sat idle on all four CPUs. The pool evicted other idle pools but not the fleet, waited, and ran as one worker. It now hands the idle fleet back first.
+
+On `single32` with `taskset -c 0-3` and `RAY_OVERRIDE_RESOURCES` set to 4 CPUs and 10.5 GB for every Ray started. The environment used in the section below bounds only a Ray the test itself sizes. One that Batcher starts with `RAY_ADDRESS=local` took all 32 CPUs there, and the base passed.
+
+| | Base | With the change |
+|---|---|---|
+| `test_shared_provider_limit.py` after four suites that share its Ray | 1 failed, 60 passed (`prodjob_nhrwm51hcn1p3j7htqvhh36p3c`) | 61 passed (`prodjob_2gtgcntwyij1mk65tb8hzqg9vu`) |
+| CPUs free and workers started | 0 free, 1 of 2 | 4 free, 2 of 2 |
+
+GitHub's four Ray shards on the changed build, same setting: 530, 632, 656 and 1143 passed (`prodjob_b1kkx8zdpep3rvm7ril55igsi4`, `prodjob_mzp9j85xeu4refvcztadb2q6im`, `prodjob_whii3aq7fpqrpnlvuui1nvbc5s`, `prodjob_d7t22kg9k4q4bgl3r2m328cvmx`).
+
+## Two hangs on a four-CPU Ray (2026-12-25)
 
 A correctness run, not a timing. Base is `99f424e3`, where GitHub's distributed shards 1 and 4 hung. Four one-CPU fleet workers held every CPU, and the next stage's tasks had nowhere to run. A worker now claims 0.875 of its CPU, and a write shard asks for no more than a worker leaves free.
 

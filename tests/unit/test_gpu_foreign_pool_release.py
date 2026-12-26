@@ -113,3 +113,39 @@ def test_an_unreadable_cluster_keeps_the_pool(monkeypatch, pools):
 
     assert M.release_foreign_agg_pools(object(), needed_cpus=16.0) is False
     assert ("theirs", "cpu") in pools
+
+
+@pytest.mark.parametrize("fleet_idle", [True, False])
+def test_a_short_pool_takes_an_idle_shuffle_fleets_cores_before_another_pool(
+    monkeypatch, fleet_idle
+):
+    """A shuffle fleet left warm by the last query held all four cores, and a two-actor pool ran
+    as one actor beside it. The fleet goes first: rebuilding it loads no model."""
+    from batcher.dist import fleet
+
+    calls = []
+
+    def yield_fleet(needed_cpus):
+        calls.append(("fleet", needed_cpus))
+        return fleet_idle
+
+    def evict(*_args):
+        calls.append(("pools",))
+        return True
+
+    monkeypatch.setattr(fleet, "yield_session_fleet", yield_fleet)
+    monkeypatch.setattr(M, "_evict_foreign_pools", evict)
+    released = {("fleet", 2.0)} if fleet_idle else {("pools",)}
+    monkeypatch.setattr(M, "_free_actor_slots", lambda *_a: 2 if released & set(calls) else 0)
+
+    assert M._room_for_actors(object(), ("mine",), {}, {"num_cpus": 2.0}, want=2, have=0) == 2
+    assert calls == ([("fleet", 2.0)] if fleet_idle else [("fleet", 2.0), ("pools",)])
+
+
+def test_a_pool_that_fits_leaves_the_shuffle_fleet_warm(monkeypatch):
+    from batcher.dist import fleet
+
+    monkeypatch.setattr(fleet, "yield_session_fleet", lambda _cpus: pytest.fail("fleet released"))
+    monkeypatch.setattr(M, "_free_actor_slots", lambda *_a: 2)
+
+    assert M._room_for_actors(object(), ("mine",), {}, {"num_cpus": 2.0}, want=2, have=0) == 2
