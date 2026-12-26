@@ -75,6 +75,20 @@ SHAPES: dict[str, dict] = {
             }
         ],
     },
+    # dist8 with the network-optimized variant of its worker: the same 16 vCPUs, 64 GB and
+    # local NVMe, at 16.25 Gbps sustained against m5d.4xlarge's 5.0 (AWS's baseline figures),
+    # to measure what the engine does with its CPUs when S3 is not capped by the link.
+    "dist8n": {
+        "head_node": {"instance_type": "m6i.2xlarge", "resources": {"CPU": 0}},
+        "worker_nodes": [
+            {
+                "instance_type": "m5dn.4xlarge",
+                "min_nodes": 8,
+                "max_nodes": 8,
+                "market_type": "ON_DEMAND",
+            }
+        ],
+    },
 }
 
 

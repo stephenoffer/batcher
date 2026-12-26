@@ -54,6 +54,7 @@ from probes import ClusterSampler, Sampler, granted_cpus, summarize
 
 import batcher as bt
 from batcher.config import active_config, set_config
+from envinfo import require_release_build
 from sources import tables as src
 
 _SUITES = {"tpch": "suites.standard.tpch", "tpcds": "suites.standard.tpcds"}
@@ -176,8 +177,9 @@ class DriverStacks:
     of the CPU timeline can be lined up against the driver's own.
     """
 
-    def __init__(self, interval_s: float) -> None:
+    def __init__(self, interval_s: float, depth: int = 3) -> None:
         self._interval = interval_s
+        self._depth = depth
         self._main = threading.main_thread().ident
         self._stop = threading.Event()
         self._samples: list[tuple[float, str]] = []
@@ -193,7 +195,7 @@ class DriverStacks:
         while not self._stop.wait(self._interval):
             frame = sys._current_frames().get(self._main)
             if frame is not None:
-                self._samples.append((time.perf_counter(), _label(frame)))
+                self._samples.append((time.perf_counter(), _label(frame, self._depth)))
 
     def stop(self, t0: float, wall: float, buckets: int = 20) -> dict:
         self._stop.set()
@@ -281,6 +283,16 @@ def _engine_width() -> dict:
     }
 
 
+def _print_logger(name: str) -> None:
+    """Print `name`'s INFO records as ``CYCLE-LOG`` lines, so a job log keeps them in order."""
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("CYCLE-LOG %(created).3f %(name)s %(message)s"))
+    handler.setLevel(logging.INFO)
+    log = logging.getLogger(name)
+    log.setLevel(min(log.level or logging.INFO, logging.INFO))
+    log.addHandler(handler)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--benchmark", choices=sorted(_SUITES), default="tpch")
@@ -298,8 +310,14 @@ def main() -> None:
     p.add_argument("--interval-ms", type=float, default=200.0)
     p.add_argument("--target", type=float, default=0.85)
     p.add_argument("--stacks-ms", type=float, default=0.0, help="sample the driver's stack")
+    p.add_argument("--stack-depth", type=int, default=3, help="Batcher frames in a sample")
     p.add_argument("--config", action="append", default=[], help="section.field=value")
+    p.add_argument("--log", action="append", default=[], help="print a logger at INFO, e.g. dist")
     args = p.parse_args()
+    if args.engine == "batcher":
+        require_release_build()  # a dev-profile engine's busy share says nothing about release
+    for name in args.log:
+        _print_logger(f"batcher.{name}")
 
     if args.mode != "single" and args.engine == "batcher":
         import ray
@@ -320,7 +338,7 @@ def main() -> None:
     unknown = [n for n in names if n not in queries]
     if unknown:
         raise SystemExit(f"unknown queries {unknown}")
-    stacks = DriverStacks(args.stacks_ms / 1000) if args.stacks_ms else None
+    stacks = DriverStacks(args.stacks_ms / 1000, args.stack_depth) if args.stacks_ms else None
     width = _engine_width()
     env = {"width": width, "versions": bt.versions(), **vars(args)}
     print(f"CYCLE-ENV {json.dumps(env, default=str)}", flush=True)
