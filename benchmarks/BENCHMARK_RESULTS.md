@@ -1,6 +1,33 @@
 # Batcher CPU benchmark results
 
-## A warm shuffle fleet beside a worker pool on a four-CPU Ray (2026-12-25, latest)
+## What the engine learns from its own measurements: four repairs, TPC-H level and TPC-DS 1% slower in memory (2026-12-26, latest)
+
+A correctness change, timed to see what it costs. Base is `2839cf19`; the changed build is `obs/validate-adaptive`, at `ab901e9a` for the in-memory rows and `2fa6ecba` for the Parquet ones. One `single64` (64 vCPU, 45 threads), DuckDB 1.5.4, every job alternating the two builds. Answers were checked against DuckDB, except Join Order q15a to q15d, whose alias `at` DuckDB cannot parse.
+
+Four things the engine learned were wrong:
+
+- A join's CPU was split into a build cost and a probe cost, which its timings cannot separate. The ratio ran from 4.4 to 8.2 within one suite and put TPC-H sf10 q9's last join on the wrong side. Joins now teach one scale, and q9's best runs take 82 to 90 ms on both builds (`prodjob_b4fwubykc6k7lyeypx7dyd2471`).
+- A filter's measured selectivity was shared by every filter on the same column, whatever its constants.
+- A column's common values came from one run of neighbouring rows per batch. On data clustered in runs of 50,000, a value holding 4% of the rows was measured at 0% to 19%. It is now 3.9% each time, for about 0.3 ms a source.
+- The rows a pushed filter kept were taken to describe the whole column, so a Hive-partitioned column first read with `x > 0.8` was believed to start at 0.8 from then on.
+
+Time over the base's, so above 1 is slower:
+
+| | Every timed run | Best of each run | Job |
+|---|---|---|---|
+| TPC-H sf10 in memory | 1.000 | 0.999 | `prodjob_b4fwubykc6k7lyeypx7dyd2471` |
+| TPC-DS sf1 in memory | 1.006 | 1.012 | the same |
+| Join Order Benchmark in memory | 1.009 | 1.011 | `prodjob_avpqhksjp6v7xa5e7ie4q1c2xl` |
+| TPC-H sf10 over Parquet | 0.974 | 0.972 | `prodjob_x8x717bay1c76vr6xp5dhfqrcc` |
+| TPC-DS sf1 over Parquet | 1.002 | 1.004 | `prodjob_8kph4sz9pvfpuk2jwnnpfa71ar` |
+
+The Join Order and TPC-H Parquet differences are smaller than the spread between runs of one build (6% and 10%), so neither is a result. Three TPC-DS queries are slower in memory because their join order changed: q15 at 7.7 to 8.6 ms against 5.7 to 6.5, q94 at 7.4 to 8.0 against 6.6 to 7.3, and q98 at 8.7 to 9.3 against 6.8 to 8.5. For q98 the base used a row count another query had measured.
+
+TPC-H q5 looks slower on a second registration of the tables, on both builds. Each new registration may plan a query again up to three times, and the few timed runs fall inside that. Left to run, it settles at 38 to 42 ms (`prodjob_r4xcbfmrbcmwiru69y946s5hdz`).
+
+Suites at `2fa6ecba`: 27,033 unit tests passed and 9 failed, 21,774 differential, 4,171 integration and 2,986 Rust tests passed, and on `dist4` 776 passed and 1 failed. The ten that failed had all failed before these changes.
+
+## A warm shuffle fleet beside a worker pool on a four-CPU Ray (2026-12-25)
 
 A correctness run, not a timing. Base is `99f424e3` plus the change in `1c7d41b5`, where GitHub's distributed shard 2 failed. A pool of two 2-CPU workers was sized while the fleet of an earlier query sat idle on all four CPUs. The pool evicted other idle pools but not the fleet, waited, and ran as one worker. It now hands the idle fleet back first.
 
