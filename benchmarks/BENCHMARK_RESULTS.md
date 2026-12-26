@@ -1,6 +1,24 @@
 # Batcher CPU benchmark results
 
-## Planning asks each table for its footers' answers once: TPC-H q5 at SF1000 9% faster (2026-12-26, latest)
+## A lone Ray node runs several workers: TPC-H q13 at SF100 67 s to 26 s (2026-12-26, latest)
+
+Base is `1fb5b854`; the change is `api/tuning/decisions.py`. On a one-node Ray the derived worker count was capped at the node count, so every query after a session's first ran as one worker and shuffled a join through one task a side. It is now capped at one worker per four cores. A cluster of several nodes still gets its fill of at least one worker a node.
+
+Whole queries with `distributed=True` and no `num_workers`, one `m6id.4xlarge` (16 cores), three runs of each query in one process per side (`prodjob_866ly4xpqga1lw2ethu5zgc9rp`). Seconds. A session's first query, q13's first run here, is sized before Ray is up and does not use the cap.
+
+| Query | Base, first run | Base, later runs | Changed, first run | Changed, later runs |
+|---|---|---|---|---|
+| q13 | 38.1 | 67.6, 67.0 | 33.7 | 25.7, 25.9 |
+| q3 | 15.8 | 12.7, 13.6 | 16.2 | 13.3, 15.0 |
+| q18 | 13.9 | 17.8, 13.1 | 12.1 | 10.2, 10.0 |
+| q1 | 11.1 | 10.4, 10.4 | 9.8 | 8.6, 8.6 |
+| q9 | 25.7 | 17.9, 18.7 | 19.8 | 14.7, 14.9 |
+
+The base ran first and the sides did not alternate. q3 is no faster and may be slightly slower. q13, q3, q18 and q9 returned the same digest on both sides. q1's floating-point sums, up to 1.1e13, moved by at most 9e-16 of their value between one, four and sixteen workers and the single-node engine, with counts and keys equal (`prodjob_iikvzlynjqg2vtid2l68cxub5d`).
+
+The four-core share comes from a sweep of explicit counts (`prodjob_gg1kgmhx85whycafnrrpw835i1`): q13 took 67-68, 38, 26-27, 26 and 38 s with 1, 2, 4, 8 and 16 workers, and q3 and q18 varied by about 2 s. Only a 16-core node was measured.
+
+## Planning asks each table for its footers' answers once: TPC-H q5 at SF1000 9% faster (2026-12-26)
 
 Base is `c664cc1a`; the change is `aligned/route.py` and `parquet/source.py`. Every candidate plan asked each source for its statistics, and for its files' key ranges, again. Both answers came from cached footers, but the first re-checked all 1,000 files' versions and the second sent 1,000 lookups through a thread pool. `choose_plan` now asks for a source's statistics once, and `ParquetSource.key_bounds` keeps its answer until a file changes.
 

@@ -198,6 +198,34 @@ def test_learned_num_workers_cold_and_warm():
     assert learned_num_workers(hub, ds._plan, ds._sources, 4) == 4  # clamped to the cluster
 
 
+@pytest.mark.parametrize(
+    ("topology", "rows", "workers"),
+    [
+        ({"nodes": 1, "cpus": 16}, 1_000_000_000, 4),  # a lone node is divided among workers
+        ({"nodes": 1, "cpus": 16}, 1_000, 1),  # little data still needs only one
+        ({"nodes": 1, "cpus": 2}, 1_000_000_000, 1),
+        ({"nodes": 8, "cpus": 128}, 1_000_000_000, 8),  # one worker a node
+        ({"nodes": 0, "cpus": 0}, 1_000_000_000, None),  # Ray is not up: the plan's own size
+    ],
+)
+def test_distributed_grant_sizes_a_lone_node_by_its_cores(monkeypatch, topology, rows, workers):
+    from types import SimpleNamespace
+
+    from batcher import dist
+    from batcher.api.tuning import decisions
+
+    monkeypatch.setattr(dist, "cluster_topology", lambda: topology)
+    monkeypatch.setattr(decisions, "total_source_rows", lambda _sources: rows)
+    asked: list[int | None] = []
+    rm = SimpleNamespace(scheduling_envelope=lambda _opt, n: asked.append(n))
+    ds = bt.from_pydict({"a": [1]})
+    ctx = SimpleNamespace(num_workers=None, hub=_hub())
+    explicit, _ = decisions.distributed_grant(
+        rm, SimpleNamespace(ops=[]), ds._plan, ds._sources, ctx
+    )
+    assert (explicit, asked) == (None, [workers])
+
+
 # --- 5 + 6 + 7. join-outcome recording closes the bandit / crossover loops -------------------
 def test_record_join_outcomes_feeds_the_bandit():
     from batcher.api.tuning import record_join_outcomes
