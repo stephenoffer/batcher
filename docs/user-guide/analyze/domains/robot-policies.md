@@ -97,7 +97,7 @@ print(out.select("advantage", "value_target").to_pydict())
 # {'advantage': [0.5, 0.5, 0.5], 'value_target': [1.0, 1.0, 1.0]}
 ```
 
-An episode that hit a time limit didn't fail. Pass `bootstrap=` with a column holding the critic's value of the state after the last step, and zero where the episode really ended. Without it, every episode counts as finished.
+An episode that hit a time limit didn't fail. Pass `bootstrap=` with a column holding the critic's value of the state after the last step, and zero where the episode really ended. Without it, every episode counts as finished. A null reward counts as zero, and a null value leaves the advantage null at that step and the ones before it.
 
 ## Score an evaluation
 
@@ -123,7 +123,7 @@ Seventeen out of twenty looks better than fourteen, but the intervals overlap wi
 
 - `decode_frames` needs the `video` extra. It decodes on the CPU.
 - Videos need a constant offset between their own clock and the timestamps, which is what LeRobot writes.
-- `VectorScaler` needs vectors of one length, and it scales single steps rather than chunks.
+- `VectorScaler` needs vectors of one length, turns one of another length into null, and scales single steps rather than chunks.
 - `success_rate` treats episodes as independent. Repeating one seed many times doesn't narrow the true uncertainty, although the interval will say it does.
 
 ## See also

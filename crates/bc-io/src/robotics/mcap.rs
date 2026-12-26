@@ -218,18 +218,23 @@ fn le_u32(b: &[u8]) -> u32 {
 /// Build only the columns asked for. Payloads dominate a log's bytes, so a query that
 /// counts messages per topic copies none of them.
 fn build(messages: &[Message<'_>], columns: &[String]) -> Result<RecordBatch, RoboticsError> {
-    let stamps = |f: fn(&Message<'_>) -> u64| -> ArrayRef {
-        Arc::new(TimestampNanosecondArray::from_iter_values(
-            messages.iter().map(|m| f(m) as i64),
-        ))
+    let stamps = |f: fn(&Message<'_>) -> u64| -> Result<ArrayRef, RoboticsError> {
+        let nanos = messages.iter().map(|m| i64::try_from(f(m)));
+        let nanos: Vec<i64> = nanos.collect::<Result<_, _>>().map_err(|_| {
+            RoboticsError::Mcap(
+                "a message time is past the year 2262, the last one a nanosecond timestamp holds"
+                    .into(),
+            )
+        })?;
+        Ok(Arc::new(TimestampNanosecondArray::from(nanos)))
     };
     let mut fields = Vec::with_capacity(columns.len());
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(columns.len());
     for name in columns {
         let array: ArrayRef = match name.as_str() {
             "topic" => strings(messages, |m| Some(&m.channel.topic)),
-            "log_time" => stamps(|m| m.log_time),
-            "publish_time" => stamps(|m| m.publish_time),
+            "log_time" => stamps(|m| m.log_time)?,
+            "publish_time" => stamps(|m| m.publish_time)?,
             "sequence" => Arc::new(Int64Array::from_iter_values(
                 messages.iter().map(|m| i64::from(m.sequence)),
             )),
@@ -439,5 +444,17 @@ mod tests {
             decode_chunk(&odd, &channels(), &Selection::default(), &all()),
             Err(RoboticsError::Compression(c)) if c == "brotli"
         ));
+    }
+
+    #[test]
+    fn a_time_no_timestamp_can_hold_is_an_error() {
+        let body = message(1, 0, u64::MAX, b"x");
+        let out = decode_chunk(
+            &chunk("", body.len() as u64, &body),
+            &channels(),
+            &Selection::default(),
+            &all(),
+        );
+        assert!(out.is_err());
     }
 }

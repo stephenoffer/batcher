@@ -173,7 +173,9 @@ action_chunks(steps, 2, action="arm_action", by="demo", order_by="t")
 datasets. Poses, coordinate frames, point clouds, box overlap and camera projection are ordinary
 expressions, so they run inside the same query as everything else.
 [The guide](https://stephenoffer.github.io/batcher/user-guide/analyze/domains/robot-learning.html)
-goes from a log to training data.
+goes from a log to training data, and
+[the next one](https://stephenoffer.github.io/batcher/user-guide/analyze/domains/robot-policies.html)
+decodes the camera frames, scales the vectors, computes returns and scores the trained policy.
 
 Matching 2M camera frames to 20M IMU readings takes 52 ms on a 64-vCPU node, against 358 ms for
 DuckDB and 575 ms for Polars. Decoding a ROS 2 log is 9x faster than the `mcap_ros2` library.

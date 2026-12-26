@@ -9,6 +9,7 @@ that merge subtly wrong returns the right multiset of messages in the wrong sequ
 from __future__ import annotations
 
 import random
+from datetime import datetime
 from pathlib import Path
 
 import pyarrow as pa
@@ -281,3 +282,49 @@ def test_a_decoded_split_is_rebuilt_decoded(tmp_path) -> None:
     (split,) = source.splits()
     (batch,) = split.read()
     assert batch.column("message").to_pylist()[3] == {"data": "n3"}
+
+
+def test_a_bound_before_1970_reads_the_whole_log(tmp_path) -> None:
+    path = _write(tmp_path / "a.mcap", _late(500, 6, 60))
+    log = bt.read.mcap(path)
+    early = bt.lit(datetime(1969, 1, 1))
+    assert log.filter(bt.col("log_time") > early).select("sequence").count() == 500
+    assert log.filter(bt.col("log_time") < early).select("sequence").count() == 0
+
+
+def test_memory_is_bounded_by_what_a_chunk_holds_not_what_the_index_says(
+    tmp_path, monkeypatch
+) -> None:
+    path = _write(tmp_path / "a.mcap", _late(2_000, 7, 60))
+    running, most = 0, 0
+
+    class Counting:
+        """Runs each decode at once and counts how many results are waiting to be read."""
+
+        def __init__(self, *_, **__) -> None: ...
+
+        def submit(self, fn, *args):
+            nonlocal running, most
+            running, out = running + 1, fn(*args)
+            most = max(most, running)
+
+            class Done:
+                def result(self):
+                    nonlocal running
+                    running -= 1
+                    return out
+
+            return Done()
+
+        def shutdown(self, **_) -> None: ...
+
+    monkeypatch.setattr(_chunks, "ThreadPoolExecutor", Counting)
+    monkeypatch.setattr(_chunks, "_INFLIGHT_BYTES", 5_000)
+    with open(path, "rb") as fh:
+        plan = _chunks.plan_chunks(make_reader(fh).get_summary(), None, None, None)
+        for chunk in plan.chunks:
+            chunk.uncompressed_size = 1
+        rows = sum(b.num_rows for b in _chunks.chunked_batches(fh, plan, ["sequence"]))
+    assert rows == 2_000 and len(plan.chunks) > 10
+    # Full chunks pass 2,000 bytes, so 5,000 holds two, or three with the short last one.
+    assert most <= 3

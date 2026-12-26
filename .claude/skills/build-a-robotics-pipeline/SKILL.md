@@ -7,7 +7,8 @@ description: Turn robot and vehicle recordings into training or evaluation data 
 
 Everything here is ordinary relational Batcher with more functions, so read
 `write-a-batcher-pipeline` for the basics. The guide with worked examples is
-`docs/user-guide/analyze/domains/robot-learning.md`; frames, boxes and cameras are in
+`docs/user-guide/analyze/domains/robot-learning.md`, then `robot-policies.md` beside it for
+pixels, scaling, returns and evaluation; frames, boxes and cameras are in
 `docs/user-guide/analyze/domains/robotics.md`.
 
 ## Pick the reader
@@ -29,8 +30,12 @@ answered from the file's index.
 1. `synchronize(reference, {"imu": imu, ...}, on="log_time", by="run", tolerance="20ms")`,
    with the slowest sensor as the reference.
 1. Move points or detections between frames with `bt.se3_transform`.
+1. `VectorScaler("action", method="quantile").fit(steps)` from `batcher.ml.preprocessors`,
+   before windowing, and save it with the checkpoint for `inverse_transform` on the robot.
 1. `action_chunks(steps, horizon, by="run", order_by="log_time")`, or `delta_windows` when
-   observations need history too.
+   observations need history too. `fps=` makes its offsets seconds.
+1. `decode_frames(steps, cameras, size=(224, 224))` last, so nothing sorts or joins pixels. A
+   windowed camera also needs `window=`.
 1. Stream into training with `iter_batches`, or write Parquet once and train from that.
 
 ## Traps
@@ -50,6 +55,12 @@ Each of these gives a plausible wrong answer rather than an error.
 - **`camera_project` wants the optical frame** (Z forward, X right, Y down), not the camera
   body frame.
 - **Box `z` is the middle.** KITTI's is the bottom.
+- **Shuffle after `decode_frames`, not before.** Steps of one episode share a pass through its
+  video; steps in random order mostly do not.
+- **Pass `bootstrap=` to `advantages` when episodes hit a time limit.** Without it a cut-off
+  episode counts as a finished one.
+- **Read the interval, not the rate.** `success_rate` over twenty episodes rarely separates two
+  policies.
 - **`absolute_trajectory_error` fits no alignment.** Trajectories in different frames score
   their offset. Use `relative_pose_error` for drift.
 

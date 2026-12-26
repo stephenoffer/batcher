@@ -12,6 +12,11 @@ use super::RoboticsError;
 /// Nesting past this is a definition that refers to itself, which ROS forbids.
 const MAX_DEPTH: usize = 32;
 
+/// Fields one message may resolve to, counting a type again each place it is used. Without a
+/// limit a few hundred bytes of text whose types each use the next one twice ask for more
+/// memory than any machine has. Real messages have tens or hundreds.
+const MAX_FIELDS: usize = 65_536;
+
 /// How the payload is laid out on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
@@ -60,6 +65,17 @@ pub(super) enum Shape {
     Empty,
 }
 
+impl Shape {
+    /// Whether this holds no value at all: a type with no fields, or one made only of those.
+    pub(super) fn is_void(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::Struct(fields) => fields.iter().all(|(_, s)| s.is_void()),
+            _ => false,
+        }
+    }
+}
+
 struct Raw {
     ty: String,
     name: String,
@@ -84,7 +100,7 @@ pub(super) fn compile(root: &str, text: &str, wire: Wire) -> Result<Shape, Robot
             defs.entry(current.clone()).or_default().push(raw);
         }
     }
-    resolve_message(&short_name(root), &defs, wire, 0)
+    resolve_message(&short_name(root), &defs, wire, 0, &mut 0)
 }
 
 /// `geometry_msgs/msg/Pose` and `geometry_msgs/Pose` name the same type.
@@ -143,6 +159,7 @@ fn resolve_message(
     defs: &HashMap<String, Vec<Raw>>,
     wire: Wire,
     depth: usize,
+    used: &mut usize,
 ) -> Result<Shape, RoboticsError> {
     if depth > MAX_DEPTH {
         return Err(refuse(name, "the definition nests without end"));
@@ -162,13 +179,20 @@ fn resolve_message(
     if fields.is_empty() {
         return Ok(Shape::Empty);
     }
+    *used += fields.len();
+    if *used > MAX_FIELDS {
+        return Err(refuse(
+            name,
+            format!("the message has more than {MAX_FIELDS} fields"),
+        ));
+    }
     let package = name.split('/').next().unwrap_or_default();
     let fields = fields
         .iter()
         .map(|f| {
             Ok((
                 f.name.clone(),
-                resolve_type(&f.ty, package, defs, wire, depth)?,
+                resolve_type(&f.ty, package, defs, wire, depth, used)?,
             ))
         })
         .collect::<Result<_, RoboticsError>>()?;
@@ -181,8 +205,12 @@ fn resolve_type(
     defs: &HashMap<String, Vec<Raw>>,
     wire: Wire,
     depth: usize,
+    used: &mut usize,
 ) -> Result<Shape, RoboticsError> {
     if let Some((element, bound)) = ty.strip_suffix(']').and_then(|t| t.rsplit_once('[')) {
+        if element.ends_with(']') {
+            return Err(refuse(ty, "ROS has no arrays of arrays"));
+        }
         // `T[]` and the bounded `T[<=N]` are both length-prefixed; only `T[N]` is not.
         let fixed = if bound.is_empty() || bound.starts_with("<=") {
             None
@@ -193,10 +221,10 @@ fn resolve_type(
                 .filter(|&n| n > 0 && i32::try_from(n).is_ok());
             Some(n.ok_or_else(|| refuse(ty, "the array length is not a positive number"))?)
         };
-        let inner = resolve_type(element, package, defs, wire, depth)?;
+        let inner = resolve_type(element, package, defs, wire, depth, used)?;
         return match (inner, fixed) {
             (Shape::Prim(Prim::U8), fixed) => Ok(Shape::Bytes { fixed }),
-            (Shape::Empty, _) => Err(refuse(ty, "an array of a type with no fields")),
+            (inner, _) if inner.is_void() => Err(refuse(ty, "an array of a type with no fields")),
             (inner, Some(n)) => Ok(Shape::Fixed(Box::new(inner), n)),
             (inner, None) => Ok(Shape::Seq(Box::new(inner))),
         };
@@ -224,12 +252,14 @@ fn resolve_type(
         "duration" if wire == Wire::Ros1 => return Ok(Shape::Duration { signed_nanos: true }),
         // ROS 1 lets the one universal type go unqualified.
         "Header" if wire == Wire::Ros1 => {
-            return resolve_message("std_msgs/Header", defs, wire, depth + 1)
+            return resolve_message("std_msgs/Header", defs, wire, depth + 1, used)
         }
         named if named.contains('/') => {
-            return resolve_message(&short_name(named), defs, wire, depth + 1)
+            return resolve_message(&short_name(named), defs, wire, depth + 1, used)
         }
-        named => return resolve_message(&format!("{package}/{named}"), defs, wire, depth + 1),
+        named => {
+            return resolve_message(&format!("{package}/{named}"), defs, wire, depth + 1, used)
+        }
     };
     Ok(Shape::Prim(prim))
 }
@@ -266,11 +296,37 @@ mod tests {
 
     #[test]
     fn a_missing_a_recursive_and_a_wide_type_are_refused() {
-        for text in ["Gone g\n", "T t\n", "wstring w\n", "int32[0] z\n"] {
+        for text in [
+            "Gone g\n",
+            "T t\n",
+            "wstring w\n",
+            "int32[0] z\n",
+            "int8[][] n\n",
+        ] {
             assert!(
                 compile("a/T", text, Wire::Cdr).is_err(),
                 "{text:?} compiled"
             );
         }
+    }
+
+    /// Each case is a small text that would otherwise take the process down with it.
+    #[test]
+    fn a_hostile_definition_is_refused_rather_than_expanded() {
+        let brackets = format!("int8{} x\n", "[]".repeat(200_000));
+        assert!(compile("a/T", &brackets, Wire::Cdr).is_err());
+
+        let mut doubling = String::from("L0 a\nL0 b\n");
+        for i in 0..30 {
+            doubling += &format!("====\nMSG: a/L{i}\nL{0} a\nL{0} b\n", i + 1);
+        }
+        doubling += "====\nMSG: a/L30\nint8 x\n";
+        assert!(compile("a/T", &doubling, Wire::Cdr).is_err());
+    }
+
+    #[test]
+    fn an_array_of_a_type_that_holds_nothing_is_refused() {
+        let text = "W[1000000000] w\n====\nMSG: a/W\nE e\n====\nMSG: a/E\n";
+        assert!(compile("a/T", text, Wire::Ros1).is_err());
     }
 }

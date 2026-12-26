@@ -72,7 +72,7 @@ The following table maps the 76 names on the `ray.data` module, sorted alphabeti
 | `read_json` | `bt.read.json` | mismatch | Differs: Ray read\_json defaults lines=False and reads JSON documents (including a top-level array); Batcher read.json reads newline-delimited JSON only and fails on a JSON array file. Wave W2. |
 | `read_kafka` | `bt.read.kafka` | mismatch | Differs: Ray read\_kafka is bounded (trigger='once', start\_offset='earliest', end\_offset='latest'); Batcher read.kafka is an unbounded streaming source. Pass starting\_offsets='earliest', ending\_offsets='latest'. Wave W10. |
 | `read_lance` | `bt.read.lance` | canonical |  |
-| `read_lerobot` | `bt.read.lerobot` | mismatch | Differs: Ray decodes the camera frames into each row; Batcher returns the video path and timestamp per camera and opens no video. delta\_timestamps= is batcher.robotics.delta\_windows, which counts rows, not seconds. Wave W12. |
+| `read_lerobot` | `bt.read.lerobot` | mismatch | Differs: Ray decodes the camera frames into each row; Batcher returns the video path and timestamp per camera and opens no video. batcher.robotics.decode\_frames decodes them. delta\_timestamps= is batcher.robotics.delta\_windows with fps=. Wave W12. |
 | `read_mcap` | `bt.read.mcap` | mismatch | Differs: Both emit one row per message with topic, log\_time, publish\_time, sequence and data; Ray decodes JSON-encoded payloads into Python objects in 'data' and adds channel\_id (include\_metadata=True), while Batcher keeps every payload encoded as bytes. Wave W13. |
 | `read_mongo` | `bt.read.mongo` | canonical |  |
 | `read_numpy` | `bt.read.numpy` | canonical |  |

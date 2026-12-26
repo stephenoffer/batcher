@@ -119,8 +119,9 @@ def advantages(
 
     Args:
         ds: The rollouts, one row per environment step.
-        reward: The reward column.
-        value: The critic's value of the state each step started from.
+        reward: The reward column. A null reward counts as zero.
+        value: The critic's value of the state each step started from. A null leaves the advantage
+            null at that step and every one before it, since they all depend on it.
         gamma: The discount, from 0 to 1.
         lam: How far to trust the critic: 0 uses one step of reward, 1 the whole episode.
         bootstrap: A column whose value on an episode's last step is the value of the state
@@ -162,8 +163,15 @@ def advantages(
         __back=row_number().over(**over, descending=True),
     )
     follows = when(col("__back") == 1).then(after).otherwise(col("__next"))
-    out = out.with_columns(__d=col(reward).cast("float64") + discount * follows - col("__v"))
-    out = out.with_columns(__a=_discounted_sum("__d", discount * decay, keys, order_by))
+    out = out.with_columns(
+        __d=col(reward).cast("float64").fill_null(0.0) + discount * follows - col("__v")
+    )
+    # The sum skips a null, which would pass off a step with a gap after it as complete.
+    gaps = col("__d").is_null().cast("int64").sum().over(**over, descending=True)
+    out = out.with_columns(
+        __a=_discounted_sum("__d", discount * decay, keys, order_by), __gaps=gaps
+    )
+    out = out.with_columns(__a=when(col("__gaps") == 0).then(col("__a")).otherwise(None))
     kept = [c for c in ds.columns if c not in ("advantage", "value_target")]
     return out.select(*kept, advantage=col("__a"), value_target=col("__a") + col("__v"))
 

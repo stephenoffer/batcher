@@ -721,7 +721,7 @@ Preprocessors — sklearn-style fit/transform that reuses Batcher's relational a
 | `persistence.py` | 308 | Saving and restoring a fitted preprocessor — the train/serve parity contract. |
 | `polynomial.py` | 375 | Basis expansion — polynomial/interaction terms, and B-splines. |
 | `power.py` | 445 | The Yeo-Johnson power transform and its few-pass maximum-likelihood fit. |
-| `scalers.py` | 888 | Numeric scalers — fit summary statistics, transform with an `Expr` projection. |
+| `scalers.py` | 896 | Numeric scalers — fit summary statistics, transform with an `Expr` projection. |
 | `text.py` | 276 | Feature assembly and text tokenization. |
 | `text_features.py` | 160 | Surface features from a text column — the numbers a model can use before an embedding. |
 | `transforms.py` | 524 | Distribution-reshaping preprocessors — quantile, power, log, and clipping transforms. |
@@ -1670,7 +1670,7 @@ EXACT-gated metadata shortcuts (façade) — the answers that need no scan.
 | `estimator.py` | 2491 | `StatsEstimator` — propagate `RelStats` (rows + column stats) through a plan. |
 | `group_bound.py` | 87 | An upper bound on a group-by's output from where its keys come from, not what they hold. |
 | `join_columns.py` | 202 | Join column-statistics propagation. |
-| `predicate_bounds.py` | 178 | Tighten a filtered column's bounds to the values its own predicate admits. |
+| `predicate_bounds.py` | 180 | Tighten a filtered column's bounds to the values its own predicate admits. |
 | `skew.py` | 189 | Join-key skew that Kyber already knows — no detection pass, no prior run of the shape. |
 
 ### `batcher/kyber/stats/selectivity/` — 3 · subsystem
@@ -2115,7 +2115,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 
 | module | lines | what it is |
 |---|---|---|
-| `_chunks.py` | 217 | Read an indexed MCAP file chunk by chunk, decoding each chunk in the engine. |
+| `_chunks.py` | 222 | Read an indexed MCAP file chunk by chunk, decoding each chunk in the engine. |
 | `_pushdown.py` | 141 | Translate a pushed predicate into the message-index filters a robot log supports. |
 | `_ros.py` | 86 | Turn recorded ROS payloads into a typed `message` column. |
 | `mcap.py` | 417 | MCAP — the container robotics and ADAS logs are recorded in. |
@@ -3282,9 +3282,9 @@ Robot and vehicle logs: align sensors, cut training windows, score trajectories.
 
 | module | lines | what it is |
 |---|---|---|
-| `frames.py` | 245 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
-| `lerobot.py` | 187 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
-| `rollouts.py` | 219 | Rollouts: the targets reinforcement learning trains on, and how an evaluation scored. |
+| `frames.py` | 285 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
+| `lerobot.py` | 196 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
+| `rollouts.py` | 227 | Rollouts: the targets reinforcement learning trains on, and how an evaluation scored. |
 | `sync.py` | 202 | Putting sensors that sample at different rates onto one clock. |
 | `trajectory.py` | 228 | Scoring a trajectory: how far an estimate is from the truth, and how far it travelled. |
 | `windows.py` | 174 | Training windows over a demonstration: action chunks and observation history. |
@@ -3713,10 +3713,10 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `page_index.rs` | 302 | Page-level pruning: turn a pushed predicate into a `RowSelection` over one row group. |
 | `predicate.rs` | 377 | Row-group pruning from a pushed predicate's zone maps (footer statistics). |
 | `projection.rs` | 109 | Build a Parquet [`ProjectionMask`] that selects **exactly** the requested columns, and put a decoded batch's columns back in the order they were requested. |
-| `robotics/mcap.rs` | 279 | One MCAP chunk in, one `RecordBatch` of its messages out. |
+| `robotics/mcap.rs` | 284 | One MCAP chunk in, one `RecordBatch` of its messages out. |
 | `robotics/mod.rs` | 37 | Native decode of robot logs: MCAP chunks, and the ROS messages inside them. |
-| `robotics/msgdef.rs` | 236 | ROS message definitions, compiled to the column layout they decode into. |
-| `robotics/ros.rs` | 444 | A column of encoded ROS messages in, one typed column per message field out. |
+| `robotics/msgdef.rs` | 266 | ROS message definitions, compiled to the column layout they decode into. |
+| `robotics/ros.rs` | 455 | A column of encoded ROS messages in, one typed column per message field out. |
 | `row_filter.rs` | 554 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
 | `row_groups.rs` | 337 | Reading a Parquet relation one row group at a time, for a caller that schedules the row groups itself. |
 | `split_read/block_cache.rs` | 334 | A process-wide cache of remote object bytes, kept in fixed-size blocks: the warm path. |

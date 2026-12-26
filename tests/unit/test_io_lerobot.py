@@ -173,3 +173,23 @@ def test_an_unsupported_version_is_refused(v2, tmp_path) -> None:
 def test_an_empty_selection_is_refused_rather_than_read_as_everything(v3) -> None:
     with pytest.raises(PlanError, match="episodes is empty"):
         bt.read.lerobot(v3, episodes=[])
+
+
+def test_choosing_episodes_holds_when_their_column_is_not_read(v2, v3):
+    for root in (v2, v3):
+        out = bt.read.lerobot(root, episodes=[0, 3], columns=["action"])
+        assert out.columns == ["action"]
+        assert out.count() == _LENGTHS[0] + _LENGTHS[3]
+
+
+def test_a_root_may_hold_characters_a_pattern_would_use(v2, v3, tmp_path):
+    import shutil
+
+    for version, root in (("v2", v2), ("v3", v3)):
+        odd = tmp_path / f"run[1]{{x}}-{version}"
+        shutil.copytree(root, odd)
+        got = bt.read.lerobot(str(odd)).sort("index").to_pydict()
+        want = bt.read.lerobot(root).sort("index").to_pydict()
+        assert got["action"] == want["action"]
+        paths = [c["path"] for c in got[_CAMERAS[0]]]
+        assert paths == [c["path"].replace(root, str(odd)) for c in want[_CAMERAS[0]]]

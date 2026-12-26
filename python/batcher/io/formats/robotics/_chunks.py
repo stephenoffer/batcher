@@ -65,6 +65,9 @@ def plan_chunks(
     """
     if summary is None or not summary.chunk_indexes or summary.statistics is None:
         return None
+    # A log time is unsigned, so a bound before 1970 is the same as one at it.
+    start = None if start is None else max(start, 0)
+    end = None if end is None else max(end, 0)
     recorded = set(summary.statistics.channel_message_counts)
     for chunk in summary.chunk_indexes:
         recorded.update(chunk.message_index_offsets)
@@ -125,13 +128,15 @@ def _decoded(fh: IO[bytes], plan: ChunkRead, columns: list[str]) -> Iterator[pa.
     pool = ThreadPoolExecutor(workers, thread_name_prefix="batcher-mcap")
     try:
         for chunk in plan.chunks:
-            size = max(chunk.uncompressed_size, chunk.chunk_length)
+            fh.seek(chunk.chunk_start_offset)
+            raw = _read_exactly(fh, chunk.chunk_length)
+            # The chunk's own header, which is what the decoder expands to. The index repeats
+            # the number, and a file can make the two disagree.
+            size = max(int.from_bytes(raw[25:33], "little"), len(raw))
             while pending and (len(pending) > workers or held + size > _INFLIGHT_BYTES):
                 future, done = pending.popleft()
                 yield future.result()
                 held -= done
-            fh.seek(chunk.chunk_start_offset)
-            raw = _read_exactly(fh, chunk.chunk_length)
             decode: Callable[..., pa.RecordBatch] = native.mcap_decode_chunk
             pending.append(
                 (pool.submit(decode, raw, plan.channels, columns, plan.start, plan.end), size)

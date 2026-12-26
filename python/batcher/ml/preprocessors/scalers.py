@@ -789,26 +789,33 @@ class VectorScaler(Preprocessor):
         aggs = {}
         for name in flat:
             x = col(name)
+            parts = {"min": x.min(), "max": x.max()}
             if self.method == "standard":
-                parts = {"m": x.mean(), "s": x.std(ddof=0)}
+                parts |= {"m": x.mean(), "s": x.std(ddof=0)}
             elif self.method == "quantile":
-                parts = {"l": x.quantile(self.quantiles[0]), "h": x.quantile(self.quantiles[1])}
-            else:
-                parts = {"l": x.min(), "h": x.max()}
+                low, high = self.quantiles
+                parts |= {"l": x.quantile(low), "h": x.quantile(high)}
             aggs |= {f"{name}_{part}": agg for part, agg in parts.items()}
         cell = {k: 0.0 if v is None else float(v) for k, v in fit_aggregate(dims, aggs).items()}
         for i, c in enumerate(self.columns):
-            keys = [f"{i}_{d}" for d in range(widths[c])]
-            if self.method == "standard":
-                center = [cell[f"{k}_m"] for k in keys]
-                scale = [cell[f"{k}_s"] for k in keys]
-            else:
-                center = [(cell[f"{k}_h"] + cell[f"{k}_l"]) / 2.0 for k in keys]
-                scale = [(cell[f"{k}_h"] - cell[f"{k}_l"]) / 2.0 for k in keys]
-            self.center_[c] = center
-            self.scale_[c] = [s if s > 0.0 else 1.0 for s in scale]
+            pairs = [self._statistics(cell, f"{i}_{d}") for d in range(widths[c])]
+            self.center_[c] = [center for center, _ in pairs]
+            self.scale_[c] = [scale if scale > 0.0 else 1.0 for _, scale in pairs]
         self._fitted = True
         return self
+
+    def _statistics(self, cell: dict[str, float], key: str) -> tuple[float, float]:
+        """One dimension's center and scale."""
+        low, high = cell[f"{key}_min"], cell[f"{key}_max"]
+        if low == high:
+            # Asked of the extremes, because the variance of a constant rounds to a tiny number
+            # rather than zero, and dividing by that turns noise into enormous values.
+            return low, 0.0
+        if self.method == "standard":
+            return cell[f"{key}_m"], cell[f"{key}_s"]
+        if self.method == "quantile":
+            low, high = cell[f"{key}_l"], cell[f"{key}_h"]
+        return (high + low) / 2.0, (high - low) / 2.0
 
     def _widths(self, ds: Dataset) -> dict[str, int]:
         """Each column's vector length, which must be the same on every row."""
@@ -852,7 +859,8 @@ class VectorScaler(Preprocessor):
             ds: The dataset to scale.
 
         Returns:
-            A new lazy `Dataset` with the fitted columns scaled. A null vector stays null.
+            A new lazy `Dataset` with the fitted columns scaled. A null vector stays
+            null, and one of a different length than was fitted becomes null.
         """
         return self._rewrite(ds, lambda x, center, scale: (x - center) / scale)
 
@@ -884,5 +892,5 @@ class VectorScaler(Preprocessor):
             parts = [
                 rule(col(c).list.get(d).cast("float64"), m, s) for d, (m, s) in enumerate(pairs)
             ]
-            new[c] = when(col(c).is_not_null()).then(array(*parts)).otherwise(None)
+            new[c] = when(col(c).list.len() == len(parts)).then(array(*parts)).otherwise(None)
         return ds.with_columns(**new)

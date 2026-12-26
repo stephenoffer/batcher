@@ -65,6 +65,8 @@ def _one(path: str, moment: float) -> np.ndarray:
     """Open, seek and decode to the frame nearest `moment`: what a per-step dataset does."""
     with av.open(path) as container:
         stream = container.streams.video[0]
+        # A pool of steps fills the cores already; a thread pool per file slows it down.
+        stream.codec_context.thread_count = 1
         base, first = float(stream.time_base), stream.start_time or 0
         container.seek(first + int(moment / base), stream=stream, backward=True)
         before, before_gap = None, float("inf")

@@ -32,6 +32,8 @@ __all__ = ["decode_frames"]
 
 #: Seconds between two wanted frames past which seeking beats decoding what lies between.
 _SEEK_GAP = 1.0
+#: Frames a seek has to save before it is worth making inside an open file.
+_SEEK_FRAMES = 8
 #: Frames one task decodes, so that a file many steps share still spreads over the cores.
 _SEGMENT = 32
 
@@ -208,13 +210,10 @@ def _decode_segment(
     fs = resolve_filesystem(path, storage_options=storage)
     with fs.open(path, "rb") as fh, av.open(fh) as container:
         stream = container.streams.video[0]
-        base, first = float(stream.time_base), stream.start_time or 0
-        if wanted[0] > 0:
-            container.seek(first + int(wanted[0] / base), stream=stream, backward=True)
-        allowed = tolerance
-        if allowed is None:
-            rate = stream.average_rate or stream.guessed_rate
-            allowed = 0.5 / float(rate) if rate else 0.02
+        # The segments are what run in parallel, so a thread pool per open file only costs time.
+        stream.codec_context.thread_count = 1
+        rate = float(stream.average_rate or stream.guessed_rate or 25)
+        allowed = 0.5 / rate if tolerance is None else tolerance
 
         def place(at: int, frame: Any, moment: float) -> None:
             gap = abs(moment - wanted[at])
@@ -227,19 +226,60 @@ def _decode_segment(
             small = frame.reformat(width=width, height=height, format="rgb24")
             out[rows[at]] = small.to_ndarray()
 
-        at, before, before_time = 0, None, 0.0
+        keyframes = _keyframes(stream)
+        at = 0
+        while at < len(wanted):
+            before, before_time, placed = None, 0.0, at
+            for frame, now in _frames_from(container, stream, wanted[at]):
+                while at < len(wanted) and wanted[at] <= now:
+                    closer = before is not None and wanted[at] - before_time <= now - wanted[at]
+                    place(at, *((before, before_time) if closer else (frame, now)))
+                    at += 1
+                if at == len(wanted):
+                    return
+                if at > placed:
+                    placed = at
+                    ahead = keyframes[: np.searchsorted(keyframes, wanted[at], side="right")]
+                    if len(ahead) and ahead[-1] - now > _SEEK_FRAMES / rate:
+                        break
+                before, before_time = frame, now
+            else:
+                if before is None:
+                    raise ValueError(f"{path}: no frame could be decoded")
+                for rest in range(at, len(wanted)):
+                    place(rest, before, before_time)
+                return
+
+
+def _keyframes(stream: Any) -> np.ndarray:
+    """When each keyframe falls, in seconds, or nothing if the file or PyAV does not say."""
+    first = stream.start_time or 0
+    entries = getattr(stream, "index_entries", None) or ()
+    ticks = [e.timestamp for e in entries if e.is_keyframe]
+    return (np.asarray(ticks, dtype=np.float64) - first) * float(stream.time_base)
+
+
+def _frames_from(container: Any, stream: Any, moment: float) -> Iterator[tuple[Any, float]]:
+    """Every frame and its time, starting at or before `moment`.
+
+    A backward seek is meant to land there and does not always: in an HEVC file it can stop at
+    the keyframe after. So the first frame is checked, and the seek repeated from further back.
+    """
+    base, first = float(stream.time_base), stream.start_time or 0
+    back = 0.0
+    while True:
+        target = moment - back
+        if target > 0 or back:
+            container.seek(first + max(int(target / base), 0), stream=stream, backward=True)
+        started = False
         for frame in container.decode(stream):
             if frame.pts is None:
                 continue
             now = (frame.pts - first) * base
-            while at < len(wanted) and wanted[at] <= now:
-                closer = before is not None and wanted[at] - before_time <= now - wanted[at]
-                place(at, *((before, before_time) if closer else (frame, now)))
-                at += 1
-            if at == len(wanted):
-                return
-            before, before_time = frame, now
-        if before is None:
-            raise ValueError(f"{path}: no frame could be decoded")
-        for rest in range(at, len(wanted)):
-            place(rest, before, before_time)
+            if not started and target > 0 and now > moment + 1e-6 * (1.0 + moment):
+                break
+            started = True
+            yield frame, now
+        if started or target <= 0:
+            return
+        back = back * 2 or 1.0

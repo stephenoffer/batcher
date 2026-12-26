@@ -57,7 +57,9 @@ def bounded_by_predicate(stat: ColumnStat, predicate: Expr) -> ColumnStat:
             lo = low
         if high is not None and high < hi:
             hi = high
-    if lo > hi or (lo == stat.min and hi == stat.max):
+    # Unchanged first: a reader may give bounds that can be compared for equality but not order,
+    # such as Arrow scalars, and no literal ever narrows those.
+    if (lo == stat.min and hi == stat.max) or lo > hi:
         return stat  # a contradiction is `_join_keys_range_disjoint`'s business, not a bound
     return dataclasses.replace(stat, min=lo, max=hi)
 

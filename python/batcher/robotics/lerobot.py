@@ -8,6 +8,7 @@ starts. Both read to the same relation here, one row per timestep.
 
 from __future__ import annotations
 
+import glob
 import json
 import string
 from collections.abc import Sequence
@@ -82,14 +83,22 @@ def read_lerobot(
     if wanted is not None and not wanted:
         raise PlanError("episodes is empty; pass None to read every episode")
 
+    # Episodes share files in version 3, so choosing some needs the column even when the caller
+    # did not ask for it.
+    chosen = options.get("columns")
+    hidden = packed and wanted is not None and chosen is not None and "episode_index" not in chosen
+    if hidden:
+        options["columns"] = [*chosen, "episode_index"]
     if packed or wanted is None:
-        steps = read.parquet(f"{root}/data/*/*.parquet", **options)
+        steps = read.parquet(f"{glob.escape(root)}/data/*/*.parquet", **options)
     else:
         # An episode is a file here, so the ones not asked for are never listed or opened.
         files = [f"{root}/" + info["data_path"].format(**_episode_fields(e, info)) for e in wanted]
         steps = read.parquet(files, **options)
     if wanted is not None and "episode_index" in steps.columns:
         steps = steps.filter(col("episode_index").is_in(wanted))
+    if hidden:
+        steps = steps.select(*chosen)
 
     if tasks and "task_index" in steps.columns and "task" not in steps.columns:
         names = from_pydict(_tasks(root, packed, storage))
@@ -100,7 +109,7 @@ def read_lerobot(
         layout = None
         if packed:
             shared = {} if storage is None else {"storage_options": storage}
-            layout = read.parquet(f"{root}/meta/episodes/*/*.parquet", **shared)
+            layout = read.parquet(f"{glob.escape(root)}/meta/episodes/*/*.parquet", **shared)
         steps = _with_cameras(steps, root, info, cameras, layout)
     return steps
 
@@ -164,7 +173,7 @@ def _with_cameras(
         if layout is not None:
             fields |= {"chunk_index": col(f"__chunk{i}"), "file_index": col(f"__file{i}")}
             at = col(f"__start{i}") + at
-        path = _formatted(f"{root}/" + info["video_path"], fields)
+        path = concat(lit(f"{root}/"), _formatted(info["video_path"], fields))
         columns[key] = struct(path=path, timestamp=at)
     return steps.with_columns(**columns).select(*keep, *(c for c in cameras if c not in keep))
 

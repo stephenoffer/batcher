@@ -246,3 +246,53 @@ def test_decoded_frames_reach_the_torch_loader(tmp_path):
         batch = next(iter(ds.sort("i").ml.iter_torch_batches(batch_size=8, device="cpu")))
         assert batch["cam"].dtype == torch.uint8
         assert tuple(batch["cam"].shape) == shape
+
+
+def test_a_seek_that_lands_late_is_retried_from_further_back(tmp_path):
+    av = pytest.importorskip("av")
+    if "libx265" not in av.codecs_available:
+        pytest.skip("this PyAV has no HEVC encoder")
+    path = str(tmp_path / "a.mp4")
+    numbers = np.arange(120)
+    with av.open(path, "w") as out:
+        stream = out.add_stream("libx265", rate=FPS)
+        codec = stream.codec_context
+        codec.width, codec.height, codec.pix_fmt, codec.gop_size = 64, 64, "yuv420p", 30
+        for i in numbers:
+            # The frame's number in binary, as eight black or white bars.
+            bars = np.repeat((i >> np.arange(8)) & 1, 8).astype(np.uint8) * 255
+            image = np.broadcast_to(bars[None, :, None], (64, 64, 3)).copy()
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    # One step at a time, so no earlier one has already carried the decoder past the seek. The
+    # tolerance is wide enough that a wrong frame would be returned rather than refused.
+    steps = _camera([(path, n / FPS) for n in numbers])
+    got, _ = _pixels(decode_frames(steps, "cam", size=(64, 64), batch_size=1, tolerance=5.0))
+    read = ((got[:, 32, 4::8, 0] > 127) << np.arange(8)).sum(axis=1)
+    assert read.tolist() == numbers.tolist()
+
+
+@pytest.mark.parametrize("method", ["standard", "quantile", "min_max"])
+@pytest.mark.parametrize("value", [0.1, 1e6 + 0.1, 0.0])
+def test_a_dimension_that_never_changes_is_not_blown_up(method, value):
+    pre = VectorScaler("x", method=method).fit(bt.from_pydict({"x": [[value]] * 30_000}))
+    assert (pre.center_["x"], pre.scale_["x"]) == ([value], [1.0])
+
+
+def test_a_vector_of_another_length_than_was_fitted_is_null():
+    pre = VectorScaler("x", method="min_max").fit(bt.from_pydict({"x": [[0.0, 0.0], [2.0, 2.0]]}))
+    out = pre.transform(bt.from_pydict({"x": [[1.0, 2.0, 99.0], [1.0], [1.0, 2.0]]}))
+    assert out.to_pydict() == {"x": [None, None, [0.0, 1.0]]}
+
+
+def test_a_null_reward_is_zero_and_a_null_value_is_not_hidden():
+    rows = {"episode_index": [0] * 4 + [1], "frame_index": [0, 1, 2, 3, 0]}
+    rows |= {"reward": [1.0, 1.0, None, 1.0, 1.0], "value": [0.0] * 5}
+    kwargs = {"gamma": 0.5, "lam": 1.0}
+    out = advantages(bt.from_pydict(rows), **kwargs).sort("episode_index", "frame_index")
+    assert out.to_pydict()["advantage"] == pytest.approx([1.625, 1.25, 0.5, 1.0, 1.0])
+    rows["value"] = [0.0, 0.0, None, 0.0, 0.0]
+    out = advantages(bt.from_pydict(rows), **kwargs).sort("episode_index", "frame_index")
+    assert out.to_pydict()["advantage"] == [None, None, None, 1.0, 1.0]

@@ -38,6 +38,12 @@ impl RosDecoder {
     pub fn new(type_name: &str, definition: &str, wire: Wire) -> Result<Self, RoboticsError> {
         let fields = match compile(type_name, definition, wire)? {
             Shape::Struct(fields) => fields,
+            // Published on its own rather than as a stamp inside a message, a time is a
+            // message with these two fields.
+            Shape::Time { .. } | Shape::Duration { .. } => vec![
+                ("sec".to_string(), Shape::Prim(Prim::I32)),
+                ("nanosec".to_string(), Shape::Prim(Prim::U32)),
+            ],
             // `std_msgs/Empty`: a signal that something happened, with nothing to decode.
             _ => Vec::new(),
         };
@@ -83,7 +89,7 @@ impl RosDecoder {
         let arrays = cols
             .into_iter()
             .zip(&self.fields)
-            .filter(|(_, (_, s))| *s != Shape::Empty)
+            .filter(|(_, (_, s))| !s.is_void())
             .map(|(c, _)| c.finish())
             .collect::<Result<Vec<_>, _>>()?;
         let options = arrow::array::RecordBatchOptions::new().with_row_count(Some(data.len()));
@@ -98,7 +104,7 @@ impl RosDecoder {
 fn arrow_fields(fields: &[(String, Shape)]) -> Fields {
     fields
         .iter()
-        .filter(|(_, s)| *s != Shape::Empty)
+        .filter(|(_, s)| !s.is_void())
         .map(|(n, s)| Field::new(n, arrow_type(s), true))
         .collect()
 }
@@ -429,7 +435,12 @@ impl Col {
             Self::Struct(cols, fields) => {
                 let arrays = cols
                     .into_iter()
-                    .filter(|c| !matches!(c, Self::Empty))
+                    // A struct whose fields hold nothing was left out of its parent's type.
+                    .filter(|c| match c {
+                        Self::Empty => false,
+                        Self::Struct(_, fields) => !fields.is_empty(),
+                        _ => true,
+                    })
                     .map(Self::finish)
                     .collect::<Result<Vec<_>, _>>()?;
                 Arc::new(StructArray::try_new(fields, arrays, None)?)
@@ -589,5 +600,39 @@ mod tests {
         let d = RosDecoder::new("a/T", "uint8 n\n", Wire::Cdr).unwrap();
         let got = d.decode(&LargeBinaryArray::from_iter_values([[0, 3, 0, 0, 42]]));
         assert!(got.is_err());
+    }
+
+    #[test]
+    fn a_time_published_on_its_own_keeps_its_value() {
+        for name in [
+            "builtin_interfaces/msg/Time",
+            "builtin_interfaces/msg/Duration",
+        ] {
+            let decoder = RosDecoder::new(name, "int32 sec\nuint32 nanosec\n", Wire::Cdr).unwrap();
+            let mut w = W(vec![0, 1, 0, 0], false);
+            w.u32(5).u32(6);
+            let out = decoder
+                .decode(&LargeBinaryArray::from_iter_values([w.0]))
+                .unwrap();
+            assert_eq!(out.schema().field(0).name(), "sec");
+            assert_eq!(out.column(0).as_primitive::<Int32Type>().value(0), 5);
+            assert_eq!(out.column(1).as_primitive::<UInt32Type>().value(0), 6);
+        }
+    }
+
+    #[test]
+    fn a_member_that_holds_nothing_is_skipped_and_the_next_one_still_reads() {
+        let text = "W w\nuint8 x\n====\nMSG: a/W\nE e\n====\nMSG: a/E\n";
+        for (wire, payload) in [
+            (Wire::Cdr, vec![0u8, 1, 0, 0, 0, 7]),
+            (Wire::Ros1, vec![7u8]),
+        ] {
+            let out = RosDecoder::new("a/T", text, wire)
+                .unwrap()
+                .decode(&LargeBinaryArray::from_iter_values([payload]))
+                .unwrap();
+            assert_eq!(out.num_columns(), 1);
+            assert_eq!(out.column(0).as_primitive::<UInt8Type>().value(0), 7);
+        }
     }
 }
