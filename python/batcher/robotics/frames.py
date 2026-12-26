@@ -82,7 +82,8 @@ def decode_frames(
 
     Raises:
         PlanError: If a camera is not a column of ``{path, timestamp}``, `size` is not positive, or
-            `window` is missing for a camera that is a list.
+            `window` is missing for a camera that is a list. Also while running, if a list does not
+            hold `window` moments, or a moment has no path or no timestamp.
         FormatError: While running, if a video has no frame close enough to a timestamp, or cannot
             say when its frames are shown.
 

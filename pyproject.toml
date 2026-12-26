@@ -309,6 +309,11 @@ dev = [
     "boto3>=1.34",
     "pillow>=10",
     "pytz",
+    # The video and robot-log suites (`video`, `mcap`, `ros2`) skip without these, which left
+    # the camera-frame and ROS 2 decoders untested in CI.
+    "av>=12",
+    "mcap>=1.1",
+    "mcap-ros2-support>=0.5",
 ]
 # Competitive benchmarking lineup: the single-node and multi-node engines Batcher is
 # measured against (`benchmarks/`). DuckDB/Polars are also the correctness oracles;
