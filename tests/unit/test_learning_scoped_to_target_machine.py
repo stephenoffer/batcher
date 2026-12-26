@@ -21,11 +21,13 @@ from __future__ import annotations
 import pytest
 
 from batcher._internal.hardware import fingerprint
+from batcher.carbonite.memory.learned import learned_memory_model
 from batcher.config import active_config
 from batcher.kyber.calibration import calibrate
 from batcher.kyber.cpu_shares import load_cpu_utilization
 from batcher.metadata import MetadataHub
 from batcher.metadata.backends.in_process import InProcessBackend
+from batcher.metadata.hardware_scope import planning_for
 from batcher.plan.feedback import OperatorFeedback, OpId
 
 pytestmark = pytest.mark.unit
@@ -49,6 +51,7 @@ def _hub(machine: str | None, *, kinds=("aggregate", "filter"), count=64) -> Met
                     kind=kind,
                     n_actual=1_000_000,
                     t_op_ms=900.0 if kind == "aggregate" else 9.0,
+                    cpu_ms=900.0 if kind == "aggregate" else 9.0,
                     m_peak_bytes=1 << 26,
                     selectivity=1.0,
                     batch_size=16_384,
@@ -61,6 +64,27 @@ def _hub(machine: str | None, *, kinds=("aggregate", "filter"), count=64) -> Met
                 )
             )
     return hub
+
+
+def test_the_memory_model_is_fitted_for_the_machine_planned_for():
+    """One hub serves the driver and the workers, and the fit was cached without saying which.
+
+    A single-node query that fitted the driver's (empty) model left it in the cache, and a
+    distributed query straight after sized the workers from it, having measured them already.
+    """
+    hub = _hub(_WORKER)
+    assert learned_memory_model(hub).bytes_per_row("aggregate") is None
+    with planning_for(_WORKER):
+        assert learned_memory_model(hub).bytes_per_row("aggregate") is not None
+    assert learned_memory_model(hub).bytes_per_row("aggregate") is None
+
+
+@pytest.mark.parametrize("fitted", [calibrate, load_cpu_utilization])
+def test_a_fit_that_names_no_machine_follows_the_scope(fitted):
+    hub = _hub(_WORKER)
+    here = fitted(hub)
+    with planning_for(_WORKER):
+        assert fitted(hub) == fitted(hub, hw_fingerprint=_WORKER) != here
 
 
 def test_a_workers_rows_are_invisible_under_the_drivers_key():

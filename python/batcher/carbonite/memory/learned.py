@@ -37,6 +37,7 @@ from batcher._internal.logging import note_suppressed
 from batcher._internal.mathx import blend, clamp_factor
 from batcher.config import Config, active_config
 from batcher.metadata import MetadataHub
+from batcher.metadata.hardware_scope import local_or_planned_fingerprint
 
 __all__ = ["LearnedMemoryModel", "learned_memory_model"]
 
@@ -558,6 +559,9 @@ def learned_memory_model(
         opt.cost_calibration_clamp,
         opt.row_bytes,
         opt.cardinality.unknown_rows,
+        # The fit reads one machine class's rows (`op_stats_by_kind`), so a model fitted for
+        # the driver must not answer for the workers a later run plans for.
+        local_or_planned_fingerprint(),
     )
     version = hub.version
     cached = _MODEL_CACHE.get(hub)

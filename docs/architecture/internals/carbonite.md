@@ -303,10 +303,10 @@ the other halves live in their own subsystems and are wired together by `api`:
   broadcast-byte and sort-merge-row thresholds (an OLS line crossover), learned
   build-side and partition priors, and whether partial pre-aggregation pays off. See
   {doc}`/architecture/internals/kyber`.
-- **`dist/adaptive_sizing`** tunes distributed scheduling: learned
-  UDF/inference actor-pool size, GPU batch caps, source partition count, per-task CPU
-  share, shuffle reducer fan-out, and straggler-speculation aggressiveness. Each one is
-  a pure scheduling knob under the mergeable algebra.
+- **`dist/adaptive_sizing`** tunes distributed scheduling: a source's partition count, the
+  CPU a UDF's map tasks reserve, and an aggregate's reducer count. Each is learned under
+  the source, UDF or plan it describes, and each is a pure scheduling knob under the
+  mergeable algebra.
 - **`api/tuning`** is the conductor half. It *activates* the read-side decisions
   each subsystem exposes and *records* the measured outcomes back, closing every
   feedback loop (join bandit, group-reduction, the shuffle window its receivers moved to) so the

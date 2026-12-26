@@ -5,8 +5,8 @@ the places where a true counter still becomes a false belief:
 
 * **Overlap.** The OS counts the process. Several queries at once must report, between them,
   the CPU the process used, and must say their readings are shared.
-* **Learning.** What `cpu_shares` and `learned_cpu_weight_factor` read back has to be the
-  utilization the run really had, not a figure fixed by the executor that ran it.
+* **Learning.** What `cpu_shares` reads back has to be the utilization the run really had, not a
+  figure fixed by the executor that ran it.
 * **Memory.** Usage has to come from the cgroup whose limit it is compared with.
 * **Self-throttling.** `carbonite.policies.cpu_budget` cuts fan-out when the machine is
   oversubscribed. On a box running nothing else, a run of busy queries must not count as
@@ -32,7 +32,6 @@ from batcher._internal.hardware import available_cpu_count, cgroup_v2_dirs, cpu_
 from batcher.carbonite.memory import probe
 from batcher.carbonite.policies.cpu_budget import reduced_core_budget
 from batcher.config import active_config
-from batcher.dist.adaptive_sizing import learned_cpu_weight_factor
 from batcher.kyber.cpu_shares import load_cpu_utilization
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -105,8 +104,7 @@ def check_learning(table) -> None:
         rows = hub.op_stats_by_kind().get(kind, [])[before:]
         learned = [r["cpu_utilization"] * r["threads"] for r in rows if r["cpu_utilization"] > 0]
         mean = sum(learned) / len(learned) if learned else 0.0
-        print(f"    {kind}: learned share {load_cpu_utilization(hub).get(kind)}", end="")
-        print(f", weight factor {learned_cpu_weight_factor(hub, kind)}")
+        print(f"    {kind}: learned share {load_cpu_utilization(hub).get(kind)}")
         _check(
             f"{kind} cores",
             # The process's figure averages in planning, so the engine's may exceed it a little.

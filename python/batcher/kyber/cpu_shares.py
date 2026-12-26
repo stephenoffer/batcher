@@ -47,6 +47,7 @@ from batcher._internal.logging import note_suppressed
 from batcher._internal.mathx import is_concentrated
 from batcher.config import Config, active_config
 from batcher.metadata import MetadataHub
+from batcher.metadata.hardware_scope import local_or_planned_fingerprint
 from batcher.plan.feedback import oversubscribed
 
 __all__ = ["class_ir_tag", "load_cpu_utilization", "recommend_num_cpus"]
@@ -140,7 +141,7 @@ def load_cpu_utilization(
     cached = _CPU_CACHE.get(hub)
     # The machine class is part of the cache key for the reason it is part of `calibrate`'s: one
     # hub serves different target hardware across a session, and these medians are per-machine.
-    key = (min_samples, hw_fingerprint or "")
+    key = (min_samples, hw_fingerprint or local_or_planned_fingerprint())
     if cached is not None and cached[1] == key and 0 <= version - cached[0] < _REFRESH_AFTER:
         return cached[2]
     # The previously learned map (if any) is the smoothing anchor: a refreshed median is

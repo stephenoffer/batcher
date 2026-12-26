@@ -2,14 +2,19 @@
 
 The `CostModel` coefficients ship as plain constants (`config.CostCoefficients`).
 Once a workload has run, Core has recorded per-operator `OperatorFeedback`
-(rows in/out, wall time) into the MetadataHub's `op_stats`. This module fits the
+(rows in/out, CPU time) into the MetadataHub's `op_stats`. This module fits the
 per-row coefficients from those measurements so the model reflects *this* engine on
 *this* hardware, closing the "calibrated from measured op_stats later" gap the cost
 model documents.
 
+**CPU time, never the operator's clock.** `t_op_ms` is a wall clock for a pipeline breaker and
+work summed over every worker for a streamed filter, projection or probe. Fitted from it on 64
+cores, a filter learned 5.0 (the clamp) on the streaming executor and 1.03 on the materializing
+one, for the same work. A row that carries no CPU reading is left out rather than mixed in.
+
 Method. Each operator family's dominant cost term is `coeff x basis(rows)` (e.g.
 filter ~ `filter_row x rows_in`, sort ~ `sort_row x n·log₂n`). Measurements are in
-milliseconds; coefficients are in abstract work units, so we anchor the two with a
+CPU milliseconds; coefficients are in abstract work units, so we anchor the two with a
 single global factor `k` (work units per ms) chosen to preserve the default model's
 overall scale — when reality matches the defaults, calibration is a no-op. `k` is the
 **median** sample's ratio of default work to measured time rather than the ratio of the
@@ -39,6 +44,7 @@ from batcher._internal.mathx import clamp_factor
 from batcher.config import Config, CostCoefficients, active_config
 from batcher.kyber.learning import is_material_change
 from batcher.metadata import MetadataHub
+from batcher.metadata.hardware_scope import local_or_planned_fingerprint
 
 __all__ = ["calibrate", "live_coefficients", "shrink"]
 
@@ -78,12 +84,16 @@ def live_coefficients(hub: MetadataHub | None) -> CostCoefficients | None:
 # signal); `hash_probe_row` from `hash_join`. The remaining coefficients (`output_row`,
 # `map_row`, `bytes_per_row`) have no clean single-family signal and keep their defaults.
 #
+# Nor has `scan`: over resident batches it hands on pointers, and over Parquet it decodes. Its
+# in-memory rows measured 0.004 ns each against 0.2-10 for every other family, and as part of
+# the shared anchor they moved all the others by about 3x.
+#
 # **A join fits BOTH of its coefficients, together, from the join family** — see
 # [`_fit_join_terms`]. This entry is the single-term fallback for when that regression is not
 # identifiable, and the reason the two-term form had to replace it is worth stating, because
 # the note that stood here argued the opposite.
 #
-# The single-term fit divides the whole operator's wall time — build *and* probe — by the
+# The single-term fit divides the whole operator's time — build *and* probe — by the
 # probe rows alone, so `hash_probe_row` silently absorbs the build. That was recorded as
 # harmless on the grounds that it is *uniform*: "every join is over-charged by the same term
 # — so join-order and build-side choices, which compare joins with joins, are largely
@@ -102,7 +112,6 @@ def live_coefficients(hub: MetadataHub | None) -> CostCoefficients | None:
 # one and takes it: **q9 goes from 555 ms to ~1,200 ms**, and q8 before it does the same. The
 # plan is otherwise identical; only that one orientation flips.
 _KIND_COEFF: dict[str, str] = {
-    "scan": "scan_row",
     "filter": "filter_row",
     "project": "project_row",
     "sort": "sort_row",
@@ -117,13 +126,13 @@ def _basis(kind: str, rows_in: float, rows_out: float) -> float:
     """The row multiplier of `kind`'s dominant cost term (matches `CostModel`)."""
     if kind == "sort":
         return rows_in * math.log2(max(2.0, rows_in))
-    if kind in ("scan", "project", "union"):
+    if kind in ("project", "union"):
         return rows_out
     return rows_in  # filter, distinct, aggregate, hash_join
 
 
 def _samples(rows: list[dict]) -> list[tuple[float, float, float, float]]:
-    """Usable `(rows_in, rows_out, t_op_ms, expr_factor)` tuples.
+    """Usable `(rows_in, rows_out, cpu_ms, expr_factor)` tuples.
 
     The input-bound families (filter/distinct/aggregate/hash_join) fit against
     *input* rows, so an accurate `rows_in` is load-bearing: fitting a selective
@@ -151,7 +160,7 @@ def _samples(rows: list[dict]) -> list[tuple[float, float, float, float]]:
         else:
             sel = float(r.get("selectivity", 0.0) or 0.0)
             rin = rout / sel if sel > 0.0 else rout
-        t = float(r.get("t_op_ms", 0.0))
+        t = float(r.get("cpu_ms") or 0.0)
         factor = float(r.get("expr_factor") or 1.0)
         if t > 0.0 and (rin > 0.0 or rout > 0.0) and factor > 0.0:
             # A *measured* zero output is real — a fully-selective filter genuinely emitted
@@ -200,7 +209,7 @@ def calibrate(
         defaults,
         cfg.optimizer.cost_calibration_min_samples,
         cfg.optimizer.cost_calibration_clamp,
-        hw_fingerprint or "",
+        hw_fingerprint or local_or_planned_fingerprint(),
     )
     # `learning_smoothing_alpha` is deliberately *not* in the fingerprint: neither
     # `_calibrate` nor `_measured_jit_speedup` reads it, so including it only forced a
@@ -391,10 +400,9 @@ def _hold_build_above_probe(coeffs: CostCoefficients) -> CostCoefficients:
     fit a higher ratio, and does — 4x to 6x is typical here.
 
     Nothing in the measurements can identify the ratio downward, which is why the floor is
-    not merely prudent. `t_op_ms` for a **fused** join is a pipeline segment's time — the
-    scan and filter feeding the probe are pulled through it — so the residual the regression
-    minimizes is not a function of the two row counts it regresses on. The scale survives
-    that (it is one number over the family); the ratio does not.
+    not merely prudent. A join's CPU also covers what its row counts do not: the width of the
+    columns it emits, and how far its table outgrows the cache. The scale survives that (it is
+    one number over the family); the ratio does not.
 
     The fits can nonetheless produce an inversion, and when they do the consequence is not a
     mildly wrong cost, it is a wrong *plan*: the build-side rule keeps the current
@@ -405,9 +413,8 @@ def _hold_build_above_probe(coeffs: CostCoefficients) -> CostCoefficients:
 
     Two things can invert it. The single-term path fits the two coefficients from *different*
     families (`aggregate` and `hash_join`), so nothing relates them. And the two-term
-    regression, which does relate them, reads `t_op_ms` for a **fused** join — a pipeline
-    segment whose scan and filter time is attributed to the join that pulls it — so its
-    residual is not purely a function of the two row counts it regresses on. Clamping here
+    regression, which does relate them, sees costs that are not a function of the two row
+    counts it regresses on. Clamping here
     costs nothing when the data is well behaved (the fit routinely lands at 3-10x, well above
     the floor) and removes the failure mode when it is not.
 
@@ -437,7 +444,7 @@ def _join_samples(rows: list[dict]) -> list[tuple[float, float, float]]:
     either — an older record, or a join that reported no build — is dropped rather than
     guessed at, since a guessed basis is what the two-term fit exists to stop relying on.
 
-    `work_units` is `t_op_ms / expr_factor`: the operator's time with the cost of the
+    `work_units` is `cpu_ms / expr_factor`: the operator's CPU time with the cost of the
     expressions it evaluated divided out, exactly as [`_samples`] does, so the coefficient
     measures the engine's per-row overhead rather than the workload's expressions.
     """
@@ -445,7 +452,7 @@ def _join_samples(rows: list[dict]) -> list[tuple[float, float, float]]:
     for r in rows:
         build = float(r.get("n_build") or r.get("rows_build") or 0.0)
         probe = float(r.get("n_input") or r.get("rows_in") or 0.0)
-        t = float(r.get("t_op_ms", 0.0))
+        t = float(r.get("cpu_ms") or 0.0)
         factor = float(r.get("expr_factor") or 1.0)
         usable = build > 0.0 and probe > 0.0 and t > 0.0 and factor > 0.0
         if usable and build + probe >= _JOIN_FIT_MIN_ROWS:
@@ -604,7 +611,7 @@ def _measured_jit_speedup(
 
     The engine tags every operator with the tier that ran its per-row work
     (`op_stats.backend`: `"jit"`, `"interp"`, or `"interp+jit"`) — measured metadata that
-    nothing consumed before. Dividing an operator's wall time by its row basis *and* its
+    nothing consumed before. Dividing an operator's CPU time by its row basis *and* its
     `expr_factor` leaves a per-row residual that, if the cost model were perfect, would be
     the same constant in both tiers. It is not, and the ratio of the two residuals is the
     factor by which the model misprices compiled work relative to interpreted work.
