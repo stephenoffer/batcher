@@ -124,6 +124,51 @@ pub(crate) fn filter_batch_jit(
     )?)
 }
 
+/// The columns `group_keys` and `aggregates` read, by name; names may repeat.
+pub(crate) fn read_columns<'a>(
+    group_keys: &'a [ProjectionItem],
+    aggregates: &'a [AggregateItem],
+) -> Vec<&'a str> {
+    let mut read = Vec::new();
+    for key in group_keys {
+        key.expr.collect_columns(&mut read);
+    }
+    for a in aggregates {
+        let ordering = a.order_by.iter().map(|k| &k.expr);
+        for e in a.input.iter().chain(&a.input2).chain(ordering) {
+            e.collect_columns(&mut read);
+        }
+    }
+    read
+}
+
+/// `batch` with only the columns `read` names, in `batch`'s own order; `batch` whole when `read`
+/// names none of them, so a bare `count(*)` keeps a batch that carries its row count.
+pub(crate) fn narrow(batch: &RecordBatch, read: &[&str]) -> Result<RecordBatch, InterpError> {
+    let schema = batch.schema();
+    let keep: Vec<usize> = (0..schema.fields().len())
+        .filter(|&i| read.contains(&schema.field(i).name().as_str()))
+        .collect();
+    if keep.is_empty() || keep.len() == schema.fields().len() {
+        return Ok(batch.clone());
+    }
+    Ok(batch.project(&keep)?)
+}
+
+/// `morsel`'s rows `keep` selects, with only the columns in `read` ([`narrow`]).
+///
+/// A gather copies every column it keeps, and the columns only a predicate reads -- a
+/// `drop_nulls` subset, a string a filter compares -- are often ones the aggregate never does.
+/// `drop_nulls(["l_discount", "l_shipmode"])` under a global `count`/`sum` spent most of its
+/// profile gathering `l_shipmode`'s strings for nothing to read.
+pub(crate) fn gather_read(
+    morsel: &RecordBatch,
+    keep: &BooleanArray,
+    read: &[&str],
+) -> Result<RecordBatch, InterpError> {
+    Ok(filter_record_batch(&narrow(morsel, read)?, keep)?)
+}
+
 /// The keep mask [`filter_batch_jit`] gathers by — what a stacked filter needs *before* the
 /// gather, so the next filter's mask can be ANDed onto it and the rows gathered once.
 ///

@@ -351,7 +351,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | module | lines | what it is |
 |---|---|---|
 | `autoconfig.py` | 205 | Zero-config resolution: sense the machine once, and pin it for the query's scope. |
-| `chunked.py` | 585 | Run a scan-heavy plan with its largest input streamed into the engine, not read up front. |
+| `chunked.py` | 601 | Run a scan-heavy plan with its largest input streamed into the engine, not read up front. |
 | `chunked_sideways.py` | 661 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
 | `fast_path.py` | 263 | The small-query fast path: Kyber and the engine, and nothing else. |
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
@@ -1028,7 +1028,7 @@ Per-operator distributed executor implementations.
 | `distinct.py` | 197 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 234 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3564 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `map.py` | 3572 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 661 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 705 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
@@ -3333,7 +3333,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/joins.rs` | 699 | Join per-batch primitives: equi (`join_batches`) and ASOF (`asof_join_batches`). |
 | `ops/materialize.rs` | 305 | Concatenating morsels back into one batch — the first step of every pipeline breaker (sort / join / asof / window). |
 | `ops/mixed_spill.rs` | 267 | Bounded out-of-core aggregation for a *mix* of value-list and constant-state aggregates in one `GROUP BY`. |
-| `ops/mod.rs` | 1954 | Per-batch / per-side operator primitives shared by the sequential reference executor (`crate::execute`) and the parallel executor (`crate::par`). |
+| `ops/mod.rs` | 1999 | Per-batch / per-side operator primitives shared by the sequential reference executor (`crate::execute`) and the parallel executor (`crate::par`). |
 | `ops/morsel.rs` | 486 | Morselization: splitting input batches into row- **and** byte-bounded morsels for the parallel scheduler. |
 | `ops/project_field.rs` | 128 | Output-field construction for [`super::project_batch_jit`]. |
 | `ops/quantile_spill/histogram.rs` | 219 | Bounded out-of-core `histogram(value)` — the `Map<value, count>` member of the value-list aggregate family (`super`), split out so the parent module stays within the file-size budget. |
@@ -3347,25 +3347,25 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/sample_sort/lowcard.rs` | 197 | Rank-routing for a **single low-cardinality string sort key**. |
 | `ops/sample_sort/mod.rs` | 772 | Single-node parallel full sort by **sample-sort**. |
 | `ops/window_stream.rs` | 687 | Bounded-memory window execution for a partition that does not fit the envelope. |
-| `par.rs` | 3792 | The multi-core executor. |
+| `par.rs` | 3816 | The multi-core executor. |
 | `rusage.rs` | 197 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
 | `stream/breaker.rs` | 640 | The breakers: operators that must see all of their input before they can emit any output. |
 | `stream/builds.rs` | 785 | Preparing a hash join's build side once, for every worker that will probe it. |
 | `stream/chunked/dictionary_keys.rs` | 83 | Which columns of a scan a reader may hand over dictionary-encoded. |
 | `stream/chunked/drive.rs` | 166 | The chunk-driven entry points: [`execute_chunked`] and its metered twin. |
-| `stream/chunked/mod.rs` | 778 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
+| `stream/chunked/mod.rs` | 743 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
 | `stream/chunked/orient.rs` | 151 | Put the driving scan on the probe spine, and map the metrics of the re-oriented plan back. |
-| `stream/chunked/partial.rs` | 100 | The map side of a distributed aggregate, with the workers reading their own units. |
-| `stream/chunked/schedule.rs` | 50 | Run a batch of uneven tasks across the current pool, the heaviest first, results in order. |
+| `stream/chunked/partial.rs` | 101 | The map side of a distributed aggregate, with the workers reading their own units. |
+| `stream/chunked/schedule.rs` | 150 | Run a batch of uneven tasks across the current pool, the heaviest first, results in order, and cut a lazily read relation's units into the ranges the workers… |
 | `stream/chunked/top_n.rs` | 182 | A top-N over the driving scan, materialized late: sort the narrow columns, fetch the winners. |
-| `stream/chunked/units.rs` | 91 | The driving relation as a sequence of units read on demand by the workers that scan it. |
+| `stream/chunked/units.rs` | 98 | The driving relation as a sequence of units read on demand by the workers that scan it. |
 | `stream/fanout.rs` | 76 | Slicing the input of a row-*multiplying* pipeline operator, so its output stays morsel-scale. |
-| `stream/folds.rs` | 794 | The mergeable folds a streaming breaker reduces its input with. |
+| `stream/folds.rs` | 780 | The mergeable folds a streaming breaker reduces its input with. |
 | `stream/meter.rs` | 592 | Per-operator metrics for the streaming executor. |
-| `stream/mod.rs` | 773 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
+| `stream/mod.rs` | 777 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
 | `stream/order.rs` | 103 | Whether anything above a stream stage can observe the *order* of its output rows. |
-| `stream/parallel.rs` | 1800 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
+| `stream/parallel.rs` | 1986 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
 | `stream/pipeline.rs` | 359 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
 | `stream/runtime_filter/choice.rs` | 162 | Which column of a composite join key its runtime filter tests. |
@@ -3391,9 +3391,9 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/distinct_on.rs` | 321 | `DISTINCT ON` — keep one whole row per distinct key, mergeably. |
 | `agg/fused.rs` | 747 | Fused multi-aggregate accumulation — read `group_ids` once for all simple scalar aggregates instead of once per aggregate. |
 | `agg/group/assign.rs` | 1766 | Assign each row of a batch a dense group id — the per-morsel hot path of every hash aggregate, `DISTINCT`, and partitioned window. |
-| `agg/group/codes.rs` | 70 | Group a dictionary-typed key on its codes, and report its groups by value. |
+| `agg/group/codes.rs` | 164 | Group a dictionary-typed key on its codes, and report its groups by value. |
 | `agg/group/combine.rs` | 700 | Parallel hash-radix `combine` regroup for a high-cardinality aggregate. |
-| `agg/group/hash.rs` | 461 | Hashing a set of group-key columns to the `u64` the radix combine buckets on. |
+| `agg/group/hash.rs` | 492 | Hashing a set of group-key columns to the `u64` the radix combine buckets on. |
 | `agg/group/mod.rs` | 37 | Group-key assignment and the parallel `combine` regroup. |
 | `agg/group/runs.rs` | 372 | Group assignment for a key whose equal values arrive in runs — sorted, or clustered in no order. |
 | `agg/group/short_key.rs` | 199 | Short byte-string keys (≤ 7 bytes) as one `u64` each, and the small table that groups them. |
@@ -3417,7 +3417,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `gather/mod.rs` | 768 | Column gather (`take`) and multi-array `concat`, with fast paths for variable-length **byte** columns: `Utf8`, `LargeUtf8`, `Binary` and `LargeBinary`. |
 | `gather/spans.rs` | 136 | Copying a sequence of source byte spans into one output buffer, as few copies as possible. |
 | `join/asof.rs` | 603 | ASOF (nearest-match) join: each left row matched to the right row whose `on` key is nearest in a direction within its `by` group. |
-| `join/build.rs` | 237 | Parallel hash-table build — shard the heads by hash so every core builds at once. |
+| `join/build.rs` | 248 | Parallel hash-table build — shard the heads by hash so every core builds at once. |
 | `join/dense.rs` | 487 | Dense direct-map join heads — a perfect hash for a small-range integer build key. |
 | `join/key_bits.rs` | 145 | Exact key-range membership bitmap — the probe pre-filter for a mid-range `Int64` build key. |
 | `join/key_filter.rs` | 506 | The build side's key set, digested into a filter the probe side applies *before* the join. |

@@ -523,7 +523,7 @@ pub(crate) fn fold_partials(
     let mut asked = false;
     let mut chunk: Vec<RecordBatch> = Vec::new();
     let mut chunk_rows = 0usize;
-    let read = read_columns(group_keys, aggregates);
+    let read = ops::read_columns(group_keys, aggregates);
 
     for item in input {
         let (morsel, keep) = item?;
@@ -538,7 +538,7 @@ pub(crate) fn fold_partials(
         // A morsel a filter left ungathered (`pipeline::masked_stream`) is aggregated through its
         // mask where that is a partial over some groups; a chunk, and a global aggregate, gather.
         let (morsel, keep) = match keep {
-            Some(keep) if group_keys.is_empty() => (gather_read(&morsel, &keep, &read)?, None),
+            Some(keep) if group_keys.is_empty() => (ops::gather_read(&morsel, &keep, &read)?, None),
             Some(keep) if unit == Unit::Chunk => (filter_record_batch(&morsel, &keep)?, None),
             other => (morsel, other),
         };
@@ -582,6 +582,8 @@ pub(crate) fn fold_partials(
                 first = Some((rows, kept_rows(&partial)));
                 if chunk_would_reduce(&partial, rows) {
                     unit = Unit::Chunk;
+                } else {
+                    non_reducing = !round_would_reduce(rows, kept_rows(&partial));
                 }
             }
             partials.push(partial);
@@ -621,44 +623,28 @@ pub(crate) fn fold_partials(
     Ok((vec![agg::combine(&partials, &funcs)?], rows_in))
 }
 
-/// The columns `group_keys` and `aggregates` read, by name; names may repeat.
-fn read_columns<'a>(
-    group_keys: &'a [bc_ir::ProjectionItem],
-    aggregates: &'a [bc_ir::AggregateItem],
-) -> Vec<&'a str> {
-    let mut read = Vec::new();
-    for key in group_keys {
-        key.expr.collect_columns(&mut read);
-    }
-    for a in aggregates {
-        let ordering = a.order_by.iter().map(|k| &k.expr);
-        for e in a.input.iter().chain(&a.input2).chain(ordering) {
-            e.collect_columns(&mut read);
-        }
-    }
-    read
-}
-
-/// `morsel`'s rows `keep` selects, with only the columns in `read`.
+/// Live rows a first morsel must hold before [`round_would_reduce`] trusts what it kept.
 ///
-/// A gather copies every column it keeps, and the columns only a predicate reads -- a
-/// `drop_nulls` subset, a string a filter compares -- are often ones the aggregate never does.
-/// `drop_nulls(["l_discount", "l_shipmode"])` under a global `count`/`sum` spent most of its
-/// profile gathering `l_shipmode`'s strings for nothing to read. With nothing to narrow to
-/// (a bare `count(*)`) every column is kept, so the batch still carries its row count.
-fn gather_read(
-    morsel: &RecordBatch,
-    keep: &BooleanArray,
-    read: &[&str],
-) -> Result<RecordBatch, InterpError> {
-    let schema = morsel.schema();
-    let narrow: Vec<usize> = (0..schema.fields().len())
-        .filter(|&i| read.contains(&schema.field(i).name().as_str()))
-        .collect();
-    if narrow.is_empty() {
-        return Ok(filter_record_batch(morsel, keep)?);
-    }
-    Ok(filter_record_batch(&morsel.project(&narrow)?, keep)?)
+/// Below this a morsel says little about the key's domain: five rows in five groups fit a
+/// hundred-group key as well as a unique one, and skipping the fold on a key that does reduce
+/// lets a shard's state grow with its input.
+const ROUND_SAMPLE_MIN_ROWS: usize = 256;
+
+/// Whether a fold of [`AGG_FOLD_EVERY`] partials like the first would keep under half of their
+/// rows: the question that fold otherwise answers only by paying for it.
+///
+/// The measurement stays authoritative wherever this is unsure. A small first morsel, or one
+/// that already reduces, says yes, and the fold then measures as it always did. Only a sample
+/// large enough to project from, projecting that the round would not halve, skips the fold, and
+/// that is the verdict the fold itself reaches after a merge of thirty-two partials: TPC-H sf10
+/// q15 folded 32 morsels of ~600 rows over 100,000 suppliers, kept 92% of them, and paid
+/// 1.5-2 ms per shard to learn it.
+fn round_would_reduce(rows: usize, kept: usize) -> bool {
+    rows < ROUND_SAMPLE_MIN_ROWS
+        || shard_would_reduce(
+            Some((rows, kept)),
+            rows.saturating_mul(AGG_FOLD_EVERY) as u64,
+        )
 }
 
 /// Whether merging a shard's partials is worth a pass: whether a key whose first morsel kept
@@ -985,7 +971,7 @@ mod fold_unit_tests {
         ])
         .unwrap();
         let keep = BooleanArray::from(vec![true, false, true]);
-        let got = gather_read(&batch, &keep, &["c", "a", "c"]).unwrap();
+        let got = crate::ops::gather_read(&batch, &keep, &["c", "a", "c"]).unwrap();
         let names: Vec<String> = got
             .schema()
             .fields()
@@ -994,7 +980,7 @@ mod fold_unit_tests {
             .collect();
         assert_eq!(names, ["a", "c"]);
         assert_eq!(rows_of(&[got]), ["1|7", "3|9"]);
-        let all = gather_read(&batch, &keep, &[]).unwrap();
+        let all = crate::ops::gather_read(&batch, &keep, &[]).unwrap();
         assert_eq!((all.num_columns(), all.num_rows()), (3, 2));
     }
 
@@ -1275,6 +1261,55 @@ mod fold_unit_tests {
         assert!(
             chunk_would_reduce(&mid, rows),
             "but a chunk of them reduces"
+        );
+    }
+
+    /// A round that projects no halving is not folded just to measure that, and one that does
+    /// reduce still is. Asserted on the partials the fold hands back, because the merge it skips
+    /// is invisible in the result: forty morsels of a unique key come back as forty partials,
+    /// where folding the first thirty-two returned nine.
+    #[test]
+    fn a_round_that_cannot_halve_is_not_folded() {
+        let fold = |morsels: usize, rows: usize, groups: usize| -> usize {
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("k", DataType::Int64, false),
+                Field::new("v", DataType::Int64, false),
+            ]));
+            let batches: Vec<RecordBatch> = (0..morsels)
+                .map(|m| {
+                    let at = m * rows..(m + 1) * rows;
+                    let k = Int64Array::from_iter_values(at.clone().map(|i| (i % groups) as i64));
+                    let v = Int64Array::from_iter_values(at.map(|i| i as i64));
+                    RecordBatch::try_new(schema.clone(), vec![Arc::new(k), Arc::new(v)]).unwrap()
+                })
+                .collect();
+            let input: MaskedMorsels<'_> = Box::new(batches.into_iter().map(|b| Ok((b, None))));
+            let RelOp::Aggregate {
+                group_keys,
+                aggregates,
+                ..
+            } = group_by_k_sum_v()
+            else {
+                unreachable!("an aggregate")
+            };
+            let jit = std::sync::OnceLock::new();
+            let (partials, rows_in) = fold_partials(input, &group_keys, &aggregates, &jit).unwrap();
+            assert_eq!(rows_in, (morsels * rows) as u64);
+            partials.len()
+        };
+        assert_eq!(fold(40, 1_000, usize::MAX), 40, "a unique key: no fold");
+        assert_eq!(fold(40, 1_000, 10), 1, "ten groups: folded, then merged");
+        assert!(
+            !round_would_reduce(600, 598),
+            "q15's shape projects no halving"
+        );
+        assert!(
+            round_would_reduce(600, 400),
+            "a few hundred groups halve over a round"
+        );
+        assert!(
+            round_would_reduce(5, 5),
+            "five rows say nothing of the domain"
         );
     }
 }

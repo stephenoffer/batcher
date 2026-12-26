@@ -3,7 +3,7 @@
   "dir-allow": 9,
   "noqa": 255,
   "noqa-ARG002": 108,
-  "pragma-no-cover": 223,
+  "pragma-no-cover": 222,
   "production-assert": 16,
   "structure-allow": 36,
   "type-ignore": 155

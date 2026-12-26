@@ -77,6 +77,13 @@ pub trait UnitSource: Sync {
         let _ = locators;
         Err(InterpError::NotChunkable)
     }
+
+    /// Whether [`UnitSource::read_keyed`] may drop rows its keys refute, which makes the scan's
+    /// row count something other than the relation's. A source that never does reports the
+    /// whole relation, so its scan is not marked as runtime-filtered.
+    fn drops_refuted_rows(&self) -> bool {
+        true
+    }
 }
 
 /// The column a [narrowed](UnitSource::narrowed) source appends: a `UInt64` naming each row.

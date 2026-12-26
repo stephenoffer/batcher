@@ -8,6 +8,7 @@ lease is what stops the fleet from giving back the cores those tasks need.
 
 from __future__ import annotations
 
+import importlib
 import sys
 
 import pytest
@@ -30,6 +31,8 @@ def _raises(exc: BaseException):
 
 @pytest.fixture
 def fake_ray(monkeypatch):
+    # Its actor class is declared at import with the real `ray.remote`, which the fake lacks.
+    importlib.import_module("batcher.dist.flight_worker")
     install_fake_ray(monkeypatch)
     ray = sys.modules["ray"]
 
