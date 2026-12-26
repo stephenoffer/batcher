@@ -18,7 +18,7 @@ images = decode_frames(steps, cameras, size=(224, 224))
 
 Decoding needs PyAV, which the `video` extra installs. It runs on the CPU, so on a cluster this stage can use machines without GPUs while training holds the ones that have them.
 
-A video file is opened once for a run of neighbouring steps rather than once per step. That works best while the steps of an episode are still together. Shuffle the episodes, or shuffle in the loader after decoding, instead of shuffling every row first.
+A video file is opened once for a run of neighbouring steps rather than once per step. That works best while the steps of an episode are still together. Shuffle the episodes, or shuffle in the loader after decoding, instead of shuffling every row first. In episode order it decodes 2.4x to 4.5x faster than a PyAV thread per core, and fully shuffled it is about level. {doc}`/benchmarks/results/multimodal-ingest` has the runs.
 
 The frame you get is the one nearest the timestamp. If the nearest one is more than half a frame away, the query fails and names the file, because a video that has drifted from its states would otherwise train the policy on mismatched pairs.
 

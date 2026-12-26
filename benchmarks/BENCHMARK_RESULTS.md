@@ -32452,6 +32452,26 @@ Batcher one: on DuckDB 1.5.5, `row_number() ... <= 2` over a float order key hol
 wrong rows for ~25 of 5,000 partitions (for one, -26 and NaN where the two smallest values are -90
 and -77); Batcher's answer matched a ground truth computed in the test.
 
+### Camera frames: grouping a batch's steps by video file
+
+`benchmarks/scenarios/robotics/camera_frames.py --episodes 64`, twice at `--gop 30` and twice at
+`--gop 2`, on Anyscale `single64` (Xeon Platinum 8375C, 45 usable cores, release engine), commit
+`5c78b347`, job `prodjob_lsft1wk4zpv396kkuuviyp9lpw`. 9,600 steps from 64 H.264 clips of 640x480,
+resized to 224x224, best of three. The pixels of all three engines are equal before a time prints.
+
+| order | keyframe every | Batcher | PyAV, a thread per core | PyAV, one step at a time |
+|---|---:|---:|---:|---:|
+| in order | 30 | **3,886 / 3,889 ms** | 17,605 / 17,555 ms | 123,153 / 128,292 ms |
+| in order | 2 | **3,704 / 3,678 ms** | 9,008 / 8,991 ms | 77,163 / 80,210 ms |
+| shuffled | 30 | **15,024 / 15,013 ms** | 17,587 / 17,611 ms | 122,048 / 129,074 ms |
+| shuffled | 2 | 9,594 / 9,606 ms | **8,957 / 8,965 ms** | 77,083 / 80,886 ms |
+
+The last row is a loss, by 7%: a batch of shuffled steps has about eight in each file, and a seek
+costs almost nothing when every other frame is a keyframe, so there is little to share. Before
+`decode_frames` read the keyframe index it lost that row by 27%. Limiting each file to one decoder
+thread was tried and dropped: it slowed Batcher by about 1.2x, and the PyAV pool by 3x, which would
+have flattered the comparison.
+
 ### Robot logs: the nearest ASOF, many small `row_number` partitions, and lists of numbers
 
 `benchmarks/scenarios/robotics/robot_log.py --messages 1000000 --rows 20000000 --runs 5`, twice per

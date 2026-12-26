@@ -69,6 +69,19 @@ Turning a robot log into training data takes four steps, and each is measured ag
 
 Two things about the comparison matter when you read it. The `mcap` and `mcap_ros2` libraries run on one core and return Python objects, while Batcher uses every core and returns Arrow columns, so those rows compare what you would run, not one core with another. DuckDB has no nearest-match join, so its alignment is two joins, one in each direction, and Batcher and Polars each run one.
 
+## Camera frames for a policy
+
+A training step needs one frame per camera out of the middle of a video. The usual dataset class opens the file, seeks and decodes for every step. {py:func}`decode_frames <batcher.robotics.decode_frames>` groups the steps of a batch by file instead. This decodes 9,600 steps from 64 H.264 clips of 640x480, resized to 224x224, on the same kind of node. Every engine uses PyAV and returns identical pixels. The PyAV column runs the one-step function on a thread per core (2026-12-26, best of three in each of two runs):
+
+| Steps arrive | Keyframe every | Batcher | PyAV, a thread per core | Result |
+|---|---:|---:|---:|---:|
+| In episode order | 30 frames | **2,469 to 2,471 frames/s** | 545 to 547 | **4.5x** faster |
+| In episode order | 2 frames | **2,592 to 2,610 frames/s** | 1,066 to 1,068 | **2.4x** faster |
+| Shuffled | 30 frames | **639 frames/s** | 545 to 546 | **1.2x** faster |
+| Shuffled | 2 frames | 999 to 1,001 frames/s | **1,071 to 1,072** | 7% slower |
+
+The gain comes from neighbouring steps sharing one pass through a file, so shuffling every row beforehand gives it away. Shuffle the episodes, or use the loader's shuffle buffer after decoding.
+
 ## What makes the image path fast
 
 Image ingest went from about 350 img/s to 5,693 img/s through five engine changes, each of which applies beyond images:
@@ -91,6 +104,8 @@ python benchmarks/scenarios/image_decode.py --suite curate
 python benchmarks/scenarios/point_cloud_load.py
 python benchmarks/scenarios/audio_decode.py
 python benchmarks/scenarios/robotics/robot_log.py --messages 1000000 --rows 20000000 --runs 5
+python benchmarks/scenarios/robotics/camera_frames.py --episodes 64
+python benchmarks/scenarios/robotics/camera_frames.py --episodes 64 --gop 2
 python benchmarks/cluster/gpu_audio.py
 python benchmarks/cluster/gpu_video.py
 ```
@@ -101,6 +116,7 @@ python benchmarks/cluster/gpu_video.py
 - {doc}`/benchmarks/comparisons/vs-daft`: the engine the image pipeline is measured against.
 - {doc}`/ml/preparing/multimodal/index`: how to write these pipelines.
 - {doc}`/user-guide/analyze/domains/robot-learning`: the robot-log steps, from reading a log to training on it.
+- {doc}`/user-guide/analyze/domains/robot-policies`: decoding camera frames and training on them.
 - {doc}`/architecture/deep-dives/memory/tensor-columns`: the `fixed_shape_tensor` representation the image reader emits.
 - {doc}`/architecture/deep-dives/operators/morsel-parallelism`: how the executor sizes its thread pool.
 - {doc}`/user-guide/transform/columns/udfs`: the cost of the Python boundary, and how to avoid paying it.
