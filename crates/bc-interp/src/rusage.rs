@@ -96,6 +96,26 @@ pub(crate) fn cpu_ns() -> u64 {
     rusage_sample().cpu_ns
 }
 
+/// CPU time the calling thread has used, in nanoseconds; `0` off unix.
+#[cfg(unix)]
+pub(crate) fn thread_cpu_ns() -> u64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` only writes the `timespec` it is handed, which outlives the call.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    if rc != 0 {
+        return 0;
+    }
+    (t.tv_sec as u64) * 1_000_000_000 + t.tv_nsec as u64
+}
+
+#[cfg(not(unix))]
+pub(crate) fn thread_cpu_ns() -> u64 {
+    0
+}
+
 #[cfg(unix)]
 fn rusage_sample() -> ResourceSample {
     use std::mem::MaybeUninit;

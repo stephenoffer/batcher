@@ -1252,6 +1252,10 @@ impl UnitSource for Pieces {
     fn drops_refuted_rows(&self) -> bool {
         false
     }
+
+    fn may_wait(&self) -> bool {
+        false
+    }
 }
 
 /// Pieces per worker that [`interleaved_shards`] cuts a relation into, before dealing them out.

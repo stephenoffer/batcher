@@ -189,7 +189,10 @@ def stream_probe_join(
     # projection over one chunk, and feeding a per-chunk scan to a per-kind cost calibration
     # teaches it a shape no query runs — the same reason `_run` is kept off the sampling
     # passes.
-    from batcher.dist.executors.ray_runtime.metering import execute_metered
+    from batcher.dist.executors.ray_runtime.metering import (
+        execute_aggregated_metered,
+        execute_metered,
+    )
 
     # The *input* is streamed a chunk at a time; the un-fused branch's **output** is not —
     # `out` holds every joined batch this split produces. So the docstring's "one chunk plus
@@ -219,12 +222,13 @@ def stream_probe_join(
         if not any(b.num_rows for b in probe_rows):
             continue
         if gk is not None:
-            partial = nat.execute_plan_aggregated(
+            partial, metrics_json = execute_aggregated_metered(
                 join_ir, [probe_rows, build_side], gk, aj, engine_config, False
             )
-            if partial is not None:
-                out.append(partial)
-                held = _charge(held, budget, [partial])
+            if on_metrics is not None:
+                on_metrics(metrics_json)
+            out.append(partial)
+            held = _charge(held, budget, [partial])
             continue
         if on_metrics is None:
             joined = nat.execute_plan(join_ir, [probe_rows, build_side], engine_config)

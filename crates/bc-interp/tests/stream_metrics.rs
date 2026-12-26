@@ -16,7 +16,10 @@
 
 use arrow::array::{ArrayRef, Int64Array};
 use arrow::record_batch::RecordBatch;
-use bc_interp::{execute_metered, execute_streaming_metered, execute_streaming_parallel_metered};
+use bc_interp::{
+    execute_metered, execute_streaming_metered, execute_streaming_parallel_metered,
+    execute_units_metered, ExecOptions, InterpError, UnitSource,
+};
 use bc_ir::RelOp;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -354,4 +357,51 @@ fn a_small_breaker_still_reports_its_cpu() {
         assert!(agg.cpu_ns > 0, "a breaker that ran reported no CPU");
         assert!(agg.cpu_ns <= agg.elapsed_ns * u64::from(agg.threads));
     }
+}
+
+/// A relation whose units take a while to arrive, as they do from an object store.
+struct Slow(Vec<RecordBatch>);
+
+const FETCH: std::time::Duration = std::time::Duration::from_millis(20);
+
+impl UnitSource for Slow {
+    fn units(&self) -> usize {
+        self.0.len()
+    }
+
+    fn read(&self, unit: usize) -> Result<Vec<RecordBatch>, InterpError> {
+        std::thread::sleep(FETCH);
+        Ok(vec![self.0[unit].clone()])
+    }
+}
+
+/// Waiting for storage is not work. Counted as the scan's CPU, it used up every nanosecond the
+/// execution had burned, and the aggregate above it read as unmeasured.
+#[test]
+fn a_scans_wait_on_storage_is_not_its_cpu() {
+    let json = format!(
+        r#"{{"op":"aggregate","input":{SCAN},
+            "group_keys":[{{"expr":{{"e":"col","name":"v"}},"alias":"v"}}],
+            "aggregates":[{{"func":"count_star","alias":"n"}}]}}"#
+    );
+    let whole = &facts()[0];
+    let step = whole.num_rows() / 8;
+    let slow = Slow((0..8).map(|i| whole.slice(i * step, step)).collect());
+    let empty = vec![vec![whole.slice(0, 0)]];
+    let opts = ExecOptions::default();
+    let (out, metrics) =
+        execute_units_metered(&plan(&json), &empty, 0, &slow, 4, 0, &opts).unwrap();
+    assert_eq!(
+        out.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        N as usize
+    );
+    let (scan, agg) = (op(&metrics.ops, "scan"), op(&metrics.ops, "aggregate"));
+    let waited = 8 * FETCH.as_nanos() as u64;
+    assert!(scan.elapsed_ns >= waited, "the wait is still elapsed time");
+    assert!(
+        scan.cpu_ns < waited / 4,
+        "a scan that slept read {} ns of CPU",
+        scan.cpu_ns
+    );
+    assert!(agg.cpu_ns > 0, "the aggregate read as unmeasured");
 }

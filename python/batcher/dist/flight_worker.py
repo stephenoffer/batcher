@@ -1344,7 +1344,6 @@ try:
             import functools
 
             _use_plan(plan_id)
-            nat = engine()
             # `left_empty`/`right_empty` are 0-row RecordBatches, not schemas — the driver's
             # `probe()` runs each side's sub-plan over an empty input and sends the batch it
             # gets back, so a bucket missing one side still has something schema-bearing to
@@ -1415,10 +1414,14 @@ try:
                 # consumed immediately by the aggregate, so handing it back to Python only
                 # to pass it straight into the next FFI call built a Python mirror of it for
                 # nothing. Same plan, same fold — a bit-identical partial.
-                out = nat.execute_plan_aggregated(
+                from batcher.dist.executors.ray_runtime.metering import execute_aggregated_metered
+
+                report = self._metrics.sink(current_plan_id())
+                out, metrics_json = execute_aggregated_metered(
                     join_ir, relations, gk, aj, self._engine_config, finalize, _call_cancel_key()
                 )
-                return ("ok", [out] if out is not None else [])
+                report(metrics_json)
+                return ("ok", [out])
             joined = self._run(join_ir, relations)
             return ("ok", joined)
 

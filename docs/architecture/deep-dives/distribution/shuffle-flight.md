@@ -117,7 +117,7 @@ Arrow addresses a string column with 32-bit offsets, so one batch holds at most 
 
 Holding the stream count fixed and packing by bytes makes the transfer rate width-independent: a cluster of `W` workers makes `W^2` buckets, and one stream per bucket would tie the rate to the cluster's width rather than the link. On one 25 Gbps link, the run recorded in [`benchmarks/BENCHMARK_RESULTS.md`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/BENCHMARK_RESULTS.md) (2026-08-29, [`benchmarks/cluster/carbonite/bucket_shape.py`](https://github.com/stephenoffer/batcher/blob/main/benchmarks/cluster/carbonite/bucket_shape.py)) puts the uncompressed wire at 2,684 MiB/s, 86% of line rate, and LZ4 at 2.67x on that data.
 
-Folding in Rust keeps the join reducer's intermediate out of Python. On TPC-H sf10 that intermediate is 3.75M rows and roughly 106 MB per reducer, and `execute_plan_aggregated` runs the join and folds the aggregate inside the engine.
+Folding in Rust keeps the join reducer's intermediate out of Python. On TPC-H sf10 that intermediate is 3.75M rows and roughly 106 MB per reducer, and `execute_plan_aggregated` runs the join and folds the aggregate inside the engine. The join's own measurements come back with it, so a distributed join teaches the cost and memory models as a single-node one does. The reducer's merge of partial states isn't recorded as an aggregate: it reads states rather than rows, and its time per row would skew what an aggregate is expected to cost.
 
 Four fan-in knobs bound different things:
 

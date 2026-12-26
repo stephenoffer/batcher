@@ -48,7 +48,8 @@ struct Counters {
     /// builds. Each ran on the thread that timed it, so it is both elapsed time and CPU; keeping
     /// one counter for the two matters because every worker adds to it on every morsel.
     busy_ns: AtomicU64,
-    /// A breaker's wall clock, and its CPU ([`Clock`]).
+    /// A breaker's wall clock, and its CPU ([`Clock`]). A lazy scan's wait on storage is wall
+    /// too ([`Meter::waited`]).
     wall_ns: AtomicU64,
     cpu_ns: AtomicU64,
     /// Bytes of a join's resident build side: the relation and the table over it.
@@ -105,7 +106,8 @@ impl Default for Counters {
 }
 
 thread_local! {
-    /// CPU this thread has credited to operators, for a [`Clock`] around work on one thread.
+    /// Time this thread has spent in operators, for a [`Clock`] around work on one thread. A
+    /// scan's wait on storage is part of it: that wall was not the breaker's own either.
     static CREDITED_HERE: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -331,6 +333,16 @@ impl Meter {
         // ever produced — not the sum of them, which is the whole point of streaming.
         c.peak_bytes.fetch_max(bytes, Ordering::Relaxed);
         self.mark_span(op, elapsed_ns);
+    }
+
+    /// Take `wait_ns` of the time [`Self::morsel`] credited to `op` back out of its CPU: the
+    /// thread was waiting for storage. Counted as CPU, it was credit no core had earned, and the
+    /// breakers of the same query then found none left for themselves ([`Self::unclaimed_cpu`])
+    /// and read as unmeasured.
+    pub(crate) fn waited(&self, op: u32, wait_ns: u64) {
+        let c = &self.counters[op as usize];
+        c.wall_ns.fetch_add(wait_ns, Ordering::Relaxed);
+        c.busy_ns.fetch_sub(wait_ns, Ordering::Relaxed);
     }
 
     /// Credit `op`, a breaker, with the CPU its [`Clock`] read.

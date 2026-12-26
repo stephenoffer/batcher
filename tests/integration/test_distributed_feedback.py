@@ -121,6 +121,24 @@ def test_distributed_shuffle_join_records_feedback_and_matches_single_node():
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("broadcast_bytes", [1, 1 << 30], ids=["shuffle", "broadcast"])
+def test_a_distributed_join_under_an_aggregate_records_feedback(broadcast_bytes):
+    """The worker runs the join and folds its rows in one call, which measured neither."""
+    cfg = Config()
+    cfg = dataclasses.replace(
+        cfg, optimizer=dataclasses.replace(cfg.optimizer, broadcast_max_bytes=broadcast_bytes)
+    )
+    dim = bt.from_arrow(pa.table({"k": list(range(32)), "w": list(range(32))}))
+    with config_context(cfg):
+        joined = bt.from_arrow(_source()).join(dim, on="k")
+        got = joined.group_by("g").agg(s=bt.col("w").sum())
+        assert got.collect(distributed=True, num_workers=_WORKERS).num_rows == 7
+    joins = _rows("hash_join")
+    assert sum(r["n_input"] for r in joins) >= 4096, f"the hub saw {_kinds()}"
+    assert all(r["m_peak_bytes"] > 0 for r in joins)
+
+
+@pytest.mark.integration
 def test_distributed_window_records_operator_feedback():
     ds = bt.from_arrow(_source()).with_columns(s=bt.col("v").sum().over("g"))
     got = ds.collect(distributed=True, num_workers=_WORKERS)

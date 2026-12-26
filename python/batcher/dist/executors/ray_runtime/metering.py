@@ -81,6 +81,35 @@ def execute_metered(
     return batches, _stamped_with_this_worker(metrics_json)
 
 
+def execute_aggregated_metered(
+    plan_ir: str,
+    sources: list,
+    group_keys_json: str,
+    aggregates_json: str,
+    engine_config: str,
+    finalize: bool,
+    query_id: str | None = None,
+) -> tuple[pa.RecordBatch, str]:
+    """`execute_metered` for a plan whose rows are folded into an aggregate in the same call.
+
+    Args:
+        plan_ir: The lowered sub-plan IR, already JSON-encoded.
+        sources: Input relations, one list of batches per source id.
+        group_keys_json: The aggregate's group keys.
+        aggregates_json: Its aggregate functions.
+        engine_config: The driver's engine config JSON, shipped to the worker.
+        finalize: Whether every group is whole here, so the result rows can be made now.
+        query_id: The cancel registration the engine polls, or None for none.
+
+    Returns:
+        The result rows or the partial state, and the plan's raw `ExecMetrics` JSON.
+    """
+    out, metrics_json = engine().execute_plan_aggregated(
+        plan_ir, sources, group_keys_json, aggregates_json, engine_config, finalize, query_id
+    )
+    return out, _stamped_with_this_worker(metrics_json)
+
+
 def metered_runner(plan_ir: str, engine_config: str) -> tuple[Callable, list[str]]:
     """`execute_metered` for a plan run once per chunk of a partition.
 

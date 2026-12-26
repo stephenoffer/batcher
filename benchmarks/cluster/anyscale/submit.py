@@ -122,6 +122,11 @@ EXCLUDE_TOP = {"docs", "paper", "packaging", "examples"}
 # shipped wheels are built with. Leaving it out built every job's engine for plain SSE2, so
 # `floor` and `rint` were libm calls per element and POPCNT was off -- not the engine users run.
 INCLUDE_DOT_TOP = {".cargo"}
+# What a run of the test suite needs besides the engine. Tests read these directories so that a
+# rule and its source cannot drift, and `test_agentic_runner` and `test_bound_decls` run git and
+# ruff. The Iceberg writer is imported by the workers, so it is on every node.
+TEST_TOP = {"docs", "examples", ".github", ".claude"}
+TEST_REQUIREMENTS = ["pyiceberg", "ruff==0.15.18"]
 
 
 def stage(dest: Path, also: set[str]) -> None:
@@ -136,7 +141,7 @@ def stage(dest: Path, also: set[str]) -> None:
     for rel in filter(None, out.split("\0")):
         top = rel.split("/", 1)[0]
         src = ROOT / rel
-        if top in skip or (top.startswith(".") and top not in INCLUDE_DOT_TOP):
+        if top in skip or (top.startswith(".") and top not in INCLUDE_DOT_TOP | also):
             continue
         if not src.is_file():
             continue
@@ -156,6 +161,7 @@ def main() -> None:
     p.add_argument("--timeout-h", type=float, default=6.0)
     p.add_argument("--examples", action="store_true", help="also upload examples/")
     p.add_argument("--docs", action="store_true", help="also upload docs/")
+    p.add_argument("--tests", action="store_true", help="also upload what the test suite reads")
     p.add_argument("--dry-run", action="store_true", help="write the config and print it")
     args = p.parse_args()
 
@@ -171,17 +177,21 @@ def main() -> None:
         "BT_SOURCE_SHA": str(source["sha"]),
         "BT_SOURCE_DIRTY_DIGEST": source["dirty_digest"] or "",
     }
+    if args.tests:
+        env["BT_GIT"] = "1"
     env.update(kv.split("=", 1) for kv in args.env)
 
     work = Path(tempfile.mkdtemp(prefix="bt-job-"))
-    stage(work, {top for top in ("docs", "examples") if getattr(args, top)})
+    also = {top for top in ("docs", "examples") if getattr(args, top)}
+    stage(work, also | TEST_TOP if args.tests else also)
     config = {
         "name": f"bt-{run_name}",
         "image_uri": args.image or (GPU_IMAGE if args.shape.startswith("gpu") else CPU_IMAGE),
         "compute_config": {"cloud": CLOUD, **shape},
         "working_dir": str(work),
         "requirements": NODE_REQUIREMENTS
-        + (GPU_NODE_REQUIREMENTS if args.shape.startswith("gpu") else []),
+        + (GPU_NODE_REQUIREMENTS if args.shape.startswith("gpu") else [])
+        + (TEST_REQUIREMENTS if args.tests else []),
         "entrypoint": "python benchmarks/cluster/anyscale/jobmain.py",
         "env_vars": env,
         "max_retries": 0,

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from batcher.plan.expr_ir.walk import referenced_columns
 from batcher.plan.logical import (
     Aggregate,
     AsofJoin,
@@ -30,7 +31,7 @@ from batcher.plan.logical import (
     Unpivot,
 )
 
-__all__ = ["input_signature", "plan_signature"]
+__all__ = ["filter_family", "input_signature", "plan_signature"]
 
 
 # Instance-`__dict__` cache slot, matching the `_memoize_noarg` convention plan nodes
@@ -99,6 +100,17 @@ def input_signature(node: LogicalPlan) -> str:
         cached = hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()[:16]
         node.__dict__[_SHAPE_SLOT] = cached
     return cached
+
+
+def filter_family(node: Filter) -> str:
+    """What `node` shares with every filter on the same columns of the same input.
+
+    Not its shape: a list of values or a text pattern is part of that, and a query that builds
+    one from its caller's request never repeats it.
+    """
+    token = [sorted(referenced_columns(node.predicate)), input_signature(node.input)]
+    payload = json.dumps(token, sort_keys=True, default=str)
+    return hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def _struct(node: LogicalPlan):

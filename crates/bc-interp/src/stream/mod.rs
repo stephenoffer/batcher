@@ -204,6 +204,19 @@ impl<'a> Ctx<'a> {
             m.morsel(id, rows_in, out, t.elapsed().as_nanos() as u64);
         }
     }
+
+    /// [`Self::morsel`] for a lazy scan, whose pull began when this thread had used `cpu`
+    /// nanoseconds. A thread decodes the unit it pulled, so what it did not burn it waited.
+    fn scanned(&self, id: Option<u32>, out: &RecordBatch, t: std::time::Instant, cpu: Option<u64>) {
+        if let (Some(m), Some(id)) = (self.meter, id) {
+            let wall = t.elapsed().as_nanos() as u64;
+            m.morsel(id, out.num_rows() as u64, out, wall);
+            if let Some(cpu) = cpu {
+                let used = crate::rusage::thread_cpu_ns().saturating_sub(cpu);
+                m.waited(id, wall.saturating_sub(used));
+            }
+        }
+    }
 }
 
 /// A lazily-produced stream of morsels. `Box<dyn Iterator>` rather than a bespoke trait: a
@@ -322,13 +335,15 @@ fn build_node<'a>(plan: &'a RelOp, ctx: Ctx<'a>) -> Result<Morsels<'a>, InterpEr
             {
                 m.mark_runtime_filtered(plan);
             }
+            let timed = ctx.meter.is_some() && lazy.src.may_wait();
             let mut units = unit_stream(lazy.src, lazy.units.clone(), keys);
             Ok(Box::new(std::iter::from_fn(move || {
                 // Around the pull: reading and decoding the unit is the scan's work.
                 let t = std::time::Instant::now();
+                let cpu = timed.then(crate::rusage::thread_cpu_ns);
                 let b = units.next()?;
                 if let Ok(b) = &b {
-                    ctx.morsel(id, b.num_rows() as u64, b, t);
+                    ctx.scanned(id, b, t, cpu);
                 }
                 Some(b)
             })))
