@@ -283,25 +283,28 @@ class ORCSource(FileSource):
     def read(
         self, projection: list[str] | None = None, predicate: dict | None = None
     ) -> list[pa.RecordBatch]:
-        flt = to_pyarrow_expression(predicate, self.schema())
-        if flt is None:
-            return super().read(projection)
-        import pyarrow.dataset as pads
-
-        dataset = pads.dataset(self._files(), format="orc")
-        return dataset.to_table(columns=projection, filter=flt).to_batches()
+        scan = self._filtered_scan(projection, predicate)
+        return super().read(projection) if scan is None else scan.to_table().to_batches()
 
     def iter_batches(
         self, projection: list[str] | None = None, predicate: dict | None = None
     ) -> Iterator[pa.RecordBatch]:
+        scan = self._filtered_scan(projection, predicate)
+        yield from super().iter_batches(projection) if scan is None else scan.to_batches()
+
+    def _filtered_scan(self, projection: list[str] | None, predicate: dict | None) -> Any | None:
+        """A pyarrow scan of the files that returns only matching rows, or None to read plainly."""
+        if predicate is None or not self._pushdown_keeps_rows():
+            return None
         flt = to_pyarrow_expression(predicate, self.schema())
-        if flt is None:
-            yield from super().iter_batches(projection)
-            return
+        # pyarrow takes a filesystem and paths within it, never a URI such as `s3://...`.
+        targets = [self._fs.native_read_target(f) for f in self._files()]
+        if flt is None or not targets or None in targets:
+            return None
         import pyarrow.dataset as pads
 
-        dataset = pads.dataset(self._files(), format="orc")
-        yield from dataset.to_batches(columns=projection, filter=flt)
+        dataset = pads.dataset([t[1] for t in targets], filesystem=targets[0][0], format="orc")
+        return dataset.scanner(columns=projection, filter=flt)
 
     def _file_row_count(self, path: str) -> int | None:
         return _orc_footer(path).nrows

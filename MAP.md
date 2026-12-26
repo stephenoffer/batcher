@@ -1050,7 +1050,7 @@ Key-range-aligned distributed execution: joins over tables laid out in key order
 | `overrun.py` | 92 | What an aligned plan turned out to be too large for, remembered for its next run. |
 | `reduce.py` | 297 | Shrink what every unit joins: hash joins, and broadcasts cut to the keys that can match. |
 | `rewrite.py` | 572 | Push each join against a broadcast input down to the broadcast input it keys on. |
-| `route.py` | 580 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
+| `route.py` | 589 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
 | `run.py` | 564 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
 | `transfer.py` | 461 | Moving an aligned run's inputs and results between the driver and the fleet. |
 | `units.py` | 367 | Cut the key domain into units from the files' footer ranges, and prove the layout holds. |
@@ -1973,7 +1973,7 @@ Template-Method base classes for file-backed sources and sinks.
 | `_tolerance.py` | 140 | The per-file error policy a `FileSource` read applies to an unreadable file. |
 | `_transient.py` | 237 | Retry for the IO failures that are worth retrying, and only those. |
 | `sink.py` | 774 | `FileSink` — the Template-Method base every file-format writer subclasses. |
-| `source.py` | 1670 | `FileSource` — the Template-Method base every file-format reader subclasses. |
+| `source.py` | 1682 | `FileSource` — the Template-Method base every file-format reader subclasses. |
 
 ### `batcher/io/formats/` — 2 · neutral IO
 
@@ -2287,7 +2287,7 @@ Streaming-query checkpointing — offset log, commit log, and state store.
 | `csv.py` | 675 | CSV format — lazy read + write via pyarrow, with byte-range splits. |
 | `excel.py` | 139 | Excel format — read-only sheet ingestion via `python-calamine`, to Arrow. |
 | `lance.py` | 349 | Lance format — columnar, random-access read + write via `pylance` (lance). |
-| `orc.py` | 416 | ORC format — lazy, projection-pushdown read + write via `pyarrow.orc`. |
+| `orc.py` | 419 | ORC format — lazy, projection-pushdown read + write via `pyarrow.orc`. |
 
 ### `batcher/io/formats/structured/_csv_options/` — 2 · neutral IO
 
@@ -2311,7 +2311,7 @@ Parquet — lazy projection/predicate read + write, plus the dataset reader.
 | `partitions.py` | 314 | What a Hive ``col=value`` directory segment means, and what it proves. |
 | `routing.py` | 160 | How a predicated Parquet read spends its work: skip row groups on the footers, decode the rest. |
 | `sink.py` | 223 | `ParquetSink` — the Parquet writer. |
-| `source.py` | 750 | `ParquetSource` — lazy projection/predicate read of one or more Parquet files. |
+| `source.py` | 751 | `ParquetSource` — lazy projection/predicate read of one or more Parquet files. |
 | `units.py` | 108 | Hand a Parquet scan to the engine to read row group by row group, when that reads the same rows. |
 
 ### `batcher/io/formats/unstructured/` — 2 · neutral IO

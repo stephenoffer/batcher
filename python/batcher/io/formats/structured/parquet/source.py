@@ -406,7 +406,8 @@ class ParquetSource(FileSource):
         # one file and int64 in another come back as differently-typed batches that fail
         # to concatenate. Pushdown is a pure I/O optimization, so defer to the normalizing
         # base read; the engine's `Filter` still applies the predicate.
-        if self._schema_mode != "strict":
+        # A row cap counts rows before the filter, across every file: the base read's too.
+        if self._schema_mode != "strict" or self._n_rows is not None:
             return super().read(projection)
         if predicate is not None:
             # Prune row groups on the footers and decode the survivors whole, leaving the
@@ -459,7 +460,7 @@ class ParquetSource(FileSource):
             `read` returns.
         """
         files = self._files()
-        if len(files) <= 1 or self._schema_mode != "strict":
+        if len(files) <= 1 or self._schema_mode != "strict" or self._n_rows is not None:
             yield self.read(projection, predicate)
             return
         for group in _file_groups(files, self._fs, self._projected_share(projection), target_bytes):
@@ -542,7 +543,7 @@ class ParquetSource(FileSource):
         # with their own schemas and never normalizes, so differently-typed files yield
         # mismatched batches. Defer to the normalizing base stream — the engine's `Filter`
         # still applies the predicate, so this is only a lost I/O optimization.
-        if self._schema_mode != "strict":
+        if not self._pushdown_keeps_rows():
             yield from super().iter_batches(projection)
             return
         pa_filter = to_pyarrow_expression(predicate, self._read_schema_or_none())
