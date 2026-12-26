@@ -68,12 +68,35 @@ def test_the_same_relation_keeps_one_signature_across_handles(two_files):
 
 
 def test_literal_values_are_still_normalized(two_files):
-    """The generalization the signature exists for is untouched."""
+    """What is learned above a filter still carries over to another bound."""
     selective, _ = two_files
     frame = bt.read.parquet(selective)
-    assert plan_signature(frame.filter(bt.col("k") < 40)._plan) == plan_signature(
-        frame.filter(bt.col("k") < 41)._plan
+    assert plan_signature(frame.filter(bt.col("k") < 40).distinct()._plan) == plan_signature(
+        frame.filter(bt.col("k") < 41).distinct()._plan
     )
+
+
+def test_one_bounds_measurement_does_not_answer_for_another(two_files):
+    """TPC-H q10 keeps three months of `o_orderdate` and q5 a year of the same column.
+
+    q10's measured ratio used to be q5's estimate too, which moved q5's build side.
+    """
+    import batcher.core as core
+    from batcher.kyber.cardinality import CardinalityEstimator
+    from batcher.kyber.learning import load_learned_stats
+
+    selective, _ = two_files
+    frame = bt.read.parquet(selective)
+    rows = frame.count()
+    narrow, wide = (frame.filter(bt.col("k") < rows * share) for share in (0.25, 0.75))
+    for _ in range(4):
+        narrow.collect()
+    learned = load_learned_stats(core.default_hub())
+    of_narrow, of_wide = (
+        CardinalityEstimator(q._sources, learned).estimate(q._plan) for q in (narrow, wide)
+    )
+    assert of_narrow.rows == pytest.approx(narrow.count(), rel=0.05), "nothing was learned"
+    assert of_wide.rows == pytest.approx(wide.count(), rel=0.15)
 
 
 def test_one_tables_measurement_no_longer_answers_for_another(two_files):

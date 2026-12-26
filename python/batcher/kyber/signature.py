@@ -1,9 +1,10 @@
 """Structural plan signatures.
 
 A signature identifies "the same operator in the same query shape" across runs,
-ignoring literal values — so learned statistics (a filter's selectivity, a join's
-output size) recorded on one execution apply to the next execution of the same
-shape. This is the key the MetadataHub feedback loop is indexed by.
+ignoring the literal values beneath it — so learned statistics (a join's output size, an
+aggregate's groups) recorded on one execution apply to the next execution of the same
+shape. A filter's own signature keeps its literals (see `input_signature`). This is the key
+the MetadataHub feedback loop is indexed by.
 """
 
 from __future__ import annotations
@@ -29,12 +30,13 @@ from batcher.plan.logical import (
     Unpivot,
 )
 
-__all__ = ["plan_signature"]
+__all__ = ["input_signature", "plan_signature"]
 
 
 # Instance-`__dict__` cache slot, matching the `_memoize_noarg` convention plan nodes
 # already use for `to_ir` / `available_schema` (see `plan/logical/base.py`).
 _SIG_SLOT = "_c_plan_signature"
+_SHAPE_SLOT = "_c_plan_shape"
 
 
 def plan_signature(node: LogicalPlan) -> str:
@@ -78,6 +80,27 @@ def plan_signature(node: LogicalPlan) -> str:
     return sig
 
 
+def input_signature(node: LogicalPlan) -> str:
+    """`node`'s signature as an operator above it sees it: a filter's without its constants.
+
+    A filter is what its constants decide, so its own signature keeps them: what it learns is
+    its selectivity, and one year of `o_orderdate` is not three months of it. Sharing that entry
+    let TPC-H q10 teach q5 a quarter of its rows, and q5 hashed `orders` instead of `customer`
+    from then on. New constants fall back to the column's statistics, which price them.
+
+    An operator above it learns how far its estimate was off, which does carry over.
+    """
+    if not isinstance(node, Filter):
+        return plan_signature(node)
+    cached = node.__dict__.get(_SHAPE_SLOT)
+    if cached is None:
+        token = ["filter", _norm(node.predicate.to_ir()), input_signature(node.input)]
+        payload = json.dumps(token, sort_keys=True, default=str)
+        cached = hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()[:16]
+        node.__dict__[_SHAPE_SLOT] = cached
+    return cached
+
+
 def _struct(node: LogicalPlan):
     """The node's own shape, with each child standing in as its signature, not its structure.
 
@@ -119,9 +142,9 @@ def _struct(node: LogicalPlan):
         # result cache keyed by it) stay empty for in-memory data.
         return ["scan", node.source_key or ",".join(node.schema.names)]
     if isinstance(node, Filter):
-        return ["filter", _norm(node.predicate.to_ir()), plan_signature(node.input)]
+        return ["filter", node.predicate.to_ir(), input_signature(node.input)]
     if isinstance(node, Project):
-        return ["project", [i.alias for i in node.items], plan_signature(node.input)]
+        return ["project", [i.alias for i in node.items], input_signature(node.input)]
     if isinstance(node, Aggregate):
         # The group keys' **expressions**, not just their output names. What an aggregate has
         # to learn is how many groups it emits, and that is decided by what it groups on — so
@@ -138,7 +161,7 @@ def _struct(node: LogicalPlan):
             "agg",
             [(k.alias, _norm(k.expr.to_ir())) for k in node.group_keys],
             [(s.alias, s.agg.func) for s in node.aggregates],
-            plan_signature(node.input),
+            input_signature(node.input),
         ]
     if isinstance(node, Join):
         return [
@@ -146,8 +169,8 @@ def _struct(node: LogicalPlan):
             node.join_type,
             list(node.left_keys),
             list(node.right_keys),
-            plan_signature(node.left),
-            plan_signature(node.right),
+            input_signature(node.left),
+            input_signature(node.right),
         ]
     if isinstance(node, AsofJoin):
         return [
@@ -157,21 +180,21 @@ def _struct(node: LogicalPlan):
             list(node.left_by),
             list(node.right_by),
             node.direction,
-            plan_signature(node.left),
-            plan_signature(node.right),
+            input_signature(node.left),
+            input_signature(node.right),
         ]
     if isinstance(node, Sort):
-        return ["sort", *_kept(node.limit), plan_signature(node.input)]
+        return ["sort", *_kept(node.limit), input_signature(node.input)]
     if isinstance(node, Limit):
-        return ["limit", *_kept(node.n), plan_signature(node.input)]
+        return ["limit", *_kept(node.n), input_signature(node.input)]
     if isinstance(node, Distinct):
         # The dedup key is part of the shape. `distinct(["user_id"])` and a whole-row
         # `distinct()` over the same input produce wildly different row counts, so sharing one
         # learned entry between them would teach the cost model an average of the two — the
         # same collision this module's docstring describes for scans.
-        return ["distinct", list(node.keys), plan_signature(node.input)]
+        return ["distinct", list(node.keys), input_signature(node.input)]
     if isinstance(node, Union):
-        return ["union", [plan_signature(i) for i in node.inputs]]
+        return ["union", [input_signature(i) for i in node.inputs]]
     if isinstance(node, MapBatches):
         # The UDF's identity is part of the shape: without it every `map_batches` over the
         # same input signature collapses to one learned entry, so a filtering UDF (0.1x) and
@@ -181,9 +204,9 @@ def _struct(node: LogicalPlan):
         # a learnable (`_CORRECTABLE`) fan-out once its signature tells the UDFs apart.
         # Best-effort by qualified name (stable across runs for a named function/class);
         # anonymous lambdas still collide, the floor.
-        return ["map_batches", _udf_identity(node.fn), plan_signature(node.input)]
+        return ["map_batches", _udf_identity(node.fn), input_signature(node.input)]
     if isinstance(node, Unnest):
-        return ["unnest", node.column, node.alias, plan_signature(node.input)]
+        return ["unnest", node.column, node.alias, input_signature(node.input)]
     if isinstance(node, Unpivot):
         return [
             "unpivot",
@@ -191,10 +214,10 @@ def _struct(node: LogicalPlan):
             list(node.on),
             node.variable_name,
             node.value_name,
-            plan_signature(node.input),
+            input_signature(node.input),
         ]
     if isinstance(node, Sample):
-        return ["sample", node.fraction, node.seed, plan_signature(node.input)]
+        return ["sample", node.fraction, node.seed, input_signature(node.input)]
     return [type(node).__name__]
 
 
@@ -232,8 +255,8 @@ def _norm(ir):
     """Normalize an expression IR, replacing literal values with a placeholder.
 
     Except the operand of an equality or inequality (`eq`/`ne`). Normalizing a range bound is
-    the point: `x > 5` and `x > 6` describe one predicate shape whose learned selectivity
-    carries over. An equality's literal is not a bound, it names *which* value, and on a
+    the point: what a join or an aggregate over `x > 5` learned carries over to `x > 6`. An
+    equality's literal is not a bound, it names *which* value, and on a
     skewed column two values of one shape are different predicates: JOB q10b's
     `country_code = '[ru]'` keeps 0.6% of `company_name` and q23b's `= '[us]'` keeps 39%, and
     sharing one signature let q10b's measurement plan q23b at 816M join rows, route it out of

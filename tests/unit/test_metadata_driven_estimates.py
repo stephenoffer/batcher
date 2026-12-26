@@ -75,7 +75,7 @@ def test_column_ndv_sharpens_equality_selectivity():
 
 
 def test_measured_selectivity_ratio_generalizes_over_size():
-    # Same predicate, two different input sizes; the measured ratio applies to both.
+    # The same filter over two input sizes; the measured ratio applies to both.
     p1, s1 = _filter_plan(1000)
     sig = plan_signature(p1)
     learned = {sig: {"selectivity": 0.25}}
@@ -128,8 +128,8 @@ def test_join_key_ndv_capped_at_filtered_input():
     assert e.rows > 5
 
 
-def _filter_plan(rows: int):
-    ds = bt.from_arrow(pa.table({"fv": list(range(rows))})).filter(col("fv") < rows // 4)
+def _filter_plan(rows: int, bound: int = 250):
+    ds = bt.from_arrow(pa.table({"fv": list(range(rows))})).filter(col("fv") < bound)
     return ds._plan, ds._sources
 
 

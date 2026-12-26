@@ -55,11 +55,11 @@ def test_a_learned_size_keeps_the_nodes_column_statistics():
 
 def test_equalities_on_different_values_are_different_signatures():
     ds = bt.from_arrow(pa.table({"c": ["us", "ru", "us"]}))
-    us = ds.filter(bt.col("c") == "us")._plan
-    ru = ds.filter(bt.col("c") == "ru")._plan
-    assert plan_signature(us) != plan_signature(ru)
-    # Range bounds still normalize, so a moved bound keeps its learned selectivity.
+    us, ru = ds.filter(bt.col("c") == "us"), ds.filter(bt.col("c") == "ru")
+    assert plan_signature(us._plan) != plan_signature(ru._plan)
+    assert plan_signature(us.distinct()._plan) != plan_signature(ru.distinct()._plan)
+    # So do two range bounds on the filter itself, but not on what is built over it.
     n = bt.from_arrow(pa.table({"x": [1, 2, 3]}))
-    assert plan_signature(n.filter(bt.col("x") > 1)._plan) == plan_signature(
-        n.filter(bt.col("x") > 2)._plan
-    )
+    low, high = n.filter(bt.col("x") > 1), n.filter(bt.col("x") > 2)
+    assert plan_signature(low._plan) != plan_signature(high._plan)
+    assert plan_signature(low.distinct()._plan) == plan_signature(high.distinct()._plan)

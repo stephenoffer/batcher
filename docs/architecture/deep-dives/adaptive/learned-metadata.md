@@ -127,7 +127,8 @@ The derived views are maintained incrementally and bounded at 4,096 rows each, a
 
 Learned values are keyed by plan shape, not query text: `kyber/signature.py::plan_signature` is a 16-hex-character SHA-1 of the normalized plan structure.
 
-- A range bound's literal is normalized away, so `x > 5` and `x > 6` share a signature and a dashboard's daily query accumulates evidence.
+- A range bound's literal is normalized away for everything above the filter, so a join or an aggregate over `x > 5` and over `x > 6` share a signature and a dashboard's daily query accumulates evidence.
+- The filter's own signature keeps its literals. Its selectivity is what the bound decides, so a new bound is estimated from the column's statistics until it has been measured itself.
 - An equality, a membership list, and a string pattern keep their values, because on a skewed column `= '[ru]'` and `= '[us]'` select very different fractions.
 - A `Scan` signs as its source's identity, and column statistics are keyed by `source\x1fcolumn`, so one table's `id` never answers for another's.
 
