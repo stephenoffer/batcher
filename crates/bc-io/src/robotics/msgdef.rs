@@ -87,6 +87,14 @@ struct Raw {
 
 /// Compile `text`, the definition of `root`, into the layout of its fields.
 pub(super) fn compile(root: &str, text: &str, wire: Wire) -> Result<Shape, RoboticsError> {
+    // Its package is joined to every field type that names none.
+    if root.len() > MAX_NAME {
+        let start: String = root.chars().take(40).collect();
+        return Err(refuse(
+            &start,
+            format!("the message's name is longer than {MAX_NAME} characters"),
+        ));
+    }
     let mut defs: HashMap<String, Vec<Raw>> = HashMap::new();
     let mut current = short_name(root);
     defs.insert(current.clone(), Vec::new());
@@ -344,6 +352,7 @@ mod tests {
         assert!(compile("a/T", &doubling, Wire::Cdr).is_err());
 
         let long = "n".repeat(1 << 20);
+        assert!(compile(&format!("{long}/T"), "int8 x\n", Wire::Cdr).is_err());
         for field in [format!("int8 {long}"), format!("{long} x")] {
             let text = format!(
                 "{}====\nMSG: a/B\n{field}\n====\nMSG: a/{long}\nint8 x\n",

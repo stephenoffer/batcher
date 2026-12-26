@@ -307,3 +307,38 @@ def test_a_container_that_does_not_time_every_frame_is_refused(tmp_path):
     path = _video(tmp_path / "a.mpg", 5, step=20)
     with pytest.raises(Exception, match="program stream"):
         decode_frames(_camera([(path, 0.1)]), "cam", size=(8, 8)).collect()
+
+
+@pytest.mark.parametrize(("suffix", "encoder"), [("ts", "mpeg4"), ("mkv", "msmpeg4")])
+def test_a_recording_that_began_between_keyframes_never_shows_garbage(tmp_path, suffix, encoder):
+    av = pytest.importorskip("av")
+    whole, cut = str(tmp_path / f"whole.{suffix}"), str(tmp_path / f"cut.{suffix}")
+    with av.open(whole, "w") as out:
+        stream = out.add_stream(encoder, rate=FPS)
+        codec = stream.codec_context
+        codec.width, codec.height, codec.pix_fmt, codec.gop_size = 64, 64, "yuv420p", 12
+        for i in range(60):
+            bars = np.repeat((i >> np.arange(8)) & 1, 8).astype(np.uint8) * 255
+            image = np.broadcast_to(bars[None, :, None], (64, 64, 3)).copy()
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    # Drop the first 15 pictures, which leaves the file opening part-way through a group.
+    with av.open(whole) as source, av.open(cut, "w") as out:
+        copied = out.add_stream_from_template(source.streams.video[0])
+        for i, packet in enumerate(p for p in source.demux(video=0) if p.dts is not None):
+            if i >= 15:
+                packet.stream = copied
+                out.mux(packet)
+    shown = 0
+    for n in range(45):
+        try:
+            got, _ = _pixels(decode_frames(_camera([(cut, n / FPS)]), "cam", size=(64, 64)))
+        except Exception as exc:
+            assert "s away" in str(exc)
+            continue
+        read = int(((got[0, 32, 4::8, 0] > 127) << np.arange(8)).sum())
+        assert read == n + 15
+        shown += 1
+    assert shown >= 30

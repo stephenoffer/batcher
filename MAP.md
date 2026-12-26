@@ -3282,7 +3282,7 @@ Robot and vehicle logs: align sensors, cut training windows, score trajectories.
 
 | module | lines | what it is |
 |---|---|---|
-| `frames.py` | 312 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
+| `frames.py` | 323 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
 | `lerobot.py` | 197 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
 | `rollouts.py` | 227 | Rollouts: the targets reinforcement learning trains on, and how an evaluation scored. |
 | `sync.py` | 202 | Putting sensors that sample at different rates onto one clock. |
@@ -3715,7 +3715,7 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `projection.rs` | 109 | Build a Parquet [`ProjectionMask`] that selects **exactly** the requested columns, and put a decoded batch's columns back in the order they were requested. |
 | `robotics/mcap.rs` | 284 | One MCAP chunk in, one `RecordBatch` of its messages out. |
 | `robotics/mod.rs` | 37 | Native decode of robot logs: MCAP chunks, and the ROS messages inside them. |
-| `robotics/msgdef.rs` | 286 | ROS message definitions, compiled to the column layout they decode into. |
+| `robotics/msgdef.rs` | 294 | ROS message definitions, compiled to the column layout they decode into. |
 | `robotics/ros.rs` | 455 | A column of encoded ROS messages in, one typed column per message field out. |
 | `row_filter.rs` | 554 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
 | `row_groups.rs` | 337 | Reading a Parquet relation one row group at a time, for a caller that schedules the row groups itself. |

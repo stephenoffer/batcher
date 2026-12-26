@@ -12,6 +12,7 @@ one. FFmpeg does the work and releases the GIL, so segments decode in parallel.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -220,8 +221,6 @@ def _decode_segment(
             # Several pictures can share one timestamp there, so the nearest is not well defined.
             raise ValueError(f"{path}: an MPEG program stream does not time every frame")
         stream = container.streams.video[0]
-        # The segments are what run in parallel, so a thread pool per open file only costs time.
-        stream.codec_context.thread_count = 1
         rate = float(stream.average_rate or stream.guessed_rate or 25)
         allowed = 0.5 / rate if tolerance is None else tolerance
 
@@ -297,12 +296,24 @@ def _frames_from(
             return
         back = back * 2 or 1.0
     if not back:
-        yield from _timed(container, stream)
+        yield from _from_start(container, stream)
         return
     with opened() as again:
         stream = again.streams.video[0]
-        stream.codec_context.thread_count = 1
-        yield from _timed(again, stream)
+        yield from _from_start(again, stream)
+
+
+def _from_start(container: Any, stream: Any) -> Iterator[tuple[Any, float]]:
+    """The whole file, less what a recording that began between keyframes cannot show.
+
+    MPEG-4 Part 2 and its relatives decode those pictures into garbage. H.264 and HEVC drop them,
+    and may refresh a picture gradually without ever marking a keyframe, so only they are not held
+    to starting at one.
+    """
+    frames = _timed(container, stream)
+    if stream.codec_context.name in ("h264", "hevc"):
+        return frames
+    return itertools.dropwhile(lambda pair: not pair[0].key_frame, frames)
 
 
 def _timed(container: Any, stream: Any) -> Iterator[tuple[Any, float]]:

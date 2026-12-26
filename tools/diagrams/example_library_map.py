@@ -18,7 +18,7 @@ SECTIONS = [
     ("Relational operations", 119),
     ("Expressions", 102),
     ("Machine learning", 65),
-    ("Statistics, time series, geo, graph", 51),
+    ("Statistics, time series, geo, graph", 52),
     ("Reading and writing", 48),
     ("Operating the engine", 41),
     ("TPC-H", 30),
@@ -38,7 +38,7 @@ H = TOP + ROW * len(SECTIONS) + 52
 PEAK = max(n for _, n in SECTIONS)
 
 body = [
-    heading(40, 40, "536 RUNNABLE SCRIPTS, BY SECTION"),
+    heading(40, 40, "537 RUNNABLE SCRIPTS, BY SECTION"),
     note(40, 60, "Each script runs end to end and asserts on its own output."),
 ]
 for i, (name, n) in enumerate(SECTIONS):

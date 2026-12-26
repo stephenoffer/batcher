@@ -1851,6 +1851,10 @@ batcher.ml.TweedieRegressor.predict
 batcher.ml.VarianceThreshold
 batcher.ml.VarianceThreshold.fit
 batcher.ml.VarianceThreshold.transform
+batcher.ml.VectorScaler
+batcher.ml.VectorScaler.fit
+batcher.ml.VectorScaler.inverse_transform
+batcher.ml.VectorScaler.transform
 batcher.ml.WOEEncoder
 batcher.ml.WOEEncoder.fit
 batcher.ml.WOEEncoder.transform

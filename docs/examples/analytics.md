@@ -124,6 +124,7 @@ The table below lists the analytical scripts in path order.
 | [`examples/robotics/coordinate_frames.py`](https://github.com/stephenoffer/batcher/blob/main/examples/robotics/coordinate_frames.py) | Moving a sensor measurement between coordinate frames |
 | [`examples/robotics/detection_scoring.py`](https://github.com/stephenoffer/batcher/blob/main/examples/robotics/detection_scoring.py) | Scoring a 3D detector, and drawing its boxes on the camera image |
 | [`examples/robotics/point_clouds.py`](https://github.com/stephenoffer/batcher/blob/main/examples/robotics/point_clouds.py) | Putting a lidar sweep in world coordinates, then cutting it down |
+| [`examples/robotics/policy_training.py`](https://github.com/stephenoffer/batcher/blob/main/examples/robotics/policy_training.py) | From demonstrations to training batches, then scoring the policy that comes out |
 | [`examples/robotics/pose_interpolation.py`](https://github.com/stephenoffer/batcher/blob/main/examples/robotics/pose_interpolation.py) | Lining up sensors that sample at different rates |
 | [`examples/robotics/rotations.py`](https://github.com/stephenoffer/batcher/blob/main/examples/robotics/rotations.py) | Building, cleaning, composing and scoring rotations |
 | [`examples/robotics/training_windows.py`](https://github.com/stephenoffer/batcher/blob/main/examples/robotics/training_windows.py) | From two sensor streams to the action chunks a policy trains on |
