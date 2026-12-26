@@ -88,3 +88,24 @@ def test_measurement_uses_the_native_heavy_hitters(_=None) -> None:
     hits = core.heavy_hitters(src.read(), ["cust_id"], 0.05)
     assert hits["cust_id"], "the sketch must find the dominant value"
     assert str(hits["cust_id"][0][0]) == str(_HOT)
+
+
+def test_a_clustered_column_is_measured_across_its_whole_length() -> None:
+    """Rows that arrive in runs must not be judged by whichever run the sample landed in.
+
+    One value holds two of twenty equal runs. A sample taken as one block of neighbouring
+    rows saw all of it or none of it, and moved with how much had been measured before.
+    """
+    order = [_HOT, *range(100, 109), _HOT, *range(109, 118)]
+    column = pa.array([v for v in order for _ in range(100_000)], type=pa.int64())
+    seen = []
+    for _ in range(3):
+        hub = MetadataHub(InProcessBackend())
+        src = InMemorySource(pa.table({"cust_id": column}).to_batches())
+        learn_column_stats(hub, [src.read()], [src])
+        learned = kyber.load_learned_stats(hub)
+        mcv = kyber.columns_for(learned, kyber.MCV_KEY, source_stats_key(src))
+        seen.append(mcv.get("cust_id", {}).get(str(_HOT), 0.0))
+
+    assert seen[0] == pytest.approx(0.10, abs=0.02)
+    assert len(set(seen)) == 1, f"the same data measured differently each time: {seen}"

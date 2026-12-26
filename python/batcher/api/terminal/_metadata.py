@@ -38,9 +38,9 @@ __all__ = [
 
 _log = get_logger("metadata")
 
-# Picks each sampled batch's window offset (`_sketch_sample`). Seeded, so a run's learned
-# statistics — and therefore the plans they steer — are reproducible.
-_rng = random.Random(0x5EED)
+# Seeds each sample's window offsets (`_sketch_sample`). Per call, not per process: a shared
+# generator made a column's statistics depend on how many columns were measured before it.
+_SAMPLE_SEED = 0x5EED
 
 
 # Row cap for the driver-side column-stat sample (≈ a couple of Parquet row-groups).
@@ -407,7 +407,7 @@ def seed_column_ndv(hub, sources: list[Source], plan: LogicalPlan | None = None)
             # frequency is a fraction of rows and a uniform sample preserves it, which is
             # what makes the bound sound rather than merely cheap.
             mcv: dict[str, dict[str, float]] = {}
-            sample = _sketch_sample(batches)
+            sample = _sketch_sample(batches, cols)
             sampled_rows = sum(b.num_rows for b in sample)
             if sampled_rows > 0:
                 min_frac = active_config().optimizer.cardinality.mcv_min_fraction
@@ -557,8 +557,12 @@ def learnable_columns(plan: LogicalPlan) -> set[str]:
 # decides whether a key is hot. Doubling it would buy accuracy neither consumer can use.
 _SKETCH_SAMPLE_ROWS = 262_144
 
+# The most rows one sampled window holds, which is what makes the sample a spread of small
+# windows rather than one long run of neighbours. See `_sketch_sample`.
+_SKETCH_WINDOW_ROWS = 1_024
 
-def _sketch_sample(batches: list[pa.RecordBatch]) -> list[pa.RecordBatch]:
+
+def _sketch_sample(batches: list[pa.RecordBatch], columns: list[str]) -> list[pa.RecordBatch]:
     """A bounded, order-stratified sample of `batches` — for the sketches too costly to run
     over everything.
 
@@ -572,28 +576,38 @@ def _sketch_sample(batches: list[pa.RecordBatch]) -> list[pa.RecordBatch]:
     error, so this loses nothing they could have told us. It is what `ANALYZE` does in every
     database that has one.
 
-    The sample is **stratified by batch and taken as a random window within each**: every
-    batch contributes in proportion to its size, so a column sorted across the input (a date,
-    a key) is still covered end to end, and the window's random offset keeps a sorted batch
-    from always donating its own low values. Both are zero-copy `slice`s — no row is read in
-    Python, and the cost does not grow with the input.
+    The sample is **many short windows spread evenly over the rows**: every batch contributes
+    in proportion to its size, a batch owing more than `_SKETCH_WINDOW_ROWS` is cut into equal
+    strata that give one window each, and an offset drawn within the stratum keeps a sorted
+    batch from always donating its own low values. One long window per batch is not enough,
+    because neighbouring rows are alike: on 5M rows in runs of 50,000, a value holding 4% of a
+    single-batch column was measured at 0% or 19% depending on where the window fell. All of
+    it is zero-copy `slice`s — no row is read in Python.
 
     Args:
         batches: The scanned batches to sample.
+        columns: The columns to keep, so a wide source is not sliced in full.
 
     Returns:
-        Zero-copy slices totalling at most `_SKETCH_SAMPLE_ROWS` rows — `batches` itself when
-        it is already that small.
+        Zero-copy slices of `columns` totalling about `_SKETCH_SAMPLE_ROWS` rows, or every
+        row when there are no more than that.
     """
+    keep = set(columns)
+    batches = [
+        b.select([i for i, name in enumerate(b.schema.names) if name in keep]) for b in batches
+    ]
     total = sum(b.num_rows for b in batches)
     if total <= _SKETCH_SAMPLE_ROWS:
         return batches
     fraction = _SKETCH_SAMPLE_ROWS / total
+    rng = random.Random(_SAMPLE_SEED)
     out: list[pa.RecordBatch] = []
     for batch in batches:
         take = max(1, int(batch.num_rows * fraction))
-        offset = _rng.randrange(batch.num_rows - take + 1) if batch.num_rows > take else 0
-        out.append(batch.slice(offset, take))
+        windows = -(-take // _SKETCH_WINDOW_ROWS)
+        stratum, size = batch.num_rows // windows, take // windows
+        for start in range(0, windows * stratum, stratum or 1):
+            out.append(batch.slice(start + rng.randrange(max(1, stratum - size + 1)), size))
     return out
 
 
@@ -709,7 +723,7 @@ def learn_column_stats(
             # Distinct counts read every row; the quantile/MCV sketches read a bounded
             # sample. See `_sketch_sample` — one is ~4 ns a cell, the others ~56.
             ndv = core.column_ndv(batches, cols) if saw_whole else {}
-            sample = _sketch_sample(batches)
+            sample = _sketch_sample(batches, cols)
             total = sum(b.num_rows for b in sample)
             _sample_ndv, quants, avg_bytes = core.column_statistics(sample, cols)
             mcv: dict[str, dict[str, float]] = {}

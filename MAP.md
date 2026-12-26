@@ -444,7 +444,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 
 | module | lines | what it is |
 |---|---|---|
-| `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
+| `_metadata.py` | 750 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
 | `core.py` | 1667 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 137 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
