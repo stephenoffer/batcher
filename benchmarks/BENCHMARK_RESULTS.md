@@ -32606,3 +32606,8 @@ Stages of load-once classes over a sort, without video:
 Before this change the stage and its write were refused with an error, and the aggregate waited forever:
 the sort's rows stay on the shuffle workers, which held every core that the stage's actors were waiting
 for. The actors are now placed in the room those workers leave free.
+
+A write asking for more actors than the cluster had free cores waited out the 60 s reservation first. Asking
+for 6 and for 40 actors on the same four machines now takes 2.6 s and 2.8 s, job
+`prodjob_mvag89u3zbqk1yk39m12is7dh4`, a dirty tree of the change that adds this paragraph. One hang is
+known and not fixed: a shuffle fleet that could not reserve its cores in time, and then got all of them.

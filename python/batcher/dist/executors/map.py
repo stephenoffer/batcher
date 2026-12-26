@@ -1372,7 +1372,12 @@ def _cores_to_find(cpus: float, actors: int) -> float:
 
 
 def _fleet_in_the_way(needed_cpus: float) -> bool:
-    """Whether a shuffle fleet that cannot be released holds the cores one actor needs."""
+    """Whether a shuffle fleet that cannot be released holds the cores one actor needs.
+
+    A known gap: a fleet of several workers whose placement group timed out has no group, and
+    reads as no fleet. If its workers were then given every core anyway, a stage reading what
+    they published still waits forever.
+    """
     from batcher.dist.fleet import cluster_can_place, held_placement_group, yield_session_fleet
 
     return (
@@ -1383,8 +1388,10 @@ def _fleet_in_the_way(needed_cpus: float) -> bool:
 
 
 @contextlib.contextmanager
-def _pool_inside_fleet(plan0, opts: dict, warm: bool, actors: int) -> Iterator[dict | None]:
-    """Actor options that place a pool inside a held fleet's reservation, or `None`.
+def _pool_beside_fleet(
+    plan0, opts: dict, actors: int, keeps_actors: bool
+) -> Iterator[tuple[dict | None, int]]:
+    """Where a pool goes while a shuffle fleet is held, and how many actors fit there.
 
     A stage that reads what a sort left on the shuffle fleet needs that fleet alive, and the
     fleet holds the cores the stage's actors would ask for: both waited forever. The bundles
@@ -1394,27 +1401,39 @@ def _pool_inside_fleet(plan0, opts: dict, warm: bool, actors: int) -> Iterator[d
     Args:
         plan0: The pipeline the pool runs.
         opts: The stage's actor options.
-        warm: Whether the stage may use a pool left by an earlier query, which has its cores.
-        actors: How many actors the pool starts with.
+        actors: The most actors the stage would run.
+        keeps_actors: Whether its pool outlives the stage. One left by an earlier query has
+            its cores already, and a new one starts only the actors that fit. A pool for one
+            call reserves all of them, so one core left free was not enough for two.
 
     Yields:
-        The options to spawn each actor with, or `None` to place the pool as usual.
+        The options to spawn each actor with, `None` to place the pool as usual, and the
+        width to run it at.
     """
+    from batcher.dist.fleet import held_placement_group
+
     # Ray schedules an actor that states no cores as if it had asked for one.
     cpus = float(_actor_grant(opts).get("num_cpus", 1.0))
     key = _pool_key(plan0, opts)
-    ready = warm and any(
+    ready = keeps_actors and any(
         _healthy_actors(reg.get(key, [])) for reg in (_SESSION_POOLS, _INFERENCE_POOLS.get() or {})
     )
-    needed = _cores_to_find(cpus, actors)
+    fits = actors
+    if cpus > 0 and not keeps_actors and held_placement_group() is not None:
+        slots = _free_actor_slots(_actor_grant(opts) | {"num_cpus": cpus}, actors)
+        fits = actors if slots is None else min(actors, slots)
+    needed = cpus if fits == actors else math.inf
     if ready or not _fleet_in_the_way(needed):
-        yield None
+        yield None, actors
         return
     with _placeable_scheduling(needed) as room:
-        if not room:
-            yield None
+        # One actor to a bundle, which is all its headroom holds.
+        bundles = room["scheduling_strategy"].placement_group.bundle_count if room else 0
+        if not room or (needed == math.inf and fits > bundles):
+            yield None, max(1, fits)
             return
-        yield {**opts, **room, "num_cpus": _clamped_to_fleet_bundles([cpus], room)[0]}
+        inside = {**opts, **room, "num_cpus": _clamped_to_fleet_bundles([cpus], room)[0]}
+        yield inside, min(actors, bundles)
 
 
 def _run_pool_stage(
@@ -1458,6 +1477,7 @@ def _run_pool_stage(
     Returns:
         One result per partition, in partition order.
     """
+    from batcher.config import active_config
 
     if isinstance(concurrency, tuple):
         lo, hi = concurrency
@@ -1484,11 +1504,11 @@ def _run_pool_stage(
     # An actor reserves no core (`_gpu_options`), so its grant says nothing about its width:
     # the pool's actors divide the fleet between them, as a CPU aggregate pool's do.
     launch = functools.partial(launch, cfg_json=engine_config_json(_agg_actor_width(hi)))
-    with _pool_inside_fleet(plan0, opts, warm=write_spec is None, actors=lo) as inside:
-        if inside is not None:
-            # One actor to a bundle, which is all its headroom holds.
-            bundles = inside["scheduling_strategy"].placement_group.bundle_count
-            lo, hi = min(lo, bundles), min(hi, bundles)
+    keeps_actors = write_spec is None and (
+        active_config().distributed.warm_inference_pools or _INFERENCE_POOLS.get() is not None
+    )
+    with _pool_beside_fleet(plan0, opts, hi, keeps_actors) as (inside, width):
+        lo, hi = min(lo, width), min(hi, width)
         results, gpu_util, gpu_vram = _run_sized_pool(
             plan0, partitions, opts, lo, hi, cold_devices, write_spec, launch, inside
         )
@@ -1501,7 +1521,7 @@ def _run_sized_pool(
 ):
     """Run `partitions` on a pool of `lo` to `hi` actors with the lifetime this stage allows.
 
-    `inside` is `_pool_inside_fleet`'s placement. Returns what `_drive_actor_pool` does.
+    `inside` is `_pool_beside_fleet`'s placement. Returns what `_drive_actor_pool` does.
     """
     # Pick the pool lifetime: an explicit `resident_inference_pools()` scope (query
     # lifetime) wins; else the SESSION-warm registry when `warm_inference_pools` is on
