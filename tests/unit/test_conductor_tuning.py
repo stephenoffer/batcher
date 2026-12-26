@@ -267,21 +267,6 @@ def test_record_join_outcomes_skips_multi_join_ambiguity():
     assert hub.load_keyed_params("tuning.join_arm") == {}
 
 
-# --- 13. group-reduction recording feeds learned pre-aggregation -----------------------------
-def test_record_run_feedback_records_group_reduction():
-    from batcher.api.tuning import record_run_feedback
-    from batcher.kyber.learned_tuning import learned_partial_agg
-
-    tbl = pa.table({"k": [1, 1, 2], "v": [1, 2, 3]})
-    ds = bt.from_arrow(tbl).group_by("k").agg(s=col("v").sum())
-    hub = _hub()
-    sig = plan_signature(ds._plan)
-    assert learned_partial_agg(hub, sig) is None  # cold
-    # 5 groups out of 1000 input rows → a strong collapse → pre-aggregation pays.
-    record_run_feedback(hub, ds._plan, ds._plan, [], out_rows=5, input_rows=1000, wall_ms=3.0)
-    assert learned_partial_agg(hub, sig) is True
-
-
 # --- 4. spill-compression scope ---------------------------------------------------------------
 class _StubRM:
     def __init__(self, verdict: bool | None):

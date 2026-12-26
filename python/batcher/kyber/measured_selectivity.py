@@ -37,7 +37,7 @@ from __future__ import annotations
 from batcher.kyber.measured_fold import fold_measured
 from batcher.metadata import MetadataHub
 
-__all__ = ["measured_selectivities"]
+__all__ = ["measured_group_reductions", "measured_selectivities"]
 
 
 def measured_selectivities(hub: MetadataHub) -> dict[str, float]:
@@ -73,6 +73,38 @@ def _selectivity_of(row: dict) -> float | None:
     if row.get("kind") != "filter" or not isinstance(sel, (int, float)):
         return None
     if row.get("runtime_filtered"):
+        return None
+    ratio = float(sel)
+    return ratio if 0.0 <= ratio <= 1.0 else None
+
+
+def measured_group_reductions(hub: MetadataHub) -> dict[str, float]:
+    """`{signature: measured groups / input rows}` for group-bys with enough recent runs.
+
+    The same fold as `measured_selectivities`, over aggregate rows: an aggregate's
+    `rows_out / rows_in` is how much its grouping collapsed. This is what the pre-aggregation
+    rules ask of the partial aggregate they would push (`agg_pushdown.gates`), and asking it of
+    the per-operator history, under the signature `annotate_ops` stamped on that very operator,
+    is what makes the answer reachable. A separate store recorded the ratio only for a plan
+    whose root was the group-by, keyed by the root's signature, and the rules read it under the
+    signature of an aggregate inside the plan: the two never met, on any TPC-H query.
+    """
+    return fold_measured(hub, _reduction_of, what="group reductions")
+
+
+def _reduction_of(row: dict) -> float | None:
+    """The groups-per-input-row ratio one feedback row contributes, or `None`.
+
+    Only a grouped aggregate with input measures one; a global aggregate's single output row
+    says nothing about grouping. An input a runtime join filter reduced is skipped for the
+    reason `_selectivity_of` skips it.
+    """
+    sel = row.get("selectivity")
+    if row.get("kind") != "aggregate" or not isinstance(sel, (int, float)):
+        return None
+    if row.get("runtime_filtered") or int(row.get("n_input") or 0) <= 0:
+        return None
+    if int(row.get("n_actual") or 0) <= 1:
         return None
     ratio = float(sel)
     return ratio if 0.0 <= ratio <= 1.0 else None

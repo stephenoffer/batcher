@@ -267,7 +267,7 @@ def eager_aggregation(node: Aggregate, ctx: OptimizerContext) -> LogicalPlan | N
         return None
     if _global_aggregate_gains_nothing(ctx, node, join.left, join):
         return None
-    if _measured_as_non_reducing(ctx, node):
+    if _measured_as_non_reducing(ctx, pushed):
         return None
 
     # Rewrite the join output: keep right columns and the left columns the pushed
@@ -380,7 +380,7 @@ def pre_aggregation_through_join(node: Aggregate, ctx: OptimizerContext) -> Logi
         return None
     if _global_aggregate_gains_nothing(ctx, node, join.left, join):
         return None
-    if _measured_as_non_reducing(ctx, node):
+    if _measured_as_non_reducing(ctx, pushed):
         return None
 
     provided = set(keep_sources) | {f"__pre_{i}" for i in range(len(partials))}
@@ -561,7 +561,7 @@ def pre_aggregate_join_measures(node: Aggregate, ctx: OptimizerContext) -> Logic
     # The measure side is the one being pre-aggregated here, and it is not always the left.
     if _global_aggregate_gains_nothing(ctx, node, m_input, join):
         return None
-    if _measured_as_non_reducing(ctx, node):
+    if _measured_as_non_reducing(ctx, pushed):
         return None
 
     # New join: keep the group side's outputs (the group keys read them); replace the

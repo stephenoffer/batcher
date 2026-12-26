@@ -79,7 +79,7 @@ def close_plan_learning_loops(
         decisions: The optimizer's per-join build-side decisions.
         started: `time.perf_counter()` at the start of the run, for the wall time.
     """
-    from batcher.api.tuning import record_run_feedback, total_source_rows
+    from batcher.api.tuning import record_run_feedback
 
     record_cardinality_outcome(ctx.hub, plan, sources, out_rows)
     record_run_feedback(
@@ -88,7 +88,6 @@ def close_plan_learning_loops(
         logical_opt,
         decisions,
         out_rows=out_rows,
-        input_rows=total_source_rows(sources),
         wall_ms=(time.perf_counter() - started) * 1000.0,
     )
 

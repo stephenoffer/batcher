@@ -91,41 +91,83 @@ def test_idempotent():
     assert eager_aggregation(once, ctx) is None
 
 
-def test_a_measured_non_reducing_group_by_vetoes_the_push():
-    """`learned_partial_agg` was written on every query and read by nothing.
+def _measured(
+    hub, signature: str, groups: int, rows: int, kind: str = "aggregate", **extra
+) -> None:
+    """Record what Core records for one aggregate run, enough times to clear the fold's gate."""
+    from batcher.plan.feedback import OperatorFeedback
+    from batcher.plan.ids import OpId
 
-    `record_group_reduction` records each group-by's real `groups / input_rows`; the reader
-    existed but had no production caller, so the measurement never reached a decision. It now
-    vetoes pre-aggregation for a group-by a past run measured as barely reducing — the case the
-    ratio exists to identify, and where the pushed hash table is pure waste.
+    for _ in range(active_config().optimizer.cardinality_correction_min_samples + 1):
+        hub.record(
+            OperatorFeedback(
+                op_id=OpId(0),
+                kind=kind,
+                n_actual=groups,
+                t_op_ms=1.0,
+                m_peak_bytes=0,
+                selectivity=groups / rows,
+                batch_size=16384,
+                n_input=rows,
+                signature=signature,
+                **extra,
+            )
+        )
 
-    The veto never *licenses* a push: `_reduces_enough` still has to approve it from the
-    estimator's `ndv` first, so a stale measurement can only skip a beneficial rewrite, never
-    introduce a bad one. Result-invariant either way (the pre-aggregate is an algebraic
-    identity).
+
+def test_a_measured_non_reducing_pre_aggregate_withdraws_the_push():
+    """The rule asks Core's measurement of the partial aggregate it would build.
+
+    Core records every aggregate it runs, with its `rows_out / rows_in`, under the signature
+    `annotate_ops` stamps on it. The rule looks the partial aggregate up under the same
+    signature (`StatsEstimator.signature_of`), so a run in which the push fired is what teaches
+    the next one. It used to read a ratio recorded only for a plan rooted at the group-by, under
+    the signature of the aggregate above the join, and the two keys never met.
+
+    The veto never *licenses* a push: `_reduces_enough` approves it from the estimator's `ndv`
+    first, so a stale measurement can only skip a beneficial rewrite. Result-invariant either
+    way (the pre-aggregate is an algebraic identity).
     """
-    from batcher.kyber.learned_tuning import record_group_reduction
-    from batcher.kyber.signature import plan_signature
     from batcher.metadata import MetadataHub
     from batcher.metadata.backends.in_process import InProcessBackend
 
     ds = _grouped_max()
     est = StatsEstimator(ds._sources, learned={"__column_ndv__": {"dept_id": 3.0}})
 
-    # Cold hub: no measurement, so the estimator's ndv decides exactly as before.
+    def push(hub):
+        ctx = OptimizerContext(config=active_config(), sources=ds._sources, hub=hub, estimator=est)
+        return eager_aggregation(ds._plan, ctx)
+
+    cold = push(MetadataHub(InProcessBackend()))  # no measurement: the ndv decides
+    assert cold is not None
+    pre_aggregate = cold.input.left
+    assert isinstance(pre_aggregate, Aggregate)
+    signature = est.signature_of(pre_aggregate)
+
+    flat = MetadataHub(InProcessBackend())
+    _measured(flat, signature, groups=990, rows=1000)  # it collapsed almost nothing
+    assert push(flat) is None
+
+    strong = MetadataHub(InProcessBackend())
+    _measured(strong, signature, groups=3, rows=1000)  # the control: it collapsed a lot
+    assert push(strong) is not None
+
+    elsewhere = MetadataHub(InProcessBackend())
+    _measured(elsewhere, "another-aggregate", groups=990, rows=1000)  # not this one's
+    assert push(elsewhere) is not None
+
+
+def test_only_grouped_aggregates_unreduced_by_a_join_filter_measure_a_reduction():
+    from batcher.kyber.measured_selectivity import measured_group_reductions
+    from batcher.metadata import MetadataHub
+    from batcher.metadata.backends.in_process import InProcessBackend
+
     hub = MetadataHub(InProcessBackend())
-    ctx = OptimizerContext(config=active_config(), sources=ds._sources, hub=hub, estimator=est)
-    assert eager_aggregation(ds._plan, ctx) is not None
-
-    # A past run measured this group-by collapsing 1000 rows into 990 groups — no reduction.
-    record_group_reduction(hub, plan_signature(ds._plan), 990.0, 1000.0)
-    assert eager_aggregation(ds._plan, ctx) is None
-
-    # A strongly-reducing measurement leaves the push in place.
-    hub2 = MetadataHub(InProcessBackend())
-    record_group_reduction(hub2, plan_signature(ds._plan), 3.0, 1000.0)
-    ctx2 = OptimizerContext(config=active_config(), sources=ds._sources, hub=hub2, estimator=est)
-    assert eager_aggregation(ds._plan, ctx2) is not None
+    _measured(hub, "grouped", groups=10, rows=1000)
+    _measured(hub, "global", groups=1, rows=1000)  # one output row says nothing of grouping
+    _measured(hub, "filtered", groups=10, rows=1000, runtime_filtered=True)
+    _measured(hub, "a-filter", groups=10, rows=1000, kind="filter")
+    assert measured_group_reductions(hub) == {"grouped": 0.01}
 
 
 def _wide_emp():

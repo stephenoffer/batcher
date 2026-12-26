@@ -168,24 +168,6 @@ def test_a_non_finite_observation_does_not_poison_a_prior():
     assert lt.learned_shuffle_rows(hub, "b-nan") == before
 
 
-def test_learned_partial_agg_cold_is_none():
-    assert lt.learned_partial_agg(_hub(), "a1") is None
-
-
-def test_learned_partial_agg_engages_on_high_reduction():
-    hub = _hub()
-    # 10M rows collapse to 100 groups → ratio ~0 → pre-aggregation pays off (engage).
-    lt.record_group_reduction(hub, "a1", groups=100.0, input_rows=10_000_000.0)
-    assert lt.learned_partial_agg(hub, "a1") is True
-
-
-def test_learned_partial_agg_skips_when_no_reduction():
-    hub = _hub()
-    # Nearly every row is its own group → ratio ~1 → pre-aggregation is wasted (skip).
-    lt.record_group_reduction(hub, "a2", groups=9_900_000.0, input_rows=10_000_000.0)
-    assert lt.learned_partial_agg(hub, "a2") is False
-
-
 # --- learned selectivity-primed intermediate estimate -----------------------------------------
 def test_learned_signature_rows_reads_the_feedback_loop():
     import pyarrow as pa
@@ -520,7 +502,6 @@ def test_none_hub_is_safe_everywhere():
     assert lt.learned_broadcast_max_bytes(None) is None
     assert lt.learned_sort_merge_min_rows(None, 1.0) is None
     assert lt.learned_shuffle_rows(None, "x") is None
-    assert lt.learned_partial_agg(None, "x") is None
     assert lt.learned_signature_rows(None, "x") is None
     assert lt.learned_adaptive_route(None, "x") is None
     # record_* on a None hub is a no-op, never raises.
@@ -528,5 +509,4 @@ def test_none_hub_is_safe_everywhere():
     lt.record_broadcast_timing(None, "broadcast", 1.0, 1.0)
     lt.record_sort_merge_timing(None, "hash", 1.0, 1.0)
     lt.record_partition_rows(None, "x", 1.0)
-    lt.record_group_reduction(None, "x", 1.0, 1.0)
     lt.record_adaptive_route(None, "x", "staged", 1.0)

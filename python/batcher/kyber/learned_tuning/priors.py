@@ -1,16 +1,18 @@
-"""Per-signature learned scalars — the priors that seed sizing and pre-aggregation.
+"""Per-signature learned scalars — the priors that seed sizing and intermediate estimates.
 
 Where `bandit` picks between algorithms and `crossover` learns a threshold, this module learns a
-*number* per plan signature from what actually happened: how many rows a breaker shuffled and
-how far an aggregate collapsed its input. Each is folded into O(1) sufficient statistics by a
-`record_*` function and read back by a `learned_*` one.
+*number* per plan signature from what actually happened, such as how many rows a breaker
+shuffled. Each is folded into O(1) sufficient statistics by a `record_*` function and read back
+by a `learned_*` one. How far an aggregate collapsed its input is not learned here: the
+pre-aggregation rules read it from Core's per-operator feedback
+(`kyber.measured_selectivity.measured_group_reductions`).
 
 Whether to re-optimize *between* stages is not here: it is a two-sided cost question, so it
 lives with the other regret-minimizing choices in `bandit.learned_adaptive_route`.
 
-Every one of them steers sizing, sharding or planning effort only — a partition count, whether to
-pre-aggregate — so a wrong learned value costs throughput and never correctness. The family
-contract is in the package docstring.
+Every one of them steers sizing, sharding or planning effort only — a partition count, an
+intermediate's estimated rows — so a wrong learned value costs throughput and never correctness.
+The family contract is in the package docstring.
 """
 
 from __future__ import annotations
@@ -26,15 +28,12 @@ if TYPE_CHECKING:
     from batcher.metadata import MetadataHub
 
 __all__ = [
-    "learned_partial_agg",
     "learned_shuffle_rows",
     "learned_signature_rows",
-    "record_group_reduction",
     "record_partition_rows",
 ]
 
 _NS_PART = "tuning.partition_rows"  # per-signature measured shuffle rows
-_NS_GROUP = "tuning.group_reduction"  # per-signature measured groups / input rows
 
 # **Deliberately not hardware-scoped**, where the rest of `learned_tuning` is.
 #
@@ -101,36 +100,6 @@ def learned_shuffle_rows(hub: MetadataHub | None, signature: str) -> float | Non
         return float(rows)
     except Exception as exc:  # pragma: no cover - best-effort learned prior
         note_suppressed("kyber", "read partition rows", exc)
-        return None
-
-
-def record_group_reduction(
-    hub: MetadataHub | None, signature: str, groups: float, input_rows: float
-) -> None:
-    """Record an aggregate's measured cardinality reduction (`groups / input_rows`)."""
-    if input_rows <= 0.0:
-        return
-    _record_scalar(hub, _NS_GROUP, signature, "ratio", max(0.0, min(1.0, groups / input_rows)))
-
-
-def learned_partial_agg(
-    hub: MetadataHub | None, signature: str, *, engage_below: float = 0.5
-) -> bool | None:
-    """Whether to engage partial pre-aggregation, from the group-reduction ratio, or `None`.
-
-    Partial pre-aggregation pays off exactly when a group-by collapses many rows into few groups
-    (a low measured `groups/input` ratio); when almost every row is its own group it is wasted
-    work. Learning the ratio per signature beats DuckDB's static "always pre-aggregate" guess.
-    Engaging or skipping the pre-agg is an algebraic identity — the final aggregate is unchanged.
-    """
-    if hub is None:
-        return None
-    try:
-        entry = hub.get_keyed_param(_NS_GROUP, signature) or {}
-        ratio = entry.get("ratio")
-        return None if ratio is None else float(ratio) <= engage_below
-    except Exception as exc:  # pragma: no cover - best-effort learned prior
-        note_suppressed("kyber", "read group reduction", exc)
         return None
 
 

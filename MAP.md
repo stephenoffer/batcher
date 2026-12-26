@@ -368,7 +368,7 @@ The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata fl
 | module | lines | what it is |
 |---|---|---|
 | `execute.py` | 104 | Run an admitted plan through the local engine, and give the result its declared types. |
-| `learning_loops.py` | 153 | Close the learning loops: what a completed run measured flows back to the learners. |
+| `learning_loops.py` | 152 | Close the learning loops: what a completed run measured flows back to the learners. |
 | `planning.py` | 129 | Plan and admit: one Kyber run over the plan, then one Carbonite verdict on the result. |
 | `relational.py` | 437 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 
@@ -534,7 +534,7 @@ Conductor adaptive-tuning: activate the learned decisions and close the feedback
 
 | module | lines | what it is |
 |---|---|---|
-| `decisions.py` | 469 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
+| `decisions.py` | 467 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
 
 ### `batcher/ml/` — 6 · front-end
 
@@ -1263,7 +1263,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `cpu_shares.py` | 201 | Adaptive per-task CPU share — turn measured CPU utilization into a `num_cpus`. |
 | `learning.py` | 770 | Cross-execution learning — the metadata feedback loop. |
 | `measured_fold.py` | 189 | The incremental per-signature fold the measured-quantity readers share. |
-| `measured_selectivity.py` | 78 | Filter selectivity derived from what Core measured, per plan signature. |
+| `measured_selectivity.py` | 110 | Filter selectivity derived from what Core measured, per plan signature. |
 | `measured_width.py` | 106 | Output row width derived from what Core measured, per plan signature. |
 | `metadata_answer.py` | 438 | Answer terminals from metadata alone — Kyber's metadata-first decision layer. |
 | `ols.py` | 287 | Shared OLS sufficient statistics for Kyber's learned crossover models. |
@@ -1322,7 +1322,7 @@ Learned strategy + parameter tuning — self-tuning physical decisions from meas
 |---|---|---|
 | `bandit.py` | 608 | A deterministic UCB-style bandit over a fixed arm set — and the join-strategy choice on it. |
 | `crossover.py` | 287 | An OLS two-line crossover — where one algorithm overtakes another, learned from timings. |
-| `priors.py` | 155 | Per-signature learned scalars — the priors that seed sizing and pre-aggregation. |
+| `priors.py` | 124 | Per-signature learned scalars — the priors that seed sizing and intermediate estimates. |
 | `topn_bound.py` | 333 | Learned top-N bounds: remember the k-th best value a top-N returned, and use it on the |
 | `topn_footer.py` | 206 | First-run top-N bounds, derived from Parquet row-group statistics rather than remembered. |
 
@@ -1382,7 +1382,7 @@ Aggregate-through-join pushdown: pre-aggregate a join side to shrink its input.
 |---|---|---|
 | `conditional.py` | 74 | A dimension-conditional aggregate input, split so its measure can be pre-aggregated. |
 | `extreme_window.py` | 196 | A join to a relation's own `min`/`max`, as a window over that relation where the join reads it. |
-| `gates.py` | 342 | The cost gates the aggregate-through-join pushdown rules consult. |
+| `gates.py` | 347 | The cost gates the aggregate-through-join pushdown rules consult. |
 | `reassociate.py` | 560 | Re-associate a star join so its measures can be pre-aggregated by the dimension key. |
 | `rules.py` | 597 | Aggregate-through-join pushdown — pre-aggregate a join side to shrink its input. |
 | `single_row.py` | 147 | An aggregate over a cross join to a one-row relation, computed before the join. |
