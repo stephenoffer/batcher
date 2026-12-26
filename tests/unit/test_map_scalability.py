@@ -204,6 +204,19 @@ def test_an_idle_udf_reserves_fewer_cores_and_keeps_its_threads() -> None:
     assert learned.threads == cold.threads == [4] * 8
 
 
+def test_a_udf_s_measured_cpu_use_does_not_change_how_many_tasks_run() -> None:
+    """Fewer tasks for a UDF that waits would idle the cluster, and make it look idler still."""
+    src = _Source(rows=64_000_000, byte_size=1_400_000_000, n_splits=256)
+    plan = _map_plan()
+
+    with patch.object(mapmod, "_learned_weight_factor", lambda *a, **k: 1.0):
+        unmeasured = _partitions(src, plan)
+    with patch.object(mapmod, "_learned_weight_factor", lambda *a, **k: 0.25):
+        measured_idle = _partitions(src, plan)
+
+    assert measured_idle == unmeasured
+
+
 def test_the_engine_config_is_built_once_per_distinct_cpu_share() -> None:
     """Per distinct grant, not per task.
 
