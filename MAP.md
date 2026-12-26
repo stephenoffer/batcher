@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1680 Python modules across 240 packages and 363 Rust files across 14 crates.
+Covering 1680 Python modules across 240 packages and 364 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -1532,7 +1532,7 @@ The join rule family — every rewrite that reshapes a join, in one package.
 | module | lines | what it is |
 |---|---|---|
 | `agg_semijoin.py` | 227 | Sideways information passing into a decorrelated aggregate's input. |
-| `order.py` | 322 | Cost-based join reordering — the JOIN_REORDER phase. |
+| `order.py` | 388 | Cost-based join reordering — the JOIN_REORDER phase. |
 | `order_budget.py` | 191 | How much join-order search a query is worth — the budget the DP search spends against. |
 | `order_goo.py` | 133 | Greedy operator ordering: the bushy fallback when the join-order DP cannot afford a graph. |
 | `order_residual.py` | 178 | Non-equi predicates inside a join region: hoist them, then re-attach where they fit. |
@@ -3287,14 +3287,14 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `bloom.rs` | 231 | Bloom-filter FFI for the distributed runtime join reduction. |
 | `chunked/dictionary.rs` | 78 | The driving scan's group-key-only string columns, handed on dictionary-encoded. |
 | `chunked/late.rs` | 441 | Late materialization for the Parquet driving scan: the plan's own `Filter`, and the runtime join filters the executor places on the scan, as… |
-| `chunked/mod.rs` | 783 | The FFI entry point for streaming one source into the engine chunk by chunk. |
+| `chunked/mod.rs` | 791 | The FFI entry point for streaming one source into the engine chunk by chunk. |
 | `chunked/ranges.rs` | 38 | Skip the row groups a runtime join filter's key range cannot reach. |
 | `chunked/resident.rs` | 152 | The plan's other Parquet scans, read by the engine before it runs instead of by the control plane. |
 | `errors.rs` | 146 | Classified engine exceptions at the PyO3 boundary. |
 | `flight.rs` | 764 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 349 | What the engine's own process knows about its hardware and its allocator. |
 | `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
-| `lib.rs` | 775 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
+| `lib.rs` | 788 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize/mod.rs` | 669 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
 | `normalize/nested.rs` | 230 | Repairs to how a *sliced* nested column crosses the boundary: a sparse union's children on the way in, a list's offsets on the way out. |
 | `pool.rs` | 182 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
@@ -3314,9 +3314,9 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 
 | file | lines | what it is |
 |---|---|---|
-| `agg_par/mod.rs` | 463 | The high-cardinality parallel aggregate: partition first, aggregate once. |
+| `agg_par/mod.rs` | 475 | The high-cardinality parallel aggregate: partition first, aggregate once. |
 | `agg_par/shape.rs` | 392 | How a sample of an aggregate's morsels chooses the aggregate's shape, and sizes it. |
-| `coalesce.rs` | 172 | Merge a result's small batches before it leaves the engine. |
+| `coalesce.rs` | 189 | Merge a result's small batches before it leaves the engine. |
 | `dist.rs` | 715 | Distributed-execution primitives. |
 | `distinct_on_spill.rs` | 142 | Bounded-memory `DISTINCT ON` via grace partitioning. |
 | `error.rs` | 178 | The crate's error type: plan-interpretation failures, plus the expression and runtime errors it wraps from the crates below it. |
@@ -3369,7 +3369,8 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/pipeline.rs` | 359 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
 | `stream/runtime_filter/choice.rs` | 162 | Which column of a composite join key its runtime filter tests. |
-| `stream/runtime_filter/mod.rs` | 780 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
+| `stream/runtime_filter/mod.rs` | 615 | Sink each hash join's build-side key set down its probe pipeline, to the scan. |
+| `stream/runtime_filter/restrict.rs` | 245 | Restrict one join's build side to another build side's key set before it is hashed. |
 | `stream/union_all.rs` | 114 | `UNION ALL` as a pipeline operator: yield each branch's morsels in turn, hold none of them. |
 | `union_coerce.rs` | 247 | One common column type for the branches of a set operation, before they are combined. |
 | `window_spill.rs` | 177 | Bounded-memory window execution via grace partitioning. |
@@ -3386,7 +3387,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `agg/argextreme.rs` | 263 | ARG_MIN / ARG_MAX — the value at the row with the extreme (min/max) ordering key. |
 | `agg/counted.rs` | 262 | Value-frequency state for the aggregates that only ever ask "how often?". |
 | `agg/dispatch.rs` | 245 | The per-function dispatch: the two steps where the aggregates stop being alike. |
-| `agg/distinct.rs` | 667 | COUNT(DISTINCT) — exact, mergeable via a per-group value list — plus the `bucket_values_into_list` helper shared with the median path and the single-pass… |
+| `agg/distinct.rs` | 704 | COUNT(DISTINCT) — exact, mergeable via a per-group value list — plus the `bucket_values_into_list` helper shared with the median path and the single-pass… |
 | `agg/distinct_on.rs` | 321 | `DISTINCT ON` — keep one whole row per distinct key, mergeably. |
 | `agg/fused.rs` | 747 | Fused multi-aggregate accumulation — read `group_ids` once for all simple scalar aggregates instead of once per aggregate. |
 | `agg/group/assign.rs` | 1766 | Assign each row of a batch a dense group id — the per-morsel hot path of every hash aggregate, `DISTINCT`, and partitioned window. |

@@ -85,6 +85,7 @@ fn execute_plan(
         streaming,
         budget,
         materialize_fits,
+        width,
     } = prepare_exec(plan_json, sources, engine_config, query_id)?;
     let _active = bc_interp::ActiveExecution::enter();
     let out = py
@@ -119,7 +120,11 @@ fn execute_plan(
             }
         })
         .map_err(errors::interp_to_pyerr)?;
-    let out = bc_interp::coalesce_small_batches(rebase_nested_offsets(narrow_output(out, &narrow)));
+    let out = bc_interp::coalesce_small_batches(
+        rebase_nested_offsets(narrow_output(out, &narrow)),
+        width,
+    )
+    .map_err(errors::interp_to_pyerr)?;
     Ok(out.into_iter().map(PyArrowType).collect())
 }
 
@@ -150,6 +155,7 @@ fn execute_plan_metered(
         streaming,
         budget,
         materialize_fits,
+        width,
     } = prepare_exec(plan_json, sources, engine_config, query_id)?;
     let setup_ns = elapsed_ns(setup_started);
     // Started outside `detach` (pyo3 0.25's `allow_threads`) so it brackets *everything* the executor does,
@@ -188,7 +194,11 @@ fn execute_plan_metered(
         .map_err(errors::interp_to_pyerr)?;
     let mut metrics = metrics.with_query(query_watch);
     let finish_started = std::time::Instant::now();
-    let out = bc_interp::coalesce_small_batches(rebase_nested_offsets(narrow_output(out, &narrow)));
+    let out = bc_interp::coalesce_small_batches(
+        rebase_nested_offsets(narrow_output(out, &narrow)),
+        width,
+    )
+    .map_err(errors::interp_to_pyerr)?;
     metrics.query.setup_ns = setup_ns;
     metrics.query.finish_ns = elapsed_ns(finish_started);
     Ok((
@@ -217,6 +227,8 @@ struct ExecSetup {
     /// Whether the materializing executor's footprint fits this query's envelope — the
     /// permission the streaming executor needs before it may decline a plan it cannot shard.
     materialize_fits: bool,
+    /// The query's pool width: its sources are normalized on it, and its output merged on it.
+    width: usize,
 }
 
 /// The memory envelope the streaming breakers must stay inside — `0` means unbounded.
@@ -344,6 +356,7 @@ fn prepare_exec(
         streaming,
         budget,
         materialize_fits,
+        width,
     })
 }
 

@@ -175,3 +175,40 @@ def test_q78s_rounding_under_duckdb_2_is_recorded_not_failed() -> None:
 
 def test_any_other_difference_on_q78_still_fails() -> None:
     assert _q78(0.5, 0.5, duck_sales=7.0).status == "FAILED"
+
+
+def _q44(duck_rnk: int, batcher_rnk: int, duck_worst: str = "w7"):
+    """TPC-DS q44's shape: one tied item's rank in row 7, product names alongside."""
+    names = [f"p{i}" for i in range(10)]
+    ranks = [1, 2, 3, 4, 5, 6, 7, 8, 8, 10]
+    worst = [f"w{i}" for i in range(10)]
+    duck = pa.table(
+        {
+            "rnk": [*ranks[:7], duck_rnk, *ranks[8:]],
+            "best_performing": names,
+            "worst_performing": [*worst[:7], duck_worst, *worst[8:]],
+        }
+    )
+    batcher = pa.table(
+        {
+            "rnk": [*ranks[:7], batcher_rnk, *ranks[8:]],
+            "best_performing": names,
+            "worst_performing": worst,
+        }
+    )
+    fns = {"batcher": lambda: batcher, "duckdb": lambda: duck}
+    return compare("tpcds-q44", fns, ["batcher", "duckdb"], runs=1)
+
+
+def test_duckdb_breaking_q44s_float_tie_is_recorded_not_failed() -> None:
+    result = _q44(duck_rnk=9, batcher_rnk=8)
+    assert result.status == "DIVERGENT"
+    assert result.engines["batcher"].checks["values"] == "divergent"
+
+
+def test_batcher_breaking_q44s_tie_still_fails() -> None:
+    assert _q44(duck_rnk=8, batcher_rnk=9).status == "FAILED"
+
+
+def test_any_other_difference_on_q44_still_fails() -> None:
+    assert _q44(duck_rnk=8, batcher_rnk=8, duck_worst="other").status == "FAILED"
