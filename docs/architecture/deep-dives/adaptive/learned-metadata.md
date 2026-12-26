@@ -141,7 +141,7 @@ A 64-bit collision across a million shapes has odds of about one in 37 million, 
 | Backend | Storage | Use |
 |---|---|---|
 | `in_process` | nested dicts | **the default**; learns within a session, forgets on exit |
-| `sqlite` | one `kv` table, commit per put | carry learning across restarts |
+| `sqlite` | one `kv` table, commit per put; with a remote `uri`, a local copy pushed to one object | carry learning across restarts, and across clusters through the object |
 | `rocksdb` | one embedded LSM tree, `table\x00key` per entry | the same, under a heavy write rate |
 | `redis` | one hash per table | share learning across drivers |
 | `object_storage` | one fsspec object per key | shared, durable, slow |

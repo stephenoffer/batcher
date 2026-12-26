@@ -28,7 +28,18 @@ against the eager surface by `tests/unit/test_lazy_exports.py`.
 
 from __future__ import annotations
 
+import contextlib as _contextlib
+import sys as _sys
+from importlib import import_module as _import_module
 from typing import TYPE_CHECKING
+
+# `sqlite3` before anything loads pyarrow, on Linux. On a conda Python (the stock Ray image)
+# `_sqlite3` links an ICU that needs `CXXABI_1.3.15`; pyarrow loads the system libstdc++,
+# which lacks it, and once that is in the process `import sqlite3` fails for good -- so the
+# learned-stats store fell back to in-process on every node, learning nothing across runs.
+if _sys.platform.startswith("linux"):
+    with _contextlib.suppress(ImportError):
+        _import_module("sqlite3")
 
 from batcher._exports import EXPORTS as _EXPORTS
 from batcher._exports import ROOT_SHADOWED as _ROOT_SHADOWED

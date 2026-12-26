@@ -1,0 +1,89 @@
+"""A SQLite learned-stats store with a remote `uri` is a local file kept in step with a snapshot.
+
+On a managed cluster the default store was one object-storage object per key, which on a stock
+Ray image could not open at all (no `s3fs`), so every process learned alone. Now it is SQLite
+on the driver's node, seeded from `<shared root>/metadata.db` when a node has no copy yet and
+pushed back while it changes and at exit. Each test plays a node by pointing `$BATCHER_HOME`
+at its own directory, and a `file://` URL stands in for the shared root.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+import pytest
+
+from batcher.metadata.backends.sqlite import SQLiteBackend
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def node(tmp_path, monkeypatch):
+    """Open the store as a node with its own `$BATCHER_HOME`; closed at the end of the test."""
+    opened: list[SQLiteBackend] = []
+
+    def open_as(name: str, uri: str) -> SQLiteBackend:
+        home = tmp_path / name
+        home.mkdir(exist_ok=True)
+        monkeypatch.setenv("BATCHER_HOME", str(home))
+        backend = SQLiteBackend(uri)
+        opened.append(backend)
+        return backend
+
+    yield open_as
+    for backend in opened:
+        backend.close()
+
+
+def test_a_new_node_starts_from_what_another_node_pushed(node, tmp_path):
+    shared = f"file://{tmp_path}/shared/metadata.db"
+    first = node("a", shared)
+    first.put("learned_params", ("ns", "k"), b"42")
+    assert first.push()
+    assert node("b", shared).get("learned_params", ("ns", "k")) == b"42"
+    # The control: a node pointed at another snapshot learned nothing from this one.
+    other = node("c", f"file://{tmp_path}/elsewhere/metadata.db")
+    assert other.get("learned_params", ("ns", "k")) is None
+
+
+def test_an_unchanged_store_does_not_push(node, tmp_path):
+    store = node("a", f"file://{tmp_path}/shared/metadata.db")
+    assert not store.push()  # nothing written yet
+    store.batch_put("t", [(("x",), b"1")])
+    assert store.push()
+    assert not store.push()  # nothing written since
+
+
+def test_close_pushes_what_changed_since_the_last_push(node, tmp_path):
+    shared = f"file://{tmp_path}/shared/metadata.db"
+    store = node("a", shared)
+    store.put("t", ("x",), b"1")
+    store.close()
+    assert node("b", shared).get("t", ("x",)) == b"1"
+
+
+def test_a_snapshot_that_is_not_a_database_is_not_used(node, tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "metadata.db").write_bytes(b"not a sqlite database at all")
+    store = node("a", f"file://{tmp_path}/shared/metadata.db")
+    assert store.get("t", ("x",)) is None
+    store.put("t", ("x",), b"1")  # and the store it opened instead works
+    assert store.get("t", ("x",)) == b"1"
+
+
+def test_a_plain_path_keeps_no_snapshot(node, tmp_path):
+    store = node("a", str(tmp_path / "local.db"))
+    store.put("t", ("x",), b"1")
+    assert not store.push()
+
+
+def test_importing_batcher_loads_sqlite3_first_on_linux():
+    # pyarrow must not be in the process before sqlite3 on a conda Python, where pyarrow's
+    # libstdc++ lacks the symbol version sqlite3's ICU needs. Elsewhere nothing is loaded.
+    code = "import sys, batcher; print('sqlite3' in sys.modules, 'pyarrow' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    loaded_sqlite, loaded_pyarrow = (word == "True" for word in out.stdout.split())
+    assert loaded_sqlite == sys.platform.startswith("linux")
+    assert not loaded_pyarrow
