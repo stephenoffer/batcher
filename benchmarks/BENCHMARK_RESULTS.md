@@ -338,6 +338,156 @@ Every run of a query returned the same row count, column types and digest of its
 
 Planning alone, from `collect()` to the chosen plan, second run, one `m6id.4xlarge` over the same files (`prodjob_yrbhselhselarbq2f5zppif32x`): q20 20.9 s to 7.6 s, with 72 searches; q3, q5, q9, q10, q17, q18 and q21 within 0.2 s. All eight chose the same plan. That job ran an earlier spelling of the change with the same logic.
 
+## Aligned joins on eight nodes wait on their reads, which the instance's network baseline caps, and queueing more calls a node did not help (2026-12-25)
+
+On main, the large aligned join cuts at sf1000 keep the fleet 31-49% busy because each unit waits about as long for its read as it computes. Sending each node more calls than it computes, so that one reads while another computes, measured within noise and is not shipped. What sets the pace is how fast a node reads a unit's Parquet: about 540-720 MB/s a node on these queries, against about 1.1 GB/s on q1 and q6.
+
+| Job | Shape | Commit | What it ran |
+|---|---|---|---|
+| `prodjob_j8z8fck8bna3efp32uav7hphzf` | dist8 | `dfc18c26` (main) | All 22 TPC-H queries at sf1000, twice, logging the aligned executor's per-unit trace |
+| `prodjob_hr8xbrracmhdx5jar2qnwg2569` | dist8 | `438c4764` | The aligned tests, `tests/differential -k distributed`, and the same 22 queries twice |
+| `prodjob_zergaxbhs9ws5dibkz52rlkbtq` | dist8 | `438c4764` with an uncommitted driver-side switch back to `dfc18c26`'s dispatch | q3, q5, q7, q12, q14 and q21 twice, in four arms: change on, off, off, on |
+
+Each run is `benchmarks/cluster/adaptive/cycle.py --log dist`, reading `s3://ray-benchmark-data/tpch/parquet`. Row counts matched on every run; answers were not otherwise compared.
+
+### What main does
+
+The second pass took 596.2 s with the fleet 38% busy; the first took 705.0 s at 34%. On every large cut whose units take a whole node (`x 16 cpus` in the trace), a unit waits about as long for its read as it computes:
+
+| Query | Wall | Fleet busy | Read wait a unit | Compute a unit |
+|---|---:|---:|---:|---:|
+| q3 | 28.7 s | 49% | 1.27 s | 1.20 s |
+| q5 | 39.0 s | 31% | 1.67 s | 1.11 s |
+| q7 | 33.9 s | 39% | 1.74 s | 0.68 s |
+| q12 | 17.7 s | 45% | 1.20 s | 0.38 s |
+| q21 | 56.7 s | 43% | 2.85 s | 2.10 s |
+
+The memory fit (`aligned/memory_fit.fit_units`) allows one such unit a node, and `run_cut` then sends each fleet actor one call (`depth = min(depth, fit.per_node)`) of two units (`_PULL_CHUNK`), so the first read of every call overlaps nothing.
+
+### Queueing more calls a node than it computes (lost)
+
+`438c4764`, on the unmerged branch `perf/aligned-pipeline`, sends each actor two or three calls whatever the fit and bounds them in the process instead (`memory_fit.UnitGate`): as many computing as the fit allows, and twice that many units held, which is what the fit planned memory for. Over all 22 queries the second pass went from 596.2 s to 582.0 s and the first from 705.0 s to 673.2 s, mixed by query: q3, q5, q12 and q14 10-12% faster, q4, q7, q8 and q21 7-13% slower. The read wait a unit roughly doubled while compute held (q3 1.27 s to 2.70 s, compute 1.20 s to 1.27 s), and q3's mean receive rate a node rose only from 583 to 648 MB/s: the second read in flight shared the first one's throughput instead of adding to it.
+
+Alternated in one cluster, the six most affected queries do not separate from noise:
+
+| Pass | On (a) | Off (a) | Off (b) | On (b) | On / off |
+|---|---:|---:|---:|---:|---:|
+| First | 245.0 s | 237.0 s | 231.7 s | 232.3 s | 1.018 |
+| Second | 197.1 s | 204.5 s | 202.2 s | 197.6 s | 0.970 |
+
+The same arm varies more than that: on the second pass q3 took 33.2 s and 26.8 s in the two off arms. The fleet was 45-46% busy in every arm of the second pass. Not shipped.
+
+On the same commit `tests/differential -k distributed` passed (652 passed, 4 skipped). Two tests in `tests/unit/test_aligned_unit_failure.py` failed; they fail the same way at `dfc18c26` when that file runs first, because `pull_on_fleet` imports `flight_worker` under the test's fake `ray`.
+
+### What one node's read reaches
+
+`benchmarks/cluster/adaptive/readceil.py` reads six `lineitem` files at a time, q3's four columns, through the reader the units use (`scan_read._read_split_batches_uncached`), in one task holding 15 of a dist8 worker's cores, and counts the bytes the node received (`prodjob_qpc4vlemykar9djbuubw1ze9bm`, then `prodjob_aljzpkd1ap5gq6h5gze9m4gib3` with the receive count added; both `438c4764`). No configuration reads a file another one read.
+
+| Reads at once | Decoded | Received | Cores busy |
+|---|---:|---:|---:|
+| 1, the task's first | 788-875 MB/s | 472 MB/s | 3.5-4.0 |
+| 1 | 1,361-1,444 MB/s | 744-775 MB/s | 4.8-5.2 |
+| 2 | 1,068 MB/s | not counted | 4.3 |
+| 4 | 1,105-1,737 MB/s | 596-853 MB/s | 4.6-7.7 |
+| 8 | 1,656 MB/s | not counted | 7.4 |
+
+A row-group window of 2 instead of 8 (the reader's depth went from 42 windows to 150) and a 4 GB read budget each left one read at 1,312-1,402 MB/s decoded. So the reader holds a node near 750-850 MB/s received, about two-thirds of the ~1.1 GB/s q1 and q6 average on the same nodes, with half its cores idle, and asking it for more reads at once does not move that. Which part of the read path bounds it is not measured yet. Downloading the same files whole, decoding nothing, reached only 393-468 MB/s (405-473 MB/s received), but that ran at most six transfers at once, one a file, so it says about 75 MB/s a stream if all six ran throughout, and nothing about the node.
+
+A third run (`prodjob_u73glx9txqn7vl9dqipwtx1zf6`) timed every native window read. One read keeps 21-28 calls in flight at 0.46-0.63 s each; four keep 113-115 in flight at 1.7-1.8 s each, and the node still receives 851-872 MB/s. Four times the requests, each four times slower, for the same bytes: a fixed capacity, not too few requests. pyarrow's dataset reader on the same files received 219-259 MB/s for one read and 455 MB/s for four.
+
+**The capacity is the instance's.** AWS lists m5d.4xlarge at **5.0 Gbps baseline, 10.0 Gbps burst**, the burst through "a network I/O credit mechanism ... on a best effort basis" ([EC2 general purpose specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html)). 5.0 Gbps is 625 MB/s. That is where the long join queries sit (544-718 MB/s a node over 17.7-56.7 s on main), while q1 and q6 average ~1.1 GB/s over ~11 s and a node peaks at 1.25-1.38 GB/s, which is burst. A dist8 worker has 16 vCPUs to decode and join with and about 625 MB/s sustained to feed them from S3, so on these queries the fleet's CPU share is bounded by its network allowance before anything Batcher schedules. The same page lists m6id.4xlarge at 6.25 / 12.5 Gbps and m5dn.4xlarge at 16.25 / 25.0 Gbps; single64's m6id.16xlarge sustains 25 Gbps.
+
+### The same suite where the link is not the limit
+
+`prodjob_3fjaunfzkkdef5rb4exa8c2aa4` ran the 22 queries at sf1000 twice on `dist8n`: eight m5dn.4xlarge, which have dist8's 16 vCPUs, 64 GB and local NVMe at 16.25 Gbps sustained. The commit is main `2839cf19`, 14 commits past the dist8 baseline's `dfc18c26`, so read the comparison as mostly the link. Row counts matched.
+
+The second pass took 481.9 s against 596.2 s, 0.81x, and the fleet was 45% busy against 38%. The read-bound queries gained most: q6 0.56x, q15 0.60x, q19 0.63x, q21 0.64x, q17 0.65x, q5 0.69x. Read wait a unit fell to 0.03-1.14 s (q21 2.85 s to 0.25 s, q3 1.27 s to 0.62 s). On one node, one read received 981-984 MB/s and four received 1,267-1,349 MB/s with 11 cores busy.
+
+So the link was most of the gap, and not all of it. The fleet still sat under half busy, and three things were measured holding it there:
+
+- **Units that compute narrow.** q14's 77 units run one at a time on each node, on all 16 cores, and compute 2.77 s each with 0.48 s of read wait, yet the nodes were 38% busy: a unit's engine call keeps about six cores busy. Its metered operators account for 19 of the 1,826 CPU-seconds its workers used, so which part of the unit runs narrow is not measured.
+- **Serial driver work with the fleet idle.** Sampled every 25 ms, q20's driver spent 7.25 s reading per-file column sizes (`units.projected_bytes` through `footer_column_bytes`), 6.35 s in `Scan.identity_suffix` under `_content_payload`, 4.62 s hoisting broadcasts and 2.45 s reading per-file key bounds before its units ran; the fleet was 0-1% busy for the first ~25 s of the 55.1 s query. q9 spent 4.98 s hoisting, 4.95 s packing its 1.9 GB of held broadcasts and 2.58 s reading key bounds.
+- **Short queries.** q2, q11, q16 and q22 run 5.5-11.3 s at 14-28% busy.
+
+### Walking each footer once (`420aae0a`)
+
+The key-bounds and column-size time was the aligned route asking again for every candidate plan it weighs (`choose_plan` → `_best_plan` → `_weigh`, seen with 10-frame driver samples in `prodjob_jg8q3g5qu2ghs5agcj5129yhje`), each answer walking every row group of 1,000 footers in Python. `perf/footer-derived-cache` caches what a footer yields beside the footer, under the same `(path, size, mtime)` identity. On dist8n over the same base `2839cf19` (`prodjob_bawtcdk16pp8xu65ik3feerdkx`; its tests and `test_diff_aligned_execution.py` passed, 48, and row counts matched):
+
+| Query, second pass | Driver in key bounds + column sizes | Wall | Fleet busy |
+|---|---:|---:|---:|
+| q20 | 9.7 s to 0.6 s | 55.1 s to 36.6 s | 23% to 32% |
+| q9 | 3.3 s to 0.4 s | 50.9 s to 48.9 s | 48% to 58% |
+| q5 | 2.4 s to 0.4 s | 27.1 s to 22.9 s | 43% to 51% |
+| q8 | 3.4 s to 0.6 s | 30.1 s to 31.4 s | 45% to 60% |
+| q18 | 2.0 s to 0.2 s | 27.4 s to 17.7 s | 37% to 66% |
+| q10 | 1.7 s to 0.3 s | 28.6 s to 28.4 s | 40% to 47% |
+
+The driver time is measured directly and is ~20 s lower over these six. The walls went from 219.1 s to 185.9 s, more than that, so part of the wall difference is the variance between two jobs, which these runs do not separate. On the first pass, where the cache starts cold, the six went from 226.5 s to 217.1 s. `Scan.identity_suffix` under the same search still took 2.5-2.9 s of q20.
+
+## How busy the CPUs are, and what the adaptive loop does about it, on one node and on eight (2026-12-23)
+
+`benchmarks/cluster/adaptive/cycle.py` (`cc98fd09`) runs each TPC-H query several times in one process and records, per run, how busy every node was (sampled every 50-200 ms from the cgroup's `cpu.stat`, `/proc/stat` and the process's own CPU time), each node's network receive rate, the decisions the engine published, every read and write of the learned store, and a sample of the driver's stack every 20-25 ms. A second process pointed at the same durable store measures what learning carries across processes. Every query returned the same row count on every run, in every job and on both engines; the answers were not otherwise checked against another engine in these jobs, so read the times as utilization evidence, not as a board.
+
+| Job | Shape | Commit | What it ran |
+|---|---|---|---|
+| `prodjob_dyds1uxrjt1wx3tl7vbmketjnu` | single64 | `fbe27c38` | TPC-H sf100, local NVMe: 6 runs, a second process, DuckDB |
+| `prodjob_knxcmn46myddnqmfq3pihznkwp` | single64 | `fbe27c38` | The same with a working durable store and driver stacks |
+| `prodjob_5v7anwcpn2zz3n6y45livmryxs` | single64 | `88ebbdfe` | The same on main after D2 |
+| `prodjob_kg6um8wuugt5q4ynmjwqhbkjr4` | dist8 | `fbe27c38` | TPC-H sf100 x3 and sf1000 x3 then x2, from S3 |
+| `prodjob_h9kdbnthqnxmcsy3i5jhvpu3ge` | dist8 | `fbe27c38` | Nine sf100 and five sf1000 queries with driver stacks |
+| `prodjob_yfzys5y9aui9b2fe2wt3qh4esj` | dist8 | `88ebbdfe` | Five sf1000 queries, default against `parallelism=16`, with network rates |
+| `prodjob_yh82py5erjg24hr5f4dmqwpa4v` | dist8 | `88ebbdfe` | The worker-width A/B below |
+| `prodjob_cautwklljfa73sdvyc2wjcbdx5` | single16 | `da5f98fa` | Which import breaks `sqlite3` |
+
+### One node: 87% of the job's CPU grant warm, 80% on a process's first run
+
+The job's processes run in Ray's `workers` cgroup, which on an m6id.16xlarge grants 45 of the 64 CPUs, and the engine sizes itself to those 45. Utilization below is the process's CPU time over wall time over 45, summed over the 22 queries and weighted by time:
+
+| | Total | CPU busy, of 45 |
+|---|---:|---:|
+| DuckDB 2.0.1 | 25.0 s | 98% |
+| Batcher, warm (run 3) | 24.0 s | 87% |
+| Batcher, a process's first run | 27.8 s | 80% |
+| Batcher, a second process's first run, from the first one's store | 26.4 s | 82% |
+
+Of the node's 64 CPUs the job can use at most 70%: the cap is the platform's cgroup, not the engine. Warm, 15 of 22 queries run at 85% or more of the grant. Below it are q13, q15 and q16 at 81-84%, the short ones (q2 0.24 s at 57%, q11 0.17 s at 76%, q22 0.29 s at 75%), and q17 (1.05 s at 58%), which reads both of its `lineitem` bindings into Python first (`stages.read_scanned`, 0.66 of its 1.05 s) on the sideways route `chunked.py` takes on purpose.
+
+### Learning across processes is off on a Ray image unless configured, and pays half the first-run penalty when on
+
+The learned store is in-process by default, so nothing a process learns outlives it. Pointed at SQLite, it fell back to in-process on every Ray-image node, with one warning: `import sqlite3` loads anaconda's `libicui18n.so.78`, which needs `CXXABI_1.3.15`, and once `pyarrow` has loaded `/usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.30` it is not there (`numpy`, `duckdb` or the engine imported first load anaconda's `6.0.35` and SQLite works). The object-storage backend reaches `s3://` through `fsspec`, which needs `s3fs`, absent from the image. Through `object_storage:file://` on local disk it works: the second process's first run found all 104 learned statistics the first one looked up, and ran 26.4 s against 27.8 s. q17 went from 2.08 s to 1.24 s, including a 0.4 s distinct count it no longer recomputes. The rest of the first-run cost is the process warming up. That store reads one file per key: 2.9 s of driver time over 22 distributed queries.
+
+### Eight nodes: the fleet runs at 18-23% at sf100 and 33-39% at sf1000
+
+Fleet CPU is the mean busy share of the workers' 128 CPUs. sf1000 from S3, three runs in one process: 773 s, 679 s, 638 s, at 33%, 36%, 39%. sf100: 130 s then 97 s, at 18% and 23%.
+
+Two different limits, measured per node from `/proc/net/dev`:
+
+- **The scans are network-bound.** Every node peaked at 1.26-1.38 GB/s, the 10 Gbps NIC. On their second runs q6 averaged 930-944 MB/s per node over the whole query, idle edges included, at 40-41% CPU, and q1 920-1,091 MB/s at 67-79%. Both take ~11 s at sf1000 because they read about the same bytes; q1 does twice the work per byte. On these queries the CPU cannot reach 85% from S3 on this instance type: the bytes do not arrive fast enough. The local-SSD file cache (`memory.file_cache_dir`) would not help as it stands, because it serves only reads opened through Python, and the workers' native reads go to S3 directly.
+- **The joins are bound by neither.** q3, q9 and q18 averaged 330-590 MB/s per node at 36-49% CPU. The driver's stack says where: on one 63 s run of q9, 19 s was serial driver work with the fleet idle: building broadcasts (6.3 s), compressing them (4.8 s), a statistics sample read (5.7 s, which did not recur in later runs) and per-file key bounds (2.3 s); on q3 the fleet drains to 0-9% for the last quarter of one run while a few units finish.
+
+The first distributed query of each process also spends 6-7 s spawning the shuffle fleet (`probe_nodes`, `worker_runtime_env`, `_spawn_fleet_with_addrs`) with every node idle.
+
+### Worker width (A/B)
+
+Two ways to give the aligned executor's units more threads were raced against the default (two 8-core units a node), alternating by process: default, then 16 threads shipped to every unit (`execution.parallelism=16`, still two units a node), then one 16-core unit a node (`BATCHER_ALIGNED_UNIT_CPUS=16`), then the same three in reverse. Each process ran q1, q3, q5, q7, q9, q18 and q21 at sf1000 twice; the table compares the second runs, best of the two processes per arm.
+
+| | vs default, geomean | Per query |
+|---|---:|---|
+| 16 threads a unit | 1.022x | 0.97 to 1.10 |
+| One 16-core unit a node | 1.037x | q3 0.94, q5 0.90; q7 1.12, q18 1.16, q21 1.16 |
+
+Neither is kept. The 28% on q3 an earlier job suggested (`prodjob_yfzys5y9aui9b2fe2wt3qh4esj`, 39.6 s against 28.5 s) was one slow default run: the default ran q3 in 29.5 s and 28.7 s here. The joins' idle CPUs are not threads the units fail to start.
+
+### Loops that do not close
+
+From the learned store's read, hit and write counts per run:
+
+- `tuning.group_reduction` is read and never written on TPC-H. `record_run_feedback` records it only when the plan's root is a grouped aggregate, keyed by the root's signature, while `_measured_as_non_reducing` reads it with the signature of the aggregate inside the plan, so any query ending in a sort, limit or projection never meets its own measurement.
+- `io.throughput_mbps` is learned only for sources read into memory in Python (`stages.resolve_sources`). A native Parquet scan never records it, and every query reads it ~20 times.
+- The join-strategy bandit and the sort-merge crossover learn only from single-join plans; the broadcast crossover only from distributed single-join runs. TPC-H's multi-join queries read them hundreds of times per pass.
+- Stage-boundary re-optimization never staged a stage in any run on either shape. The route bandit records from the third run, and chose the one-shot route every time.
+- The chunked route reports no usage at all: q4 at sf100 shows 0 cores busy and records no operator feedback, while the sampler saw 37 cores. Another session has a fix in progress.
+
 ## A warm shuffle fleet beside a worker pool on a four-CPU Ray (2026-12-25)
 
 A correctness run, not a timing. Base is `99f424e3` plus the change in `1c7d41b5`, where GitHub's distributed shard 2 failed. A pool of two 2-CPU workers was sized while the fleet of an earlier query sat idle on all four CPUs. The pool evicted other idle pools but not the fleet, waited, and ran as one worker. It now hands the idle fleet back first.
