@@ -173,6 +173,10 @@ print(trades.join_asof(quotes, on="t", by="sym").sort("sym", "t").to_pydict())
 # {'sym': ['A', 'A', 'B'], 't': [10, 40, 10], 'size': [100, 200, 50], 'price': [1.0, 1.1, 9.0]}
 ```
 
+An integer, temporal, or `Float64` `on` key takes a merge. Each side becomes one array of `(by, on, row)` entries, sorted across the cores, and the two arrays are then walked together, so a match costs a few comparisons and no hash lookup. The merge handles every direction and any `tolerance`. A `by` key that isn't a single integer, such as a robot's name or a pair of columns, is first numbered so that equal keys share an integer. Distances are measured in the key's own unit, which means two nanosecond timestamps inside the same microsecond still rank correctly under `direction="nearest"`.
+
+Any other `on` type, such as a string, takes a slower general path. It encodes the keys as rows and looks each group up in a hash table, and its only parallelism is hash-partitioning both sides by the `by` keys first.
+
 A `by`-keyed ASOF co-partitions by hash, since a match only pairs rows inside one group.
 
 :::{dropdown} Distributing an ASOF with no `by` keys

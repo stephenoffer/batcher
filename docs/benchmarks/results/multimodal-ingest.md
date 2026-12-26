@@ -1,8 +1,8 @@
 # Multimodal ingest
 
-This page reports how fast Batcher turns media files into model-ready tensors: camera frames, LiDAR sweeps, audio clips and video. For robotics and physical-AI work that step, not the model, is often the hot path, because the accelerator waits on it.
+This page reports how fast Batcher turns media files into model-ready tensors: camera frames, LiDAR sweeps, audio clips, video and robot logs. For robotics and physical-AI work that step, not the model, is often the hot path, because the accelerator waits on it.
 
-Every run is correctness-gated: frame counts, point counts and output shapes must match across engines before a time is recorded. Image, point-cloud and audio decode ran on a single 96-core CPU node. The audio-model and video results ran on an 8xT4 Ray cluster.
+Every run is correctness-gated: frame counts, point counts and output shapes must match across engines before a time is recorded. Image, point-cloud and audio decode ran on a single 96-core CPU node. The audio-model and video results ran on an 8xT4 Ray cluster, and the robot-log results on a 64-vCPU node.
 
 ## Image decode and resize
 
@@ -54,6 +54,21 @@ print(cfg.morsel_rows, cfg.morsel_bytes)
 # 16384 1048576
 ```
 
+## Robot logs
+
+Turning a robot log into training data takes four steps, and each is measured against the tool a robotics team is likely to run it with. The log holds 1,000,000 IMU messages (4.8 GB of MCAP). The alignment step matches 2,000,000 camera frames to 20,000,000 IMU readings from 200 robots, and the chunking step pairs 20,000,000 steps with their next 16 actions. Two runs on a 64-vCPU Xeon Platinum 8375C node with 45 of them available to the job, best of five in each (2026-12-25):
+
+| Step | Batcher | Compared with | Result |
+|---|---:|---:|---:|
+| Read every message | **986 to 1,047 ms** | `mcap` library: 3,780 to 3,912 ms | **3.7x to 3.8x** faster |
+| Decode the IMU payloads | **951 to 1,005 ms** | `mcap_ros2`: 8,875 to 8,903 ms | **8.9x to 9.3x** faster |
+| Align the camera to the IMU | **51 to 53 ms** | DuckDB: 356 to 362 ms | **6.8x to 6.9x** faster |
+| | | Polars: 578 to 603 ms | **10.9x to 11.8x** faster |
+| Cut 16-action chunks | 747 to 775 ms | DuckDB: 770 to 774 ms | even |
+| | | NumPy: 3,770 to 3,832 ms | **4.9x to 5.0x** faster |
+
+Two things about the comparison matter when you read it. The `mcap` and `mcap_ros2` libraries run on one core and return Python objects, while Batcher uses every core and returns Arrow columns, so those rows compare what you would run, not one core with another. DuckDB has no nearest-match join, so its alignment is two joins, one in each direction, and Batcher and Polars each run one.
+
 ## What makes the image path fast
 
 Image ingest went from about 350 img/s to 5,693 img/s through five engine changes, each of which applies beyond images:
@@ -75,6 +90,7 @@ python benchmarks/scenarios/image_decode.py
 python benchmarks/scenarios/image_decode.py --suite curate
 python benchmarks/scenarios/point_cloud_load.py
 python benchmarks/scenarios/audio_decode.py
+python benchmarks/scenarios/robotics/robot_log.py --messages 1000000 --rows 20000000 --runs 5
 python benchmarks/cluster/gpu_audio.py
 python benchmarks/cluster/gpu_video.py
 ```
@@ -84,6 +100,7 @@ python benchmarks/cluster/gpu_video.py
 - {doc}`/benchmarks/results/ai-and-gpu`: the ten GPU workload families.
 - {doc}`/benchmarks/comparisons/vs-daft`: the engine the image pipeline is measured against.
 - {doc}`/ml/preparing/multimodal/index`: how to write these pipelines.
+- {doc}`/user-guide/analyze/domains/robot-learning`: the robot-log steps, from reading a log to training on it.
 - {doc}`/architecture/deep-dives/memory/tensor-columns`: the `fixed_shape_tensor` representation the image reader emits.
 - {doc}`/architecture/deep-dives/operators/morsel-parallelism`: how the executor sizes its thread pool.
 - {doc}`/user-guide/transform/columns/udfs`: the cost of the Python boundary, and how to avoid paying it.

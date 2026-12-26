@@ -180,7 +180,13 @@ def main() -> None:
     if args.dry_run:
         print(cfg_path.read_text())
         return
-    subprocess.run(["anyscale", "job", "submit", "-f", str(cfg_path)], check=True)
+    # The command returns once the copy is uploaded, and a copy is tens of MB: left behind, a few
+    # hundred jobs filled the disk they were submitted from.
+    try:
+        subprocess.run(["anyscale", "job", "submit", "-f", str(cfg_path)], check=True)
+    finally:
+        shutil.rmtree(work)
+        cfg_path.unlink()
 
 
 if __name__ == "__main__":

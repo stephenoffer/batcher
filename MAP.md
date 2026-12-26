@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1687 Python modules across 241 packages and 368 Rust files across 14 crates.
+Covering 1687 Python modules across 241 packages and 369 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -1595,7 +1595,7 @@ Relational Kyber rule families -- rewrites that move or reshape a plan node.
 
 | module | lines | what it is |
 |---|---|---|
-| `windows.py` | 206 | Window rewrites the existing window family leaves: transposition and ranking top-N. |
+| `windows.py` | 234 | Window rewrites the existing window family leaves: transposition and ranking top-N. |
 
 ### `batcher/kyber/rules/streaming/` — 3 · subsystem
 
@@ -3282,7 +3282,7 @@ Robot and vehicle logs: align sensors, cut training windows, score trajectories.
 | `lerobot.py` | 187 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
 | `sync.py` | 202 | Putting sensors that sample at different rates onto one clock. |
 | `trajectory.py` | 228 | Scoring a trajectory: how far an estimate is from the truth, and how far it travelled. |
-| `windows.py` | 160 | Training windows over a demonstration: action chunks and observation history. |
+| `windows.py` | 161 | Training windows over a demonstration: action chunks and observation history. |
 
 ## Rust data plane — `crates/`
 
@@ -3343,7 +3343,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `metrics.rs` | 523 | Per-operator execution metrics — the measure half of the adaptive loop. |
 | `ops/byte_sort.rs` | 715 | Stable sort permutation for a **byte-lexicographic** sort key: `Utf8`, `LargeUtf8`, `Binary`, `LargeBinary` and `FixedSizeBinary`. |
 | `ops/external_sort.rs` | 465 | Out-of-core sort: spill sorted runs and merge them with bounded fan-in. |
-| `ops/joins.rs` | 699 | Join per-batch primitives: equi (`join_batches`) and ASOF (`asof_join_batches`). |
+| `ops/joins.rs` | 685 | Join per-batch primitives: equi (`join_batches`) and ASOF (`asof_join_batches`). |
 | `ops/materialize.rs` | 270 | Concatenating morsels back into one batch — the first step of every pipeline breaker (sort / join / asof / window). |
 | `ops/mixed_spill.rs` | 267 | Bounded out-of-core aggregation for a *mix* of value-list and constant-state aggregates in one `GROUP BY`. |
 | `ops/mod.rs` | 1954 | Per-batch / per-side operator primitives shared by the sequential reference executor (`crate::execute`) and the parallel executor (`crate::par`). |
@@ -3360,7 +3360,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/sample_sort/lowcard.rs` | 197 | Rank-routing for a **single low-cardinality string sort key**. |
 | `ops/sample_sort/mod.rs` | 772 | Single-node parallel full sort by **sample-sort**. |
 | `ops/window_stream.rs` | 687 | Bounded-memory window execution for a partition that does not fit the envelope. |
-| `par.rs` | 3792 | The multi-core executor. |
+| `par.rs` | 3784 | The multi-core executor. |
 | `rusage.rs` | 197 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
 | `stream/breaker.rs` | 663 | The breakers: operators that must see all of their input before they can emit any output. |
@@ -3428,7 +3428,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `gather/fixed.rs` | 283 | Gathering a **fixed-width** column: one output slot per row, at a stride the type fixes. |
 | `gather/mod.rs` | 768 | Column gather (`take`) and multi-array `concat`, with fast paths for variable-length **byte** columns: `Utf8`, `LargeUtf8`, `Binary` and `LargeBinary`. |
 | `gather/spans.rs` | 136 | Copying a sequence of source byte spans into one output buffer, as few copies as possible. |
-| `join/asof.rs` | 603 | ASOF (nearest-match) join: each left row matched to the right row whose `on` key is nearest in a direction within its `by` group. |
+| `join/asof.rs` | 699 | ASOF (nearest-match) join: each left row matched to the right row whose `on` key is nearest in a direction within its `by` group. |
 | `join/build.rs` | 237 | Parallel hash-table build — shard the heads by hash so every core builds at once. |
 | `join/dense.rs` | 487 | Dense direct-map join heads — a perfect hash for a small-range integer build key. |
 | `join/key_bits.rs` | 145 | Exact key-range membership bitmap — the probe pre-filter for a mid-range `Int64` build key. |
@@ -3455,9 +3455,9 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `window/fill.rs` | 53 | `forward_fill` / `backward_fill` — carry the nearest non-null value along an ordered partition. |
 | `window/frame/bounds.rs` | 439 | Which rows a window frame covers — the geometry, with no arithmetic over them. |
 | `window/frame/mod.rs` | 749 | Explicit window frames — the sliding aggregates computed over them. |
-| `window/mod.rs` | 1742 | Window functions — partition, order, and append one column per function. |
+| `window/mod.rs` | 1748 | Window functions — partition, order, and append one column per function. |
 | `window/packed_order.rs` | 225 | Window ordering for a key tuple narrow enough to pack into one `u64`. |
-| `window/parallel.rs` | 386 | Bucket-parallel window execution: hash-partition rows by the PARTITION BY keys so every window partition lands wholly inside one bucket, run the serial window kernel ([`crate::window::window_serial`]) on each bucket across rayon cores, and scatter each function's output column back to original row order. |
+| `window/parallel.rs` | 389 | Bucket-parallel window execution: hash-partition rows by the PARTITION BY keys so every window partition lands wholly inside one bucket, run the serial window kernel ([`crate::window::window_serial`]) on each bucket across rayon cores, and scatter each function's output column back to original row order. |
 | `window/partition_agg.rs` | 352 | Whole-partition window aggregates (`SUM`/`AVG`/`MIN`/`MAX`/`COUNT` with no ORDER BY and no frame): one value per partition, broadcast to every row of that… |
 | `window/qcut.rs` | 134 | `qcut`: bin every row by the quantiles of its own partition (pandas `qcut`). |
 | `window/running_par.rs` | 163 | Parallel prefix scan for *running* (frameless, ordered) window aggregates. |
@@ -3530,17 +3530,18 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/hash/compat.rs` | 393 | Engine-compatible digests for `Expr::Hash` — Spark's `hash`, Iceberg's bucket hash, and Daft's default XXH3. |
 | `eval/hash/mod.rs` | 232 | `Expr::Hash` — a deterministic, typed 64-bit row hash. |
 | `eval/in_list.rs` | 408 | `x IN (lit, lit, …)` — hash-set membership. |
-| `eval/list.rs` | 794 | List/struct evaluation for `Expr::List`/`ListGet`/`ListContains`/`StructField` (split out of `lib.rs`). |
+| `eval/list/array.rs` | 101 | The array constructor, `[e0, e1, …]`: one list per row out of one column per element. |
+| `eval/list/mod.rs` | 744 | List/struct evaluation for `Expr::List`/`ListGet`/`ListContains`/`StructField` (split out of `lib.rs`). |
 | `eval/list_ops/coerce.rs` | 191 | Input coercion and the numeric inner loop shared by the vector-distance kernels. |
 | `eval/list_ops/gather.rs` | 175 | `list.gather` — reorder or select from a list by a second list of indices. |
 | `eval/list_ops/jaccard_str.rs` | 126 | `list.jaccard` over string element types, and the non-zero-set Jaccard of two vectors. |
 | `eval/list_ops/lcs.rs` | 173 | `list.lcs_length` — the longest common subsequence length of two lists. |
 | `eval/list_ops/list_hof.rs` | 184 | Higher-order list ops for `Expr::ListTransform` / `Expr::ListFilter` (the `.list.transform` / `.list.filter` accessors). |
-| `eval/list_ops/list_reduce.rs` | 428 | Per-row numeric transforms over a `List` row for `eval/list.rs` (`normalize`, `softmax`, `log_softmax`, `arg_sort`, `cum_sum`, `diff`, `entropy`). |
+| `eval/list_ops/list_reduce.rs` | 428 | Per-row numeric transforms over a `List` row for `eval/list/mod.rs` (`normalize`, `softmax`, `log_softmax`, `arg_sort`, `cum_sum`, `diff`, `entropy`). |
 | `eval/list_ops/list_reshape.rs` | 62 | Reshaping `List`-column operations that change nesting depth — currently `flatten` (`List<List<T>>` → `List<T>`). |
 | `eval/list_ops/list_set.rs` | 196 | Set operations between two `List` columns for `Expr::ListSet` (`array_intersect`/`array_except`/`array_union`). |
 | `eval/list_ops/list_zip.rs` | 143 | Element-wise arithmetic between two numeric `List` columns for `Expr::ListZip` (`list_add`/`list_subtract`/`list_multiply`) — the embedding-math primitive. |
-| `eval/list_ops/mod.rs` | 28 | Extended `List`-column operations beyond the per-row reductions in `eval/list.rs`: set operations between two lists (`intersect`/`except`/`union`) and the higher-order `transform`/`filter` over an element sub-expression, and the SimHash LSH signature of an embedding, and the input coercion plus numeric inner loop the vector-distance kernels share. |
+| `eval/list_ops/mod.rs` | 28 | Extended `List`-column operations beyond the per-row reductions in `eval/list/mod.rs`: set operations between two lists (`intersect`/`except`/`union`) and the higher-order `transform`/`filter` over an element sub-expression, and the SimHash LSH signature of an embedding, and the input coercion plus numeric inner loop the vector-distance kernels share. |
 | `eval/list_ops/multiset.rs` | 142 | `list.multiset_overlap` — the clipped multiset intersection size of two lists. |
 | `eval/list_ops/simhash.rs` | 135 | `simhash`: a random-hyperplane LSH signature of an embedding → `List<Int64>` of bits. |
 | `eval/map.rs` | 270 | Map-column evaluation for `Expr::Map` (`map_keys`/`map_values`/`element_at`). |
@@ -3774,7 +3775,7 @@ Resolving a secret *reference* to secret material, on the machine that needs it.
 
 | file | lines | what it is |
 |---|---|---|
-| `boxes.rs` | 125 | Upright 3D boxes and how much two of them overlap. |
+| `boxes.rs` | 126 | Upright 3D boxes and how much two of them overlap. |
 | `euler_seq.rs` | 161 | Euler angles in any of the twelve axis sequences, intrinsic or extrinsic. |
 | `lib.rs` | 62 | `bc-spatial` — rigid-body motion in three dimensions: rotations, poses, frames. |
 | `quat.rs` | 371 | Rotations as quaternions, and the conversions into and out of the other two spellings a log is likely to use. |

@@ -1,6 +1,6 @@
 //! Input coercion and the numeric inner loop shared by the vector-distance kernels.
 //!
-//! Two concerns live here, both split out of `eval/list.rs` to keep that file inside
+//! Two concerns live here, both split out of `eval/list/mod.rs` to keep that file inside
 //! its size limit:
 //!
 //! 1. **`FixedSizeList` acceptance.** `.image.to_tensor()` and every embedding column

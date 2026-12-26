@@ -175,6 +175,10 @@ expressions, so they run inside the same query as everything else.
 [The guide](https://stephenoffer.github.io/batcher/user-guide/analyze/domains/robot-learning.html)
 goes from a log to training data.
 
+Matching 2M camera frames to 20M IMU readings takes 53 ms on a 64-vCPU node, against 362 ms for
+DuckDB and 578 ms for Polars. Decoding a ROS 2 log is 9x faster than the `mcap_ros2` library.
+[Every step, including the one that only ties](https://stephenoffer.github.io/batcher/benchmarks/results/multimodal-ingest.html#robot-logs).
+
 </details>
 
 <details>

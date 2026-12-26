@@ -54,20 +54,21 @@ impl Box3d {
             *p = (mid.0 + x * c - y * s, mid.1 + x * s + y * c);
         }
         let mut n = 4;
-        let half = (self.length / 2.0, self.width / 2.0);
-        // Each edge keeps the points whose signed distance inside it is not negative.
-        let edges: [fn((f64, f64), (f64, f64)) -> f64; 4] = [
-            |p, h| h.0 - p.0,
-            |p, h| h.0 + p.0,
-            |p, h| h.1 - p.1,
-            |p, h| h.1 + p.1,
-        ];
-        for inside in edges {
+        // Each edge is an outward normal and its distance from the center, and keeps the points
+        // whose signed distance inside it is not negative.
+        let (hl, hw) = (self.length / 2.0, self.width / 2.0);
+        for (nx, ny, reach) in [
+            (1.0, 0.0, hl),
+            (-1.0, 0.0, hl),
+            (0.0, 1.0, hw),
+            (0.0, -1.0, hw),
+        ] {
+            let inside = |p: (f64, f64)| reach - (p.0 * nx + p.1 * ny);
             let mut out = [(0.0, 0.0); MAX_CORNERS];
             let mut m = 0;
             for i in 0..n {
                 let (a, b) = (poly[i], poly[(i + 1) % n]);
-                let (da, db) = (inside(a, half), inside(b, half));
+                let (da, db) = (inside(a), inside(b));
                 if da >= 0.0 && m < MAX_CORNERS {
                     out[m] = a;
                     m += 1;

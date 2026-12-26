@@ -1675,15 +1675,7 @@ fn exec(
                         // call over the whole input, whose left side then gathers by the
                         // identity and is shared rather than copied.
                         if ops::asof_whole_input(
-                            &left,
-                            &right,
-                            left_on,
-                            right_on,
-                            left_by,
-                            right_by,
-                            *direction,
-                            *tolerance,
-                            *allow_exact_matches,
+                            &left, &right, left_on, right_on, left_by, right_by,
                         ) {
                             vec![ops::asof_join_batches(
                                 &left,

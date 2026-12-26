@@ -1,4 +1,4 @@
-//! Extended `List`-column operations beyond the per-row reductions in `eval/list.rs`:
+//! Extended `List`-column operations beyond the per-row reductions in `eval/list/mod.rs`:
 //! set operations between two lists (`intersect`/`except`/`union`) and the
 //! higher-order `transform`/`filter` over an element sub-expression, and the SimHash
 //! LSH signature of an embedding, and the input coercion plus numeric inner loop the

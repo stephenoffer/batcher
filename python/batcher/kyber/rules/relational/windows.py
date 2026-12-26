@@ -30,9 +30,10 @@ import dataclasses
 from batcher.kyber.pass_base import OptimizerContext
 from batcher.kyber.registry import rule
 from batcher.kyber.rule import Phase
+from batcher.plan.expr_ir import Col
 from batcher.plan.expr_ir.walk import referenced_columns
 from batcher.plan.expr_rewrite import expr_key
-from batcher.plan.logical import Limit, LogicalPlan, Sort, Window, project_columns
+from batcher.plan.logical import Limit, LogicalPlan, Project, Sort, Window, project_columns
 
 __all__ = ["push_topn_into_unpartitioned_ranking_window", "transpose_adjacent_windows"]
 
@@ -79,7 +80,7 @@ def _outputs(node: Window) -> set[str]:
 
 @rule(name="transpose_adjacent_windows", phase=Phase.REWRITE, matches=(Window,))
 def transpose_adjacent_windows(node: Window, _ctx: OptimizerContext) -> LogicalPlan | None:
-    """Swap two stacked independent `Window`s into a canonical spec order.
+    """Sink a `Window` below the independent ones it sorts before, into a canonical spec order.
 
     A window is one of the most expensive nodes in a plan: it partitions and sorts the
     whole relation and materializes an extra column per function. `collapse_adjacent_windows`
@@ -114,26 +115,53 @@ def transpose_adjacent_windows(node: Window, _ctx: OptimizerContext) -> LogicalP
     row multisets with the column names sorted, so an output permutation was the one property
     it could not see.
 
-    The `Project` does not cost the rule its purpose. `collapse_adjacent_windows` matches a
-    `Window` over a `Window`, and the pair is still directly stacked beneath the projection,
-    so bringing equal specs together still lets it delete one.
+    The `Project` must not end up *between* two windows, or it hides them from
+    `collapse_adjacent_windows` just as the foreign spec did. So a window sinks past every
+    window it sorts before in one step, under a single `Project`, and a `Project` an earlier
+    firing left directly beneath this window is lifted above it. Swapping one pair at a time
+    left `Window(A) / Project / Window(B) / Project / Window(A)`, and three window functions
+    over specs A, A, B ordered the relation three times.
 
-    Only strictly decreasing swaps are performed, which is what makes this terminate: a
-    swap happens only when the inner spec sorts after the outer, so the fixpoint cannot
-    cycle a pair back and forth. The wrapper does not reopen that: the rule matches a
-    `Window`, and on the swapped pair the guard above now holds, so it fires once.
+    Only strictly decreasing moves are performed, which is what makes this terminate: a
+    window sinks only past specs that sort after its own, and a `Project` only moves up.
     """
-    inner = node.input
-    if not isinstance(inner, Window):
+    crossed: list[Window] = []
+    lifted = False
+    below = node.input
+    while True:
+        if _reorders_columns(below):
+            below, lifted = below.input, True
+        elif isinstance(below, Window) and _sinks_past(node, below):
+            crossed.append(below)
+            below = below.input
+        else:
+            break
+    if not crossed and not (lifted and isinstance(below, Window)):
         return None
-    if _window_inputs(node) & _outputs(inner):
-        return None  # the outer window consumes the inner one's result
-    if _outputs(node) & _outputs(inner):
-        return None  # overlapping aliases: swapping would change which one wins
-    if _spec_key(inner) <= _spec_key(node):
-        return None  # already in canonical order; swapping would not terminate
-    swapped = dataclasses.replace(inner, input=dataclasses.replace(node, input=inner.input))
-    return project_columns(swapped, node.available_columns())
+    out: LogicalPlan = dataclasses.replace(node, input=below)
+    for window in reversed(crossed):
+        out = dataclasses.replace(window, input=out)
+    return project_columns(out, node.available_columns())
+
+
+def _sinks_past(outer: Window, inner: Window) -> bool:
+    """Whether `outer` may run before `inner`, and sorts before it."""
+    if outer.rank_limit is not None or inner.rank_limit is not None:
+        return False  # it drops rows, so the other would see different ones
+    if _window_inputs(outer) & _outputs(inner):
+        return False  # the outer window consumes the inner one's result
+    if _outputs(outer) & _outputs(inner):
+        return False  # overlapping aliases: swapping would change which one wins
+    return _spec_key(inner) > _spec_key(outer)
+
+
+def _reorders_columns(node: LogicalPlan) -> bool:
+    """Whether `node` is a `Project` that only permutes its input's columns."""
+    return (
+        isinstance(node, Project)
+        and all(isinstance(i.expr, Col) and i.expr.name == i.alias for i in node.items)
+        and sorted(i.alias for i in node.items) == sorted(node.input.available_columns())
+    )
 
 
 #: The ranking functions whose value for a row depends only on the rows *ahead* of it

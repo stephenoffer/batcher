@@ -1,5 +1,5 @@
 //! Reshaping `List`-column operations that change nesting depth — currently
-//! `flatten` (`List<List<T>>` → `List<T>`). Split out of `eval/list.rs` to keep that
+//! `flatten` (`List<List<T>>` → `List<T>`). Split out of `eval/list/mod.rs` to keep that
 //! file within its line limit; the per-row reductions stay there.
 
 use std::sync::Arc;

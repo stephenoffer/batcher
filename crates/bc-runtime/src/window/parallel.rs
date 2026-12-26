@@ -45,8 +45,11 @@ pub(crate) fn window_parallel(
     // Scatter each function's per-bucket results back to original row order. For the
     // primitive output types (every window function here yields Int64 or Float64) this is
     // a cache-blocked parallel scatter ([`scatter_blocked`], the dominant window cost done
-    // right); other output types fall back to a concat + inverse-permutation gather.
+    // right); other output types fall back to a concat + inverse-permutation gather. The
+    // functions run side by side, because each one also allocates its output and packs its
+    // validity on one core, which a window of many `lead`s otherwise pays once per function.
     (0..funcs.len())
+        .into_par_iter()
         .map(|f| {
             let cols: Vec<&ArrayRef> = per_bucket.iter().map(|b| &b[f]).collect();
             match cols[0].data_type() {

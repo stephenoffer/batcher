@@ -4,7 +4,7 @@
 Source of truth: `python/batcher/api/dataset/ml.py::nearest_neighbors` (exact),
 `python/batcher/ml/embed.py` (`build_vector_index`, `vector_search`) and
 `python/batcher/io/formats/structured/lance.py` (the Lance delegation). Distances are
-Rust kernels in `crates/bc-expr/src/eval/list.rs`; `sort` with a `limit` is mergeable per
+Rust kernels in `crates/bc-expr/src/eval/list/mod.rs`; `sort` with a `limit` is mergeable per
 `python/batcher/plan/distribution/mergeable.py`.
 
 The picture exists for one inversion that reads backwards until you see it: the *exact*

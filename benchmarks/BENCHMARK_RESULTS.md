@@ -32187,3 +32187,38 @@ Batcher one: on DuckDB 1.5.5, `row_number() ... <= 2` over a float order key hol
 wrong rows for ~25 of 5,000 partitions (for one, -26 and NaN where the two smallest values are -90
 and -77); Batcher's answer matched a ground truth computed in the test.
 
+### Robot logs: the nearest ASOF, many small `row_number` partitions, and lists of numbers
+
+`benchmarks/scenarios/robotics/robot_log.py --messages 1000000 --rows 20000000 --runs 5`, twice per
+build, on Anyscale `single64` (Xeon Platinum 8375C, 45 usable cores, release engine; DuckDB 2.0.1,
+Polars 1.40.0). Every result is compared before its time is printed. "Before" is commit `4b04e816`;
+"after" is the change that adds this entry, run as a dirty tree (digest `507ea5e19042`). Jobs
+`prodjob_ashxvfv791fhgegehjfa2uimez` and `prodjob_m159ul7ih7811q8m5i21gepdak`. The "before" column is
+that job's second run, the first being similar.
+
+| step | before | after, two runs | reference, same job as "after" |
+|---|---:|---:|---:|
+| scan, 1M messages | 1,056 ms | 986 / 1,047 ms | `mcap` 3,780 / 3,912 ms |
+| decode | 985 ms | 951 / 1,005 ms | `mcap_ros2` 8,875 / 8,903 ms |
+| sync, 2M frames to 20M readings | 6,929 ms | **53 / 51 ms** | DuckDB 362 / 356 ms, Polars 578 / 603 ms |
+| chunk, 20M steps by 16 actions | 2,442 ms | **775 / 747 ms** | DuckDB 774 / 770 ms, NumPy 3,832 / 3,770 ms |
+
+`sync` was the general ASOF kernel, which the parallel merge refused for `nearest` and for any
+tolerance. The merge now takes both, `Float64` times, and `by` keys of any type. It also measures
+nanosecond keys in nanoseconds, where the general kernel measured whole microseconds and could
+take the farther of two readings. The IMU side arrives in key order here, which the merge detects
+and does not sort again; the frames are unordered.
+
+`chunk` was three separate costs, found with `explain(analyze=True)`:
+
+| case, 20M rows in 80,000 partitions of 250 | before | after |
+|---|---:|---:|
+| `row_number()` | 945-1,039 ms, 41-45 CPU s | **106-110 ms, 2.5 CPU s** |
+| control: `rank()` | 107-113 ms, 2.7-2.9 CPU s | 118-120 ms, 2.9-3.0 CPU s |
+| control: one `lead` | 133-151 ms | 139-160 ms |
+
+`row_number` fanned each partition out to the pool with no minimum length, so 80,000 small
+partitions were 80,000 rounds of stealing single rows. Building a list from numeric columns went
+through `interleave`, which takes a 16-byte address per element. And the optimizer's window
+reordering left a projection between the windows it had brought together, so two specs were ordered
+three or four times instead of twice. Chunking ties DuckDB and does not beat it.

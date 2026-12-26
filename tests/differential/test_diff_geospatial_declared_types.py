@@ -87,6 +87,8 @@ def _attempts(fn_name: str, arity: int):
         yield [col("cell"), 1]
     if arity >= 2:
         yield [*_numbers(arity - 1), 5]
+        # An upright box is one argument holding seven columns, and an overlap takes two.
+        yield [tuple(_numbers(7))] * arity
 
 
 def _declared_and_actual(dataset, node):

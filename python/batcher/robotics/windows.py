@@ -12,9 +12,9 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from batcher._internal.errors import PlanError
-from batcher.plan.expr_ir import col, when
-from batcher.plan.expr_ir.constructors import array
-from batcher.plan.expr_ir.nodes import first_value
+from batcher.plan.expr_ir import Expr, col, when
+from batcher.plan.expr_ir.constructors import array, count
+from batcher.plan.expr_ir.nodes import first_value, last_value, row_number
 
 if TYPE_CHECKING:
     from batcher.api.dataset.frame import Dataset
@@ -75,37 +75,38 @@ def delta_windows(
         raise PlanError("each column needs at least one row offset")
 
     over = {"partition_by": keys, "order_by": order_by}
-    # A shifted *value* cannot say whether the step existed, since the value itself may be
-    # null. A shifted constant can: it is null exactly where the offset left the episode.
-    shifts = sorted({o for wanted in offsets.values() for o in wanted if o != 0})
-    helpers = {f"__in_{o}": col("__one").shift(-o).over(**over) for o in shifts}
+    helpers: dict[str, Expr] = {}
     for i, (name, wanted) in enumerate(offsets.items()):
         helpers |= {f"__v{i}_{o}": col(name).shift(-o).over(**over) for o in set(wanted) - {0}}
-        if pad == "edge":
+        if pad == "edge" and min(wanted) < 0:
             helpers[f"__first{i}"] = first_value(name).over(**over)
-            helpers[f"__last{i}"] = first_value(name).over(
-                partition_by=keys, order_by=[(order_by, True)]
-            )
-    out = ds.with_columns(__one=1).with_columns(**helpers)
+        if pad == "edge" and max(wanted) > 0:
+            helpers[f"__last{i}"] = last_value(name).over(**over, frame=(None, None))
+    # A shifted value cannot say whether the step existed, since the value itself may be
+    # null. The row's place in its episode can, for every offset at once.
+    helpers["__at"] = row_number().over(**over)
+    helpers["__rows"] = count().over(partition_by=keys)
+    out = ds.with_columns(**helpers)
+
+    def gone(o: int) -> Expr:
+        """Whether the step `o` rows from this one is outside its episode."""
+        return col("__at") + o > col("__rows") if o >= 0 else col("__at") + o < 1
 
     columns = {}
     for i, (name, wanted) in enumerate(offsets.items()):
-        items, outside = [], []
+        items = []
         for o in wanted:
-            gone = col("__one") != 1 if o == 0 else col(f"__in_{o}").is_null()
             value = col(name) if o == 0 else col(f"__v{i}_{o}")
             if pad == "edge" and o != 0:
-                value = (
-                    when(gone).then(col(f"__{'last' if o > 0 else 'first'}{i}")).otherwise(value)
-                )
+                edge = col(f"__{'last' if o > 0 else 'first'}{i}")
+                value = when(gone(o)).then(edge).otherwise(value)
             items.append(value)
-            outside.append(gone)
         columns[name] = array(*items)
         if pad == "edge":
-            columns[f"{name}_is_pad"] = array(*outside)
+            columns[f"{name}_is_pad"] = array(*(gone(o) for o in wanted))
     if pad == "drop":
-        for o in shifts:
-            out = out.filter(col(f"__in_{o}").is_not_null())
+        reach = {o for wanted in offsets.values() for o in wanted}
+        out = out.filter(~gone(min(*reach, 0)) & ~gone(max(*reach, 0)))
     clash = sorted((set(columns) - set(offsets)) & set(ds.columns))
     if clash:
         raise PlanError(f"column(s) {clash} already exist and would be overwritten")
