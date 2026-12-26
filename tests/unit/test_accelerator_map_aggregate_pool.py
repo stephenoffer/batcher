@@ -125,6 +125,8 @@ def test_a_cpu_class_udf_still_takes_the_cpu_aggregate_pool(monkeypatch):
     # exactly what `_agg_actor_pool`'s own warm registry is for.
     called: list = []
     monkeypatch.setattr(M, "_ensure_ray", lambda workers: None)
+    # Putting the plan in the object store starts a cluster that outlives this test.
+    monkeypatch.setattr(M, "_shared_arg", lambda value: value)
     monkeypatch.setattr(M, "_agg_actor_pool", lambda plan0, workers: called.append(1) or None)
     monkeypatch.setattr(
         M, "partition_descriptors", lambda source, workers, **kw: [{"rows": []}] * 2
