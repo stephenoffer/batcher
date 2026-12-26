@@ -117,7 +117,6 @@ def test_a_pool_ships_the_drivers_engine_settings(monkeypatch):
         return [], None, None
 
     monkeypatch.setattr(dist_map, "_drive_actor_pool", drive)
-    monkeypatch.setattr(dist_map, "_record_actor_pool_reuse", lambda *_a: None)
     monkeypatch.setattr(dist_map, "_cold_start_devices", lambda *_a: 0)
     monkeypatch.setattr(dist_map, "_record_gpu_feedback", lambda *_a: None)
     base = active_config()

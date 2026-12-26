@@ -25,6 +25,7 @@ import json
 import pyarrow as pa
 
 from batcher._internal.native import engine
+from batcher.dist.adaptive_sizing import row_shuffle_reducer_count
 from batcher.dist.executors.partition_io import _apply_above, _partition_source, stage_pushdown
 from batcher.dist.executors.ray_runtime import (
     _ensure_ray,
@@ -117,7 +118,9 @@ def keyed_row_shuffle(
     _ensure_ray(workers)
     cfg_json = engine_config_json()  # driver config → shipped to workers
     map_ir = json.dumps(map_plan.to_ir())
-    n_reducers = shuffle_partitions(workers)
+    n_reducers = row_shuffle_reducer_count(
+        map_plan, shuffle_partitions(workers), sources, source_id
+    )
 
     work_dir = distributed_work_dir(f"batcher_{tag}shuffle_")
     keep_dir = False  # set when a MaterializedSource takes ownership of work_dir

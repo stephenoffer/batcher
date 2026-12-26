@@ -393,10 +393,9 @@ def execute_sort_flight(
     # Concatenate the ranges in leading-key order (reversed for a descending sort) —
     # each bucket is globally ordered relative to the others, so no final merge.
     #
-    # Over `n_buckets`, NOT `workers`. `shuffle_partitions` is documented to treat the worker
-    # count as a floor and raise the bucket count toward `workers x
-    # shuffle_partition_multiplier` once the shuffle's volume has been measured, so the two
-    # are equal only on a cold store. Walking `range(workers)` then read the first `workers`
+    # Over `n_buckets`, NOT `workers`. `row_shuffle_reducer_count` treats the worker count as a
+    # floor and raises the bucket count to fit the shuffle's rows, so the two are equal only
+    # for a small one. Walking `range(workers)` then read the first `workers`
     # range buckets and silently dropped every row in the rest — a short result from a sort,
     # with no error, appearing only after a shape had run once. The disk sort
     # (`executors/sort.py`) has always used `n_buckets` here.

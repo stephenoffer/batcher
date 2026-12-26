@@ -692,6 +692,54 @@ def test_distributed_map_batches_matches_single_node():
     assert multiset(single) == multiset(distrib)
 
 
+def test_a_distributed_udf_learns_the_cores_it_used(cluster_tmp_path, monkeypatch):
+    """Three runs of a UDF that waits, and the fourth reserves less; one that computes does not.
+
+    Nothing recorded what a map task used, so the reservation was the planned one for ever.
+    """
+    import time
+
+    import pyarrow.parquet as pq
+
+    from batcher.api.orchestration.sizing import distributed_hardware
+    from batcher.dist.adaptive_sizing import sizing
+    from batcher.dist.executors.map import _learned_weight_factor
+    from batcher.metadata.hardware_scope import planning_for
+
+    def waits(batch: pa.RecordBatch) -> pa.RecordBatch:
+        time.sleep(0.5)
+        return batch
+
+    def computes(batch: pa.RecordBatch) -> pa.RecordBatch:
+        until = time.thread_time() + 0.5
+        while time.thread_time() < until:
+            pass
+        return batch
+
+    # A stage run on a contended machine teaches nothing, which `test_dist_adaptive_sizing.py`
+    # covers. Whether this machine is contended is not what is under test.
+    monkeypatch.setattr(sizing, "oversubscribed", lambda rows: False)
+    for i in range(4):
+        rows = pa.table({"x": range(i * 100, i * 100 + 100)})
+        pq.write_table(rows, cluster_tmp_path / f"{i}.parquet")
+
+    plans = {}
+    for fn in (waits, computes):
+        ds = bt.read.parquet(str(cluster_tmp_path)).map_batches(fn, output_columns=["x"])
+        for _ in range(4):
+            out = ds.collect(distributed=True, num_workers=4)
+            assert sorted(out.to_pydict()["x"]) == list(range(400))
+        plans[fn.__name__] = ds._plan
+
+    with planning_for(distributed_hardware().fingerprint):
+        assert _learned_weight_factor(plans["waits"]) == sizing._CPU_FACTOR_LO
+        # One busy thread is also at the floor on a node that plans sixteen cores a task, so
+        # the two are told apart with the floor lifted.
+        monkeypatch.setattr(sizing, "_CPU_FACTOR_LO", 0.0)
+        factors = {name: _learned_weight_factor(plan) for name, plan in plans.items()}
+    assert factors["computes"] > 4 * factors["waits"], factors
+
+
 def test_distributed_falls_back_for_unsupported_shape():
     # A plain filter/project has no shuffle breaker → single-node fallback path.
     t = pa.table({"a": [1, 2, 3, 4]})
@@ -954,9 +1002,9 @@ def test_flight_sort_skewed_keys_match_single_node():
 def test_flight_sort_reads_every_range_bucket_not_just_the_first_workers(monkeypatch, descending):
     """Regression: the driver concatenated `workers` buckets, not `n_buckets`.
 
-    `shuffle_partitions` treats the worker count as a *floor* and raises the bucket count
-    toward `workers x shuffle_partition_multiplier` once a shuffle's volume has been measured,
-    so the two are equal only on a cold store. The Flight sort's final concatenation walked
+    `row_shuffle_reducer_count` treats the worker count as a *floor* and raises the bucket
+    count to fit the shuffle's rows, so the two are equal only for a small one. The Flight
+    sort's final concatenation walked
     `range(workers)` and therefore skipped every range bucket past the worker count, returning
     a short result with no error — and only after the shape had run once, which is why a cold
     suite never saw it. The disk sort has always walked `n_buckets`.

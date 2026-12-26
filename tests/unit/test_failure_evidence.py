@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import time
 
 import pyarrow as pa
 import pytest
@@ -149,6 +150,16 @@ def _throughput() -> float | None:
 def test_a_read_that_finishes_is_a_throughput_sample():
     assert sum(b.num_rows for b in sizing.timed_source(_Source(), _batches(3))) == 300
     assert _throughput() is not None
+
+
+def test_a_slow_consumer_does_not_make_the_source_look_slow():
+    """A model that takes its time over each morsel used to read as a slow disk.
+
+    The next run then deepened its read-ahead to fetch faster for a stage that could not keep up.
+    """
+    for _ in sizing.timed_source(_Source(), _batches(3)):
+        time.sleep(0.05)
+    assert _throughput() > 300 / 0.05  # the consumer alone took 0.15 s
 
 
 def test_a_read_that_ran_out_of_memory_is_not_a_throughput_sample():

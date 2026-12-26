@@ -20,6 +20,8 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import multiprocessing
+import resource
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -29,6 +31,7 @@ from typing import Any
 __all__ = [
     "MeasuredTask",
     "ProcessCost",
+    "TaskCosts",
     "as_remote",
     "billed",
     "collect_actor_costs",
@@ -67,15 +70,36 @@ def _measured(fn: Callable) -> Callable:
         from batcher.dist.executors.ray_runtime import task_cost
 
         cpu, wall = time.process_time_ns(), time.monotonic_ns()
+        before = resource.getrusage(resource.RUSAGE_SELF)
         task_cost._RUNNING.active = True
         try:
             result = fn(*args, **kwargs)
         finally:
             task_cost._RUNNING.active = False
         query = {"cpu_ns": time.process_time_ns() - cpu, "wall_ns": time.monotonic_ns() - wall}
-        return result, json.dumps({"ops": [], "query": query})
+        load = task_cost._machine_load(before)
+        return result, json.dumps({"ops": [], "query": query, "task": load})
 
     return run
+
+
+def _machine_load(before: resource.struct_rusage) -> dict[str, Any]:
+    """What tells a task that wanted little CPU from one that was not given any.
+
+    Named as `plan.feedback.oversubscribed` reads them. `child_processes` says the task's CPU
+    is not all its own process's: a UDF run in a process pool looks idle from here.
+    """
+    from batcher._internal.hardware.cgroup import cgroup_throttled_ratio
+    from batcher._internal.hardware.cpu import cpu_thermal_events
+
+    after = resource.getrusage(resource.RUSAGE_SELF)
+    return {
+        "invol_ctx_switches": after.ru_nivcsw - before.ru_nivcsw,
+        "major_faults": after.ru_majflt - before.ru_majflt,
+        "cpu_throttled_ratio": cgroup_throttled_ratio() or 0.0,
+        "cpu_thermal_events": cpu_thermal_events(),
+        "child_processes": bool(multiprocessing.active_children()),
+    }
 
 
 class MeasuredTask:
@@ -144,6 +168,54 @@ def task_costs(metrics_out: list[dict[str, Any]] | None) -> Iterator[None]:
                 for cost in costs:
                     with contextlib.suppress(Exception):  # the task failed
                         metrics_out.append(json.loads(ray.get(cost)))
+
+
+class TaskCosts:
+    """The costs of one stage's own tasks, kept beside the query's total.
+
+    `task_costs` collects for a whole query, and only when something measures it. A stage that
+    learns from its tasks needs just its own, whether or not the query is profiled.
+    """
+
+    def __init__(self) -> None:
+        self._refs: list[tuple[Any, float]] = []
+
+    def submit(self, submit: Callable[[], Any], cores: float) -> Any:
+        """Call `submit`, keeping the cost of the task it submits under `cores`.
+
+        Args:
+            submit: Submits one measured task and returns its ref.
+            cores: What the caller planned the task on, handed back by `finished`.
+
+        Returns:
+            What `submit` returned.
+        """
+        enclosing, mine = _COSTS.get(), []
+        token = _COSTS.set(mine)
+        try:
+            return submit()
+        finally:
+            _COSTS.reset(token)
+            self._refs.extend((ref, cores) for ref in mine)
+            if enclosing is not None:
+                enclosing.extend(mine)
+
+    def finished(self) -> list[tuple[dict[str, Any], float]]:
+        """Each finished task's cost document and planned cores. Waits for none of them."""
+        if not self._refs:
+            return []
+        import ray
+
+        out = []
+        done, _running = ray.wait(
+            [ref for ref, _ in self._refs], num_returns=len(self._refs), timeout=0
+        )
+        ready = set(done)
+        for ref, cores in self._refs:
+            if ref in ready:
+                with contextlib.suppress(Exception):  # the task failed
+                    out.append((json.loads(ray.get(ref)), cores))
+        return out
 
 
 class ProcessCost:

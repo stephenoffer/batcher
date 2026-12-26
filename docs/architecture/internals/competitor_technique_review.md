@@ -3144,7 +3144,7 @@ Batcher site. Arrow contributes nothing to the backlog.
 ### The one gap, and why it is *not* being built on this evidence
 
 Spark coalesces adjacent small reducer partitions using **this run's** map-output sizes.
-Batcher sizes reducers from the worker count and learns a per-family EMA across runs
+Batcher sizes reducers from the worker count and the exchange's own estimated or learned rows
 (`dist/adaptive_sizing/sizing.py`), which is a different answer to the same problem — and
 arguably a better one, since Spark's feature exists largely because its default
 `shuffle.partitions=200` is so often wrong, a default Batcher does not have.

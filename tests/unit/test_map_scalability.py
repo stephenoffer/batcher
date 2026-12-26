@@ -16,6 +16,7 @@ and scheduling never changes a result:
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from unittest.mock import patch
 
@@ -74,7 +75,7 @@ def _partitions(source, plan) -> int:
         return mapmod._adaptive_partition_count(source, plan, fallback=8)
 
 
-def _shares(partitions, plan, learned: float) -> list[float]:
+def _shares(partitions, plan) -> list[float]:
     """Per-task CPU shares against a *pinned* fleet.
 
     `_adaptive_task_cpus` reads the live cluster twice (its fleet fill and its per-node
@@ -87,7 +88,6 @@ def _shares(partitions, plan, learned: float) -> list[float]:
     with (
         patch.object(mapmod, "_cluster_cores", lambda: _CORES),
         patch.object(mapmod, "_placeable_node_cores", lambda: _NODE_CORES),
-        patch.object(mapmod, "_learned_weight_factor", lambda *a, **k: learned),
     ):
         return mapmod._adaptive_task_cpus(partitions, plan)
 
@@ -151,41 +151,57 @@ def test_a_udf_does_widen_the_cpu_it_reserves() -> None:
     """The other half: the weight has to land somewhere, and this is where."""
     partitions = [{"splits": [_Split(2_000_000)], "projection": None, "predicate": None}]
 
-    assert _shares(partitions, _map_plan(), 1.0)[0] > _shares(partitions, _scan(), 1.0)[0]
+    assert _shares(partitions, _map_plan())[0] > _shares(partitions, _scan())[0]
 
 
-def test_the_learned_packing_factor_does_not_shrink_cluster_parallelism() -> None:
-    """`learned_cpu_weight_factor` reserves fewer *cores per task*; it must not run fewer
-    tasks.
+class _Submitted:
+    """`_map_udf_task`, recording what each submission reserved and how wide it runs."""
 
-    Its own contract is "purely a packing decision — the rows a task processes are
-    unchanged", and folding it into the partition count made that false. At its floor (0.25)
-    it cancelled `_MAP_COMPUTE_WEIGHT` outright, so a map that had measured IO-bound ran a
-    quarter of the tasks next time — which idles most of the cluster and makes the tasks
-    *more* IO-bound, lowering the factor again.
-    """
-    src = _Source(rows=64_000_000, byte_size=1_400_000_000, n_splits=256)
-    plan = _map_plan()
+    def __init__(self) -> None:
+        self.reserved: list[float] = []
+        self.threads: list[int] = []
 
-    with patch.object(mapmod, "_learned_weight_factor", lambda *a, **k: 1.0):
-        unmeasured = _partitions(src, plan)
-    with patch.object(mapmod, "_learned_weight_factor", lambda *a, **k: 0.25):
-        measured_io_bound = _partitions(src, plan)
+    def options(self, *, num_cpus, **_options):
+        self.reserved.append(num_cpus)
+        return self
 
-    assert measured_io_bound == unmeasured
+    def remote(self, _plan, _partition, workers, *_args):
+        self.threads.append(workers)
 
 
-def test_the_learned_packing_factor_still_shrinks_the_per_task_cpu_reservation() -> None:
-    """The other half of the same contract: packing is exactly where it *should* apply."""
-    # Each partition is big enough that both reservations clear the `_MIN_TASK_CPU` floor,
-    # and there are enough of them that the stage's ask stays under the fleet. A *single*
-    # partition does not discriminate: `_filled_to_the_fleet` scales one task's want by
-    # `node_cores * 1 / want`, so on any fleet wider than a node both factors saturate at
-    # the node cap and the assertion compares a number with itself.
+def _submit(learned: float) -> _Submitted:
+    """Launch eight 2M-row UDF tasks, planned at four cores each, on a 32-core fleet."""
     partitions = [{"splits": [_Split(2_000_000)], "projection": None, "predicate": None}] * 8
-    plan = _map_plan()
+    plan, tasks = _map_plan(), _Submitted()
+    with (
+        patch.object(mapmod, "_cluster_cores", lambda: 32.0),
+        patch.object(mapmod, "_placeable_node_cores", lambda: _NODE_CORES),
+        patch.object(mapmod, "_learned_weight_factor", lambda *a: learned),
+        patch.object(mapmod, "_placeable_scheduling", lambda _cpus: contextlib.nullcontext({})),
+        patch.object(mapmod, "_map_scheduling_options", lambda *a: {}),
+        patch.object(mapmod, "_shared_arg", lambda plan: plan),
+        patch.object(mapmod, "_map_udf_task", tasks),
+        mapmod._map_launcher(plan, plan, partitions, {}, None) as (launch, smallest),
+    ):
+        for idx in range(len(partitions)):
+            launch(idx)
+    assert smallest == min(tasks.reserved)
+    return tasks
 
-    assert _shares(partitions, plan, 0.25)[0] < _shares(partitions, plan, 1.0)[0]
+
+def test_an_idle_udf_reserves_fewer_cores_and_keeps_its_threads() -> None:
+    """The learned factor is about packing, so it may move nothing but the reservation.
+
+    A stage waiting on a network needs its threads and not their cores. When the factor cut
+    the threads too, a UDF busy a quarter of the time ran on a quarter of them, measured a
+    quarter of that, and walked itself down to the floor; one that only ever used a single
+    core read as fully busy once it had been shrunk, and went back up.
+    """
+    cold, learned = _submit(1.0), _submit(0.25)
+
+    assert cold.reserved == [4.0] * 8
+    assert learned.reserved == [1.0] * 8
+    assert learned.threads == cold.threads == [4] * 8
 
 
 def test_the_engine_config_is_built_once_per_distinct_cpu_share() -> None:

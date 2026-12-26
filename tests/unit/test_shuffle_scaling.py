@@ -10,9 +10,10 @@ per-fetch overhead; at one reducer per worker it is already O(nodes^2), ~100M st
 Note that buckets above the floor do *not* fix skew — a dominant key is indivisible by
 hashing, and finer buckets only shrink the mean around it. That is salting's job.
 
-So `shuffle_partitions` multiplies the worker count by a small factor and caps the result.
+So `shuffle_partitions` starts from the worker count and caps the result; each exchange then
+raises its own count from its own rows (`dist.adaptive_sizing`).
 The mergeable algebra makes any reducer count result-correct (that equivalence is covered
-on a live cluster in the distributed integration suite), so both knobs are purely about
+on a live cluster in the distributed integration suite), so this is purely about
 scaling.
 """
 
@@ -43,12 +44,11 @@ def test_a_cold_cluster_gets_one_bucket_per_worker():
     assert shuffle_partitions(2048) == 2048
 
 
-def test_the_multiplier_is_a_ceiling_not_a_target():
-    """It bounds how far a measured volume may raise the count, and never lowers it."""
-    with _with(shuffle_partition_multiplier=1):
+@pytest.mark.parametrize("multiplier", [1, 8])
+def test_the_multiplier_has_no_effect(multiplier):
+    """Accepted so existing configs load; the measured volume it bounded is no longer read."""
+    with _with(shuffle_partition_multiplier=multiplier):
         assert shuffle_partitions(8) == 8
-    with _with(shuffle_partition_multiplier=8):
-        assert shuffle_partitions(8) == 8  # cold: still one per worker, not 64
 
 
 def test_huge_cluster_is_capped():

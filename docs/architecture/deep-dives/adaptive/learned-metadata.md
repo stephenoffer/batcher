@@ -36,7 +36,7 @@ The first plan guesses a range selectivity of one third. After two runs the esti
         ├────────────────┤   ├─────────────────────────────┼─────────────┼────────────┤
         │  ExecMetrics   │   │  q-error correction         │ bytes per   │ partition  │
         │  from Rust,    │   │  cost coefficients          │ input row,  │ counts     │
-        │  per op_id     │   │  the join bandit (UCB1)     │ per family  │ actor pool │
+        │  per op_id     │   │  the join bandit (UCB1)     │ per family  │ UDF cores  │
         │                │   │  broadcast/sort-merge       │ credit      │ hot keys   │
         │  never reads   │   │  crossovers                 │ window      │            │
         └────────────────┘   └─────────────────────────────┴─────────────┴────────────┘
@@ -165,7 +165,7 @@ Four families, across three subsystems, all reading the same hub.
 - **Kyber, cardinality and cost.** The per-signature q-error correction, per-column NDV, quantiles, most-common-values and average byte width, and recalibrated cost coefficients. See {doc}`Cost model </architecture/deep-dives/adaptive/cost-model>`.
 - **Kyber, physical strategy** (`kyber/learned_tuning/`). A UCB1 bandit over `("hash", "broadcast", "sort_merge")`, plus OLS crossover fits for `broadcast_max_bytes` and the sort-merge threshold, learned build sides, and a verdict on whether partial pre-aggregation pays.
 - **Carbonite, memory and flow control.** `LearnedMemoryModel` fits bytes per input row per operator family from measured peaks, which feeds admission, `should_spill`, spill partitioning and compression, and the morsel row cap. One credit window per shuffle signature is learned from where a distributed run's receivers moved it, weighted by the bytes each round delivered, so a recurring shuffle starts its next run there.
-- **Dist, scheduling.** Partition rows, actor-pool size, per-task CPU weight, shuffle fan-out, the straggler-speculation factor, and join hot keys.
+- **Dist, scheduling.** A source's row count, the CPU each UDF's map tasks reserve, an aggregate's group count, and join hot keys.
 
 The bandit's reward is **milliseconds per million input rows**, not wall time, because the same signature may run over 1M rows today and 50M tomorrow. Selection is a deterministic lower confidence bound scaled by the arm's measured spread, so a plan is reproducible.
 

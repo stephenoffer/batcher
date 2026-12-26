@@ -13,6 +13,7 @@ from batcher.dist.executors.ray_runtime import execute_metered, record_worker_me
 from batcher.dist.executors.ray_runtime.task_cost import (
     MeasuredTask,
     ProcessCost,
+    TaskCosts,
     _measured,
     billed,
     collect_actor_costs,
@@ -101,6 +102,34 @@ def test_nothing_is_kept_outside_a_query_and_a_nested_stage_reports_to_its_own(r
         with task_costs(None):  # a stage called without a list still belongs to the query
             task.remote()
     assert (len(outer), len(inner)) == (2, 1)
+
+
+def test_a_stage_keeps_its_own_tasks_costs_with_the_cores_it_planned(ready):
+    """Whether or not the query is profiled, and without taking them from it."""
+    task = MeasuredTask(_burn, _Ray(), {})
+    costs = TaskCosts()
+    query: list[dict] = []
+    assert costs.submit(task.remote, 2.0)() == _burn()
+    with task_costs(query):
+        task.remote()
+        costs.submit(task.remote, 4.0)
+    assert [cores for _, cores in costs.finished()] == [2.0, 4.0]
+    assert all(document["query"]["cpu_ns"] > 1_000_000 for document, _ in costs.finished())
+    assert len(query) == 2
+
+
+def test_a_task_says_what_could_make_its_cpu_misleading(ready):
+    costs = TaskCosts()
+    costs.submit(MeasuredTask(_burn, _Ray(), {}).remote, 1.0)
+    [(document, _)] = costs.finished()
+    assert set(document["task"]) == {
+        "invol_ctx_switches",
+        "major_faults",
+        "cpu_throttled_ratio",
+        "cpu_thermal_events",
+        "child_processes",
+    }
+    assert document["task"]["child_processes"] is False
 
 
 def _aggregate_subplan() -> str:

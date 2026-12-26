@@ -224,9 +224,10 @@ def learned_read_depth(source) -> int:
 def timed_source(source, gen: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
     """Yield the source's morsels, recording its measured read throughput (rows/sec) on exhaustion.
 
-    Times only the source iteration (rows / elapsed) and folds it into the learned readahead
-    signal, so the next run can deepen the prefetch for a slow source. Timing is a driver-side
-    counter — it touches no row and cannot change what is yielded.
+    Times only the pulls on the source, not what the consumer does with a morsel between them:
+    a slow model downstream would otherwise read as a slow source and deepen its read-ahead.
+    Folds rows / elapsed into the learned readahead signal, so the next run can deepen the
+    prefetch for a slow source. Timing touches no row and cannot change what is yielded.
 
     Only a read that reached the end is a sample. Recorded on every exit, a read that ran out
     of memory, was cancelled or was abandoned by its consumer folded the rows it had reached
@@ -236,11 +237,15 @@ def timed_source(source, gen: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBat
     with contextlib.suppress(Exception):
         ident = source.identity()
     rows = 0
-    t0 = time.perf_counter()
-    for batch in gen:
+    elapsed = 0.0
+    while True:
+        t0 = time.perf_counter()
+        batch = next(gen, None)
+        elapsed += time.perf_counter() - t0
+        if batch is None:
+            break
         rows += batch.num_rows
         yield batch
-    elapsed = time.perf_counter() - t0
     if ident is not None and rows > 0 and elapsed > 0.0:
         fold_ema(_SCAN_TPUT_NS, ident, rows / elapsed)
 
