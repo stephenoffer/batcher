@@ -1034,7 +1034,7 @@ Per-operator distributed executor implementations.
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 154 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
 | `window.py` | 60 | Distributed window functions over a disk Arrow-IPC shuffle. |
-| `write.py` | 834 | Distributed write — parallel data-file writers + one driver-side commit. |
+| `write.py` | 836 | Distributed write — parallel data-file writers + one driver-side commit. |
 
 ### `batcher/dist/executors/aligned/` — 4 · backend
 
@@ -1076,7 +1076,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 |---|---|---|
 | `accelerators.py` | 161 | Cluster-wide accelerator facts, for callers that would otherwise probe the driver. |
 | `autoscale_request.py` | 304 | The autoscaler request lifecycle: scale a cluster up for a query, reclaim after. |
-| `capacity.py` | 715 | How many workers a cluster can actually *place*, as opposed to afford. |
+| `capacity.py` | 716 | How many workers a cluster can actually *place*, as opposed to afford. |
 | `fleet_health.py` | 340 | Live device health across the fleet — every accelerator node, never cached. |
 | `hardware_probe.py` | 602 | Worker-side hardware facts Ray's topology cannot report, collected by a probe. |
 | `lifecycle.py` | 672 | Ray lifecycle + single-node fallback for the distributed executor. |

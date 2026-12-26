@@ -105,6 +105,20 @@ def test_a_fleet_holding_an_intermediate_is_run_inside_instead(fleet, monkeypatc
     assert seen["pg"] is sentinel
 
 
+def test_a_shard_beside_a_small_worker_asks_only_for_what_it_leaves_free(fleet, monkeypatch):
+    """Half a core never fits beside a one-core worker, so the write waited there forever."""
+    import types
+
+    import batcher.dist.executors.ray_runtime as rr
+
+    group = types.SimpleNamespace(bundle_specs=[{"CPU": 1.0}] * 4)
+    strategy = types.SimpleNamespace(placement_group=group)
+    monkeypatch.setattr(rr, "fleet_task_options", lambda pg: {"scheduling_strategy": strategy})
+    fleet["pg"] = group
+    with _write_task_scheduling(0.5) as scheduling:
+        assert scheduling["num_cpus"] <= rr.fleet_task_headroom(1.0)
+
+
 def test_a_probe_that_raises_never_fails_the_write(fleet, monkeypatch) -> None:
     """Scheduling is a courtesy: a write must not fail because the accommodation could not.
 

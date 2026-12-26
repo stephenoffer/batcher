@@ -38,7 +38,7 @@ class _FakeActor:
 
 @pytest.fixture
 def pooling(monkeypatch):
-    """A clean `_AGG_POOLS`, actor creation stubbed, and every kill recorded.
+    """Clean pool registries, actor creation stubbed, and every kill recorded.
 
     `_AGG_POOL_WIDTH` is reset with it. It is module state that outlives a query by design
     (an actor's width is fixed in `__init__`, so the pool must notice a fleet that resized),
@@ -47,6 +47,8 @@ def pooling(monkeypatch):
     import ray
 
     monkeypatch.setattr(M, "_AGG_POOLS", {})
+    # A warm pool an earlier suite left in this process would be "killed" by the stub.
+    monkeypatch.setattr(M, "_SESSION_POOLS", {})
     monkeypatch.setattr(M, "_AGG_POOL_WIDTH", [])
     monkeypatch.setattr(M, "_agg_actor_width", lambda size: 4)
     built: list[_FakeActor] = []

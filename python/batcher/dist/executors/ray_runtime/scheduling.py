@@ -792,7 +792,7 @@ def fleet_actor_options(pg, workers: int) -> list[dict]:
         base = dict(base)
         if isinstance(base.get("num_cpus"), (int, float)):
             grant = float(base["num_cpus"])
-            base["num_cpus"] = max(1.0, grant - fleet_task_headroom(grant))
+            base["num_cpus"] = grant - fleet_task_headroom(grant)
         # The bundle already chose the node, and `create_worker_placement` put this fleet's
         # capacity preference on the bundles. Leaving the task-shaped selector on the actor
         # can only contradict that — an actor asking for on-demand on a bundle that landed on

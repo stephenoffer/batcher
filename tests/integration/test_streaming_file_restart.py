@@ -140,6 +140,22 @@ def test_a_stop_in_the_trigger_wait_restarts_without_reading_the_file_again(tmp_
     assert dirs.ids() == [101, 102]
 
 
+def test_a_finished_query_closes_its_sources_seen_store(tmp_path, monkeypatch):
+    """It stayed open, so Windows refused to delete the state directory of a stopped stream."""
+    opened: list[SeenStore] = []
+    closed: list[SeenStore] = []
+    real_init, real_close = SeenStore.__init__, SeenStore.close
+    monkeypatch.setattr(
+        SeenStore, "__init__", lambda self, path: opened.append(self) or real_init(self, path)
+    )
+    monkeypatch.setattr(SeenStore, "close", lambda self: closed.append(self) or real_close(self))
+    dirs = _Dirs(tmp_path)
+    dirs.file("a.arrow", [1, 2, 3], 1)
+    assert dirs.query().await_termination(timeout=60)
+    assert opened, "the query never opened a seen-store, so nothing was tested"
+    assert all(any(store is c for c in closed) for store in opened)
+
+
 @pytest.mark.parametrize("rows_per_batch", [2, 3])
 @pytest.mark.parametrize("stop_after", [0, 1, 2])
 def test_a_restart_after_every_batch_of_a_file_reads_each_row_once(

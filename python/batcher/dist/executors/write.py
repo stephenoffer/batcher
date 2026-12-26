@@ -101,7 +101,9 @@ def _write_task_scheduling(task_cpus: float) -> Iterator[dict]:
 
     The IO-sized CPU share (`_write_task_cpus`) rides along, because it is part of the same
     question: `_placeable_scheduling` reserves headroom for *these* tasks, and asking it about
-    a whole core when the task wants half of one reserves twice what the stage needs.
+    a whole core when the task wants half of one reserves twice what the stage needs. Inside
+    the fleet's reservation it is cut to what one bundle keeps free, which under four cores is
+    less than half of one.
 
     Args:
         task_cpus: Cores one shard task will request.
@@ -113,10 +115,10 @@ def _write_task_scheduling(task_cpus: float) -> Iterator[dict]:
         Scheduling kwargs for `.options(**kwargs)`. Never empty — the CPU share is always
         stated — so the caller no longer has to branch on an empty fragment.
     """
-    from batcher.dist.executors.map import _placeable_scheduling
+    from batcher.dist.executors.map import _clamped_to_fleet_bundles, _placeable_scheduling
 
     with _placeable_scheduling(task_cpus) as placeable:
-        yield {"num_cpus": task_cpus, **placeable}
+        yield {"num_cpus": _clamped_to_fleet_bundles([task_cpus], placeable)[0], **placeable}
 
 
 def _distributed_write(

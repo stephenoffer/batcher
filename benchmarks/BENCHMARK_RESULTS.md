@@ -1,6 +1,19 @@
 # Batcher CPU benchmark results
 
-## Repeated shuffles, a route that picks wrong, and clusters that grow (2026-12-25, latest)
+## Two hangs on a four-CPU Ray (2026-12-25, latest)
+
+A correctness run, not a timing. Base is `99f424e3`, where GitHub's distributed shards 1 and 4 hung. Four one-CPU fleet workers held every CPU, and the next stage's tasks had nowhere to run. A worker now claims 0.875 of its CPU, and a write shard asks for no more than a worker leaves free.
+
+Reproduced on `single32` with `env -u RAY_OVERRIDE_RESOURCES RAY_ADDRESS=local`. Without the `-u`, the job's environment gives every local Ray 32 CPUs, the workers get eight each, and the base passes.
+
+| | Base | With the change |
+|---|---|---|
+| Range join over Flight, aggregate above it | hung (`prodjob_24f9wjxnz399yxpn6by4wecy9s`) | 5 passed (`prodjob_5qqkc7s5ix9hmpz2vqlz1qlpis`) |
+| `test_shuffle_tls_on_the_wire.py` (a distributed write) | hung (`prodjob_ct5snkrlvwzlnbhtzg5tkpvlzl`) | 7 passed (`prodjob_439idecv996j9ymq7ir3qdylij`) |
+
+GitHub's four Ray shards on the changed build, same setting: 530, 632, 656 and 1143 passed (`prodjob_g943bfktxp4nfhd59crfepvjbi`, `prodjob_z9lt4iisilcuf9ir7dts45u9px`, `prodjob_s182urtfd5rzgih8fnacsxf7hv`, `prodjob_vcf3nrrxdqqdt8111tbmgrdjsq`). The distributed suites on `dist4`: 553 passed, 7 skipped.
+
+## Repeated shuffles, a route that picks wrong, and clusters that grow (2026-12-25)
 
 Base is `1c8d6d06`. The changed build is `perf/locality-autoscale` merged with `f58ec92f`, except where a job is named as an earlier build of it. On the merged tree the distributed suites passed on `dist4` (553 tests), and so did the Rust suites of `bc-arrow`, `bc-runtime`, `bc-transport`, `bc-io` and `bc-interp`. The unit, differential and I/O suites passed 51,578 tests; the 170 that failed or errored had all failed before this work.
 
