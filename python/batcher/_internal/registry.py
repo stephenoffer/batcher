@@ -74,7 +74,9 @@ class Registry(Generic[T]):
         them" trigger, called from every lookup that could otherwise answer from an
         incomplete registry.
 
-        Runs once. A lookup from another thread waits for it, because the registry is
+        Runs until it succeeds once. A cancelled Ray task interrupts whatever import it is in,
+        and a registry that counted that as loaded denied every later format for the life of
+        the worker. A lookup from another thread waits for the hook, because the registry is
         partly filled until it returns; a lookup from inside the hook does not recurse.
         """
         if self._completed or self._on_miss is None:
@@ -85,9 +87,9 @@ class Registry(Generic[T]):
             self._completing = True
             try:
                 self._on_miss()
+                self._completed = True
             finally:
                 self._completing = False
-                self._completed = True
 
     def register(self, name: str) -> Callable[[T], T]:
         """Decorator that registers `obj` under `name` and returns it unchanged."""
@@ -108,14 +110,16 @@ class Registry(Generic[T]):
             obj: The registered value.
 
         Raises:
-            BatcherError: If `name` is not a non-empty string, or is already taken.
+            BatcherError: If `name` is not a non-empty string, or is already taken by
+                something else. A module whose interrupted import is run again replaces what
+                it registered the first time.
         """
         if not isinstance(name, str) or not name:
             raise BatcherError(
                 f"Cannot register a {self._kind} under {name!r}.",
                 hint="A registry name must be a non-empty string.",
             )
-        if name in self._items:
+        if name in self._items and not _same_definition(self._items[name], obj):
             raise BatcherError(
                 f"A {self._kind} named {name!r} is already registered.",
                 hint=(
@@ -204,6 +208,12 @@ class Registry(Generic[T]):
             f"Registry({self._kind!r}, {len(self._items)} registered{pending}: "
             f"{sorted(self._items)})"
         )
+
+
+def _same_definition(old: object, new: object) -> bool:
+    """Whether `new` is `old`'s own `class` or `def` statement, run a second time."""
+    where = [(getattr(o, "__module__", None), getattr(o, "__qualname__", None)) for o in (old, new)]
+    return where[0] == where[1] and None not in where[0]
 
 
 class _Missing(enum.Enum):
