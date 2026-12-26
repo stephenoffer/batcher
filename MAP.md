@@ -3282,7 +3282,7 @@ Robot and vehicle logs: align sensors, cut training windows, score trajectories.
 
 | module | lines | what it is |
 |---|---|---|
-| `frames.py` | 327 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
+| `frames.py` | 329 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
 | `lerobot.py` | 197 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
 | `rollouts.py` | 227 | Rollouts: the targets reinforcement learning trains on, and how an evaluation scored. |
 | `sync.py` | 202 | Putting sensors that sample at different rates onto one clock. |

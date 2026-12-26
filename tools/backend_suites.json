@@ -112,6 +112,7 @@
     "tests/integration/test_ray_data_zip_split_parity.py",
     "tests/integration/test_result_cache.py",
     "tests/integration/test_resume_write_other_cluster.py",
+    "tests/integration/test_robotics_distributed.py",
     "tests/integration/test_row_callback_distributed.py",
     "tests/integration/test_runtime_bloom_join.py",
     "tests/integration/test_sample.py",
@@ -206,6 +207,7 @@
   "torch": [
     "tests/differential/test_diff_datascience_exprs.py",
     "tests/differential/test_diff_interop_constructors.py",
+    "tests/differential/test_diff_robot_training.py",
     "tests/integration/test_audio_decode.py",
     "tests/integration/test_image_decode_read.py",
     "tests/integration/test_map_batches_format.py",

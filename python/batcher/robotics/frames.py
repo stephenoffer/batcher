@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pyarrow as pa
 
-from batcher._internal.errors import PlanError
+from batcher._internal.errors import FormatError, PlanError
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.optional import require
 from batcher.io.filesystem import resolve_filesystem
@@ -83,6 +83,8 @@ def decode_frames(
     Raises:
         PlanError: If a camera is not a column of ``{path, timestamp}``, `size` is not positive, or
             `window` is missing for a camera that is a list.
+        FormatError: While running, if a video has no frame close enough to a timestamp, or cannot
+            say when its frames are shown.
 
     Examples:
         .. doctest::
@@ -219,7 +221,7 @@ def _decode_segment(
     with opened() as container:
         if container.format.name == "mpeg":
             # Several pictures can share one timestamp there, so the nearest is not well defined.
-            raise ValueError(f"{path}: an MPEG program stream does not time every frame")
+            raise FormatError(f"{path}: an MPEG program stream does not time every frame")
         stream = container.streams.video[0]
         rate = float(stream.average_rate or stream.guessed_rate or 25)
         allowed = 0.5 / rate if tolerance is None else tolerance
@@ -228,7 +230,7 @@ def _decode_segment(
             gap = abs(moment - wanted[at])
             # Timestamps are often stored as 32-bit floats, so allow for their rounding.
             if gap > allowed + 1e-6 + 1e-6 * abs(moment):
-                raise ValueError(
+                raise FormatError(
                     f"{path}: the frame nearest {wanted[at]:.4f} s is {gap:.4f} s away, "
                     f"more than the {allowed:.4f} s allowed"
                 )
@@ -258,7 +260,7 @@ def _decode_segment(
                 before, before_time = frame, now
             else:
                 if before is None:
-                    raise ValueError(f"{path}: no frame with a timestamp at or after a keyframe")
+                    raise FormatError(f"{path}: no frame with a timestamp at or after a keyframe")
                 for rest in range(at, len(wanted)):
                     place(rest, before, before_time)
                 return

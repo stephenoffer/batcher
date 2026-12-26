@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 import batcher as bt
-from batcher import PlanError, col
+from batcher import FormatError, PlanError, col
 from batcher.ml.preprocessors import VectorScaler, load, save
 from batcher.plan.functions.collection import struct
 from batcher.robotics import (
@@ -115,11 +115,11 @@ def test_a_null_camera_stays_null_and_other_columns_are_untouched(tmp_path):
 
 def test_a_moment_the_video_does_not_have_is_an_error(tmp_path):
     path = _video(tmp_path / "a.mp4", 5, step=20)
-    with pytest.raises(Exception, match="s away"):
+    with pytest.raises(FormatError, match="s away"):
         decode_frames(_camera([(path, 3.0)]), "cam", size=(8, 8)).collect()
     near = decode_frames(_camera([(path, 0.13)]), "cam", size=(8, 8))
     assert abs(_pixels(near)[0].mean() - 20) < 4
-    with pytest.raises(Exception, match="s away"):
+    with pytest.raises(FormatError, match="s away"):
         decode_frames(_camera([(path, 0.13)]), "cam", size=(8, 8), tolerance=0.01).collect()
     with pytest.raises(PlanError, match="not a camera"):
         decode_frames(_camera([(path, 0.0)]), "i", size=(8, 8))
@@ -305,7 +305,7 @@ def test_a_null_reward_is_zero_and_a_null_value_is_not_hidden():
 
 def test_a_container_that_does_not_time_every_frame_is_refused(tmp_path):
     path = _video(tmp_path / "a.mpg", 5, step=20)
-    with pytest.raises(Exception, match="program stream"):
+    with pytest.raises(FormatError, match="program stream"):
         decode_frames(_camera([(path, 0.1)]), "cam", size=(8, 8)).collect()
 
 
