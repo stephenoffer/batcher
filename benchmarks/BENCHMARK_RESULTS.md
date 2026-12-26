@@ -1,6 +1,20 @@
 # Batcher CPU benchmark results
 
-## A lone Ray node runs several workers: TPC-H q13 at SF100 67 s to 26 s (2026-12-26, latest)
+## File discovery takes sizes from the listing: 1,000 files on S3 from 12 s to 0.2 s (2026-12-26, latest)
+
+Base is `3be21387`; the changes are `streaming/autoloader.py`, the streaming runners and `delta/stream.py`. `IncrementalFileSource` asked S3 for each new file's size, one request at a time, and twice when `max_bytes_per_trigger` was set. It also listed the directory again for every capped trigger. It now uses the sizes the listing already returned, and keeps up to 10,000 listed files for the triggers that follow. A file that waited is asked for its size again, in parallel, because it may have been rewritten.
+
+`IncrementalFileSource.discover` on TPC-H SF1000 `lineitem` (1,000 Parquet files, S3) from one `m6id.4xlarge`, two runs each (`prodjob_y9ujyhaxewzhkznka88qitakvk`). This times discovery alone and reads no rows. The base ran first and the sides did not alternate.
+
+| Discovery | Base, seconds | Base, requests | Changed, seconds | Changed, requests |
+|---|---|---|---|---|
+| No cap, 1,000 files | 11.8, 12.3 | 2 listings, 1,000 sizes | 0.20, 0.16 | 2 listings |
+| A byte cap that admits all 1,000 | 23.2, 23.7 | 2 listings, 2,000 sizes | 0.17, 0.22 | 2 listings |
+| 20 files a trigger, first 25 triggers | 8.2, 7.9 | 25 listings, 500 sizes | 0.55, 0.50 | 1 listing, 480 sizes |
+
+Distributed correctness on a one-node Ray cluster of the same type (`prodjob_tx17mac8vpeq7rsg5a1xdqcf5k`): `test_empty_files_do_not_end_a_capped_distributed_drain` and `test_a_worker_lost_in_the_first_epoch_loses_no_file` fail on the base and pass on the change, in a run of 35 passed. The wider Ray streaming files gave 606 passed and 73 skipped (`prodjob_iyt1v5dt46qm4e17sc7nwupceg`). That run came before the recovery code moved into `streaming_query/recovery.py`, and Delta was not installed for it. No run used more than one node.
+
+## A lone Ray node runs several workers: TPC-H q13 at SF100 67 s to 26 s (2026-12-26)
 
 Base is `1fb5b854`; the change is `api/tuning/decisions.py`. On a one-node Ray the derived worker count was capped at the node count, so every query after a session's first ran as one worker and shuffled a join through one task a side. It is now capped at one worker per four cores. A cluster of several nodes still gets its fill of at least one worker a node.
 

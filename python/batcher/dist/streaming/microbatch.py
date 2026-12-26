@@ -166,6 +166,8 @@ class DistributedRunner:
                 # entire content is this one epoch; asking again would re-read it.
                 self._spent = is_bounded(self._source)
                 return epoch
+            if epoch.consumed and not self._should_stop() and self._claims_work():
+                continue  # files that held no rows, which says nothing about the backlog
             if self._drain or self._should_stop() or is_bounded(self._source):
                 return None
             time.sleep(idle_poll_seconds)
@@ -183,7 +185,7 @@ class DistributedRunner:
         """
         import time
 
-        if getattr(self._source, "confirm", None) is not None:
+        if self._claims_work():
             return list(self._source.splits())
         now = time.monotonic()
         if self._split_cache is not None and now < self._split_cache[0]:
@@ -194,6 +196,10 @@ class DistributedRunner:
         splits = list(self._source.splits())
         self._split_cache = (now + _SPLIT_REFRESH_SECONDS, splits)
         return splits
+
+    def _claims_work(self) -> bool:
+        """Whether the source hands each unit of work out once (see `_splits`)."""
+        return getattr(self._source, "confirm", None) is not None
 
     def positions(self) -> dict[int, dict]:
         from batcher.io.source import is_checkpointable
@@ -227,6 +233,7 @@ class DistributedRunner:
         from batcher.io.source import is_checkpointable
 
         self._offsets = dict(position.get("offsets", {}))
+        self._spent = False
         if not self._offsets and is_checkpointable(self._source):
             self._source.seek(position)
 

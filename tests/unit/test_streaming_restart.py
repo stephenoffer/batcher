@@ -9,11 +9,14 @@ live source/sink/cluster.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from batcher._internal.errors import ResourceError
 from batcher.config import active_config
 from batcher.core.streaming_query import StreamingQueryEngine
+from batcher.core.streaming_query.recovery import can_restart
 from batcher.io.formats.streaming.checkpoint import CheckpointStore
 from batcher.plan.streaming import Trigger
 
@@ -108,6 +111,17 @@ def test_progress_resets_the_restart_budget(tmp_path):
     eng._recover = lambda: None
     eng._run_resilient()  # must not raise despite > budget faults
     assert calls["loop"] == budget + 4
+
+
+@pytest.mark.parametrize(("delivered", "restarts"), [({}, True), ({"0": 41}, False)])
+def test_a_broker_restarts_before_its_first_commit_only_if_it_delivered_nothing(
+    tmp_path, delivered, restarts
+):
+    """Its starting offsets were never recorded, so delivered rows could not be asked for again."""
+    eng = _engine(CheckpointStore(str(tmp_path / "ckpt")))
+    eng._origin = {0: {"offsets": {}}}
+    eng._runner = SimpleNamespace(positions=lambda: {0: {"offsets": delivered}})
+    assert can_restart(eng) is restarts
 
 
 def test_checkpoint_durability_warning_under_spot(monkeypatch):

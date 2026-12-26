@@ -48,6 +48,7 @@ from typing import Any
 import pyarrow as pa
 
 from batcher._internal.errors import IOError, PlanError
+from batcher.io._concurrent import listed_sizes, read_each_file
 from batcher.io.base._transient import with_read_retry
 from batcher.io.filesystem import resolve_filesystem
 from batcher.io.formats.base import SOURCES
@@ -56,6 +57,11 @@ from batcher.io.splits import FileSplit, Split
 from batcher.plan.types import one_batch
 
 __all__ = ["IncrementalFileSource"]
+
+#: How many listed files a capped pass may leave waiting for the passes after it. A trigger cap
+#: used to throw the rest of the listing away, so draining a backlog listed the whole directory
+#: once per trigger. Bounded, so a large backlog is still listed again from time to time.
+_MAX_WAITING = 10_000
 
 _DEFAULT_SUFFIX = {"parquet": ".parquet", "csv": ".csv", "json": ".json"}
 
@@ -158,6 +164,7 @@ class IncrementalFileSource:
         "_state_dir",
         "_store_obj",
         "_suffix",
+        "_waiting",
     )
 
     def __init__(
@@ -209,6 +216,8 @@ class IncrementalFileSource:
         # are withheld from later passes (so one run does not re-read them) but are *not*
         # in the durable store, so a crash before the commit re-offers them.
         self._pending: list[str] = []
+        # Files a capped pass listed and did not admit, served before the next listing.
+        self._waiting: list[str] = []
         # The subset of `_pending` whose every row has been emitted — what `confirm()`
         # promotes to the durable store. The set mirrors the list purely for membership:
         # `complete()` is called once per file per epoch, and the linear `not in` scan it
@@ -276,7 +285,12 @@ class IncrementalFileSource:
         return self._store_obj
 
     def close(self) -> None:
-        """Release the seen-store connection. Idempotent; safe on a never-opened source."""
+        """Release the seen-store connection and the files in flight. Idempotent.
+
+        A file not acknowledged by now was not published, so another run of the same dataset
+        has to be offered it: withheld as pending, it was missed with no error.
+        """
+        self._forget_in_flight()
         if self._store_obj is not None:
             store, self._store_obj = self._store_obj, None
             store.close()
@@ -325,19 +339,18 @@ class IncrementalFileSource:
         yet durable. `confirm()` makes them durable once their epoch is published; until
         then a restart re-offers them (see the module docstring).
         """
-        store = self._store()
-        candidates = self._list_candidates()
-        held = set(self._pending)
-        new_files = [f for f in store.unseen(candidates) if f not in held]
-        if self._max_files is not None:
-            # `candidates` comes back sorted, so capping the head drains the backlog in a
-            # stable, oldest-name-first order; the tail is left undiscovered for a later pass.
-            new_files = new_files[: self._max_files]
-        if self._max_bytes is not None:
-            new_files = self._within_byte_budget(new_files)
+        new_files = self._admit_waiting()
+        if not new_files:
+            held = set(self._pending)
+            found = [f for f in self._store().unseen(self._list_candidates()) if f not in held]
+            new_files = self._admit(found)
+            sizes = listed_sizes(self._fs, new_files)
+            if sizes is None:
+                sizes = read_each_file(self._fs, new_files, _safe_size)
+            self._ids.update(
+                (f, (size, _safe_mtime(f))) for f, size in zip(new_files, sizes, strict=True)
+            )
         self._pending.extend(new_files)
-        for f in new_files:
-            self._ids[f] = (_safe_size(self._fs, f), _safe_mtime(f))
         if self._legacy and new_files:
             self._legacy = False
             warnings.warn(
@@ -349,6 +362,33 @@ class IncrementalFileSource:
             )
         return new_files
 
+    def _admit(self, files: list[str]) -> list[str]:
+        """The head of `files` the trigger caps allow; the rest waits for a later pass.
+
+        Listings come back sorted, so a backlog drains in a stable, oldest-name-first order.
+        """
+        admitted = files if self._max_files is None else files[: self._max_files]
+        if self._max_bytes is not None:
+            admitted = self._within_byte_budget(admitted)
+        self._waiting = files[len(admitted) :][:_MAX_WAITING]
+        return admitted
+
+    def _admit_waiting(self) -> list[str]:
+        """The next files of a backlog already listed, or nothing once it is spent.
+
+        Each is asked for its size again: it may have been rewritten since the listing, and
+        its position has to name the file about to be read. One that is gone is skipped, as
+        the listing this stands in for would not have offered it.
+        """
+        while self._waiting:
+            files = self._admit(self._waiting)
+            sizes = read_each_file(self._fs, files, _safe_size)
+            live = {f: n for f, n in zip(files, sizes, strict=True) if n or self._fs.exists(f)}
+            if live:
+                self._ids.update((f, (size, _safe_mtime(f))) for f, size in live.items())
+                return list(live)
+        return []
+
     def _within_byte_budget(self, files: list[str]) -> list[str]:
         """The head of `files` whose total size fits `max_bytes_per_trigger`.
 
@@ -358,8 +398,10 @@ class IncrementalFileSource:
         """
         admitted: list[str] = []
         used = 0
-        for path in files:
-            size = _safe_size(self._fs, path)
+        # A listing that cannot size every file leaves a request each, made only until the
+        # budget is spent.
+        sizes = listed_sizes(self._fs, files) or (_safe_size(self._fs, f) for f in files)
+        for path, size in zip(files, sizes, strict=False):
             if admitted and used + size > self._max_bytes:
                 break
             admitted.append(path)
@@ -424,8 +466,7 @@ class IncrementalFileSource:
                 kind written before the row cursor existed. That kind is loaded as it always
                 was, with a warning, since it cannot say which file was part-read.
         """
-        self._pending.clear()
-        self._current, self._resume, self._replay = None, None, []
+        self._forget_in_flight()
         self._legacy = position.get("v") != 2
         if self._legacy:
             self._completed = [str(f) for f in position.get("pending", [])]
@@ -440,6 +481,12 @@ class IncrementalFileSource:
                 self._pending.append(current["path"])
         self._completed_set = set(self._completed)
         self.confirm()
+
+    def _forget_in_flight(self) -> None:
+        """Drop every file handed out or waiting, so the next pass finds them again."""
+        self._pending, self._waiting = [], []
+        self._completed, self._completed_set = [], set()
+        self._current, self._resume, self._replay = None, None, []
 
     def replay(self, position: dict) -> None:
         """Serve an uncommitted epoch's recorded files first, so its replay reads them again.
@@ -521,14 +568,23 @@ class IncrementalFileSource:
             if replayed is not None:
                 yield replayed
         resume, self._resume = self._resume, None
-        first = [resume] if resume is not None else []
-        for path, skip in [*first, *((f, 0) for f in self.discover())]:
-            yield from self._read_file(path, skip, projection)
-        # Reaching here means the consumer drained the pass: under the streaming engine
-        # every batch yielded has been published and committed (both precede the next
-        # pull), and a direct reader has all the rows in hand. Either way the pass is
-        # durable. A crash part-way never gets here, which is why the files stay replayable.
-        self.confirm()
+        files = [resume] if resume is not None else []
+        yielded = False
+        while True:
+            files += [(f, 0) for f in self.discover()]
+            for path, skip in files:
+                for batch in self._read_file(path, skip, projection):
+                    yielded = True
+                    yield batch
+            # Reaching here means the consumer drained the pass: under the streaming engine
+            # every batch yielded has been published and committed (both precede the next
+            # pull), and a direct reader has all the rows in hand. Either way the pass is
+            # durable. A crash part-way never gets here, so the files stay replayable.
+            self.confirm()
+            # A drain reads a pass without rows as the end, and files that held none are not.
+            if yielded or not files:
+                return
+            files = []
 
     def row_count(self) -> int | None:
         return None  # the watched directory grows over time.
