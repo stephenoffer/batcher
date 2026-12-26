@@ -17,6 +17,9 @@ const MAX_DEPTH: usize = 32;
 /// memory than any machine has. Real messages have tens or hundreds.
 const MAX_FIELDS: usize = 65_536;
 
+/// A field's name is copied everywhere its type is used, so its length needs a limit too.
+const MAX_NAME: usize = 255;
+
 /// How the payload is laid out on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
@@ -186,8 +189,14 @@ fn resolve_message(
             format!("the message has more than {MAX_FIELDS} fields"),
         ));
     }
+    if fields.iter().any(|f| f.name.len() > MAX_NAME) {
+        return Err(refuse(
+            name,
+            format!("a field's name is longer than {MAX_NAME} characters"),
+        ));
+    }
     let package = name.split('/').next().unwrap_or_default();
-    let fields = fields
+    let mut fields = fields
         .iter()
         .map(|f| {
             Ok((
@@ -195,7 +204,14 @@ fn resolve_message(
                 resolve_type(&f.ty, package, defs, wire, depth, used)?,
             ))
         })
-        .collect::<Result<_, RoboticsError>>()?;
+        .collect::<Result<Vec<_>, RoboticsError>>()?;
+    if wire == Wire::Ros1 {
+        // ROS 1 sends nothing for these, so there is nothing to visit for each message.
+        fields.retain(|(_, s)| !s.is_void());
+        if fields.is_empty() {
+            return Ok(Shape::Empty);
+        }
+    }
     Ok(Shape::Struct(fields))
 }
 
@@ -322,6 +338,13 @@ mod tests {
         }
         doubling += "====\nMSG: a/L30\nint8 x\n";
         assert!(compile("a/T", &doubling, Wire::Cdr).is_err());
+
+        let long = format!(
+            "{}====\nMSG: a/B\nint8 {}\n",
+            "B a\n".repeat(32_000),
+            "n".repeat(1 << 20)
+        );
+        assert!(compile("a/T", &long, Wire::Cdr).is_err());
     }
 
     #[test]

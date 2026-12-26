@@ -191,5 +191,9 @@ def test_a_root_may_hold_characters_a_pattern_would_use(v2, v3, tmp_path):
         got = bt.read.lerobot(str(odd)).sort("index").to_pydict()
         want = bt.read.lerobot(root).sort("index").to_pydict()
         assert got["action"] == want["action"]
+        # A sibling the root would match if it were read as a pattern.
+        shutil.copytree(root, tmp_path / f"run1{{x}}-{version}", dirs_exist_ok=True)
+        some = bt.read.lerobot(str(odd), episodes=[0, 2])
+        assert some.count() == _LENGTHS[0] + _LENGTHS[2]
         paths = [c["path"] for c in got[_CAMERAS[0]]]
         assert paths == [c["path"].replace(root, str(odd)) for c in want[_CAMERAS[0]]]

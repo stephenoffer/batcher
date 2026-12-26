@@ -12,8 +12,9 @@ one. FFmpeg does the work and releases the GIL, so segments decode in parallel.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -208,7 +209,13 @@ def _decode_segment(
     av = require("av", feature="Video decode", provides="PyAV", extra="video")
     height, width = out.shape[1:3]
     fs = resolve_filesystem(path, storage_options=storage)
-    with fs.open(path, "rb") as fh, av.open(fh) as container:
+
+    @contextmanager
+    def opened() -> Iterator[Any]:
+        with fs.open(path, "rb") as fh, av.open(fh) as container:
+            yield container
+
+    with opened() as container:
         stream = container.streams.video[0]
         # The segments are what run in parallel, so a thread pool per open file only costs time.
         stream.codec_context.thread_count = 1
@@ -230,7 +237,7 @@ def _decode_segment(
         at = 0
         while at < len(wanted):
             before, before_time, placed = None, 0.0, at
-            for frame, now in _frames_from(container, stream, wanted[at]):
+            for frame, now in _frames_from(container, stream, wanted[at], opened):
                 while at < len(wanted) and wanted[at] <= now:
                     closer = before is not None and wanted[at] - before_time <= now - wanted[at]
                     place(at, *((before, before_time) if closer else (frame, now)))
@@ -259,27 +266,40 @@ def _keyframes(stream: Any) -> np.ndarray:
     return (np.asarray(ticks, dtype=np.float64) - first) * float(stream.time_base)
 
 
-def _frames_from(container: Any, stream: Any, moment: float) -> Iterator[tuple[Any, float]]:
+def _frames_from(
+    container: Any, stream: Any, moment: float, opened: Callable[[], Any]
+) -> Iterator[tuple[Any, float]]:
     """Every frame and its time, starting at or before `moment`.
 
     A backward seek is meant to land there and does not always: in an HEVC file it can stop at
-    the keyframe after. So the first frame is checked, and the seek repeated from further back.
+    the keyframe after, and in a transport stream at the end of the file. So the first frame is
+    checked, and the seek repeated from further back.
+    Some containers cannot seek to their own start, so the last resort is to open the file again.
     """
     base, first = float(stream.time_base), stream.start_time or 0
     back = 0.0
-    while True:
-        target = moment - back
-        if target > 0 or back:
-            container.seek(first + max(int(target / base), 0), stream=stream, backward=True)
+    while moment - back > 0:
+        container.seek(first + int((moment - back) / base), stream=stream, backward=True)
         started = False
-        for frame in container.decode(stream):
-            if frame.pts is None:
-                continue
-            now = (frame.pts - first) * base
-            if not started and target > 0 and now > moment + 1e-6 * (1.0 + moment):
+        for frame, now in _timed(container, stream):
+            if not started and now > moment + 1e-6 * (1.0 + moment):
                 break
             started = True
             yield frame, now
-        if started or target <= 0:
+        if started:
             return
         back = back * 2 or 1.0
+    if not back:
+        yield from _timed(container, stream)
+        return
+    with opened() as again:
+        stream = again.streams.video[0]
+        stream.codec_context.thread_count = 1
+        yield from _timed(again, stream)
+
+
+def _timed(container: Any, stream: Any) -> Iterator[tuple[Any, float]]:
+    base, first = float(stream.time_base), stream.start_time or 0
+    for frame in container.decode(stream):
+        if frame.pts is not None:
+            yield frame, (frame.pts - first) * base

@@ -248,14 +248,16 @@ def test_decoded_frames_reach_the_torch_loader(tmp_path):
         assert tuple(batch["cam"].shape) == shape
 
 
-def test_a_seek_that_lands_late_is_retried_from_further_back(tmp_path):
+@pytest.mark.parametrize(("name", "encoder"), [("a.mp4", "libx265"), ("a.ts", "libx264")])
+def test_a_seek_that_lands_late_is_retried_from_further_back(tmp_path, name, encoder):
+    """HEVC can land on the keyframe after, and MPEG-TS cannot seek to its own start."""
     av = pytest.importorskip("av")
-    if "libx265" not in av.codecs_available:
-        pytest.skip("this PyAV has no HEVC encoder")
-    path = str(tmp_path / "a.mp4")
+    if encoder not in av.codecs_available:
+        pytest.skip(f"this PyAV has no {encoder}")
+    path = str(tmp_path / name)
     numbers = np.arange(120)
     with av.open(path, "w") as out:
-        stream = out.add_stream("libx265", rate=FPS)
+        stream = out.add_stream(encoder, rate=FPS)
         codec = stream.codec_context
         codec.width, codec.height, codec.pix_fmt, codec.gop_size = 64, 64, "yuv420p", 30
         for i in numbers:

@@ -93,7 +93,8 @@ def read_lerobot(
         steps = read.parquet(f"{glob.escape(root)}/data/*/*.parquet", **options)
     else:
         # An episode is a file here, so the ones not asked for are never listed or opened.
-        files = [f"{root}/" + info["data_path"].format(**_episode_fields(e, info)) for e in wanted]
+        names = [info["data_path"].format(**_episode_fields(e, info)) for e in wanted]
+        files = [glob.escape(f"{root}/{name}") for name in names]
         steps = read.parquet(files, **options)
     if wanted is not None and "episode_index" in steps.columns:
         steps = steps.filter(col("episode_index").is_in(wanted))
