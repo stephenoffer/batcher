@@ -14,14 +14,12 @@
 //! they are handed a collected input and left alone. That is what keeps the streaming executor a
 //! *scheduling* change rather than a second set of semantics.
 
-use std::time::Instant;
-
 use arrow::array::RecordBatch;
 use bc_ir::RelOp;
 
 use super::folds::{fold_partial_parallel, stream_distinct, stream_sample_n, stream_top_n};
 use super::union_all;
-use super::{build_with, finalize_partial, fold_partial, Ctx, Morsels};
+use super::{build_with, finalize_partial, fold_partial, Clock, Ctx, Morsels};
 use crate::ops;
 use crate::InterpError;
 
@@ -101,7 +99,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
             group_keys,
             aggregates,
         } => {
-            let t = Instant::now();
+            let t = Clock::start(ctx.meter, ctx.workers);
             // Folded morsel by morsel, so the aggregate's *input* is never held — only its state,
             // which is O(groups). The fold reports the rows it consumed, which is this operator's
             // `rows_in`: Kyber's selectivity model reads `rows_out / rows_in`, so a zero here
@@ -159,14 +157,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
                         // Peak is the *state* plus the result — not the input, which this
                         // executor never holds. That is a smaller and truer number than the
                         // materializing path's, and Carbonite should reserve against it.
-                        m.breaker(
-                            id,
-                            rows_in,
-                            0,
-                            state_bytes,
-                            &out,
-                            t.elapsed().as_nanos() as u64,
-                        );
+                        m.breaker(id, rows_in, 0, state_bytes, &out, &t);
                     }
                     Ok(out)
                 }
@@ -208,14 +199,14 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
             // handed a fully drained input, so a `SELECT … ORDER BY … LIMIT 10` over a hundred
             // million rows still had all hundred million resident to keep ten. See `stream_top_n`.
             if let Some(k) = limit {
-                let t = Instant::now();
+                let t = Clock::start(ctx.meter, ctx.workers);
                 let (kept, rows_in, held) = stream_top_n(build_with(input, ctx)?, keys, *k, ctx)?;
                 let out: Vec<RecordBatch> = kept.into_iter().collect();
                 if let (Some(m), Some(id)) = (ctx.meter, id) {
                     // The peak is the fold's, not the input's — a genuinely smaller and truer
                     // number than the drained path reported, and the one Carbonite should
                     // reserve against.
-                    m.breaker(id, rows_in, 0, held, &out, t.elapsed().as_nanos() as u64);
+                    m.breaker(id, rows_in, 0, held, &out, &t);
                 }
                 return Ok(out);
             }
@@ -229,7 +220,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
             )?;
             let rows_in = crate::count_rows(&batches);
             let held = crate::batch_bytes(&batches);
-            let t = Instant::now();
+            let t = Clock::start(ctx.meter, ctx.workers);
             // Materialize, then try the parallel sample-sort (range-partition + per-range parallel
             // sort for a large float / int / string key). It returns the ranges already in key
             // order — their concatenation is the sorted relation — and is result-identical to the
@@ -247,7 +238,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
                 // A sort genuinely does hold its input — it is a full breaker — so its peak is
                 // that input plus the sorted result. Streaming changes nothing here, and the
                 // metric says so honestly.
-                m.breaker(id, rows_in, 0, held, &out, t.elapsed().as_nanos() as u64);
+                m.breaker(id, rows_in, 0, held, &out, &t);
             }
             Ok(out)
         }
@@ -265,7 +256,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
             order,
             limit,
         } => {
-            let t = Instant::now();
+            let t = Clock::start(ctx.meter, ctx.workers);
 
             // A whole-row `DISTINCT` under a fused `LIMIT k` stops as soon as `k` distinct rows
             // exist, so it pulls a *prefix* of its input rather than draining it. That is the
@@ -318,14 +309,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
                     };
                     let out = vec![out];
                     if let (Some(m), Some(id)) = (ctx.meter, id) {
-                        m.breaker(
-                            id,
-                            rows_in as u64,
-                            0,
-                            0,
-                            &out,
-                            t.elapsed().as_nanos() as u64,
-                        );
+                        m.breaker(id, rows_in as u64, 0, 0, &out, &t);
                     }
                     return Ok(out);
                 }
@@ -359,14 +343,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
                         .collect()
                 };
                 if let (Some(m), Some(id)) = (ctx.meter, id) {
-                    m.breaker(
-                        id,
-                        rows_in as u64,
-                        0,
-                        held,
-                        &out,
-                        t.elapsed().as_nanos() as u64,
-                    );
+                    m.breaker(id, rows_in as u64, 0, held, &out, &t);
                 }
                 return Ok(out);
             }
@@ -401,7 +378,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
                 return exec_deferred_breaker(plan, ctx);
             }
             if let (Some(m), Some(id)) = (ctx.meter, id) {
-                m.breaker(id, rows_in, 0, held, &out, t.elapsed().as_nanos() as u64);
+                m.breaker(id, rows_in, 0, held, &out, &t);
             }
             Ok(out)
         }
@@ -415,7 +392,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
             inputs,
             distinct: true,
         } => {
-            let t = Instant::now();
+            let t = Clock::start(ctx.meter, ctx.workers);
             // The concat half of a `UNION DISTINCT` is a `UNION ALL`, and the dedup half is a
             // whole-row `DISTINCT`. Both already stream, so composing them streams: fold the
             // union's morsels into the dedup's survivors and hold neither branch. The `None` id
@@ -431,7 +408,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
                     return exec_deferred_breaker(plan, ctx);
                 }
                 if let (Some(m), Some(id)) = (ctx.meter, id) {
-                    m.breaker(id, rows_in, 0, held, &out, t.elapsed().as_nanos() as u64);
+                    m.breaker(id, rows_in, 0, held, &out, &t);
                 }
                 return Ok(out);
             }
@@ -458,7 +435,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
             let held = crate::batch_bytes(&all);
             let out = ops::parallel_distinct(&all)?;
             if let (Some(m), Some(id)) = (ctx.meter, id) {
-                m.breaker(id, rows_in, 0, held, &out, t.elapsed().as_nanos() as u64);
+                m.breaker(id, rows_in, 0, held, &out, &t);
             }
             Ok(out)
         }
@@ -474,10 +451,10 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
             n: Some(n),
             ..
         } => {
-            let t = Instant::now();
+            let t = Clock::start(ctx.meter, ctx.workers);
             let (out, rows_in, held) = stream_sample_n(build_with(input, ctx)?, *n, *seed, ctx)?;
             if let (Some(m), Some(id)) = (ctx.meter, id) {
-                m.breaker(id, rows_in, 0, held, &out, t.elapsed().as_nanos() as u64);
+                m.breaker(id, rows_in, 0, held, &out, &t);
             }
             Ok(out)
         }
@@ -514,7 +491,7 @@ pub(super) fn exec_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch
 /// (`budget == 0`) there is nothing to enforce and no spill path to prefer, so the subtree defers
 /// to the oracle unchanged.
 fn exec_deferred_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch>, InterpError> {
-    let t = Instant::now();
+    let t = Clock::start(ctx.meter, ctx.workers);
     let id = ctx.id(plan);
     let children = plan.children();
     // Drain each child through **this** executor, whether or not there is an envelope to
@@ -571,7 +548,7 @@ fn exec_deferred_breaker(plan: &RelOp, ctx: Ctx<'_>) -> Result<Vec<RecordBatch>,
         // `WINDOW` or an `ASOF JOIN` therefore left a hole in exactly the feedback Kyber
         // re-plans from. Its peak genuinely is its held input plus its result — the operator
         // materializes, that is why it is here — so the number is honest as well as present.
-        m.breaker(id, rows_in, 0, held, &out, t.elapsed().as_nanos() as u64);
+        m.breaker(id, rows_in, 0, held, &out, &t);
     }
     Ok(out)
 }

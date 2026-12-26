@@ -170,7 +170,7 @@ The public, fluent, lazy, expression-first API surface.
 |---|---|---|
 | `_join_helpers.py` | 322 | Module-level helpers for `Dataset`: argument coercion and join wiring. |
 | `_varargs.py` | 69 | Sequence flattening for the `Dataset` verbs' varargs positions. |
-| `executors.py` | 715 | Execution strategies and their registry (the conductor's wiring). |
+| `executors.py` | 723 | Execution strategies and their registry (the conductor's wiring). |
 | `functions.py` | 821 | Top-level expression constructors re-exported for the public API. |
 | `group_apply.py` | 285 | Per-group Python callbacks: the machinery behind `GroupBy.map_groups`. |
 | `groupby.py` | 1204 | `GroupBy` — an in-progress grouped aggregation produced by `Dataset.group_by`. |
@@ -357,7 +357,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 112 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
-| `sizing.py` | 401 | What the conductor needs to know about a plan's size before it runs it. |
+| `sizing.py` | 440 | What the conductor needs to know about a plan's size before it runs it. |
 | `stages.py` | 607 | The three ways the conductor can execute an admitted plan, plus the source read. |
 | `topn_seeding.py` | 148 | Run a top-N from a bound: remembered from the last run, or proved by the source's footers. |
 
@@ -370,7 +370,7 @@ The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata fl
 | `execute.py` | 104 | Run an admitted plan through the local engine, and give the result its declared types. |
 | `learning_loops.py` | 151 | Close the learning loops: what a completed run measured flows back to the learners. |
 | `planning.py` | 129 | Plan and admit: one Kyber run over the plan, then one Carbonite verdict on the result. |
-| `relational.py` | 416 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
+| `relational.py` | 437 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 
 ### `batcher/api/security/` — 5 · conductor
 
@@ -446,7 +446,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1664 | Terminal/materialization operations for `Dataset`. |
+| `core.py` | 1667 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 137 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
 | `event_log.py` | 739 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
@@ -1002,7 +1002,7 @@ Window-function translation for the SQL front-end.
 | `flight_aggregate.py` | 967 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
 | `flight_broadcast.py` | 718 | Broadcast (replicated build side) join on the Flight transport — no exchange. |
 | `flight_join.py` | 550 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
-| `flight_sort.py` | 489 | Distributed sort over an Arrow Flight shuffle (object store bypassed). |
+| `flight_sort.py` | 488 | Distributed sort over an Arrow Flight shuffle (object store bypassed). |
 | `flight_window.py` | 382 | Keyed row shuffle over an Arrow Flight shuffle (object store bypassed). |
 | `flight_worker.py` | 1937 | The shared Arrow Flight shuffle worker actor. |
 | `shuffle_io.py` | 611 | Arrow IPC shuffle files — the object-store-bypassing data-plane transport. |
@@ -1016,7 +1016,7 @@ Learned execution-time sizing for the distributed executor (façade).
 
 | module | lines | what it is |
 |---|---|---|
-| `sizing.py` | 602 | Learned execution-time sizing for the distributed executor — measure once, tune next run. |
+| `sizing.py` | 473 | Learned execution-time sizing for the distributed executor — measure once, tune next run. |
 
 ### `batcher/dist/executors/` — 4 · backend
 
@@ -1024,11 +1024,11 @@ Per-operator distributed executor implementations.
 
 | module | lines | what it is |
 |---|---|---|
-| `aggregate.py` | 419 | Distributed aggregation over a disk Arrow-IPC shuffle. |
+| `aggregate.py` | 425 | Distributed aggregation over a disk Arrow-IPC shuffle. |
 | `distinct.py` | 197 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
-| `keyed_shuffle.py` | 231 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3565 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `keyed_shuffle.py` | 234 | Shuffle raw rows by key columns, then run one plan per bucket. |
+| `map.py` | 3554 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 661 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 705 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
@@ -1083,11 +1083,11 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `node_markers.py` | 95 | Which custom resource names a cluster's node *classes*. |
 | `readiness.py` | 549 | Bounded waits for a Ray cluster that is not ready yet. |
 | `reduce.py` | 683 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
-| `reducers.py` | 331 | How finely a shuffle divides its work — on both sides of the exchange. |
+| `reducers.py` | 308 | How finely a shuffle divides its work — on both sides of the exchange. |
 | `scaling.py` | 799 | What the live cluster is, and what of it a query may use. |
 | `scheduling.py` | 819 | The metadata-driven scheduling envelope and placement-group machinery. |
 | `stage_cpu.py` | 171 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
-| `task_cost.py` | 258 | What a Ray task's process spent, reported beside whatever the task returns. |
+| `task_cost.py` | 330 | What a Ray task's process spent, reported beside whatever the task returns. |
 | `trace.py` | 198 | Why this query got the fan-out it got. |
 
 ### `batcher/dist/executors/ray_runtime/fabric/` — 4 · backend
@@ -1112,7 +1112,7 @@ Config-driven fault-tolerance, recovery, and skew policies for the distributed e
 |---|---|---|
 | `_barrier.py` | 648 | The map-stage barrier: gather partition results under worker-loss recovery. |
 | `_drain.py` | 181 | Which workers are on a node that is going away. |
-| `_faults.py` | 528 | Config-driven fault-tolerance, recovery, and skew policies for the distributed |
+| `_faults.py` | 510 | Config-driven fault-tolerance, recovery, and skew policies for the distributed |
 | `_stall.py` | 117 | What a map barrier does about tasks nobody is running: diagnose, relieve, or cancel them. |
 | `_topn.py` | 159 | Worker-loss recovery for the distributed top-N fold. |
 
@@ -1150,8 +1150,8 @@ The *global* (no-``PARTITION BY``) ordered window, in bounded memory and across 
 |---|---|---|
 | `admission.py` | 334 | Which global windows the ordered-bucket algebra covers, and why the rest are refused. |
 | `boundary.py` | 131 | The one ordered-bucket correction that reads a *neighbouring* bucket's rows. |
-| `disk.py` | 160 | Distributed *global* ordered window over a disk Arrow-IPC shuffle. |
-| `flight.py` | 285 | Distributed *global* (no-``PARTITION BY``) ordered window over an Arrow Flight shuffle. |
+| `disk.py` | 164 | Distributed *global* ordered window over a disk Arrow-IPC shuffle. |
+| `flight.py` | 289 | Distributed *global* (no-``PARTITION BY``) ordered window over an Arrow Flight shuffle. |
 | `frames.py` | 247 | The explicit ``ROWS`` frames the ordered-bucket algebra carries, and the correction for them. |
 | `offsets.py` | 619 | Ordered-bucket offsetting: the algebra that makes a *global* window splittable. |
 | `stream.py` | 103 | Bounded-memory streaming for a *global* (no-``PARTITION BY``) window, on one node. |
@@ -1250,12 +1250,12 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | module | lines | what it is |
 |---|---|---|
 | `annotate.py` | 577 | Physical-plan annotation — the `ResourceBounds` Kyber hands Carbonite. |
-| `calibration.py` | 704 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
+| `calibration.py` | 711 | Cost-model calibration — turn measured `op_stats` into cost coefficients. |
 | `cardinality.py` | 20 | Back-compat shim — cardinality estimation moved to `kyber.stats`. |
 | `column_tables.py` | 238 | The learned per-column statistics tables — their schema, their keys, and their bound. |
 | `common_subplan.py` | 522 | Plan-level common-subplan elimination: which repeated subplans to compute once. |
 | `correction.py` | 170 | What a window of measured q-errors means: a correction factor, and whether to trust it. |
-| `cpu_shares.py` | 200 | Adaptive per-task CPU share — turn measured CPU utilization into a `num_cpus`. |
+| `cpu_shares.py` | 201 | Adaptive per-task CPU share — turn measured CPU utilization into a `num_cpus`. |
 | `learning.py` | 733 | Cross-execution learning — the metadata feedback loop. |
 | `measured_fold.py` | 189 | The incremental per-signature fold the measured-quantity readers share. |
 | `measured_selectivity.py` | 78 | Filter selectivity derived from what Core measured, per plan signature. |
@@ -1267,7 +1267,7 @@ Kyber — the query optimizer. **Optimization and planning only.**
 | `registry.py` | 282 | The Kyber rule registry — where rules are discovered and assembled. |
 | `rule.py` | 262 | The Kyber rule abstraction — one small, pure unit of optimization. |
 | `signature.py` | 244 | Structural plan signatures. |
-| `spill_rates.py` | 203 | What the spill device *measured*, against what its class claimed. |
+| `spill_rates.py` | 204 | What the spill device *measured*, against what its class claimed. |
 | `storage_cost.py` | 76 | What spilling costs on *this* machine's storage. |
 | `streaming.py` | 336 | Streaming analysis for the optimizer — what is unbounded, and what that forbids. |
 
@@ -1741,7 +1741,7 @@ Carbonite memory governance: the buffer pool, pressure sensing, estimation.
 |---|---|---|
 | `estimator.py` | 330 | Per-operator memory estimation — what envelope a plan needs to run in memory. |
 | `kernel.py` | 458 | The kernel's own view of how close this process is to being OOM-killed. |
-| `learned.py` | 586 | Learned per-family memory model — turn measured `m_peak_bytes` into sizing. |
+| `learned.py` | 590 | Learned per-family memory model — turn measured `m_peak_bytes` into sizing. |
 | `ledger.py` | 92 | The memory ledger: reserved, resident, and unaccounted bytes as separate figures. |
 | `pool.py` | 528 | The buffer pool — Carbonite's reserve-before-allocate accounting. |
 | `pressure.py` | 476 | Live memory-pressure sensing — Carbonite's view of how full RAM is. |
@@ -1821,7 +1821,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 |---|---|---|
 | `base.py` | 87 | The execution-strategy seam: one `Executor` Protocol, one `ExecutionContext`. |
 | `energy.py` | 328 | Measuring what a stage drew — Core's half of the energy loop. |
-| `executor.py` | 545 | The Core local executor. |
+| `executor.py` | 553 | The Core local executor. |
 | `gpu_transform.py` | 312 | GPU-accelerated relational transform kernels (the compute core of a GPU backend). |
 | `mergeable.py` | 190 | The one running fold over the mergeable aggregate algebra. |
 | `runtime.py` | 552 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
@@ -1903,7 +1903,7 @@ Execution of pipelines containing `map_batches` (opaque Python/ML operators).
 | `lifecycle.py` | 90 | Build and tear down a `map_batches` UDF instance (Core, layer 3). |
 | `processes.py` | 457 | The warm, shared process pool that runs CPU-bound `map_batches` UDFs off the GIL. |
 | `resilience.py` | 304 | Retry and timeout policy wrapping a per-batch `map_batches` call (Core, layer 3). |
-| `sizing.py` | 288 | What the streaming UDF path learned last run, folded back into this run's sizing. |
+| `sizing.py` | 293 | What the streaming UDF path learned last run, folded back into this run's sizing. |
 | `strategy.py` | 498 | How a `map_batches` `fn` is run: threads vs processes, and the per-batch row count. |
 | `stream.py` | 526 | Streaming, stage-overlapped execution of a linear `map_batches` chain. |
 
@@ -2553,7 +2553,7 @@ The Batcher UI — a local web dashboard for queries, plans, metrics, and logs.
 |---|---|---|
 | `accelerator.py` | 69 | Does a plan need an accelerator? — the one predicate, for every layer that asks. |
 | `bloom_index.py` | 119 | `BloomIndex` — a data-skipping membership index over a column's values. |
-| `feedback.py` | 352 | Execution feedback contract: Core → Kyber. |
+| `feedback.py` | 363 | Execution feedback contract: Core → Kyber. |
 | `ids.py` | 10 | Stable identifiers used across plans and feedback. |
 | `ir_specs.py` | 166 | The shared sub-document shapes of the JSON IR — group keys, aggregates, sort keys. |
 | `ir_tags.py` | 297 | The JSON IR vocabulary — the single Python home for the wire-contract tags. |
@@ -2902,7 +2902,7 @@ Per-expression output-type inference — a column's Arrow type before the engine
 | module | lines | what it is |
 |---|---|---|
 | `failure_evidence.py` | 141 | Failed runs, kept apart from what successful runs teach. |
-| `hardware_scope.py` | 156 | Scoping learned parameters to the machine that measured them. |
+| `hardware_scope.py` | 169 | Scoping learned parameters to the machine that measured them. |
 | `hub.py` | 482 | `MetadataHub` — the façade over a `MetadataBackend`. |
 | `io_stats.py` | 259 | Observed per-source I/O throughput — measured on read, captured for prediction. |
 | `outcome_context.py` | 162 | The conditions a learned outcome was measured under, as a bounded key with fallbacks. |
@@ -2934,7 +2934,7 @@ Configuration: one frozen, typed `Config` object.
 | module | lines | what it is |
 |---|---|---|
 | `accelerator.py` | 345 | Accelerator and energy tunables — the facts about a GPU fleet only its operator knows. |
-| `config.py` | 3459 | The single frozen `Config` and its typed sections. |
+| `config.py` | 3443 | The single frozen `Config` and its typed sections. |
 | `deadline.py` | 257 | The wall-clock deadline this process will be killed at, so it drains before that. |
 | `env.py` | 286 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
 | `fault_tolerance.py` | 133 | Tunables for surviving an unstable fleet — quarantine and retry budgets. |
@@ -3324,7 +3324,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `join_par/range_blocked.rs` | 169 | A range join whose right side does not fit: block-nested over chunks of both sides. |
 | `join_par/sideways.rs` | 243 | Restrict a join's build-side aggregate to the keys its (already materialized) probe side holds. |
 | `lib.rs` | 739 | `bc-interp` — the Tier-0 interpreter. |
-| `metrics.rs` | 523 | Per-operator execution metrics — the measure half of the adaptive loop. |
+| `metrics.rs` | 555 | Per-operator execution metrics — the measure half of the adaptive loop. |
 | `ops/byte_sort.rs` | 715 | Stable sort permutation for a **byte-lexicographic** sort key: `Utf8`, `LargeUtf8`, `Binary`, `LargeBinary` and `FixedSizeBinary`. |
 | `ops/external_sort.rs` | 465 | Out-of-core sort: spill sorted runs and merge them with bounded fan-in. |
 | `ops/joins.rs` | 699 | Join per-batch primitives: equi (`join_batches`) and ASOF (`asof_join_batches`). |
@@ -3347,11 +3347,11 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `par.rs` | 3792 | The multi-core executor. |
 | `rusage.rs` | 197 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
-| `stream/breaker.rs` | 663 | The breakers: operators that must see all of their input before they can emit any output. |
-| `stream/builds.rs` | 775 | Preparing a hash join's build side once, for every worker that will probe it. |
+| `stream/breaker.rs` | 640 | The breakers: operators that must see all of their input before they can emit any output. |
+| `stream/builds.rs` | 785 | Preparing a hash join's build side once, for every worker that will probe it. |
 | `stream/chunked/dictionary_keys.rs` | 83 | Which columns of a scan a reader may hand over dictionary-encoded. |
 | `stream/chunked/drive.rs` | 166 | The chunk-driven entry points: [`execute_chunked`] and its metered twin. |
-| `stream/chunked/mod.rs` | 768 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
+| `stream/chunked/mod.rs` | 778 | Stream the driving relation into the executor chunk by chunk, instead of all at once. |
 | `stream/chunked/orient.rs` | 151 | Put the driving scan on the probe spine, and map the metrics of the re-oriented plan back. |
 | `stream/chunked/partial.rs` | 100 | The map side of a distributed aggregate, with the workers reading their own units. |
 | `stream/chunked/schedule.rs` | 50 | Run a batch of uneven tasks across the current pool, the heaviest first, results in order. |
@@ -3359,10 +3359,10 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `stream/chunked/units.rs` | 91 | The driving relation as a sequence of units read on demand by the workers that scan it. |
 | `stream/fanout.rs` | 76 | Slicing the input of a row-*multiplying* pipeline operator, so its output stays morsel-scale. |
 | `stream/folds.rs` | 794 | The mergeable folds a streaming breaker reduces its input with. |
-| `stream/meter.rs` | 445 | Per-operator metrics for the streaming executor. |
-| `stream/mod.rs` | 793 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
+| `stream/meter.rs` | 592 | Per-operator metrics for the streaming executor. |
+| `stream/mod.rs` | 773 | Tier-0 **streaming** executor: pull morsels through the linear runs, materialize only at breakers. |
 | `stream/order.rs` | 103 | Whether anything above a stream stage can observe the *order* of its output rows. |
-| `stream/parallel.rs` | 1836 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
+| `stream/parallel.rs` | 1800 | Streaming, across cores: one pipeline instance per worker over a shard of the driving scan. |
 | `stream/pipeline.rs` | 359 | The lazy pipeline adapters: scan, the per-morsel transforms, and the early-exiting limit. |
 | `stream/probe_chunks.rs` | 190 | Emitting one probed morsel as however many output morsels its fan-out needs. |
 | `stream/runtime_filter/choice.rs` | 162 | Which column of a composite join key its runtime filter tests. |

@@ -178,7 +178,7 @@ def test_feedback_recorded_inside_an_attempt_carries_the_query_and_attempt():
     op = {"op_id": 0, "kind": "scan", "rows_in": 4, "rows_out": 4, "elapsed_ns": 1_000}
 
     def record() -> None:
-        executor._record_one(sink, op, 4, [], "machine", 0.0, 0)
+        executor._record_one(sink, op, 4, [], "machine", 0.0, 0, utilization=0.0, query={})
 
     record()
     series = AttemptSeries("join-x", "join_strategy", planned="hash")

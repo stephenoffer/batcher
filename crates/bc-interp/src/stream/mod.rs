@@ -85,7 +85,7 @@ pub(crate) use builds::{
     node_key, prebuild_joins, prebuild_joins_for_chunks, BuildCache, MatCache,
 };
 pub(crate) use folds::{combine_and_finalize, finalize_partial, fold_partial, fold_partials};
-pub(crate) use meter::Meter;
+pub(crate) use meter::{Clock, Meter};
 pub(crate) use pipeline::limit_stream;
 use pipeline::{scan_stream, unit_stream};
 use probe_chunks::{PendingProbe, ProbeSlicer};
@@ -320,14 +320,16 @@ fn build_node<'a>(plan: &'a RelOp, ctx: Ctx<'a>) -> Result<Morsels<'a>, InterpEr
             if let (false, Some(m)) = (keys.is_empty(), ctx.meter) {
                 m.mark_runtime_filtered(plan);
             }
-            Ok(Box::new(
-                unit_stream(lazy.src, lazy.units.clone(), keys).map(move |b| {
-                    let t = std::time::Instant::now();
-                    let b = b?;
-                    ctx.morsel(id, b.num_rows() as u64, &b, t);
-                    Ok(b)
-                }),
-            ))
+            let mut units = unit_stream(lazy.src, lazy.units.clone(), keys);
+            Ok(Box::new(std::iter::from_fn(move || {
+                // Around the pull: reading and decoding the unit is the scan's work.
+                let t = std::time::Instant::now();
+                let b = units.next()?;
+                if let Ok(b) = &b {
+                    ctx.morsel(id, b.num_rows() as u64, b, t);
+                }
+                Some(b)
+            })))
         }
         RelOp::Scan { source_id } => {
             let batches = ctx
@@ -523,22 +525,17 @@ fn build_join<'a>(
     ctx: Ctx<'a>,
 ) -> Result<Morsels<'a>, InterpError> {
     let id = ctx.id(plan);
+    let fallback = |probe: Morsels<'a>, build: &[RecordBatch]| {
+        materialized_join_from(
+            id, probe, left_keys, right_keys, join_type, output, strategy, build, ctx,
+        )
+    };
     let Some(prepared) = ctx.cache.get(&node_key(plan)) else {
         // No prepared build side: the build relation had no batches at all (not even a schema).
         // The oracle owns what a join against nothing yields.
         let probe = build_with(left, ctx)?;
-        return materialized_join_from(
-            probe,
-            left_keys,
-            right_keys,
-            join_type,
-            output,
-            strategy,
-            &[],
-            ctx,
-        );
+        return fallback(probe, &[]);
     };
-    let build_rows = prepared.side.num_rows() as u64;
 
     let Some(table) = prepared.probe.as_ref() else {
         // `Right`/`Full`, a build past the cache-radix cliff, or a key shape the per-morsel probe
@@ -564,28 +561,13 @@ fn build_join<'a>(
                 None,
                 None,
             )?;
-            return materialized_join_from(
+            return fallback(
                 Box::new(batches.into_iter().map(Ok)),
-                left_keys,
-                right_keys,
-                join_type,
-                output,
-                strategy,
                 std::slice::from_ref(&prepared.side),
-                ctx,
             );
         }
         let probe = build_with(left, ctx)?;
-        return materialized_join_from(
-            probe,
-            left_keys,
-            right_keys,
-            join_type,
-            output,
-            strategy,
-            std::slice::from_ref(&prepared.side),
-            ctx,
-        );
+        return fallback(probe, std::slice::from_ref(&prepared.side));
     };
 
     // Peek one morsel to settle the probe's key shape and the output schema. Every morsel of a
@@ -596,31 +578,16 @@ fn build_join<'a>(
     // consumed twice or lost.
     let mut probe = build_with(left, ctx)?;
     let Some(first) = probe.next().transpose()? else {
-        return materialized_join_from(
+        return fallback(
             Box::new(std::iter::empty()),
-            left_keys,
-            right_keys,
-            join_type,
-            output,
-            strategy,
             std::slice::from_ref(&prepared.side),
-            ctx,
         );
     };
 
     let first_keys = ops::columns_by_name(&first, left_keys)?;
     if !table.accepts(&first_keys) {
         let rest: Morsels<'a> = Box::new(std::iter::once(Ok(first)).chain(probe));
-        return materialized_join_from(
-            rest,
-            left_keys,
-            right_keys,
-            join_type,
-            output,
-            strategy,
-            std::slice::from_ref(&prepared.side),
-            ctx,
-        );
+        return fallback(rest, std::slice::from_ref(&prepared.side));
     }
 
     let out_schema = ops::join_output_schema(&first, &prepared.side, output)?;
@@ -655,10 +622,9 @@ fn build_join<'a>(
                             // (`rows_out / rows_in`) means what Kyber thinks it means. It is
                             // carried by the FIRST chunk of a morsel and zero thereafter, so
                             // chunking cannot inflate the input count; `rows_out` accumulates
-                            // across chunks, which is what it should do. The build rows are
-                            // recorded once, not once per morsel: the table was built once.
+                            // across chunks, which is what it should do. The build side was
+                            // recorded where it was hashed (`builds::prepare_build`).
                             m.morsel(id, rows_in, &out, p.take_elapsed());
-                            m.record_build_rows_once(id, build_rows);
                         }
                         return Some(Ok(out));
                     }
@@ -711,6 +677,7 @@ fn build_join<'a>(
 /// probe cannot serve the shape — a fallback, never a divergence.
 #[allow(clippy::too_many_arguments)]
 fn materialized_join_from<'a>(
+    id: Option<u32>,
     probe: Morsels<'a>,
     left_keys: &'a [String],
     right_keys: &'a [String],
@@ -721,12 +688,21 @@ fn materialized_join_from<'a>(
     ctx: Ctx<'a>,
 ) -> Result<Morsels<'a>, InterpError> {
     let probe_batches = drain(probe)?;
+    let t = Clock::start(ctx.meter, ctx.workers);
     let (Ok(probe_side), Ok(build_side)) = (
         ops::materialize(&probe_batches),
         ops::materialize(build_batches),
     ) else {
         // A side with no batches at all (not even a schema) — the oracle yields nothing.
         return Ok(Box::new(std::iter::empty()));
+    };
+    let rows_in = probe_side.num_rows() as u64;
+    let held = crate::batch_bytes(std::slice::from_ref(&probe_side));
+    // The build side was recorded where it was collected (`builds::JoinBuild::note`).
+    let note = |out: &[RecordBatch]| {
+        if let (Some(m), Some(id)) = (ctx.meter, id) {
+            m.breaker(id, rows_in, 0, held + crate::batch_bytes(out), out, &t);
+        }
     };
     // `ops::join_batches`, NOT a parallel join — even though this arm has already materialized
     // both sides and running it on one core is a real cost (it is ~55% of TPC-H q4). Two parallel
@@ -765,7 +741,10 @@ fn materialized_join_from<'a>(
         // One batch, as the serial arm emits, for the reason given below.
         match ops::materialize_opt(&parts)? {
             Some(one) => one,
-            None => return Ok(Box::new(std::iter::empty())),
+            None => {
+                note(&[]);
+                return Ok(Box::new(std::iter::empty()));
+            }
         }
     } else {
         ops::join_batches(
@@ -778,6 +757,7 @@ fn materialized_join_from<'a>(
             strategy,
         )?
     };
+    note(std::slice::from_ref(&out));
     // Emitted whole, deliberately, even though it can be relation-sized.
     //
     // Splitting it into morsels here looks like the tidy thing to do — everything downstream is

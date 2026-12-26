@@ -155,12 +155,12 @@ pub(super) fn note_aggregate(
     state_bytes: usize,
     out: &[RecordBatch],
     jit: &std::sync::OnceLock<crate::ops::AggJit>,
-    elapsed_ns: u64,
+    clock: &super::super::Clock,
 ) {
     let Some(m) = meter else { return };
     let id = m.id(node);
     if let Some(compiled) = jit.get() {
         m.note_backend(id, compiled.backend_tag());
     }
-    m.breaker(id, rows_in, 0, state_bytes as u64, out, elapsed_ns);
+    m.breaker(id, rows_in, 0, state_bytes as u64, out, clock);
 }
