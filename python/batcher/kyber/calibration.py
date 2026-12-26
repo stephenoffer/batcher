@@ -211,8 +211,8 @@ def calibrate(
         cfg.optimizer.cost_calibration_clamp,
         hw_fingerprint or local_or_planned_fingerprint(),
     )
-    # `learning_smoothing_alpha` is deliberately *not* in the fingerprint: neither
-    # `_calibrate` nor `_measured_jit_speedup` reads it, so including it only forced a
+    # `learning_smoothing_alpha` is deliberately *not* in the fingerprint:
+    # `_calibrate` does not read it, so including it only forced a
     # whole-history op_stats re-scan on a knob that cannot change the fit.
     # Throttle: a cost fit is a statistical estimate that barely moves with one more
     # sample among many, so reuse it until enough *new* feedback accrues rather than
@@ -378,10 +378,10 @@ def _calibrate(
     if joint:
         updates.update(joint)
 
-    speedup = _measured_jit_speedup(by_kind, defaults, cfg)
-    if speedup is not None:
-        updates["jit_speedup"] = speedup
-
+    # `jit_speedup` is not fitted: an operator's record cannot show it. A filter's time is
+    # mostly the rows it copies, whichever tier ran the predicate, and only the materializing
+    # executor compiles one, so the fit compared executors. It wandered from 1 to 4 over one
+    # TPC-DS run, and near 1 it split cheap filters and slowed q46 by 28%.
     return dataclasses.replace(defaults, **updates) if updates else defaults
 
 
@@ -455,12 +455,12 @@ def _join_samples(rows: list[dict]) -> list[tuple[float, float, float]]:
         t = float(r.get("cpu_ms") or 0.0)
         factor = float(r.get("expr_factor") or 1.0)
         usable = build > 0.0 and probe > 0.0 and t > 0.0 and factor > 0.0
-        if usable and build + probe >= _PER_ROW_MIN_ROWS:
+        if usable and build + probe >= _JOIN_FIT_MIN_ROWS:
             out.append((build, probe, t / factor))
     return out
 
 
-# Rows an operator must touch before its time is mostly *per-row* work rather than fixed cost.
+# Rows a join must touch before its time is mostly *per-row* work rather than fixed cost.
 #
 # Every operator pays a launch: a rayon fan-out, a pool acquisition, a metrics record. On the
 # dimension joins an analytical plan is full of — TPC-H's `nation` at 25 rows, `region` at 5 —
@@ -473,7 +473,7 @@ def _join_samples(rows: list[dict]) -> list[tuple[float, float, float]]:
 # The floor is where per-row work is an order of magnitude above the launch: at ~2.4e-5 ms
 # per probe row (measured on this engine), 131,072 rows is ~3 ms of work against a launch
 # well under one. Below it a join tells us about scheduling, not about hashing.
-_PER_ROW_MIN_ROWS = 1 << 17
+_JOIN_FIT_MIN_ROWS = 1 << 17
 
 
 # How far from collinear the two join bases must be before the pair can be separated.
@@ -602,84 +602,6 @@ def _anchor(
         if t > 0.0 and (basis := _basis(kind, rin, rout)) > 0.0
     ]
     return median(ratios) if ratios else None
-
-
-def _materialized(row: dict) -> bool:
-    """Whether the materializing executor ran this operator.
-
-    It alone gives an operator a utilization of its own. A streamed one has the whole query's
-    beside the query's window (`hw_window_ms`), or none when another query overlapped it.
-    """
-    return bool(row.get("cpu_utilization")) and not row.get("hw_window_ms")
-
-
-def _measured_jit_speedup(
-    by_kind: dict[str, list[dict]], defaults: CostCoefficients, cfg: Config
-) -> float | None:
-    """Fit `jit_speedup`, the one parameter separating compiled from interpreted pricing.
-
-    The engine tags every operator with the tier that ran its per-row work
-    (`op_stats.backend`: `"jit"`, `"interp"`, or `"interp+jit"`) — measured metadata that
-    nothing consumed before. Dividing an operator's CPU time by its row basis *and* its
-    `expr_factor` leaves a per-row residual that, if the cost model were perfect, would be
-    the same constant in both tiers. It is not, and the ratio of the two residuals is the
-    factor by which the model misprices compiled work relative to interpreted work.
-    Scaling the prior by that ratio removes the bias.
-
-    This is a **model** parameter fitted from data, not a hardware measurement: because
-    `weights` prices interpreted expressions from a hand-written table, the residual
-    absorbs that table's systematic error along with any true tier difference. That is
-    the useful thing to fit — it is exactly the number `expr_cost_factor` needs to rank a
-    regex against a compiled comparison correctly — but it should not be read as "the JIT
-    is Nx faster".
-
-    Fitted **per family** (a filter's per-row cost differs from a projection's) and
-    combined by median, so an unbalanced tier mix across families cannot skew it.
-    `"interp+jit"` rows are skipped: they blend both tiers. Returns `None` when any
-    bucket is too small, leaving the prior in place.
-
-    Both buckets come from the materializing executor, over at least [`_PER_ROW_MIN_ROWS`]
-    rows. The streaming executor never compiles a filter, so taking its rows too compared the
-    executors: every compiled row carried a rayon launch and no interpreted one did.
-    """
-    min_samples = cfg.optimizer.cost_calibration_min_samples
-    clamp = max(1.0, cfg.optimizer.cost_calibration_clamp)
-    ratios: list[float] = []
-    for kind in ("filter", "project"):
-        if getattr(defaults, _KIND_COEFF[kind], 0.0) <= 0.0:
-            continue
-        by_backend: dict[str, list[dict]] = {"jit": [], "interp": []}
-        for row in by_kind.get(kind, []):
-            bucket = by_backend.get(row.get("backend", ""))
-            if bucket is not None and _materialized(row):
-                bucket.append(row)
-        residuals: dict[str, float] = {}
-        for backend, rows in by_backend.items():
-            per_row = [
-                t / (b * f)
-                for rin, rout, t, f in _samples(rows)
-                if (b := _basis(kind, rin, rout)) >= _PER_ROW_MIN_ROWS
-            ]
-            if len(per_row) < min_samples:
-                continue  # this backend bucket is too thin; the `!= 2` check below declines
-            residuals[backend] = median(per_row)
-        if len(residuals) != 2 or min(residuals.values()) <= 0.0:
-            continue
-        ratios.append(residuals["interp"] / residuals["jit"])
-    if not ratios:
-        return None
-    # `expr_factor` already divided the compiled bucket by the prior, so the residual
-    # ratio *scales* the prior rather than replacing it. A compiled expression is never
-    # slower than the same expression interpreted, hence the floor at 1.0.
-    #
-    # Deliberately NOT run through `shrink`, unlike the absolute coefficients. Those fit an
-    # absolute value that must be blended toward the shipped default; this one is already
-    # *prior-relative* — the measurement is `prior x ratio`, so the prior is the anchor, and
-    # each ratio is itself a median over `min_samples` rows. Shrinking would anchor it twice
-    # and stop the loop learning a genuinely different engine, which is exactly the fixed-point
-    # failure `shrink` was written to remove. `clamp_factor` still bounds how far it may travel.
-    measured = defaults.jit_speedup * median(ratios)
-    return clamp_factor(max(1.0, measured), defaults.jit_speedup, clamp)
 
 
 def shrink(measured: float, prior: float, n_samples: int, prior_strength: float) -> float:

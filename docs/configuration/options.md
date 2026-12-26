@@ -274,7 +274,7 @@ Per-row and per-byte work units, comparable across operators.
 | `union_row` | `0.2` | Cost per row for union. |
 | `map_row` | `5.0` | Cost per row for an opaque UDF, assumed expensive. |
 | `bytes_per_row` | `64.0` | Rough row width used for the IO and network axes. |
-| `jit_speedup` | `4.0` | Divisor applied to an expression the Cranelift tier compiles. A prior until calibration fits it from measured per-tier timings. |
+| `jit_speedup` | `4.0` | Divisor applied to an expression the Cranelift tier compiles. Calibration doesn't fit it. |
 
 ### optimizer.cost_weights
 

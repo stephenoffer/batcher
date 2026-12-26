@@ -21,9 +21,7 @@ dominates the operation itself.
 Two caveats. String costs scale with string length (measured on 16-char values), and a
 function's cost varies with its arguments (an anchored regex is far cheaper than a
 backtracking one). A single scalar per function cannot capture that, so these are
-*rankings* good to a small factor, not predictions. The systematic component of the
-residual error is absorbed by `jit_speedup`, which `kyber.calibration` fits from the tier
-tag the engine reports on every operator.
+*rankings* good to a small factor, not predictions.
 """
 
 from __future__ import annotations

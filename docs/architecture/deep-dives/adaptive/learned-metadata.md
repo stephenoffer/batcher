@@ -68,7 +68,7 @@ OP  KIND       ROWS IN  ROWS OUT   TIME  OP SHARE           OUT  BACKEND
 ────────────────────────────────────────────────────────────────────────
 ```
 
-Timings move run to run. The row counts and `BACKEND`, the execution tier each operator ran on, do not. `BACKEND` is what `jit_speedup` calibration fits against. A query this small runs on the sequential executor, which never calls the JIT. See {doc}`JIT compilation </architecture/deep-dives/query/jit-compilation>`.
+Timings move run to run. The row counts and `BACKEND`, the execution tier each operator ran on, do not. A query this small runs on the sequential executor, which never calls the JIT. See {doc}`JIT compilation </architecture/deep-dives/query/jit-compilation>`.
 
 :::{dropdown} The full per-operator record, and how it is matched to estimates
 ```rust

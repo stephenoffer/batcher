@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from batcher.config import active_config
-from batcher.kyber.calibration import _PER_ROW_MIN_ROWS, _RECALIBRATE_AFTER, calibrate
+from batcher.kyber.calibration import _JOIN_FIT_MIN_ROWS, _RECALIBRATE_AFTER, calibrate
 from batcher.metadata import MetadataHub
 from batcher.metadata.backends import InProcessBackend
 from batcher.plan.feedback import OperatorFeedback
@@ -234,114 +234,23 @@ def test_clamp_bounds_runaway():
     assert coeffs.filter_row <= defaults.filter_row * clamp + 1e-9
 
 
-def test_measured_jit_speedup_never_compares_two_executors():
-    """Only the materializing executor compiles a filter, so only it can time both tiers.
+def test_the_backend_tag_does_not_move_the_jit_speedup():
+    """No operator record can show it: a filter's time is mostly the rows it copies.
 
-    Every interpreted row here is a streamed filter, as TPC-DS records them. Set against the
-    compiled rows of the other executor they fitted 1.25 for a prior of 4.0, which re-planned
-    eleven queries and slowed q46 by 28%.
+    These rows once fitted it to its floor of 1, which split cheap filters on TPC-DS q46 and
+    ran the query 28% slower.
     """
     from batcher.config import active_config
-    from batcher.kyber.calibration import _measured_jit_speedup
+    from batcher.kyber.calibration import _calibrate
 
     cfg = active_config()
     n = cfg.optimizer.cost_calibration_min_samples
-    row = {"n_input": 1 << 20, "n_actual": 1 << 19, "expr_factor": 1.0}
-    compiled = {**row, "cpu_ms": 3.0, "backend": "jit", "cpu_utilization": 0.5}
-    # Streamed beside another query (no utilization), and alone (the whole query's window).
-    for streamed in ({"cpu_utilization": 0.0}, {"cpu_utilization": 0.5, "hw_window_ms": 9.0}):
-        interp = {**row, "cpu_ms": 1.0, "backend": "interp", **streamed}
-        by_kind = {"filter": [compiled] * n + [interp] * n}
-        assert _measured_jit_speedup(by_kind, cfg.optimizer.cost_coeffs, cfg) is None
-
-
-def test_measured_jit_speedup_leaves_out_operators_that_are_all_start_up():
-    """A compiled filter over 21 rows was charged half a millisecond, none of it per row."""
-    from batcher.config import active_config
-    from batcher.kyber.calibration import _measured_jit_speedup
-
-    cfg = active_config()
-    n = cfg.optimizer.cost_calibration_min_samples
-    row = {"n_input": 21, "n_actual": 21, "cpu_ms": 0.5, "cpu_utilization": 0.1}
-    by_kind = {
-        "filter": [{**row, "backend": "jit", "expr_factor": 1.0}] * n
-        + [{**row, "backend": "interp", "expr_factor": 2.4}] * n
-    }
-    assert _measured_jit_speedup(by_kind, cfg.optimizer.cost_coeffs, cfg) is None
-
-
-def test_measured_jit_speedup_scales_the_prior_from_the_backend_tag():
-    """`jit_speedup` is fitted from `op_stats.backend` — metadata nothing consumed before.
-
-    Once the expression's own cost is divided out, the per-row residual of the two tiers
-    should agree if the model prices them correctly. A systematic gap means the prior is
-    wrong, and the fit scales it by the observed ratio. Here the interpreted bucket costs
-    2x per unit of expression work, so the prior (4.0) should roughly double.
-    """
-    from batcher.config import active_config
-    from batcher.kyber.calibration import _measured_jit_speedup
-
-    cfg = active_config()
-    n = cfg.optimizer.cost_calibration_min_samples
-    by_kind = {
-        "filter": (
-            [
-                {"n_input": 1 << 20, "n_actual": 1 << 19, "cpu_utilization": 0.5,
-                 "cpu_ms": 1.0, "expr_factor": 1.0,
-                 "backend": "jit"}
-                for _ in range(n)
-            ]
-            + [
-                {"n_input": 1 << 20, "n_actual": 1 << 19, "cpu_utilization": 0.5,
-                 "cpu_ms": 2.0, "expr_factor": 1.0,
-                 "backend": "interp"}
-                for _ in range(n)
-            ]
-        )
-    }  # fmt: skip
-    measured = _measured_jit_speedup(by_kind, cfg.optimizer.cost_coeffs, cfg)
-    assert measured == pytest.approx(cfg.optimizer.cost_coeffs.jit_speedup * 2.0)
-
-
-def test_measured_jit_speedup_needs_both_tiers():
-    """With only one tier observed there is no ratio to fit; the prior stands."""
-    from batcher.config import active_config
-    from batcher.kyber.calibration import _measured_jit_speedup
-
-    cfg = active_config()
-    n = cfg.optimizer.cost_calibration_min_samples
-    only_jit = {
-        "filter": [
-            {
-                "n_input": 1 << 20,
-                "n_actual": 1 << 19,
-                "cpu_utilization": 0.5,
-                "cpu_ms": 1.0,
-                "expr_factor": 1.0,
-                "backend": "jit",
-            }
-            for _ in range(n)
-        ]
-    }
-    assert _measured_jit_speedup(only_jit, cfg.optimizer.cost_coeffs, cfg) is None
-
-
-def test_measured_jit_speedup_ignores_mixed_tier_rows():
-    """`interp+jit` blends both tiers, so it cannot calibrate either bucket."""
-    from batcher.config import active_config
-    from batcher.kyber.calibration import _measured_jit_speedup
-
-    cfg = active_config()
-    n = cfg.optimizer.cost_calibration_min_samples
-    mixed = {
-        "filter": [
-            {"n_input": 1 << 20, "n_actual": 1 << 19, "cpu_utilization": 0.5,
-             "cpu_ms": 1.0, "expr_factor": 1.0,
-             "backend": "interp+jit"}
-            for _ in range(n * 2)
-        ]
-    }  # fmt: skip
-    assert _measured_jit_speedup(mixed, cfg.optimizer.cost_coeffs, cfg) is None
+    row = {"n_input": 1 << 20, "n_actual": 1 << 19, "expr_factor": 1.0, "cpu_utilization": 0.5}
+    compiled = {**row, "cpu_ms": 4.0, "backend": "jit"}
+    interpreted = {**row, "cpu_ms": 1.0, "backend": "interp"}
+    defaults = cfg.optimizer.cost_coeffs
+    fitted = _calibrate({"filter": [compiled] * n + [interpreted] * n}, defaults, cfg)
+    assert fitted.jit_speedup == defaults.jit_speedup
 
 
 def test_a_noisy_refit_settles_instead_of_alternating():
@@ -486,7 +395,7 @@ def test_a_join_below_the_work_floor_cannot_move_the_fit():
     defaults = cfg.optimizer.cost_coeffs
     hub = _hub()
     _record(hub, "project", n, rows=1_000_000, t_ms=1.0)
-    tiny = _PER_ROW_MIN_ROWS // 4
+    tiny = _JOIN_FIT_MIN_ROWS // 4
     _record_join(hub, n * 4, build=tiny, probe=tiny, t_ms=1.5)
     coeffs = calibrate(hub, cfg)
     # Nothing cleared the floor, so the two-term fit declined and the ratio is the shipped one.

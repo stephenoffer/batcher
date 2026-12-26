@@ -188,9 +188,8 @@ class OperatorFeedback:
     runtime_filtered: bool = False
     # Per-row cost of the expressions this operator evaluated, relative to a plain
     # comparison (1.0 when it evaluates none). Cost calibration divides it out of
-    # `t_op_ms`, so the fitted per-row coefficients describe the *engine* rather than
-    # whichever expressions the workload happened to contain. Paired with `backend`
-    # (the tier that ran it), it is also what makes the JIT speedup measurable.
+    # `cpu_ms`, so the fitted per-row coefficients describe the *engine* rather than
+    # whichever expressions the workload happened to contain.
     expr_factor: float = 1.0
     # --- Measured hardware consumption. Every field is 0 when unmeasured, never "none". ---
     # Page faults served without disk I/O: the operator committing new memory. Times the page

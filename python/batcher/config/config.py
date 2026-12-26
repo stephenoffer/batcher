@@ -852,12 +852,8 @@ class CostCoefficients:
     map_row: float = 5.0  # opaque UDF: assume expensive
     bytes_per_row: float = 64.0  # rough row width for io/net axes
     # The divisor `expr_cost` applies to an expression the Cranelift tier compiles — the
-    # single parameter separating compiled from interpreted pricing. A prior until
-    # `calibration` fits it: the engine tags each operator with the tier that ran it
-    # (`op_stats.backend`), and the ratio of the two tiers' expression-normalized per-row
-    # times says how much the model misprices one against the other. It is a fitted model
-    # parameter, not a hardware benchmark — it also absorbs systematic error in the
-    # hand-written interpreted-expression cost table.
+    # single parameter separating compiled from interpreted pricing. Not fitted
+    # from operator records, which cannot show it (`kyber.calibration`).
     jit_speedup: float = 4.0
 
 

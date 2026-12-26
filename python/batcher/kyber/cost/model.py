@@ -34,7 +34,7 @@ from batcher.kyber.cost.terms import (
     sort_comparisons,
     spill_io,
 )
-from batcher.kyber.expr_cost import JIT_SPEEDUP, expr_cost, expr_cost_factor
+from batcher.kyber.expr_cost import expr_cost, expr_cost_factor
 from batcher.kyber.stats.estimator import combine_ndv
 from batcher.plan.expr_ir import Col
 from batcher.plan.logical import (
@@ -204,7 +204,7 @@ class CostModel:
         (ten regexes cost ten regexes). Every other operator's per-row work is structural,
         not expression-driven, so it carries no multiplier.
 
-        Priced at the *measured* JIT speedup, so an expression the Cranelift tier compiles
+        Priced at the model's JIT speedup, so an expression the Cranelift tier compiles
         is charged what that tier actually costs. Public because Core stamps this factor
         onto each operator's feedback: `calibration` divides it back out, which is what
         keeps the fitted `filter_row` / `project_row` coefficients a property of the
@@ -224,24 +224,18 @@ class CostModel:
         return 1.0
 
     def expr_cost(self, expr) -> float:
-        """Per-row cost of a scalar expression, at the measured JIT speedup.
+        """Per-row cost of a scalar expression, at the model's JIT speedup.
 
         The seam cost-based rules use so they price expressions exactly as the cost model
         does, instead of importing the module-level default speedup.
-
-        A compiled expression keeps one price whatever the speedup, as in `expr_cost_factor`,
-        and the speedup moves the interpreted ones around it. The rules compare this with
-        fixed costs such as `filter_split_materialize_cost`, so a compiled price that moved
-        with the fit made a fit near 1 split conjunctions of plain comparisons.
 
         Args:
             expr: The scalar expression to price.
 
         Returns:
-            Cost in work-units, where a compiled numeric comparison is `1 / JIT_SPEEDUP`.
+            Cost in work-units, where an interpreted numeric comparison is 1.0.
         """
-        speedup = self._c.jit_speedup
-        return expr_cost(expr, speedup) * speedup / JIT_SPEEDUP
+        return expr_cost(expr, self._c.jit_speedup)
 
     def row_bytes(self, node: LogicalPlan) -> float:
         """Estimated average bytes per output row of `node` — the byte-true width
