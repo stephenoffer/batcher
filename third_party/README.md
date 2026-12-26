@@ -128,8 +128,11 @@ the packed values can overlap the rows they move to; and a null row takes `T::de
 select rather than a branch. The rows at an unaligned end go one at a time. Rows below the point
 where the packed values already sit in place are left alone, as upstream leaves them. A null row
 above that point now holds `T::default()` where upstream left whichever value had been there, which
-no reader may look at. A mask that cannot account for the values read is an error, never a panic,
-as the trait requires.
+no reader may look at. A mask too short for the rows, or with too few valid rows above the in-place
+point for the values left to place there, is an error, never a panic, as the trait requires. One
+that is wrong only below that point is not noticed: the walk stops there, as upstream's early stop
+does, and `pad_nulls(0, 2, 3, &[0b001])` returns `[100, 101, 0]` from `[100, 101]` either way. The
+reader never builds such a mask.
 
 The unit tests at the end of `src/arrow/record_reader/buffer.rs` compare it with upstream's
 algorithm on 4,000 random masks, at null rates from none to all, with offsets on and off a byte

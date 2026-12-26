@@ -61,7 +61,7 @@ One task over `orders` at SF1000, three columns, one `m6id.4xlarge` (`prodjob_pi
 
 q13 at SF100 on the same machine did not change in time or answer, distributed or not (`prodjob_bydiftiejxmuv7s32xdwunatcv`). q13 at SF1000 was not rerun.
 
-## A nullable Parquet column's values move to their rows a validity byte at a time: TPC-DS sf10 1.9% faster (2026-12-26)
+## A nullable Parquet column's values move to their rows a validity byte at a time: TPC-DS sf10 1.019 base over new, beside a no-op control's 0.992 (2026-12-26)
 
 One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `8c79064e`. Job `ab-padnulls` (`prodjob_euwuxav4rh226r4bqh95rcr17p`) ran new, base, base, new over TPC-DS sf10 and TPC-H sf10 Parquet, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
 

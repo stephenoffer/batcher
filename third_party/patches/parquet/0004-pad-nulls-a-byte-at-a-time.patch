@@ -10,7 +10,7 @@
  
  /// A buffer that supports padding with nulls
  pub trait ValuesBuffer {
-@@ -70,16 +69,185 @@ impl<T: Copy + Default> ValuesBuffer for Vec<T> {
+@@ -70,16 +69,193 @@ impl<T: Copy + Default> ValuesBuffer for Vec<T> {
          levels_read: usize,
          valid_mask: &[u8],
      ) -> Result<()> {
@@ -154,7 +154,8 @@
 +
 +    /// Random validity at several null rates, offsets that do and do not fall on a byte, and a
 +    /// prefix of earlier rows that must come through untouched: every valid row matches
-+    /// upstream's, every null row past the in-place prefix holds the default.
++    /// upstream's, and every null row holds the default. The first null row ends the run of
++    /// rows already in place, so no null row is left with a stale value.
 +    #[test]
 +    fn pad_nulls_matches_upstream_on_valid_rows() {
 +        let mut state = 0x9e37_79b9_7f4a_7c15u64;
@@ -187,18 +188,25 @@
 +            for i in read_offset..total {
 +                if (mask[i / 8] >> (i % 8)) & 1 == 1 {
 +                    assert_eq!(got[i], want[i], "case {case}: valid row {i}");
++                } else {
++                    assert_eq!(got[i], 0, "case {case}: null row {i}");
 +                }
 +            }
 +        }
 +    }
 +
-+    /// A mask with fewer valid rows than values, or too short for the rows, is an error and
-+    /// never a panic.
++    /// A mask too short for the rows, or with too few valid rows above the in-place point for
++    /// the values left to place there, is an error and never a panic. One wrong only below that
++    /// point is not noticed, as upstream's early stop does not notice it: the walk stops once
++    /// the packed values already sit where they belong.
 +    #[test]
 +    fn pad_nulls_refuses_an_inconsistent_mask() {
 +        let mut buf: Vec<i64> = (0..10).collect();
 +        assert!(buf.clone().pad_nulls(0, 10, 16, &[0b0000_0001, 0]).is_err());
 +        assert!(buf.clone().pad_nulls(0, 10, 16, &[0xFF]).is_err());
 +        assert!(buf.pad_nulls(0, 12, 10, &[0xFF, 0xFF]).is_err());
++        let mut below = vec![100i64, 101];
++        assert!(below.pad_nulls(0, 2, 3, &[0b0000_0001]).is_ok());
++        assert_eq!(below, [100, 101, 0]);
      }
  }
