@@ -25,6 +25,13 @@ from collections.abc import Iterator
 from batcher._internal.errors import ConfigError
 from batcher._internal.logging import note_suppressed
 from batcher._internal.paths import private_dir
+from batcher.metadata.backends.snapshot import (
+    PUSH_EVERY_S,
+    SnapshotPusher,
+    is_remote,
+    local_copy_path,
+    pull,
+)
 from batcher.metadata.store import Key, decode_key, encode_key
 
 __all__ = ["SQLiteBackend"]
@@ -50,7 +57,9 @@ class SQLiteBackend:
         """Open (or create) the learned-stats database.
 
         Args:
-            uri: A filesystem path, or ``":memory:"`` for an ephemeral store.
+            uri: A filesystem path, ``":memory:"`` for an ephemeral store, or a remote URL
+                (``s3://``, ``gs://``, ``file://``) naming a snapshot this store keeps a
+                node-local copy of and pushes back to (`backends.snapshot`).
 
         Raises:
             ConfigError: If `uri` is not a string, or the database cannot be opened.
@@ -65,6 +74,12 @@ class SQLiteBackend:
                 hint="Pass a filesystem path, or ':memory:' for an ephemeral store.",
             )
         self._uri = uri
+        self._pusher: SnapshotPusher | None = None
+        if is_remote(uri):
+            from batcher.metadata.backends.factory import default_sqlite_uri
+
+            remote, uri = uri, local_copy_path(uri, os.path.dirname(default_sqlite_uri()))
+            pull(remote, uri)
         try:
             # The learned-stats database holds persisted column statistics, and those
             # include `min`/`max` — real values out of real columns. Owner-only before the
@@ -100,6 +115,8 @@ class SQLiteBackend:
                 "  PRIMARY KEY (tbl, key))"
             )
             self._conn.commit()
+            if uri != self._uri:
+                self._pusher = SnapshotPusher(self._conn, self._lock, self._uri, PUSH_EVERY_S)
         except sqlite3.Error as exc:
             raise ConfigError(
                 f"Cannot open the sqlite metadata database at {uri!r}: {exc}.",
@@ -153,6 +170,7 @@ class SQLiteBackend:
                 (table, encode_key(key), value),
             )
             self._conn.commit()
+        self._changed()
 
     def scan(self, table: str, prefix: Key = ()) -> Iterator[tuple[Key, bytes]]:
         """Every `(key, value)` under `prefix`, newest-agnostic, ordered by encoded key.
@@ -198,6 +216,22 @@ class SQLiteBackend:
                 [(table, encode_key(k), v) for k, v in items],
             )
             self._conn.commit()
+        self._changed()
+
+    def push(self) -> bool:
+        """Push this store to its snapshot now if it changed; False for a local-only store."""
+        return self._pusher.push() if self._pusher is not None else False
+
+    def close(self) -> None:
+        """Push a last time to the snapshot, if any, and close the database."""
+        if self._pusher is not None:
+            self._pusher.close()
+        with self._lock:
+            self._conn.close()
+
+    def _changed(self) -> None:
+        if self._pusher is not None:
+            self._pusher.mark()
 
     def delete(self, table: str, keys: list[Key]) -> None:
         """Drop `keys` from `table`; absent keys are ignored.
@@ -218,3 +252,4 @@ class SQLiteBackend:
                 [(table, encode_key(k)) for k in keys],
             )
             self._conn.commit()
+        self._changed()

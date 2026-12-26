@@ -36,6 +36,7 @@ __all__ = [
     "detect_managed_cluster",
     "detect_spot_environment",
     "resolve_autoscale_wait",
+    "resolve_learned_store",
 ]
 
 # Default bounded autoscale wait (seconds) turned on for an autoscaling-capable cluster —
@@ -181,6 +182,35 @@ def resolve_autoscale_wait(cfg: Config) -> Config:
     return cfg.replace(distributed=dataclasses.replace(cfg.distributed, autoscale_wait_s=wait))
 
 
+def resolve_learned_store(cfg: Config) -> Config:
+    """On a managed cluster, keep a still-default learned-stats store past the process.
+
+    The spot profile already does this (`apply_resilience_profile`), but a managed cluster on
+    on-demand nodes keeps the ``"default"`` profile, and there the store stayed in-process:
+    every job on a long-lived Anyscale cluster planned from nothing, and the shared location
+    the cluster exports went unused. Same upgrade as the spot profile's (`_durable_metadata`),
+    for the same still-default store only, so an explicit backend is never overridden. Off a
+    managed cluster nothing changes.
+
+    Examples:
+        .. doctest::
+
+            >>> from batcher.config import Config, MetadataConfig
+            >>> from batcher.config.profiles import resolve_learned_store
+            >>> pinned = Config().replace(metadata=MetadataConfig(backend="sqlite"))
+            >>> resolve_learned_store(pinned).metadata.backend  # an explicit backend stays
+            'sqlite'
+
+    Args:
+        cfg: The config being resolved.
+
+    Returns:
+        `cfg`, with a SQLite learned-stats store on a managed cluster whose store was still
+        the default.
+    """
+    return _durable_metadata(cfg) if detect_managed_cluster() else cfg
+
+
 # The set of valid `DistributedConfig.resilience` values (validated in
 # `config.validation`). ``"default"`` is the identity profile.
 RESILIENCE_PROFILES: frozenset[str] = frozenset({"default", "spot"})
@@ -216,22 +246,21 @@ _SPOT_DISTRIBUTED: dict[str, object] = {
 }
 
 # Env vars naming a durable, cross-node location for learned stats, in priority order. The
-# first is batcher's explicit override (any fsspec URL); the second is a managed cluster's
-# persistent artifact storage, which survives cluster restarts and driver moves. On a spot
-# cluster the driver itself can be preempted and reschedule onto a different node, so an
-# in-process (or driver-local) store loses everything learned; pointing the store at shared
-# object storage is what makes "adapt from *past* runs" hold across the churn.
+# first is batcher's explicit override (a URL `pyarrow.fs` resolves: `s3://`, `gs://`,
+# `file://`, ...); the second is a managed cluster's persistent artifact storage, which
+# survives cluster restarts and driver moves. On a spot cluster the driver itself can be
+# preempted and reschedule onto a different node, so a store kept only on its node loses
+# everything learned; the snapshot at the shared location is what a new node starts from.
 _METADATA_URI_VARS = ("BATCHER_METADATA_URI", "ANYSCALE_ARTIFACT_STORAGE")
 
 
 def _durable_metadata_uri() -> str | None:
     """A cross-node object-storage root for learned stats, discovered from the env.
 
-    Returns an explicit `BATCHER_METADATA_URI` (any fsspec URL) verbatim, or the managed
-    cluster's artifact-storage root with a `batcher-metadata` sub-prefix so batcher's objects
-    don't collide with other artifacts written under the same root. `None` when no shared
-    location is known — in which case the store stays in-process rather than pretend a
-    driver-local file is durable on a cluster where the driver can move.
+    Returns an explicit `BATCHER_METADATA_URI` verbatim, or the managed cluster's
+    artifact-storage root with a `batcher-metadata` sub-prefix so batcher's objects don't
+    collide with other artifacts written under the same root. `None` when no shared location
+    is known.
     """
     for var in _METADATA_URI_VARS:
         val = os.environ.get(var, "").strip()
@@ -241,22 +270,30 @@ def _durable_metadata_uri() -> str | None:
     return None
 
 
-def _spot_metadata(cfg: Config) -> Config:
-    """Upgrade a still-default in-process learned-stats store to durable object storage.
+def _durable_metadata(cfg: Config) -> Config:
+    """Upgrade a still-default in-process learned-stats store to one that outlives the driver.
 
-    Only fires when the store is still the library default (`in_process`, no `uri`) so an
-    explicit choice is preserved, and only when a shared location is discoverable — so a
-    dev run with no object store keeps its zero-config in-process behavior.
+    Only fires when the backend is still the library default (`in_process`), so an explicit
+    backend is preserved. It becomes SQLite, kept as a file on the driver's node, and when a
+    shared location is known that file is a working copy of ``<location>/metadata.db``: pulled
+    when a new node opens it, pushed while it changes and at exit
+    (`metadata.backends.snapshot`). So learning carries from one job to the next on a
+    long-lived cluster, and through the shared location from one cluster to the next.
+
+    A `uri` set beside the default backend is that location. The in-process store reads no
+    `uri`, and `BATCHER_METADATA_URI`, the variable that names the location, is also the
+    environment's spelling of `metadata.uri`: requiring it unset meant the variable that names
+    a location turned the upgrade off.
+
+    This was one object-storage object per key. On a stock Ray image that could not open at
+    all (it needs `s3fs`), so a managed cluster learned nothing across processes, and opened,
+    it would have put a network round trip on the driver for every operator a query records.
     """
-    default_meta = MetadataConfig()
-    if cfg.metadata.backend != default_meta.backend or cfg.metadata.uri is not None:
+    if cfg.metadata.backend != MetadataConfig().backend:
         return cfg
-    uri = _durable_metadata_uri()
-    if uri is None:
-        return cfg
-    return cfg.replace(
-        metadata=dataclasses.replace(cfg.metadata, backend="object_storage", uri=uri)
-    )
+    root = cfg.metadata.uri or _durable_metadata_uri()
+    uri = None if root is None else f"{root.rstrip('/')}/metadata.db"
+    return cfg.replace(metadata=dataclasses.replace(cfg.metadata, backend="sqlite", uri=uri))
 
 
 def apply_resilience_profile(cfg: Config) -> Config:
@@ -265,9 +302,10 @@ def apply_resilience_profile(cfg: Config) -> Config:
     Returns `cfg` unchanged for the ``"default"`` profile. For ``"spot"``, each
     managed field still at its library default is raised to the profile's value while
     a field the user set explicitly is preserved (``explicit > profile > default``).
-    This also upgrades a still-default in-process learned-stats store to durable object
-    storage when a shared location is discoverable (see `_durable_metadata_uri`), so
-    cross-run learning survives a preempted driver rescheduling onto another node.
+    This also upgrades a still-default in-process learned-stats store to a SQLite file kept
+    in step with a shared location when one is discoverable (see `_durable_metadata`), so
+    cross-run learning survives the process and, through that location, a driver
+    rescheduling onto another node.
     Idempotent — applying twice yields the same config.
 
     Examples:
@@ -294,6 +332,5 @@ def apply_resilience_profile(cfg: Config) -> Config:
     }
     if overrides:
         cfg = cfg.replace(distributed=dataclasses.replace(cfg.distributed, **overrides))
-    # Durable cross-run learning: only for a still-default store, and only when a shared
-    # location is discoverable (no-op otherwise, so single-node/dev runs are unchanged).
-    return _spot_metadata(cfg)
+    # Durable cross-run learning, only for a still-default store (see `_durable_metadata`).
+    return _durable_metadata(cfg)
