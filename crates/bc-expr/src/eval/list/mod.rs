@@ -1,5 +1,9 @@
 //! List/struct evaluation for `Expr::List`/`ListGet`/`ListContains`/`StructField`
-//! (split out of `lib.rs`).
+//! (split out of `lib.rs`). The array constructor is in [`array`].
+
+mod array;
+
+pub(crate) use array::eval_array;
 
 use std::sync::Arc;
 
@@ -11,45 +15,7 @@ use bc_arrow::float_total_cmp;
 
 use crate::eval::binary::eval_binary;
 use crate::eval::list_ops::{accumulate_pair, as_var_list};
-use crate::{BinaryOp, Expr, ExprError, ListBinaryFunc, ListFunc, Literal};
-
-/// Evaluate an array literal `[e0, e1, …]`: each row becomes a `List` whose values
-/// are the per-row element values. Elements are coerced to a common type (Utf8 if
-/// any is string, else Float64 if any is floating, else the first element's type).
-pub(crate) fn eval_array(elements: &[Expr], batch: &RecordBatch) -> Result<ArrayRef, ExprError> {
-    use arrow::array::{new_empty_array, Array, ListArray};
-    use arrow::buffer::OffsetBuffer;
-    use arrow::compute::interleave;
-    use arrow::datatypes::Field;
-
-    let n_rows = batch.num_rows();
-    let raw: Vec<ArrayRef> = elements
-        .iter()
-        .map(|e| e.eval(batch))
-        .collect::<Result<_, _>>()?;
-    let elem_ty = array_common_type(&raw);
-    let cols: Vec<ArrayRef> = raw
-        .iter()
-        .map(|a| cast(a, &elem_ty))
-        .collect::<Result<_, _>>()?;
-
-    let n_elem = cols.len();
-    let child: ArrayRef = if n_elem == 0 {
-        new_empty_array(&elem_ty)
-    } else {
-        let refs: Vec<&dyn Array> = cols.iter().map(|a| a.as_ref()).collect();
-        let mut idx = Vec::with_capacity(n_rows * n_elem);
-        for row in 0..n_rows {
-            for el in 0..n_elem {
-                idx.push((el, row));
-            }
-        }
-        interleave(&refs, &idx)?
-    };
-    let offsets = OffsetBuffer::from_lengths((0..n_rows).map(|_| n_elem));
-    let field = Arc::new(Field::new("item", elem_ty, true));
-    Ok(Arc::new(ListArray::new(field, offsets, child, None)))
-}
+use crate::{BinaryOp, ExprError, ListBinaryFunc, ListFunc, Literal};
 
 /// `list_join(list, sep)` — concatenate each row's list elements (cast to Utf8,
 /// nulls skipped, matching DuckDB `string_agg`) with `sep`. A null/empty list row
@@ -85,22 +51,6 @@ pub(crate) fn eval_list_join(list: &ArrayRef, sep: &str) -> Result<ArrayRef, Exp
         })
         .collect();
     Ok(Arc::new(out))
-}
-
-/// The common element type for an array literal: Utf8 dominates, then Float64,
-/// else the first element's type (Int64 for an empty literal).
-fn array_common_type(arrays: &[ArrayRef]) -> DataType {
-    let mut ty = arrays
-        .first()
-        .map_or(DataType::Int64, |a| a.data_type().clone());
-    for a in arrays.iter().skip(1) {
-        ty = match (&ty, a.data_type()) {
-            (DataType::Utf8, _) | (_, DataType::Utf8) => DataType::Utf8,
-            (DataType::Float64, _) | (_, DataType::Float64) => DataType::Float64,
-            _ => ty,
-        };
-    }
-    ty
 }
 
 /// A copy of a list's child in which float elements are canonicalized, for use as a

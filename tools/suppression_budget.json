@@ -2,7 +2,7 @@
   "bare-untyped-raise": 42,
   "dir-allow": 9,
   "noqa": 255,
-  "noqa-ARG002": 108,
+  "noqa-ARG002": 107,
   "pragma-no-cover": 222,
   "production-assert": 16,
   "structure-allow": 36,

@@ -24,7 +24,12 @@ import pyarrow as pa
 from batcher.io.source import Source
 from batcher.plan.logical import LogicalPlan
 
-__all__ = ["distributable_scan_source", "iter_distributed", "iter_distributed_scan"]
+__all__ = [
+    "distributable_scan_source",
+    "iter_distributed",
+    "iter_distributed_scan",
+    "run_partitioned",
+]
 
 
 def distributable_scan_source(plan: LogicalPlan, sources: list[Source]) -> int | None:
@@ -59,6 +64,41 @@ def _rechunk(b: pa.RecordBatch, batch_size: int | None) -> Iterator[pa.RecordBat
         yield b.slice(off, batch_size)
 
 
+def run_partitioned(
+    plan: LogicalPlan,
+    sources: list[Source],
+    columns: list[str],
+    num_workers: int | None,
+    transport: str,
+) -> pa.Table | Source:
+    """Run a distributed breaker, leaving its result on the workers where that is supported.
+
+    Two kinds of plan have only the collecting route and come back as a table: one holding a
+    `map_batches`, which the relational orchestrator cannot lower, and one the dispatcher can
+    only run in stages. Asking the orchestrator for either raises.
+
+    The caller holds the enclosing `query_shuffle_scope` and calls `cleanup()` on a result
+    that is not a table.
+    """
+    from batcher import core
+    from batcher.api.orchestration import run_relational
+    from batcher.dist import requires_staging
+
+    if core.has_map_batches(plan) or requires_staging(plan):
+        from batcher.api.terminal.core import _collect
+
+        return _collect(
+            plan, sources, columns, distributed=True, num_workers=num_workers, transport=transport
+        )
+    ctx = core.ExecutionContext(
+        columns=columns,
+        hub=core.default_hub(),
+        num_workers=num_workers,
+        transport=transport,
+    )
+    return run_relational(plan, sources, ctx, distributed=True, materialize=False)[0]
+
+
 def iter_distributed(
     plan: LogicalPlan,
     sources: list[Source],
@@ -90,18 +130,10 @@ def iter_distributed(
     reentrant (it detects the ambient plan id and neither re-mints nor evicts), so the
     buckets are freed when *iteration* finishes, which is when this query is actually over.
     """
-    from batcher import core
-    from batcher.api.orchestration import run_relational
     from batcher.dist.fleet.plan_id import query_shuffle_scope
 
-    ctx = core.ExecutionContext(
-        columns=columns,
-        hub=core.default_hub(),
-        num_workers=num_workers,
-        transport=transport,
-    )
     with query_shuffle_scope():
-        result, _ = run_relational(plan, sources, ctx, distributed=True, materialize=False)
+        result = run_partitioned(plan, sources, columns, num_workers, transport)
         if isinstance(result, pa.Table):
             batches = (
                 result.to_batches()

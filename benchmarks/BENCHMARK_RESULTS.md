@@ -32479,3 +32479,111 @@ Batcher one: on DuckDB 1.5.5, `row_number() ... <= 2` over a float order key hol
 wrong rows for ~25 of 5,000 partitions (for one, -26 and NaN where the two smallest values are -90
 and -77); Batcher's answer matched a ground truth computed in the test.
 
+### Camera frames: grouping a batch's steps by video file
+
+`benchmarks/scenarios/robotics/camera_frames.py --episodes 64 --gop 30` and `--gop 2`, twice each per
+version, alternating on one Anyscale `single64` node (Xeon Platinum 8375C, 45 usable cores, release
+engine), job `prodjob_teyh1keidzifa6g54v3ap7m6b6`. 9,600 steps from 64 H.264 clips of 640x480, resized
+to 224x224, best of three. The script was edited to leave out its slowest engine, one PyAV thread, and to
+compare pixels with the pool instead. They are compared before a time prints. "After" is the change that
+adds this entry, run as a dirty tree; the other two columns are its `frames.py` at those commits.
+
+| order | keyframe every | first version, `0b58b088` | `bf52d120` | after | PyAV, a thread per core |
+|---|---:|---:|---:|---:|---:|
+| in order | 30 | **3,110 / 3,166 ms** | 3,874 / 3,901 ms | 3,181 / 3,185 ms | 17,519 / 17,690 ms |
+| in order | 2 | **2,958 / 2,997 ms** | 3,788 / 3,703 ms | 3,010 / 3,029 ms | 8,940 / 9,006 ms |
+| shuffled | 30 | **12,959 / 12,993 ms** | 15,048 / 15,103 ms | 14,000 / 14,018 ms | 17,641 / 17,549 ms |
+| shuffled | 2 | 11,454 / 11,565 ms | 9,559 / 9,674 ms | **8,684 / 8,708 ms** | 8,972 / 8,990 ms |
+
+`bf52d120` had learned to seek within an open file and to refuse frames built from pictures it never
+read. It also searched the keyframe index after every wanted frame, which cost about 25% in order,
+where no seek is ever worth making. The search now waits until the next wanted frame is far away.
+Steps in order stay 1% to 2% behind the first version, and shuffled steps with sparse keyframes 8%.
+That version could return a wrong frame. Shuffled steps with dense keyframes are level with the pool: a batch has about eight in
+each file, and a seek costs almost nothing there, so there is little to share.
+
+A single PyAV thread, one step at a time, took 122,048 to 129,074 ms with a keyframe every 30 frames
+and 77,083 to 80,886 ms with one every two (one timed run each, job
+`prodjob_lsft1wk4zpv396kkuuviyp9lpw`). Limiting each file to one decoder thread was tried and dropped.
+With a keyframe every 30 frames it slowed Batcher by about 1.2x and the PyAV pool by about 3.3x (one
+run on 32 clips, job `prodjob_3x7ckh521gqt79n1h9sg2qlcq4`), which would have flattered the comparison.
+
+### Robot logs: the nearest ASOF, many small `row_number` partitions, and lists of numbers
+
+`benchmarks/scenarios/robotics/robot_log.py --messages 1000000 --rows 20000000 --runs 5`, twice per
+build, on Anyscale `single64` (Xeon Platinum 8375C, 45 usable cores, release engine; DuckDB 2.0.1,
+Polars 1.40.0). Every result is compared before its time is printed. "Before" is commit `4b04e816`;
+"after" is the change that adds this entry, run as a dirty tree (digest `507ea5e19042`). Jobs
+`prodjob_ashxvfv791fhgegehjfa2uimez` and `prodjob_m159ul7ih7811q8m5i21gepdak`. The "before" column is
+that job's second run, the first being similar.
+
+| step | before | after, two runs | reference, same job as "after" |
+|---|---:|---:|---:|
+| scan, 1M messages | 1,056 ms | 986 / 1,047 ms | `mcap` 3,780 / 3,912 ms |
+| decode | 985 ms | 951 / 1,005 ms | `mcap_ros2` 8,875 / 8,903 ms |
+| sync, 2M frames to 20M readings | 6,929 ms | **53 / 51 ms** | DuckDB 362 / 356 ms, Polars 578 / 603 ms |
+| chunk, 20M steps by 16 actions | 2,442 ms | **775 / 747 ms** | DuckDB 774 / 770 ms, NumPy 3,832 / 3,770 ms |
+
+`sync` was the general ASOF kernel, which the parallel merge refused for `nearest` and for any
+tolerance. The merge now takes both, `Float64` times, and `by` keys of any type. It also measures
+nanosecond keys in nanoseconds, where the general kernel measured whole microseconds and could
+take the farther of two readings. The IMU side arrives in key order here, which the merge detects
+and does not sort again; the frames are unordered.
+
+`chunk` was three separate costs, found with `explain(analyze=True)`:
+
+| case, 20M rows in 80,000 partitions of 250 | before | after |
+|---|---:|---:|
+| `row_number()` | 945-1,039 ms, 41-45 CPU s | **106-110 ms, 2.5 CPU s** |
+| control: `rank()` | 107-113 ms, 2.7-2.9 CPU s | 118-120 ms, 2.9-3.0 CPU s |
+| control: one `lead` | 133-151 ms | 139-160 ms |
+
+`row_number` fanned each partition out to the pool with no minimum length, so 80,000 small
+partitions were 80,000 rounds of stealing single rows. Building a list from numeric columns went
+through `interleave`, which takes a 16-byte address per element. And the optimizer's window
+reordering left a projection between the windows it had brought together, so two specs were ordered
+three or four times instead of twice. That
+brought chunking level with DuckDB.
+
+The next change took it past. Each of the sixteen `lead`s built a row index and gathered through it,
+and each worker gathered the same source column once per `lead`. A `lag` or `lead` over numbers is now
+written straight into place, and functions over one column share one gather. Same command, shape and
+engine versions, dirty tree on `99ea3da0`, job `prodjob_msb4t8rkqkrmd1f4rrp1vvtxng`:
+
+| step | `99ea3da0` | this change, two runs | reference, same job |
+|---|---:|---:|---:|
+| chunk, 20M steps by 16 actions | 775 / 747 ms | **617 / 642 ms** | DuckDB 769 / 762 ms, NumPy 3,376 / 3,392 ms |
+| scan, 1M messages | 986 / 1,047 ms | 1,024 / 995 ms | `mcap` 3,901 / 3,834 ms |
+| decode | 951 / 1,005 ms | 967 / 990 ms | `mcap_ros2` 9,335 / 8,980 ms |
+| sync, 2M frames to 20M readings | 53 / 51 ms | 52 / 52 ms | DuckDB 358 / 357 ms, Polars 575 / 565 ms |
+
+### Camera frames on a cluster: Python stages above a sort or a window
+
+A correctness run rather than a comparison, on Anyscale `dist4` (four worker machines, release engine,
+dirty tree of the change that adds this entry), job `prodjob_syeswautkdz6g9cek9fkg1mq3i`. The input is the
+public LeRobot dataset `lerobot/utokyo_xarm_pick_and_place`, 7,490 steps with three cameras. Each result
+is compared with one node's: the same rows, the same order where the query fixes one, and no decoded
+frame that differs. Times are one run each and include starting the workers.
+
+| query | `collect` | `iter_batches` | write, 4 files | machines that decoded, for `collect` |
+|---|---:|---:|---:|---:|
+| 7,490 steps in recorded order | 43.5 s | 15.6 s | 23.7 s | 1 |
+| 3,000 steps after a sort | 11.4 s | 29.0 s | 12.5 s | 4 |
+| 7,490 steps with a 3-frame history, one camera | 6.1 s | 8.0 s | 12.0 s | 4 |
+
+The first row stays on one machine because the steps are one Parquet file with one row group.
+`iter_batches` decoded on one machine in all three, and the writes used four.
+
+Stages of load-once classes over a sort, without video:
+
+| query | time |
+|---|---:|
+| one stage | 2.7 s |
+| an aggregate above it | 1.6 s |
+| its write | 2.2 s |
+| two stages in a row | 2.8 s |
+| a plain `map_batches` straight after | 1.5 s |
+
+Before this change the stage and its write were refused with an error, and the aggregate waited forever:
+the sort's rows stay on the shuffle workers, which held every core that the stage's actors were waiting
+for. The actors are now placed in the room those workers leave free.

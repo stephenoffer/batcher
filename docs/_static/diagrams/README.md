@@ -226,6 +226,7 @@ These sit on the user-facing pages rather than the architecture deep dives: one 
 | `partitioned_write_modes.svg` | `docs/user-guide/moving-data/writing-data.md` |
 | `pivot_long_wide.svg` | `docs/user-guide/analyze/pivoting.md` |
 | `reader_choice.svg` | `docs/user-guide/moving-data/reading-data.md` |
+| `robot_log_windows.svg` | `docs/user-guide/analyze/domains/robot-learning.md` |
 | `sampling_choice.svg` | `docs/user-guide/transform/rows/sampling.md` |
 | `secret_reference_flow.svg` | `docs/user-guide/trust/secrets.md` |
 | `skew_hot_key_salting.svg` | `docs/user-guide/operate/tuning/skew.md` |

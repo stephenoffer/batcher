@@ -1,4 +1,4 @@
-//! Per-row numeric transforms over a `List` row for `eval/list.rs` (`normalize`, `softmax`,
+//! Per-row numeric transforms over a `List` row for `eval/list/mod.rs` (`normalize`, `softmax`,
 //! `log_softmax`, `arg_sort`, `cum_sum`, `diff`, `entropy`). Most map a `List`/tensor row to a
 //! new list of the same length; `entropy` reduces the row to one number. All cast the child to
 //! `Float64` first. Split out of `list.rs` to keep that file inside its size budget; the null

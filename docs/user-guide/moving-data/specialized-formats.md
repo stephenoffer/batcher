@@ -26,6 +26,7 @@ nothing is fetched until a terminal op runs.
 | `read.documents(path)` | PDF documents, one row per page as `{path, page, text}` | `[pdf]` |
 | `read.point_cloud(path)` | LiDAR point-cloud files in `.pcd`, `.ply`, or raw `.bin`, one row per point | nothing extra |
 | `read.mcap(path)` | MCAP robot and vehicle logs from ROS 2 or ADAS, one row per message | `[robotics]` |
+| `read.lerobot(root)` | LeRobot demonstration datasets, versions 2 and 3, one row per timestep | nothing extra |
 | `read.mdf(path)` | ASAM MDF4 vehicle measurements over CAN/LIN and sensors, one row per sample | `[robotics]` |
 
 ## Databases and warehouses are next door
@@ -317,6 +318,8 @@ lidar = log.filter(bt.col("topic") == "/lidar/top").select("log_time", sweep=bt.
 # recent IMU sample at or before it.
 aligned = lidar.join_asof(imu, on="log_time")
 ```
+
+Pass `decode=True` to read the payloads of one ROS message type as a typed `message` struct. The definition comes from the log itself, so no ROS installation is needed. {doc}`/user-guide/analyze/domains/robot-learning` works through it.
 
 A drive-day directory often contains a recording that was cut short. Pass
 `on_error="skip"` to drop it and keep the rest, then check `corrupt_files()` to see what

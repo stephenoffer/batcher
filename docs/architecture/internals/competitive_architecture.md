@@ -455,8 +455,8 @@ What runs natively (data plane, parallel, per-row-null-tolerant), with the kerne
 | **Linear spectrogram** and spectral descriptors (centroid, rolloff, bandwidth, flatness) | `media/spectral.rs` | rolloff finds the band-limited-then-upsampled recordings nothing else sees |
 | **Mel power spectrogram** (STFT + HTK filterbank) | `media/mel.rs` | matches `torchaudio.transforms.MelSpectrogram` to 1e-6 |
 | **MFCC** (mel → AmplitudeToDB → DCT-II) | `media/mel.rs::mfcc` | matches `torchaudio.transforms.MFCC` to 1e-6 |
-| Vector distances: cosine, dot, L2, **L1, Hamming** | `eval/list.rs`, `list_ops/coerce.rs` | accept `FixedSizeList` (the tensor type), `f32` fast path |
-| Vector reductions: l2_norm, normalize, mean/max pool, argmin/max | `eval/list.rs` | embedding sanity/pooling |
+| Vector distances: cosine, dot, L2, **L1, Hamming** | `eval/list/mod.rs`, `list_ops/coerce.rs` | accept `FixedSizeList` (the tensor type), `f32` fast path |
+| Vector reductions: l2_norm, normalize, mean/max pool, argmin/max | `eval/list/mod.rs` | embedding sanity/pooling |
 | MinHash / SimHash LSH signatures | `eval/str/minhash.rs`, `list_ops/simhash.rs` | fuzzy-dedup / similarity-join blocking |
 | Fuzzy string match: Levenshtein, **Damerau-Levenshtein, Jaro, Jaro-Winkler** | `eval/str/{mod,jaro}.rs` | matches DuckDB; entity resolution |
 | Exact top-k vector retrieval verb | `api/dataset/ml.py::nearest_neighbors` | brute-force, composes the distance kernels |

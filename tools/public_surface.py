@@ -48,6 +48,7 @@ PUBLIC_DUNDERS = frozenset(
 _SUBPACKAGES = (
     "batcher.ml",
     "batcher.graph",
+    "batcher.robotics",
     "batcher.io",
     "batcher.config",
     "batcher.governance",

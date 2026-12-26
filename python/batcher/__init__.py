@@ -75,7 +75,7 @@ __all__ = [*_EXPORTS, "__version__"]
 
 #: The public subpackages a user reaches as ``bt.<name>``, imported lazily on first access so
 #: ``import batcher`` does not pay for the model surface; nothing else makes them resolve.
-_PUBLIC_SUBPACKAGES = ("config", "governance", "graph", "io", "ml")
+_PUBLIC_SUBPACKAGES = ("config", "governance", "graph", "io", "ml", "robotics")
 
 
 def _migration_hint(name: str, surface: list[str]) -> Exception:

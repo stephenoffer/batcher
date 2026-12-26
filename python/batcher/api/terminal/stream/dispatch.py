@@ -15,7 +15,8 @@ to. Preference order:
 3. a top-level pipeline breaker (sort / join / window) over bounded sources streams
    from the out-of-core bucket pipeline in `dist.spill_breakers` — input consumed to
    disk, then the result yielded one bounded bucket at a time;
-4. row-wise operators stacked above a breaker are peeled and re-applied per batch;
+4. operators stacked above a breaker are peeled and re-applied per batch, whether they
+   are row-wise relational ones or Python stages (`python_tail`);
 5. anything else materializes via `_collect` and re-chunks.
 
 A top-level UNION ALL is decomposed *before* any of these (and before the distributed
@@ -28,6 +29,7 @@ instead of hanging.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Iterator
 
 import pyarrow as pa
@@ -39,6 +41,7 @@ from batcher.api.terminal.stream.pipeline import (
     _pushdown,
     _stream_topn,
 )
+from batcher.api.terminal.stream.python_tail import split_python_tail, stream_python_tail
 from batcher.api.terminal.stream.rebatch import _rebatch_exact, _take
 from batcher.api.terminal.stream.static_join import (
     refuse_reason as static_join_refusal,
@@ -103,6 +106,11 @@ def _iter_batches(
         remap_sources,
     )
 
+    # This router again, for a piece of the plan or without the exact batch size.
+    rerun = functools.partial(
+        _iter_batches, distributed=distributed, num_workers=num_workers, transport=transport
+    )
+
     # `batch_size` is an *exact* output-granularity contract ("rebatch the output to
     # this many rows"), which the per-path chunkers below cannot honor: slicing each
     # engine batch/chunk independently flushes a short batch at every boundary (e.g. a
@@ -116,16 +124,7 @@ def _iter_batches(
             from batcher._internal.errors import PlanError
 
             raise PlanError(f"iter_batches(): batch_size must be >= 1, got {batch_size}")
-        raw = _iter_batches(
-            plan,
-            sources,
-            columns,
-            None,
-            distributed=distributed,
-            num_workers=num_workers,
-            transport=transport,
-        )
-        yield from _rebatch_exact(raw, batch_size)
+        yield from _rebatch_exact(rerun(plan, sources, columns), batch_size)
         return
 
     # UNION ALL is decomposed BEFORE the generic distributed-breaker route below, both
@@ -137,14 +136,8 @@ def _iter_batches(
     # holds one branch's one bucket.
     if isinstance(plan, Union) and union_streams_branchwise(plan, sources):
         for branch, sid in union_branch_sources(plan):
-            yield from _iter_batches(
-                remap_sources(branch, -sid),
-                [sources[sid]],
-                branch.available_columns(),
-                None,
-                distributed=distributed,
-                num_workers=num_workers,
-                transport=transport,
+            yield from rerun(
+                remap_sources(branch, -sid), [sources[sid]], branch.available_columns()
             )
         return
 
@@ -163,6 +156,15 @@ def _iter_batches(
                 )
                 for branch, sid in union_branch_sources(plan)
             ]
+        )
+        return
+
+    # A Python stage above a breaker reads the breaker's output as it arrives. Collecting it
+    # first held every decoded frame or embedding of the result on the driver at once.
+    python_tail = split_python_tail(plan) if all(is_bounded(s) for s in sources) else None
+    if python_tail is not None:
+        yield from stream_python_tail(
+            *python_tail, lambda below: rerun(below, sources, below.available_columns())
         )
         return
 
@@ -512,16 +514,7 @@ def _iter_batches(
         below = narrow_to_stage(peeled, below)
         # Recursion terminates: `below` is a strict subtree of `plan` and is neither a
         # `Project` nor a `Filter`, so it cannot re-enter this branch.
-        inner = _iter_batches(
-            below,
-            sources,
-            below.available_columns(),
-            None,
-            distributed=distributed,
-            num_workers=num_workers,
-            transport=transport,
-        )
-        yield from _apply_peeled(peeled, inner)
+        yield from _apply_peeled(peeled, rerun(below, sources, below.available_columns()))
         return
 
     # No streaming path applies → materialize. An unbounded source would never

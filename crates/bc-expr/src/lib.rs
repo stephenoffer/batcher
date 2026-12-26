@@ -1342,6 +1342,15 @@ pub enum SpatialFunc {
     Se3InverseTransformY,
     /// `se3_inverse_transform_z(...)`.
     Se3InverseTransformZ,
+
+    // --- Upright boxes (14 args: cx, cy, cz, length, width, height, yaw, twice) ---
+    /// `box_3d_iou(a..., b...)`: the volume two boxes share over the volume they cover,
+    /// the matching score of 3D detection. Null for a box with no positive extent.
+    #[serde(rename = "box_3d_iou")]
+    Box3dIou,
+    /// `box_3d_iou_bev(a..., b...)`: the same ratio for the footprints seen from above.
+    #[serde(rename = "box_3d_iou_bev")]
+    Box3dIouBev,
 }
 
 impl SpatialFunc {
@@ -1393,6 +1402,9 @@ impl SpatialFunc {
             // A pose and a point.
             Se3TransformX | Se3TransformY | Se3TransformZ | Se3InverseTransformX
             | Se3InverseTransformY | Se3InverseTransformZ => 10,
+
+            // Two boxes.
+            Box3dIou | Box3dIouBev => 14,
         }
     }
 }

@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1680 Python modules across 240 packages and 364 Rust files across 14 crates.
+Covering 1695 Python modules across 241 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -159,7 +159,7 @@ Batcher — a native, JIT-compiling, adaptive data engine.
 
 | module | lines | what it is |
 |---|---|---|
-| `_exports.py` | 1463 | The routing tables behind Batcher's lazy re-export façades — GENERATED, do not edit. |
+| `_exports.py` | 1481 | The routing tables behind Batcher's lazy re-export façades — GENERATED, do not edit. |
 | `_lazy.py` | 136 | PEP 562 lazy re-export façades, shared by every package that is one. |
 
 ### `batcher/api/` — 5 · conductor
@@ -187,7 +187,7 @@ Adaptive (intra-query) execution: stage-boundary re-optimization — package fa�
 | module | lines | what it is |
 |---|---|---|
 | `gating.py` | 657 | Whether to run adaptively, and how far to trust an estimate (control plane, `api`). |
-| `plan_surgery.py` | 100 | Plan-tree traversal and rewriting for the adaptive loop (control plane, `api`). |
+| `plan_surgery.py` | 105 | Plan-tree traversal and rewriting for the adaptive loop (control plane, `api`). |
 | `stage.py` | 92 | Run one stage of the adaptive loop and add what it cost to the query (control plane, `api`). |
 | `staging.py` | 566 | The adaptive stage loop: execute one breaker, re-optimize the rest (control plane, `api`). |
 
@@ -324,7 +324,7 @@ The unified read/write namespace — `bt.read` (readers) and `ds.write` (sinks).
 |---|---|---|
 | `_discovery.py` | 244 | Discoverability machinery shared by the `bt.read` and `ds.write` namespaces. |
 | `_write_opts.py` | 344 | The save-mode and keyword vocabulary `ds.write` accepts, normalized in one place. |
-| `reader.py` | 2439 | The `bt.read` namespace — typed, per-format dataset readers. |
+| `reader.py` | 2484 | The `bt.read` namespace — typed, per-format dataset readers. |
 | `writer.py` | 2952 | The `ds.write` namespace — typed, per-format dataset sinks. |
 
 ### `batcher/api/merge/` — 5 · conductor
@@ -446,11 +446,11 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 753 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1667 | Terminal/materialization operations for `Dataset`. |
-| `distributed_stream.py` | 137 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
+| `core.py` | 1712 | Terminal/materialization operations for `Dataset`. |
+| `distributed_stream.py` | 169 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
 | `event_log.py` | 739 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
-| `map_stream.py` | 209 | Windowed streaming helpers for `map_batches` (UDF) pipelines. |
+| `map_stream.py` | 70 | Folding and typing an already-mapped `map_batches` stream (control plane, `api`). |
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
 | `preview.py` | 198 | Render a small result as a readable table for `Dataset.show`. |
 | `profile.py` | 572 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
@@ -507,9 +507,10 @@ Streaming terminal path for `Dataset.iter_batches` — package façade.
 | module | lines | what it is |
 |---|---|---|
 | `bounded.py` | 180 | The shapes whose bounded-memory streaming driver is a running fold over the stream. |
-| `dispatch.py` | 539 | Streaming-strategy selection for `Dataset.iter_batches` (control plane, `api`). |
+| `dispatch.py` | 532 | Streaming-strategy selection for `Dataset.iter_batches` (control plane, `api`). |
 | `multiplex.py` | 113 | Readiness-based merging of several streams, so an idle one cannot stall the rest. |
-| `pipeline.py` | 266 | How a streaming strategy is *driven*, once `dispatch` has chosen one. |
+| `pipeline.py` | 271 | How a streaming strategy is *driven*, once `dispatch` has chosen one. |
+| `python_tail.py` | 121 | A Python stage above a breaker: run the breaker, then feed the stage its output. |
 | `rebatch.py` | 99 | The exact output-shape contract for `iter_batches`: how many rows, in what chunks. |
 | `session.py` | 246 | The streaming session window — sessions whose end you only learn by waiting. |
 | `static_join.py` | 212 | The stream-static join — enrich a stream from a table that does not move. |
@@ -721,7 +722,7 @@ Preprocessors — sklearn-style fit/transform that reuses Batcher's relational a
 | `persistence.py` | 308 | Saving and restoring a fitted preprocessor — the train/serve parity contract. |
 | `polynomial.py` | 375 | Basis expansion — polynomial/interaction terms, and B-splines. |
 | `power.py` | 445 | The Yeo-Johnson power transform and its few-pass maximum-likelihood fit. |
-| `scalers.py` | 697 | Numeric scalers — fit summary statistics, transform with an `Expr` projection. |
+| `scalers.py` | 896 | Numeric scalers — fit summary statistics, transform with an `Expr` projection. |
 | `text.py` | 276 | Feature assembly and text tokenization. |
 | `text_features.py` | 160 | Surface features from a text column — the numbers a model can use before an embedding. |
 | `transforms.py` | 524 | Distribution-reshaping preprocessors — quantile, power, log, and clipping transforms. |
@@ -998,7 +999,7 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3497 | The distributed executor — the dispatcher. |
+| `executor.py` | 3504 | The distributed executor — the dispatcher. |
 | `flight_aggregate.py` | 968 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
 | `flight_broadcast.py` | 718 | Broadcast (replicated build side) join on the Flight transport — no exchange. |
 | `flight_join.py` | 552 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |
@@ -1028,13 +1029,13 @@ Per-operator distributed executor implementations.
 | `distinct.py` | 197 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
 | `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 234 | Shuffle raw rows by key columns, then run one plan per bucket. |
-| `map.py` | 3572 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
-| `plan_analysis.py` | 661 | Plan-shape analysis for the distributed dispatcher. |
+| `map.py` | 3823 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
+| `plan_analysis.py` | 665 | Plan-shape analysis for the distributed dispatcher. |
 | `scan_read.py` | 705 | Worker-side scan read primitives — how a distributed worker reads its split slice. |
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 154 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
 | `window.py` | 60 | Distributed window functions over a disk Arrow-IPC shuffle. |
-| `write.py` | 836 | Distributed write — parallel data-file writers + one driver-side commit. |
+| `write.py` | 795 | Distributed write — parallel data-file writers + one driver-side commit. |
 
 ### `batcher/dist/executors/aligned/` — 4 · backend
 
@@ -1066,6 +1067,7 @@ Partitioning for the distributed operators — by *source split* and by *key ran
 | `key_bloom.py` | 172 | Pruning a shuffle join's probe side by the keys its build side holds. |
 | `ranges.py` | 641 | Range partitioning: split rows by *value* into globally ordered buckets. |
 | `shard_sizing.py` | 98 | How many shards a distributed write is cut into, which is how many files it leaves. |
+| `shard_stream.py` | 92 | Writing one shard of a distributed write as its rows arrive. |
 | `sort_split.py` | 238 | Where a distributed sort cuts its rows: one decision, used by both shuffle transports. |
 
 ### `batcher/dist/executors/ray_runtime/` — 4 · backend
@@ -1086,7 +1088,7 @@ Ray lifecycle, scheduling envelope, autoscaling, and fault policies for the
 | `reduce.py` | 683 | The shared bucket-reduce driver for every Flight shuffle (join, sort, window). |
 | `reducers.py` | 384 | How finely a shuffle divides its work — on both sides of the exchange. |
 | `scaling.py` | 799 | What the live cluster is, and what of it a query may use. |
-| `scheduling.py` | 819 | The metadata-driven scheduling envelope and placement-group machinery. |
+| `scheduling.py` | 825 | The metadata-driven scheduling envelope and placement-group machinery. |
 | `stage_cpu.py` | 171 | What a shuffle stage cost a Flight worker, over and above its metered sub-plans. |
 | `task_cost.py` | 338 | What a Ray task's process spent, reported beside whatever the task returns. |
 | `trace.py` | 198 | Why this query got the fan-out it got. |
@@ -1132,7 +1134,7 @@ The query-lifetime shuffle fleet and the partitioned intermediate it produces.
 
 | module | lines | what it is |
 |---|---|---|
-| `_fleet.py` | 795 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
+| `_fleet.py` | 800 | A query-lifetime shuffle-actor fleet for the adaptive Flight path. |
 | `auth.py` | 106 | The secret a shuffle fleet's Flight servers demand, decided on the driver. |
 | `endpoint.py` | 294 | How an actor's Flight server binds and how its fetches dial, decided once on the driver. |
 | `eviction.py` | 145 | Free a finished query's shuffle buckets, so a reused fleet does not grow without bound. |
@@ -1241,7 +1243,7 @@ The distributed streaming heterogeneous inference pipeline (the GPU-feeding moat
 
 | module | lines | what it is |
 |---|---|---|
-| `driver.py` | 529 | Build the stage pools of a streaming inference pipeline and run one query through them. |
+| `driver.py` | 533 | Build the stage pools of a streaming inference pipeline and run one query through them. |
 | `recovery.py` | 204 | Keeping a streamed pipeline's stage pools alive: probe, grow, replace, replay. |
 | `schedule.py` | 681 | The overlap loop: stream partitions through N stage pools, morsel by morsel. |
 
@@ -1597,7 +1599,7 @@ Relational Kyber rule families -- rewrites that move or reshape a plan node.
 
 | module | lines | what it is |
 |---|---|---|
-| `windows.py` | 206 | Window rewrites the existing window family leaves: transposition and ranking top-N. |
+| `windows.py` | 234 | Window rewrites the existing window family leaves: transposition and ranking top-N. |
 
 ### `batcher/kyber/rules/streaming/` — 3 · subsystem
 
@@ -1670,7 +1672,7 @@ EXACT-gated metadata shortcuts (façade) — the answers that need no scan.
 | `estimator.py` | 2491 | `StatsEstimator` — propagate `RelStats` (rows + column stats) through a plan. |
 | `group_bound.py` | 87 | An upper bound on a group-by's output from where its keys come from, not what they hold. |
 | `join_columns.py` | 202 | Join column-statistics propagation. |
-| `predicate_bounds.py` | 178 | Tighten a filtered column's bounds to the values its own predicate admits. |
+| `predicate_bounds.py` | 180 | Tighten a filtered column's bounds to the values its own predicate admits. |
 | `skew.py` | 189 | Join-key skew that Kyber already knows — no detection pass, no prior run of the shape. |
 
 ### `batcher/kyber/stats/selectivity/` — 3 · subsystem
@@ -1870,6 +1872,7 @@ Streaming (incremental) aggregation and the bounded-memory operator drivers.
 | `drivers.py` | 651 | Bounded-memory drivers for a top-level operator over a streaming source. |
 | `keyed_state.py` | 451 | Arbitrary keyed state over a stream — the fold behind `transform_with_state`. |
 | `spill.py` | 227 | Cold windows of a streaming aggregate's state, held on disk instead of in memory. |
+| `windows.py` | 240 | Windowed streaming for `map_batches` (UDF) pipelines. |
 
 ### `batcher/core/streaming/folds/` — 3 · subsystem
 
@@ -2115,8 +2118,10 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 
 | module | lines | what it is |
 |---|---|---|
+| `_chunks.py` | 222 | Read an indexed MCAP file chunk by chunk, decoding each chunk in the engine. |
 | `_pushdown.py` | 141 | Translate a pushed predicate into the message-index filters a robot log supports. |
-| `mcap.py` | 372 | MCAP — the container robotics and ADAS logs are recorded in. |
+| `_ros.py` | 86 | Turn recorded ROS payloads into a typed `message` column. |
+| `mcap.py` | 417 | MCAP — the container robotics and ADAS logs are recorded in. |
 | `mdf.py` | 244 | ASAM MDF4 (``.mf4``) — the measurement format vehicle data is logged in. |
 
 ### `batcher/io/formats/saas/` — 2 · neutral IO
@@ -2601,7 +2606,7 @@ The scalar expression algebra.
 | `audio.py` | 900 | The `.audio` expression namespace — lazy, batch-level audio decode. |
 | `constructors.py` | 603 | Module-level expression constructors (the user-facing entry points). |
 | `core.py` | 7247 | The scalar expression base class and its core IR nodes. |
-| `fn_names.py` | 376 | The scalar-function vocabulary — the documented home for `fn` discriminators. |
+| `fn_names.py` | 378 | The scalar-function vocabulary — the documented home for `fn` discriminators. |
 | `func_nodes.py` | 570 | IR node classes built by the accessor namespaces (`.str`/`.dt`/`.list`/…). |
 | `image.py` | 1589 | The `.image` expression namespace — lazy, batch-level image decode. |
 | `node_base.py` | 421 | Declarative base for the scalar `Expr` IR nodes — kills the `to_ir()` boilerplate. |
@@ -2781,6 +2786,9 @@ The rigid-body function family: rotations, poses and coordinate frames.
 | module | lines | what it is |
 |---|---|---|
 | `_build.py` | 88 | The one builder every rigid-body function is written in terms of. |
+| `boxes.py` | 99 | Upright 3D boxes: how much two overlap, and which points fall inside one. |
+| `camera.py` | 103 | The pinhole camera: from a 3D point to the pixel it lands on, and back. |
+| `forms.py` | 171 | Rotations in the forms a policy or an optimizer works in: rotation vectors and 6D. |
 | `frames.py` | 509 | Whole rotations and whole poses, as a set of named columns at once. |
 | `pose.py` | 315 | Applying a whole pose — a rotation and a translation — to a point. |
 | `quaternion.py` | 653 | Reading a rotation, and building one from the other two spellings a log uses. |
@@ -3271,6 +3279,19 @@ The `sem.<name>` transforms registry templates call for what the template DSL ca
 | `relational.py` | 242 | Transforms over relational spellings: joins, writes, sessions, constructors, aggregates. |
 | `writes.py` | 130 | Save-mode intent for a ported write: carry the source engine's mode, or refuse the rewrite. |
 
+### `batcher/robotics/` — ?
+
+Robot and vehicle logs: align sensors, cut training windows, score trajectories.
+
+| module | lines | what it is |
+|---|---|---|
+| `frames.py` | 330 | Camera frames for the steps of a demonstration, decoded from the episode's video files. |
+| `lerobot.py` | 200 | Read a LeRobot dataset, the Hugging Face layout robot demonstrations are published in. |
+| `rollouts.py` | 227 | Rollouts: the targets reinforcement learning trains on, and how an evaluation scored. |
+| `sync.py` | 202 | Putting sensors that sample at different rates onto one clock. |
+| `trajectory.py` | 228 | Scoring a trajectory: how far an estimate is from the truth, and how far it travelled. |
+| `windows.py` | 174 | Training windows over a demonstration: action chunks and observation history. |
+
 ## Rust data plane — `crates/`
 
 Crates in dependency order (dependents first). The `depends on` line is read from each `Cargo.toml`, so it is the real DAG, not a remembered one. Rust line counts exclude the trailing `#[cfg(test)]` module, matching `lint-structure`.
@@ -3294,11 +3315,12 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `flight.rs` | 764 | Flight FFI: the Arrow Flight shuffle transport surface exposed to Python. |
 | `hardware.rs` | 349 | What the engine's own process knows about its hardware and its allocator. |
 | `imported/mod.rs` | 59 | An in-memory relation imported into the engine once, for every query that scans it. |
-| `lib.rs` | 788 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
+| `lib.rs` | 790 | `bc-py` — the PyO3 boundary that assembles the Rust engine into the `batcher._native` extension module. |
 | `normalize/mod.rs` | 669 | Boundary type normalization: the input/output type adaptations the FFI applies so the engine's kernels stay on a small, well-tested set of column types. |
 | `normalize/nested.rs` | 230 | Repairs to how a *sliced* nested column crosses the boundary: a sparse union's children on the way in, a list's offsets on the way out. |
 | `pool.rs` | 182 | The `MemoryPool` FFI surface — Carbonite's reserve-before-allocate primitive. |
 | `process.rs` | 112 | Process-wide singletons the FFI layer shares across calls. |
+| `robotics/mod.rs` | 91 | Robot-log FFI: MCAP chunks to Arrow, and ROS payloads to typed columns. |
 | `route.rs` | 175 | Which executor a plan runs on, and the two different affordability tests behind that. |
 | `shuffle/gather.rs` | 478 | The reducer's gather: how a worker pulls its bucket from every mapper. |
 | `shuffle/mod.rs` | 563 | Shuffle FFI: partitioners and the concurrent reducer gather. |
@@ -3330,7 +3352,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `metrics.rs` | 555 | Per-operator execution metrics — the measure half of the adaptive loop. |
 | `ops/byte_sort.rs` | 715 | Stable sort permutation for a **byte-lexicographic** sort key: `Utf8`, `LargeUtf8`, `Binary`, `LargeBinary` and `FixedSizeBinary`. |
 | `ops/external_sort.rs` | 465 | Out-of-core sort: spill sorted runs and merge them with bounded fan-in. |
-| `ops/joins.rs` | 699 | Join per-batch primitives: equi (`join_batches`) and ASOF (`asof_join_batches`). |
+| `ops/joins.rs` | 685 | Join per-batch primitives: equi (`join_batches`) and ASOF (`asof_join_batches`). |
 | `ops/materialize.rs` | 305 | Concatenating morsels back into one batch — the first step of every pipeline breaker (sort / join / asof / window). |
 | `ops/mixed_spill.rs` | 267 | Bounded out-of-core aggregation for a *mix* of value-list and constant-state aggregates in one `GROUP BY`. |
 | `ops/mod.rs` | 1999 | Per-batch / per-side operator primitives shared by the sequential reference executor (`crate::execute`) and the parallel executor (`crate::par`). |
@@ -3347,7 +3369,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `ops/sample_sort/lowcard.rs` | 197 | Rank-routing for a **single low-cardinality string sort key**. |
 | `ops/sample_sort/mod.rs` | 772 | Single-node parallel full sort by **sample-sort**. |
 | `ops/window_stream.rs` | 687 | Bounded-memory window execution for a partition that does not fit the envelope. |
-| `par.rs` | 3816 | The multi-core executor. |
+| `par.rs` | 3808 | The multi-core executor. |
 | `rusage.rs` | 197 | Reading the operating system's own account of what this process consumed. |
 | `spill_split.rs` | 118 | Re-splitting a grace bucket that did not fit — the shared skew guard. |
 | `stream/breaker.rs` | 640 | The breakers: operators that must see all of their input before they can emit any output. |
@@ -3416,7 +3438,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `gather/fixed.rs` | 283 | Gathering a **fixed-width** column: one output slot per row, at a stride the type fixes. |
 | `gather/mod.rs` | 768 | Column gather (`take`) and multi-array `concat`, with fast paths for variable-length **byte** columns: `Utf8`, `LargeUtf8`, `Binary` and `LargeBinary`. |
 | `gather/spans.rs` | 136 | Copying a sequence of source byte spans into one output buffer, as few copies as possible. |
-| `join/asof.rs` | 603 | ASOF (nearest-match) join: each left row matched to the right row whose `on` key is nearest in a direction within its `by` group. |
+| `join/asof.rs` | 699 | ASOF (nearest-match) join: each left row matched to the right row whose `on` key is nearest in a direction within its `by` group. |
 | `join/build.rs` | 248 | Parallel hash-table build — shard the heads by hash so every core builds at once. |
 | `join/dense.rs` | 487 | Dense direct-map join heads — a perfect hash for a small-range integer build key. |
 | `join/key_bits.rs` | 145 | Exact key-range membership bitmap — the probe pre-filter for a mid-range `Int64` build key. |
@@ -3443,13 +3465,14 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `window/fill.rs` | 53 | `forward_fill` / `backward_fill` — carry the nearest non-null value along an ordered partition. |
 | `window/frame/bounds.rs` | 439 | Which rows a window frame covers — the geometry, with no arithmetic over them. |
 | `window/frame/mod.rs` | 749 | Explicit window frames — the sliding aggregates computed over them. |
-| `window/mod.rs` | 1742 | Window functions — partition, order, and append one column per function. |
+| `window/mod.rs` | 1757 | Window functions — partition, order, and append one column per function. |
 | `window/packed_order.rs` | 225 | Window ordering for a key tuple narrow enough to pack into one `u64`. |
-| `window/parallel.rs` | 386 | Bucket-parallel window execution: hash-partition rows by the PARTITION BY keys so every window partition lands wholly inside one bucket, run the serial window kernel ([`crate::window::window_serial`]) on each bucket across rayon cores, and scatter each function's output column back to original row order. |
+| `window/parallel.rs` | 399 | Bucket-parallel window execution: hash-partition rows by the PARTITION BY keys so every window partition lands wholly inside one bucket, run the serial window kernel ([`crate::window::window_serial`]) on each bucket across rayon cores, and scatter each function's output column back to original row order. |
 | `window/partition_agg.rs` | 352 | Whole-partition window aggregates (`SUM`/`AVG`/`MIN`/`MAX`/`COUNT` with no ORDER BY and no frame): one value per partition, broadcast to every row of that… |
 | `window/qcut.rs` | 134 | `qcut`: bin every row by the quantiles of its own partition (pandas `qcut`). |
 | `window/running_par.rs` | 163 | Parallel prefix scan for *running* (frameless, ordered) window aggregates. |
 | `window/series.rs` | 413 | Series kernels over an ordered partition: EWM statistics, interpolation, run ids. |
+| `window/shift.rs` | 57 | `lag`/`lead` over numbers, written straight into place. |
 | `window/topk.rs` | 196 | `row_number() OVER (PARTITION BY … ORDER BY …) <= k` without ordering the partitions. |
 
 ### `bc-codegen`
@@ -3518,17 +3541,18 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/hash/compat.rs` | 393 | Engine-compatible digests for `Expr::Hash` — Spark's `hash`, Iceberg's bucket hash, and Daft's default XXH3. |
 | `eval/hash/mod.rs` | 232 | `Expr::Hash` — a deterministic, typed 64-bit row hash. |
 | `eval/in_list.rs` | 408 | `x IN (lit, lit, …)` — hash-set membership. |
-| `eval/list.rs` | 794 | List/struct evaluation for `Expr::List`/`ListGet`/`ListContains`/`StructField` (split out of `lib.rs`). |
+| `eval/list/array.rs` | 101 | The array constructor, `[e0, e1, …]`: one list per row out of one column per element. |
+| `eval/list/mod.rs` | 744 | List/struct evaluation for `Expr::List`/`ListGet`/`ListContains`/`StructField` (split out of `lib.rs`). |
 | `eval/list_ops/coerce.rs` | 191 | Input coercion and the numeric inner loop shared by the vector-distance kernels. |
 | `eval/list_ops/gather.rs` | 175 | `list.gather` — reorder or select from a list by a second list of indices. |
 | `eval/list_ops/jaccard_str.rs` | 126 | `list.jaccard` over string element types, and the non-zero-set Jaccard of two vectors. |
 | `eval/list_ops/lcs.rs` | 173 | `list.lcs_length` — the longest common subsequence length of two lists. |
 | `eval/list_ops/list_hof.rs` | 184 | Higher-order list ops for `Expr::ListTransform` / `Expr::ListFilter` (the `.list.transform` / `.list.filter` accessors). |
-| `eval/list_ops/list_reduce.rs` | 428 | Per-row numeric transforms over a `List` row for `eval/list.rs` (`normalize`, `softmax`, `log_softmax`, `arg_sort`, `cum_sum`, `diff`, `entropy`). |
+| `eval/list_ops/list_reduce.rs` | 428 | Per-row numeric transforms over a `List` row for `eval/list/mod.rs` (`normalize`, `softmax`, `log_softmax`, `arg_sort`, `cum_sum`, `diff`, `entropy`). |
 | `eval/list_ops/list_reshape.rs` | 62 | Reshaping `List`-column operations that change nesting depth — currently `flatten` (`List<List<T>>` → `List<T>`). |
 | `eval/list_ops/list_set.rs` | 196 | Set operations between two `List` columns for `Expr::ListSet` (`array_intersect`/`array_except`/`array_union`). |
 | `eval/list_ops/list_zip.rs` | 143 | Element-wise arithmetic between two numeric `List` columns for `Expr::ListZip` (`list_add`/`list_subtract`/`list_multiply`) — the embedding-math primitive. |
-| `eval/list_ops/mod.rs` | 28 | Extended `List`-column operations beyond the per-row reductions in `eval/list.rs`: set operations between two lists (`intersect`/`except`/`union`) and the higher-order `transform`/`filter` over an element sub-expression, and the SimHash LSH signature of an embedding, and the input coercion plus numeric inner loop the vector-distance kernels share. |
+| `eval/list_ops/mod.rs` | 28 | Extended `List`-column operations beyond the per-row reductions in `eval/list/mod.rs`: set operations between two lists (`intersect`/`except`/`union`) and the higher-order `transform`/`filter` over an element sub-expression, and the SimHash LSH signature of an embedding, and the input coercion plus numeric inner loop the vector-distance kernels share. |
 | `eval/list_ops/multiset.rs` | 142 | `list.multiset_overlap` — the clipped multiset intersection size of two lists. |
 | `eval/list_ops/simhash.rs` | 135 | `simhash`: a random-hyperplane LSH signature of an embedding → `List<Int64>` of bits. |
 | `eval/map.rs` | 270 | Map-column evaluation for `Expr::Map` (`map_keys`/`map_values`/`element_at`). |
@@ -3564,7 +3588,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/seq/quality.rs` | 117 | FASTQ quality-string decoding — Phred scores, mean quality, and expected errors. |
 | `eval/seq/thermo.rs` | 118 | Duplex melting temperature — the nearest-neighbour thermodynamic model. |
 | `eval/seq/translate.rs` | 91 | Codon translation — DNA/RNA to protein, NCBI genetic code table 1 (the standard code). |
-| `eval/spatial/apply.rs` | 189 | One row of a rigid-body function: numbers in, one number out. |
+| `eval/spatial/apply.rs` | 204 | One row of a rigid-body function: numbers in, one number out. |
 | `eval/spatial/mod.rs` | 162 | Evaluation of the `Expr::Spatial` variant — the array-level half of rigid-body support. |
 | `eval/str/ascii/mod.rs` | 112 | Whole-column string kernels for the case where every byte a column holds is ASCII. |
 | `eval/str/case.rs` | 272 | Case conversion for `StrFunc::ToCase`, and the SQuAD normalization every text metric runs first. |
@@ -3600,7 +3624,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/temporal/shift.rs` | 112 | Per-row calendar shifts: `BinaryOp::AddMonths` and `BinaryOp::AddDays`. |
 | `eval/temporal/text.rs` | 280 | Text ↔ instant: `strftime` renders one, `strptime` reads one back. |
 | `eval/temporal/timezone.rs` | 327 | Time zones: `convert_timezone`, `replace_timezone`, and the local-time helpers the calendar kernels use on a tz-aware column. |
-| `lib.rs` | 2946 | `bc-expr` — scalar expression IR and its evaluation. |
+| `lib.rs` | 2958 | `bc-expr` — scalar expression IR and its evaluation. |
 | `select.rs` | 430 | Short-circuiting evaluation of a conjunctive filter predicate into a keep mask. |
 | `subset.rs` | 186 | Evaluating an expression over a *subset* of a batch's rows, and putting the answer back where it came from. |
 | `supertype.rs` | 207 | The common-supertype lattice over Arrow types — one answer for every tier. |
@@ -3687,12 +3711,16 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `bloom.rs` | 167 | Bloom-filter pruning: skip a row group whose bloom proves an equality cannot match. |
 | `footer_stats.rs` | 594 | Aggregate Parquet footer statistics across many files, natively. |
 | `late.rs` | 588 | Late materialization: decode a row group's predicate columns first, evaluate the caller's own filter on them, and decode every other column only for the rows… |
-| `lib.rs` | 800 | Native Rust format readers (Parquet over object storage; Avro OCF to Arrow). |
+| `lib.rs` | 783 | Native Rust format readers (Parquet over object storage; Avro OCF to Arrow). |
 | `mapped.rs` | 213 | Serve a local Parquet file's column chunks straight out of a shared memory map. |
 | `page_index.rs` | 302 | Page-level pruning: turn a pushed predicate into a `RowSelection` over one row group. |
 | `predicate.rs` | 377 | Row-group pruning from a pushed predicate's zone maps (footer statistics). |
 | `projection.rs` | 109 | Build a Parquet [`ProjectionMask`] that selects **exactly** the requested columns, and put a decoded batch's columns back in the order they were requested. |
-| `row_filter.rs` | 536 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
+| `robotics/mcap.rs` | 284 | One MCAP chunk in, one `RecordBatch` of its messages out. |
+| `robotics/mod.rs` | 37 | Native decode of robot logs: MCAP chunks, and the ROS messages inside them. |
+| `robotics/msgdef.rs` | 294 | ROS message definitions, compiled to the column layout they decode into. |
+| `robotics/ros.rs` | 455 | A column of encoded ROS messages in, one typed column per message field out. |
+| `row_filter.rs` | 554 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
 | `row_groups.rs` | 337 | Reading a Parquet relation one row group at a time, for a caller that schedules the row groups itself. |
 | `split_read/block_cache.rs` | 334 | A process-wide cache of remote object bytes, kept in fixed-size blocks: the warm path. |
 | `split_read/mod.rs` | 405 | Split an oversized object-store read into several concurrent range GETs. |
@@ -3758,8 +3786,9 @@ Resolving a secret *reference* to secret material, on the machine that needs it.
 
 | file | lines | what it is |
 |---|---|---|
+| `boxes.rs` | 126 | Upright 3D boxes and how much two of them overlap. |
 | `euler_seq.rs` | 161 | Euler angles in any of the twelve axis sequences, intrinsic or extrinsic. |
-| `lib.rs` | 60 | `bc-spatial` — rigid-body motion in three dimensions: rotations, poses, frames. |
+| `lib.rs` | 62 | `bc-spatial` — rigid-body motion in three dimensions: rotations, poses, frames. |
 | `quat.rs` | 371 | Rotations as quaternions, and the conversions into and out of the other two spellings a log is likely to use. |
 | `repair.rs` | 123 | The rotation nearest to a matrix that has drifted from being one. |
 | `rigid.rs` | 75 | A pose — where a frame is, and which way it is facing — and the transforms between frames that poses define. |

@@ -93,6 +93,7 @@ These read n-dimensional arrays and the recording formats robots and vehicles wr
    Reader.numpy
    Reader.hdf5
    Reader.zarr
+   Reader.lerobot
    Reader.mcap
    Reader.mdf
    Reader.point_cloud

@@ -17,12 +17,14 @@ and scheduling never changes a result:
 from __future__ import annotations
 
 import contextlib
+import math
 import threading
 from unittest.mock import patch
 
 import pyarrow as pa
 import pytest
 
+import batcher as bt
 from batcher.core.udf import apply as udf_apply
 from batcher.dist.executors import map as mapmod
 from batcher.plan.logical import MapBatches, Scan
@@ -169,8 +171,11 @@ class _Submitted:
         self.threads.append(workers)
 
 
-def _submit(learned: float) -> _Submitted:
-    """Launch eight 2M-row UDF tasks, planned at four cores each, on a 32-core fleet."""
+def _submit(learned: float, cap: float = math.inf) -> _Submitted:
+    """Launch eight 2M-row UDF tasks, planned at four cores each, on a 32-core fleet.
+
+    `cap` is the largest reservation that fits beside a shuffle fleet.
+    """
     partitions = [{"splits": [_Split(2_000_000)], "projection": None, "predicate": None}] * 8
     plan, tasks = _map_plan(), _Submitted()
     with (
@@ -178,6 +183,9 @@ def _submit(learned: float) -> _Submitted:
         patch.object(mapmod, "_placeable_node_cores", lambda: _NODE_CORES),
         patch.object(mapmod, "_learned_weight_factor", lambda *a: learned),
         patch.object(mapmod, "_placeable_scheduling", lambda _cpus: contextlib.nullcontext({})),
+        patch.object(
+            mapmod, "_shared_beside_a_fleet", lambda shares: [min(s, cap) for s in shares]
+        ),
         patch.object(mapmod, "_map_scheduling_options", lambda *a: {}),
         patch.object(mapmod, "_shared_arg", lambda plan: plan),
         patch.object(mapmod, "_map_udf_task", tasks),
@@ -202,6 +210,14 @@ def test_an_idle_udf_reserves_fewer_cores_and_keeps_its_threads() -> None:
     assert cold.reserved == [4.0] * 8
     assert learned.reserved == [1.0] * 8
     assert learned.threads == cold.threads == [4] * 8
+
+
+def test_beside_a_fleet_it_is_the_reserved_cores_that_must_fit() -> None:
+    """An idle UDF's reservation already fits, so its threads are not cut to make room."""
+    busy, idle = _submit(1.0, cap=2.0), _submit(0.25, cap=2.0)
+
+    assert (busy.reserved, busy.threads) == ([2.0] * 8, [2] * 8)
+    assert (idle.reserved, idle.threads) == ([1.0] * 8, [4] * 8)
 
 
 def test_a_udf_s_measured_cpu_use_does_not_change_how_many_tasks_run() -> None:
@@ -326,7 +342,7 @@ def test_a_failed_lease_is_retired_rather_than_parked() -> None:
 
 def _window_sizes(batches, target_rows):
     """Run `stream_windowed` over `batches`, returning (rows, bytes) per window and the rows."""
-    from batcher.api.terminal.map_stream import stream_windowed
+    from batcher.core.streaming.windows import stream_windowed
     from batcher.io.source import InMemorySource
 
     windows: list[tuple[int, int]] = []
@@ -353,7 +369,7 @@ def test_a_wide_row_window_flushes_on_bytes_not_rows() -> None:
     and the multimodal scan is the shape whose consumer reached for `iter_batches` *because*
     the data does not fit. Measured before this bound existed: one window, 2,100 MB resident.
     """
-    from batcher.api.terminal.map_stream import _WINDOW_BYTES
+    from batcher.core.streaming.windows import _WINDOW_BYTES
 
     wide = [_batch(2_000, 8 << 10) for _ in range(24)]  # ~16 MB per batch, ~390 MB total
 
@@ -389,3 +405,100 @@ def test_windowing_preserves_every_row_in_order() -> None:
 
     expected = [v for b in batches for v in b.column("i").to_pylist()]
     assert [v for b in out for v in b.column("i").to_pylist()] == expected
+
+
+def _amplifying_windows(rows: int, **options) -> tuple[list[int], list[int]]:
+    """Stream `rows` narrow rows through a stage that makes each a megabyte.
+
+    Returns the rows each window of the stage was handed, and every key that came out.
+    """
+    windows: list[int] = []
+
+    def enlarge(batch: pa.RecordBatch) -> pa.RecordBatch:
+        windows.append(batch.num_rows)
+        blob = pa.array([b"x" * (1 << 20)] * batch.num_rows, type=pa.binary())
+        return pa.record_batch({"i": batch.column("i"), "blob": blob})
+
+    ds = bt.from_arrow(pa.table({"i": list(range(rows))}))
+    ds = ds.map_batches(enlarge, output_columns=["i", "blob"], num_workers=1, **options)
+    keys = [i for b in ds.iter_batches() for i in b.column("i").to_pylist()]
+    return windows, keys
+
+
+def test_a_window_is_bounded_by_the_output_it_becomes() -> None:
+    """A decode turns a path into pixels, so its input never reaches a row or byte budget.
+
+    Before this bound one window took the whole input: the first 32 steps of a small robot
+    dataset held every decoded frame of it, 5 GB, and a larger one ran out of memory.
+    """
+    from batcher.core.streaming.windows import _FIRST_WINDOW_ROWS, _WINDOW_OUTPUT_BYTES
+
+    windows, keys = _amplifying_windows(1_500)
+
+    assert keys == list(range(1_500))
+    assert windows[0] <= _FIRST_WINDOW_ROWS
+    assert max(windows) <= _WINDOW_OUTPUT_BYTES >> 20
+
+
+def test_a_stated_batch_size_is_still_what_the_stage_is_handed() -> None:
+    """The bound cuts windows between calls, never inside one the caller sized."""
+    windows, keys = _amplifying_windows(1_500, batch_size=100)
+    assert keys == list(range(1_500))
+    assert set(windows) == {100}
+
+
+def test_the_output_bound_shrinks_at_once_and_grows_by_steps() -> None:
+    """Rows can turn heavy partway, so growth is stepped; shrinking cannot wait."""
+    from batcher.core.streaming.windows import (
+        _FIRST_WINDOW_ROWS,
+        _WINDOW_GROWTH,
+        _WINDOW_OUTPUT_BYTES,
+        OutputBound,
+    )
+
+    bound = OutputBound()
+    bound.observe(bound.rows, [])  # every row filtered away: nothing learned about its weight
+    assert bound.rows == _FIRST_WINDOW_ROWS * _WINDOW_GROWTH
+    bound.observe(4, [_batch(4, 1 << 20)])
+    assert bound.rows <= _WINDOW_OUTPUT_BYTES >> 20
+    fixed = OutputBound(call_rows=1_000)
+    fixed.observe(4, [_batch(4, 1 << 20)])
+    assert fixed.rows == 1_000, "a window never holds less than one call per worker"
+
+
+def test_a_stage_that_returns_its_input_is_not_charged_for_it_again():
+    """Each output slice was charged for its whole parent, which pinned the window at 512 rows."""
+    import pyarrow as pa
+
+    from batcher.core.streaming.windows import OutputBound
+
+    parent = pa.record_batch({"i": pa.array(range(2_000_000))})
+    bound = OutputBound(32)
+    for _ in range(5):
+        taken = parent.slice(0, bound.rows)
+        bound.observe(taken.num_rows, [taken.slice(o, 32) for o in range(0, taken.num_rows, 32)])
+    assert bound.rows == 32 * 8**5
+
+
+@pytest.mark.parametrize(
+    ("fleet", "free", "shares", "expected"),
+    [
+        (True, [6.0], [3.9, 3.9, 3.9], [1.95, 1.95, 1.95]),
+        (True, [12.0], [3.9, 3.9, 3.9], [3.9, 3.9, 3.9]),
+        (True, [4.0, 4.0], [4.0, 4.0], [4.0, 4.0]),
+        (True, [16.0], [8.0] + [0.5] * 16, [8.0] + [0.5] * 16),
+        (True, [2.0], [4.0, 0.5, 4.0, 4.0], [1.0, 0.5, 1.0, 1.0]),
+        (False, [6.0], [3.9, 3.9, 3.9], [3.9, 3.9, 3.9]),
+    ],
+    ids=["shrinks", "fits", "fits_over_nodes", "skewed_fits", "never_below_a_core", "no_fleet"],
+)
+def test_tasks_run_together_on_the_cores_a_fleet_leaves(monkeypatch, fleet, free, shares, expected):
+    """Three tasks of 3.9 cores ran one at a time in the six a fleet had left."""
+    monkeypatch.setattr(
+        "batcher.dist.fleet.held_placement_group", lambda: object() if fleet else None
+    )
+    monkeypatch.setattr(
+        "ray._private.state.available_resources_per_node",
+        lambda: {str(i): {"CPU": cores} for i, cores in enumerate(free)},
+    )
+    assert mapmod._shared_beside_a_fleet(shares) == expected

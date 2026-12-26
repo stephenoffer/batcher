@@ -113,6 +113,7 @@ def _mixed() -> bt.Dataset:
             "t": ["a red cat", "a dog", "cat dog", "red dog dog", "cat", "big red cat"] * 2,
             "lst": [["p"], ["q", "p"], [], ["r"], ["p", "r"], ["q"]] * 2,
             "ts": [base + dt.timedelta(hours=13 * i) for i in range(12)],
+            "vec": [[0.1 * i, 5.0 - i] for i in range(12)],
         }
     )
 
@@ -200,6 +201,7 @@ def _preprocessor_factories() -> dict[str, object]:
         "Tokenizer": lambda: pp.Tokenizer("t", str.split),
         "TruncatedSVD": lambda: pp.TruncatedSVD(["a", "b", "s"], n_components=2),
         "VarianceThreshold": lambda: pp.VarianceThreshold(["a", "b", "s"], threshold=0.5),
+        "VectorScaler": lambda: pp.VectorScaler("vec", method="quantile"),
         "WOEEncoder": lambda: pp.WOEEncoder("c", "y"),
     }
 

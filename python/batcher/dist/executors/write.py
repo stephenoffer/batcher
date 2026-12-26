@@ -39,6 +39,7 @@ from batcher.dist.executors.partition_io.shard_sizing import (
     shard_bytes,
     shards_within,
 )
+from batcher.dist.executors.partition_io.shard_stream import shard_streams, stream_shard
 from batcher.io.base._layout import FileLayout, ShardRecord, names_files_by_shard
 from batcher.io.manifest import WriteManifest, WrittenFile
 from batcher.io.source import Source
@@ -694,7 +695,7 @@ def _write_plan_shard(
     sink = SINKS.get(fmt)(**(sink_kwargs or {}))
     if not hasattr(sink, "write_stream_shard"):
         return _write_table_shard(sink, nat, map_ir, partition, engine_config, path, idx)
-    if partition_by or (layout is not None and (layout.num_files or 1) > 1):
+    if not shard_streams(sink, partition_by, layout):
         batches = read_partition_descriptor(partition)
         out = nat.execute_plan(map_ir, [batches], engine_config) if batches else []
         if not out or sum(b.num_rows for b in out) == 0:
@@ -710,32 +711,7 @@ def _write_plan_shard(
         )
 
     mapped = _map_stream(nat, map_ir, iter_partition_descriptor(partition), engine_config)
-    first = next(mapped, None)
-    if first is None:
-        # No rows at all. The driver writes one empty file centrally for the whole write
-        # (it is the only party that knows *every* shard was empty), so a shard that
-        # writes its own here would leave an extra empty part beside the real ones.
-        return []
-    from itertools import chain
-
-    stream = chain([first], mapped)
-    cap = _stream_rows_per_file(first, layout)
-    if cap is None:
-        # One file per shard, named exactly as the materializing path named it, so a
-        # `resume` re-run and a reader's glob both see the same layout as before.
-        return [
-            sink.write_stream_shard(
-                stream, path, file_index=idx, schema=first.schema, resume=resume
-            )
-        ]
-    return sink.write_stream_parts(
-        stream,
-        path,
-        max_rows_per_file=cap,
-        schema=first.schema,
-        file_index=idx,
-        resume=resume,
-    )
+    return stream_shard(sink, mapped, path, idx, layout, resume)[0]
 
 
 def _write_table_shard(
@@ -817,20 +793,3 @@ def _map_stream(nat: Any, map_ir: str, batches: Any, engine_config: str) -> Any:
             chunk, size = [], 0
     if chunk:
         yield from nat.execute_plan(map_ir, [chunk], engine_config)
-
-
-def _stream_rows_per_file(first: pa.RecordBatch, layout: FileLayout | None) -> int | None:
-    """The row cap a streaming shard rolls files over at, or None for one file per shard.
-
-    `target_bytes_per_file` is resolved against the *first batch's* bytes-per-row rather
-    than the shard's, because a streaming shard never holds its own total. Both are
-    estimates of the same ratio, and a batch of 16,384 rows is a large enough sample of it
-    that the resulting files land near the target.
-    """
-    if layout is None or layout.is_default:
-        return None
-    if layout.max_rows_per_file is not None:
-        return layout.max_rows_per_file
-    if layout.target_bytes_per_file is not None and (width := logical_bytes(first)) > 0:
-        return max(1, first.num_rows * layout.target_bytes_per_file // width)
-    return None

@@ -60,7 +60,7 @@ The following table lists the pages in this section with the number of names eac
 |---|---|---|---|---|---|---|
 | {doc}`dataset` | 117 | 12 | 20 | 62 | 7 | 16 |
 | {doc}`expressions` | 179 | 83 | 2 | 20 | 17 | 57 |
-| {doc}`io` | 96 | 19 | 11 | 33 | 21 | 12 |
+| {doc}`io` | 96 | 19 | 11 | 34 | 20 | 12 |
 | {doc}`udfs-ai-multimodal` | 46 | 11 | 8 | 15 | 9 | 3 |
 | {doc}`execution-context` | 92 | 0 | 15 | 3 | 2 | 72 |
 

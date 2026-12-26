@@ -32,9 +32,9 @@ with it. Its own docstring recorded the gap without seeing it: the aliases must 
 A rule required to be semantics-preserving was changing the result.
 
 **Fixed** in `kyber/rules/relational/windows.py`: the swapped pair is wrapped in a `Project`
-restoring the original column order. That costs the rule nothing, because
-`collapse_adjacent_windows` matches a `Window` over a `Window` and the pair is still directly
-stacked beneath the projection.
+restoring the original column order. With three or more windows that projection came between the
+ones being brought together, so the rule now sinks a window past the whole run under one
+projection, which `test_windows_that_share_a_spec_run_as_one` holds.
 
 The values are right in every case; only the order differs. That is precisely why nothing
 caught it: `assert_same` compares names as a set, `to_pydict()` comparisons are keyed by
@@ -54,6 +54,7 @@ import pyarrow as pa
 import pytest
 
 import batcher as bt
+from _harness import assert_same
 
 pytestmark = pytest.mark.differential
 
@@ -157,3 +158,28 @@ def test_the_order_holds_on_every_execution_path(run):
     """
     ds = bt.from_arrow(_T).with_columns(a=_rank(), b=_group_sum())
     assert run(ds).column_names == ["g", "v", "a", "b"]
+
+
+@pytest.mark.parametrize("specs", ["AAB", "BAA", "ABA", "BABA", "ABBA", "ABAB"])
+def test_windows_that_share_a_spec_run_as_one(duck, specs):
+    """However the specs are interleaved, two specs are two passes over the data.
+
+    Reordering a pair used to leave a projection between the windows it had just brought
+    together, so three functions over two specs ordered the relation three times.
+    """
+    table = pa.table({"g": [0, 1, 0, 1, 0], "t": [5, 4, 3, 2, 1], "v": [1, 2, None, 4, 5]})
+    duck.register("w", table)
+    over = {"A": {"partition_by": ["g"], "order_by": "t"}, "B": {"partition_by": ["g"]}}
+    columns, sql = {}, []
+    for i, spec in enumerate(specs):
+        if spec == "A":
+            columns[f"c{i}"] = bt.col("v").shift(-i - 1).over(**over["A"])
+            sql.append(f"lead(v, {i + 1}) OVER (PARTITION BY g ORDER BY t) AS c{i}")
+        else:
+            columns[f"c{i}"] = (bt.col("v") + i).sum().over(**over["B"])
+            sql.append(f"sum(v + {i}) OVER (PARTITION BY g) AS c{i}")
+    ds = bt.from_arrow(table).with_columns(**columns)
+    assert ds.explain().count("window  [") == 2
+    out = ds.collect()
+    assert out.column_names == ["g", "t", "v", *columns]
+    assert_same(out, duck.sql(f"SELECT *, {', '.join(sql)} FROM w"))

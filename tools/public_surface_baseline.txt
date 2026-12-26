@@ -1851,6 +1851,10 @@ batcher.ml.TweedieRegressor.predict
 batcher.ml.VarianceThreshold
 batcher.ml.VarianceThreshold.fit
 batcher.ml.VarianceThreshold.transform
+batcher.ml.VectorScaler
+batcher.ml.VectorScaler.fit
+batcher.ml.VectorScaler.inverse_transform
+batcher.ml.VectorScaler.transform
 batcher.ml.WOEEncoder
 batcher.ml.WOEEncoder.fit
 batcher.ml.WOEEncoder.transform
@@ -2092,6 +2096,10 @@ batcher.ml.preprocessors.TruncatedSVD.transform
 batcher.ml.preprocessors.VarianceThreshold
 batcher.ml.preprocessors.VarianceThreshold.fit
 batcher.ml.preprocessors.VarianceThreshold.transform
+batcher.ml.preprocessors.VectorScaler
+batcher.ml.preprocessors.VectorScaler.fit
+batcher.ml.preprocessors.VectorScaler.inverse_transform
+batcher.ml.preprocessors.VectorScaler.transform
 batcher.ml.preprocessors.WOEEncoder
 batcher.ml.preprocessors.WOEEncoder.fit
 batcher.ml.preprocessors.WOEEncoder.transform
@@ -2131,6 +2139,17 @@ batcher.ml.usable_length
 batcher.ml.validation_curve
 batcher.ml.vector_search
 batcher.ml.vllm_engine
+batcher.robotics.absolute_trajectory_error
+batcher.robotics.action_chunks
+batcher.robotics.advantages
+batcher.robotics.decode_frames
+batcher.robotics.delta_windows
+batcher.robotics.discounted_returns
+batcher.robotics.interpolate_poses
+batcher.robotics.path_length
+batcher.robotics.relative_pose_error
+batcher.robotics.success_rate
+batcher.robotics.synchronize
 bt.AccessDeniedError
 bt.AggExpr
 bt.BackendError
@@ -2269,6 +2288,9 @@ bt.bool_and
 bt.bool_or
 bt.boolean
 bt.bowley_skew
+bt.box_3d_contains
+bt.box_3d_iou
+bt.box_3d_iou_bev
 bt.boxed_answer_rate
 bt.brevity_penalty
 bt.brier_score
@@ -2277,6 +2299,8 @@ bt.business_day_count
 bt.by_dtype
 bt.cache_stats
 bt.call_function
+bt.camera_project
+bt.camera_unproject
 bt.cancel_query
 bt.char_length_quantile
 bt.char_length_range
@@ -2579,6 +2603,7 @@ bt.quat_from_euler_w
 bt.quat_from_euler_x
 bt.quat_from_euler_y
 bt.quat_from_euler_z
+bt.quat_from_rot6d
 bt.quat_from_rotmat_nearest
 bt.quat_from_rotmat_nearest_w
 bt.quat_from_rotmat_nearest_x
@@ -2588,6 +2613,7 @@ bt.quat_from_rotmat_w
 bt.quat_from_rotmat_x
 bt.quat_from_rotmat_y
 bt.quat_from_rotmat_z
+bt.quat_from_rotvec
 bt.quat_inverse
 bt.quat_inverse_rotate_x
 bt.quat_inverse_rotate_y
@@ -2622,6 +2648,8 @@ bt.quat_to_euler_seq_second
 bt.quat_to_euler_seq_third
 bt.quat_to_pitch
 bt.quat_to_roll
+bt.quat_to_rot6d
+bt.quat_to_rotvec
 bt.quat_to_yaw
 bt.query_history
 bt.question_rate
@@ -2664,6 +2692,7 @@ bt.read.json
 bt.read.kafka
 bt.read.kinesis
 bt.read.lance
+bt.read.lerobot
 bt.read.logs
 bt.read.mcap
 bt.read.mdf

@@ -22,7 +22,9 @@ enriched = embedded.join(metadata, on="doc_id").group_by("topic").agg(n=bt.col("
 enriched.collect(distributed=True)
 ```
 
-The staging needs a scratch directory every node can reach. On a cluster with no shared mount, point `memory.spill_dir` at a shared filesystem. Without one, Batcher raises rather than writing files a worker cannot open.
+A UDF *above* a breaker, such as `ds.sort("ts").map_batches(fn)`, is staged the other way round. The breaker runs first, and the function then runs over its result. The result of a sort, a window, a `distinct` or a `group_by` stays on the workers. A `limit`, a `union`, or a plan with several breakers below the function passes its result through the driver. When the breaker is a sort, the rows come back in sorted order.
+
+The first form's staging needs a scratch directory every node can reach. On a cluster with no shared mount, point `memory.spill_dir` at a shared filesystem. Without one, Batcher raises rather than writing files a worker cannot open.
 
 ## Requesting a GPU the cluster does not have
 

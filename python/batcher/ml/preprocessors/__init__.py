@@ -64,6 +64,7 @@ from batcher.ml.preprocessors.scalers import (
     Normalizer,
     RobustScaler,
     StandardScaler,
+    VectorScaler,
 )
 from batcher.ml.preprocessors.selection import (
     RFE,
@@ -155,6 +156,7 @@ __all__ = [
     "Tokenizer",
     "TruncatedSVD",
     "VarianceThreshold",
+    "VectorScaler",
     "WOEEncoder",
     "feature_importances",
     "from_dict",

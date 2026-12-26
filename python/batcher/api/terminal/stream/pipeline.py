@@ -177,8 +177,12 @@ def _iter_streaming(
         # a serial and an all-cores read→map→write. The window holds ~one morsel per
         # worker so the pool fills, and bounds driver memory to that window (+ its
         # output) — never the whole input.
-        from batcher.api.terminal.map_stream import max_map_workers, stream_windowed
         from batcher.config import active_config
+        from batcher.core.streaming.windows import (
+            max_map_workers,
+            output_bound_for,
+            stream_windowed,
+        )
 
         # The row target is a *cap*, not the operating point: `stream_windowed` also flushes on
         # a byte budget, and for ordinary (narrow) rows that is what binds. Sized so a window
@@ -209,6 +213,7 @@ def _iter_streaming(
                 batch_size,
                 projection=_pushdown(plan),
                 latency_seconds=_window_latency(source),
+                output_bound=output_bound_for(resident),
             )
         finally:
             # `prebuild_factories` made this generator the models' owner, and `teardown_udf`
@@ -239,8 +244,8 @@ def _iter_streaming(
         # mirrored the same way in `core.stats`), so it runs one batch per call until then,
         # and a consumer that stops early reads only what it took. An unbounded source keeps
         # the per-batch loop below, so its rows are not held back.
-        from batcher.api.terminal.map_stream import stream_windowed
         from batcher.config import active_config
+        from batcher.core.streaming.windows import stream_windowed
 
         yield from stream_windowed(
             source,

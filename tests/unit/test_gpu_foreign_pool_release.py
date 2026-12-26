@@ -149,3 +149,79 @@ def test_a_pool_that_fits_leaves_the_shuffle_fleet_warm(monkeypatch):
     monkeypatch.setattr(M, "_free_actor_slots", lambda *_a: 2)
 
     assert M._room_for_actors(object(), ("mine",), {}, {"num_cpus": 2.0}, want=2, have=0) == 2
+
+
+@pytest.fixture
+def warm_model(monkeypatch, pools):
+    """A load-once stage's idle pool, left warm by a query that has returned."""
+    session = {("model", ()): ["actor"]}
+    monkeypatch.setattr(M, "_SESSION_POOLS", session)
+    monkeypatch.setattr(M, "_INFER_IN_USE", [])
+    return session
+
+
+@pytest.mark.parametrize(
+    ("slots", "running", "kept"),
+    [
+        (0, [], False),  # no task fits beside it, and nothing is using it
+        (0, [1], True),  # another stage is mid-call on its actors
+        (1, [], True),  # a task fits, so the model stays loaded
+        (None, [], True),  # the cluster cannot be read
+    ],
+)
+def test_an_idle_model_pool_yields_to_tasks_that_cannot_place(
+    monkeypatch, warm_model, slots, running, kept
+):
+    """A stage of plain tasks waited 120 s for the pool of the query before it to time out."""
+    monkeypatch.setattr(M, "_free_actor_slots", lambda grant, want, settle_s=0.0: slots)
+    monkeypatch.setattr(M, "_INFER_IN_USE", running)
+    M.release_pools_blocking_tasks(4.0)
+    assert bool(warm_model) is kept
+
+
+@pytest.mark.parametrize("running", [[], [1]])
+def test_a_map_pool_yields_to_tasks_unless_a_stage_is_running_on_it(monkeypatch, pools, running):
+    """Free cores split across nodes add up to one task's worth and still place none."""
+    pools[("theirs", "cpu")] = ["actor"]
+    monkeypatch.setattr(M, "_AGG_IN_USE", running)
+    monkeypatch.setattr(M, "_free_actor_slots", lambda grant, want, settle_s=0.0: 0)
+    _free_cpu(monkeypatch, free=1.0)
+    M.release_pools_blocking_tasks(1.0)
+    assert bool(pools) is bool(running)
+
+
+def test_a_foreign_pool_another_query_is_running_on_is_kept(monkeypatch, pools):
+    monkeypatch.setattr(M, "_pipeline_signature", lambda plan: "mine")
+    monkeypatch.setattr(M, "_AGG_IN_USE", [1])
+    pools[("theirs", "cpu")] = ["actor"]
+    _free_cpu(monkeypatch, free=0.0)
+    assert M.release_foreign_agg_pools(object(), needed_cpus=16.0) is False
+    assert pools
+
+
+def test_a_shuffle_needs_room_for_every_worker(monkeypatch, warm_model):
+    """Its fleet is placed whole, so room for one worker of three is no room."""
+    monkeypatch.setattr(M, "_free_actor_slots", lambda grant, want, settle_s=0.0: 1)
+    M.release_pools_blocking_tasks(4.0)
+    assert warm_model
+    M.release_pools_blocking_tasks(4.0, tasks=3)
+    assert not warm_model
+
+
+def test_a_device_pool_is_kept_because_it_holds_no_core(monkeypatch, warm_model):
+    """Killing it cost a second model load and freed nothing the tasks were short of."""
+    key = M._pool_key(object(), M._gpu_options(1, None, None))
+    warm_model[key] = ["gpu actor"]
+    monkeypatch.setattr(M, "_free_actor_slots", lambda grant, want, settle_s=0.0: 0)
+    M.release_pools_blocking_tasks(1.0)
+    assert list(warm_model) == [key]
+
+
+def test_a_scan_cache_goes_before_a_model(monkeypatch, pools, warm_model):
+    pools[("scan", ())] = ["actor"]
+    monkeypatch.setattr(
+        M, "_free_actor_slots", lambda grant, want, settle_s=0.0: 0 if pools else want
+    )
+    M.release_pools_blocking_tasks(1.0)
+    assert warm_model
+    assert not pools

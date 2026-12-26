@@ -39,6 +39,11 @@ serde_json = { workspace = true }
 # The native Parquet encoder (`write`) encodes each column chunk as a task on the engine's
 # own pool, so a write shares the cores the query runs on instead of adding threads.
 rayon.workspace = true
+# The chunk codecs and checksum of an MCAP robot log (`robotics::mcap`). All three are already
+# in the graph at these versions, through parquet and arrow-ipc, so naming them adds no code.
+zstd = { version = "0.14", default-features = false }
+crc32fast = "1"
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
 
 [lints]
 workspace = true

@@ -538,7 +538,9 @@ def _collective_bundles(
     return bundles
 
 
-def create_worker_placement(workers: int, env: SchedulingEnvelope | None):
+def create_worker_placement(
+    workers: int, env: SchedulingEnvelope | None, *, reserve_one: bool = False
+):
     """Gang-schedule a placement group of `workers` bundles across nodes.
 
     One bundle per worker slot (sized from the Carbonite envelope) reserved
@@ -562,8 +564,12 @@ def create_worker_placement(workers: int, env: SchedulingEnvelope | None):
     Both selectors go on the **bundles** rather than on the actors. An actor pinned to a
     bundle inherits the bundle's node, so a selector on the actor could only contradict a
     decision already made, and a contradicted actor never schedules.
+
+    `reserve_one` reserves for a single worker too. Gang scheduling gains it nothing, but the
+    bundle is what keeps `fleet_task_headroom` free: without one, a lone shuffle worker held
+    every core and the rows the query's next stage was waiting for a core to read.
     """
-    if workers <= 1:
+    if workers <= (0 if reserve_one else 1):
         return None
     import ray
     from ray.util.placement_group import placement_group, remove_placement_group

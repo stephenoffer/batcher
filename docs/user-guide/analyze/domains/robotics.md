@@ -192,7 +192,7 @@ print(at_measurement.select("tx", "ty", "tz").to_pydict())
 # {'tx': [5.0], 'ty': [0.0], 'tz': [0.0]}
 ```
 
-To attach the bracketing poses in the first place, join the measurements against the pose table with {py:meth}`join_asof <batcher.Dataset.join_asof>` twice: once backward for the pose at or before each timestamp, and once forward for the one after.
+To attach the bracketing poses in the first place, join the measurements against the pose table with {py:meth}`join_asof <batcher.Dataset.join_asof>` twice: once backward for the pose at or before each timestamp, and once forward for the one after. {py:func}`interpolate_poses <batcher.robotics.interpolate_poses>` does both joins and the interpolation in one call, and returns null instead of extrapolating. {doc}`robot-learning` covers it.
 
 `t` is not clamped, so a measurement whose timestamp falls just past the last logged pose extrapolates along the same arc rather than pinning to the endpoint. That is usually the behavior you want, and it is worth knowing you are relying on it. A `t` that is NaN or infinite, which is what two poses logged at the same instant produce, makes all seven output columns null rather than leaving a NaN translation beside a null rotation.
 
@@ -262,6 +262,42 @@ The bin index is a floor and an integer, and both matter. Truncating toward zero
 
 A return with a NaN or infinite coordinate has no cube, so its index is null rather than the query failing on the cast. Drop those rows with `drop_nulls` before the `group_by`, or they form one group of their own. A constant cube size that is not a positive number is refused when the expression is built.
 
+## Matching 3D boxes
+
+Object detection in driving data labels a car as an *upright box*: a center, a size, and a heading about Z. A detection is scored by how much it overlaps a label, as intersection over union. {py:func}`box_3d_iou <batcher.box_3d_iou>` measures that over volume and {py:func}`box_3d_iou_bev <batcher.box_3d_iou_bev>` measures it from above, ignoring height:
+
+```python
+import batcher as bt
+
+pairs = bt.from_pydict({"dx": [0.0, 1.0, 1.0], "dz": [0.0, 0.0, 1.0]})
+size = (4.0, 2.0, 2.0, 0.0)  # length, width, height, yaw
+label = (0.0, 0.0, 0.0, *size)
+found = ("dx", 0.0, "dz", *size)
+print(
+    pairs.select(
+        iou=bt.box_3d_iou(label, found).round(3), bev=bt.box_3d_iou_bev(label, found).round(3)
+    ).to_pydict()
+)
+# {'iou': [1.0, 0.6, 0.231], 'bev': [1.0, 0.6, 0.6]}
+```
+
+`z` is the middle of the box. KITTI stores the bottom face, so add half the height to one of its boxes first.
+
+{py:func}`box_3d_contains <batcher.box_3d_contains>` tests whether a point is inside a box. Join a sweep to its labels on the frame, filter on it, and count per label to find the labels too few lidar returns support.
+
+## Projecting into a camera
+
+{py:func}`camera_project <batcher.camera_project>` takes a point to the pixel it lands on, and {py:func}`camera_unproject <batcher.camera_unproject>` takes a pixel with a known depth back to a point:
+
+```python
+points = bt.from_pydict({"x": [1.0, 0.0, 1.0], "y": [0.5, 0.0, 0.5], "z": [10.0, 5.0, -10.0]})
+camera = (1000.0, 1000.0, 960.0, 540.0)  # fx, fy, cx, cy
+print(points.select(**bt.camera_project(("x", "y", "z"), camera)).to_pydict())
+# {'u': [1060.0, 960.0, None], 'v': [590.0, 540.0, None], 'depth': [10.0, 5.0, -10.0]}
+```
+
+The point must be in the camera's *optical* frame, with Z forward, X right and Y down, so move it there first with {py:func}`se3_inverse_transform <batcher.se3_inverse_transform>`. A point behind the camera has no pixel. For an image that has not been rectified, pass OpenCV's five distortion coefficients as `distortion`.
+
 ## Scoring an orientation estimate
 
 {py:func}`quat_angular_distance <batcher.quat_angular_distance>` is the honest error metric between two rotations: the angle of the rotation taking one to the other. A component-wise difference is not, because a quaternion and its negation are the same rotation and would score as maximally far apart.
@@ -323,6 +359,7 @@ Because every function here is a row-wise expression, a distributed query comput
 
 ## See also
 
+- {doc}`robot-learning` for reading logs, aligning sensors and cutting training windows.
 - {doc}`/api/relational/domains/spatial` enumerates every function on this page.
 - {doc}`/user-guide/analyze/joins` for `join_asof`, which is how sensor streams are aligned before they are interpolated.
 - {doc}`/api/relational/io` for the MCAP, MDF4 and point-cloud readers.

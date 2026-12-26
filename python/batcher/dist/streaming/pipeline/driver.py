@@ -75,7 +75,11 @@ def stream_distributed_pipeline(
     _ensure_ray(workers)
     stages = split_into_resource_stages(plan, fold_leading_scan=fold_leading_scan(plan, workers))
     sid = next(iter(scanned_source_ids(plan)))
-    partitions = partition_descriptors(sources[sid], producer_fanout(stages[0], workers))
+    partitions = partition_descriptors(
+        sources[sid],
+        producer_fanout(stages[0], workers),
+        preserve_order=getattr(sources[sid], "ephemeral", False),
+    )
     if not partitions:
         return _empty(plan)
 
@@ -127,8 +131,8 @@ def stream_distributed_pipeline(
             with contextlib.suppress(Exception):
                 ray.kill(actor)
 
-    # Concatenate morsels in path order — a valid grouping of the input multiset (the result
-    # is an unordered relation; callers that need order sort).
+    # Concatenate morsels in path order. That is the partitions' order, so it is the source's
+    # too when they were cut in order, which they are over an earlier stage's output.
     batches: list[pa.RecordBatch] = []
     for _path, out in sorted(results.items()):
         if out:

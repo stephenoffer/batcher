@@ -1,8 +1,8 @@
 """An integer-keyed ASOF join at a size that takes its parallel path, held to DuckDB.
 
-`join_asof` with an integer or temporal `on` key and at most one integer `by` key runs a
-dedicated kernel (`bc_runtime::join::asof`): each side's `(by, on, row)` tuples are put in key
-order by a parallel counting sort and the two are merged. The small fixtures elsewhere fit in
+`join_asof` with an integer, temporal or float `on` key runs a dedicated kernel
+(`bc_runtime::join::asof`): each side's `(by, on, row)` tuples are put in key order by a
+parallel counting sort and the two are merged. The small fixtures elsewhere fit in
 one row range of that sort, so they never exercise what makes it parallel -- several ranges
 reserving disjoint slices of each group, and the merge starting each chunk of probes partway
 into the right side. These fixtures are tens of thousands of rows, past the sort's range
@@ -21,8 +21,10 @@ Every left row carries a unique `rid`. The matched right row is identified by it
 from __future__ import annotations
 
 import random
+from datetime import timedelta
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pytest
 
 import batcher as bt
@@ -158,3 +160,70 @@ def test_tiny_and_empty_sides(duck, n_left, n_right):
     )
     assert out.num_rows == n_left
     assert_same(out, _duck_asof(duck, left, right, ">="))
+
+
+def _retyped(table: pa.Table, on: str, by: str) -> pa.Table:
+    """The same rows with `t` as another time type and `g` as another key, or a pair of them."""
+    t, g = table.column("t"), table.column("g")
+    if on == "float":
+        t = pc.divide(t.cast(pa.float64()), 4.0)
+    elif on == "nanos":
+        # 250 ns apart, so several readings share a microsecond.
+        t = pc.multiply(t, 250).cast(pa.timestamp("ns"))
+    table = table.set_column(table.schema.get_field_index("t"), "t", t)
+    at = table.schema.get_field_index("g")
+    if by == "string":
+        names = [None if v is None else f"robot-{v}" for v in g.to_pylist()]
+        return table.set_column(at, "g", pa.array(names))
+    if by == "pair":
+        halves = [(None, None) if v is None else (f"site-{v % 3}", v // 3) for v in g.to_pylist()]
+        site, robot = zip(*halves, strict=True)
+        table = table.set_column(at, "g", pa.array(site, pa.string()))
+        return table.append_column("h", pa.array(robot, pa.int64()))
+    return table
+
+
+@pytest.mark.parametrize("by", ["int", "string", "pair"])
+@pytest.mark.parametrize("on", ["int", "float", "nanos"])
+@pytest.mark.parametrize("tolerance", [None, 2])
+def test_nearest_matches_duckdb_for_every_key_type(duck, on, by, tolerance):
+    """`nearest`, with and without a tolerance, over each kind of time and key.
+
+    The oracle takes the closest right key on either side, an equal distance going backward,
+    and names the row Batcher must pick among equal keys as `_duck_asof` does.
+    """
+    left, right = (_retyped(side, on, by) for side in _sides(12, 1, False))
+    keys = ["g", "h"] if by == "pair" else ["g"]
+    # `tolerance` counts steps of the original integer clock.
+    step = {"int": 1, "float": 0.25, "nanos": 0.25}[on]
+    limit = None if tolerance is None else tolerance * step
+    if on == "nanos" and tolerance is not None:
+        limit = timedelta(microseconds=1)  # four steps
+    out = (
+        bt.from_arrow(left)
+        .join_asof(bt.from_arrow(right), on="t", by=keys, direction="nearest", tolerance=limit)
+        .select("rid", "rrid")
+        .collect()
+    )
+    clock = {"int": "t", "float": "CAST(t * 4 AS BIGINT)", "nanos": "epoch_ns(t) // 250"}[on]
+    duck.register("lt", left)
+    duck.register("rt", right)
+    match = " AND ".join(f"l.{k} = r.{k}" for k in keys)
+    reach = "TRUE" if limit is None else f"abs(o - c) <= {4 if on == 'nanos' else tolerance}"
+    grouped = ", ".join(keys)
+    expected = duck.sql(
+        f"""
+        WITH l AS (SELECT rid, {grouped}, {clock} AS c FROM lt),
+             r AS (SELECT {grouped}, {clock} AS o, min(rrid) AS lo, max(rrid) AS hi
+                   FROM rt WHERE t IS NOT NULL GROUP BY ALL),
+             b AS (SELECT l.rid, c, r.o, r.hi FROM l ASOF LEFT JOIN r ON {match} AND l.c >= r.o),
+             f AS (SELECT l.rid, r.o, r.lo FROM l ASOF LEFT JOIN r ON {match} AND l.c <= r.o),
+             n AS (SELECT b.rid, c,
+                          CASE WHEN b.o IS NULL OR f.o - c < c - b.o THEN f.o ELSE b.o END AS o,
+                          CASE WHEN b.o IS NULL OR f.o - c < c - b.o THEN f.lo ELSE b.hi END AS j
+                   FROM b JOIN f USING (rid))
+        SELECT rid, CASE WHEN {reach} THEN j END AS rrid FROM n
+        """
+    )
+    assert out.column("rrid").null_count < _LEFT_ROWS
+    assert_same(out, expected)

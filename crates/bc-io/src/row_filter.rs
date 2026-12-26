@@ -46,7 +46,7 @@
 //! batch. A per-batch evaluation that somehow still fails returns an all-true mask rather than
 //! an error, so the worst outcome is the read this module was trying to speed up.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use arrow::array::{
     Array, ArrayRef, BooleanArray, Datum, DictionaryArray, Float64Array, Int64Array, RecordBatch,
@@ -60,6 +60,24 @@ use parquet::file::statistics::Statistics;
 use parquet::schema::types::SchemaDescriptor;
 
 use crate::predicate::{CmpOp, Lit, Pred};
+
+/// Below this many candidate rows a read is short enough that the row-filter probe would cost
+/// a larger share of it than the filter could save, so neither runs.
+const ROW_FILTER_MIN_ROWS: usize = 200_000;
+
+/// How many rows the row-filter selectivity probe reads before deciding. Enough for a stable
+/// selected-fraction, small enough that a decision *not* to filter costs ~1 ms.
+const ROW_FILTER_PROBE_ROWS: usize = 8_192;
+
+/// Whether row-level filter pushdown is enabled (`BATCHER_PARQUET_ROW_FILTER=0` disables).
+///
+/// An escape hatch in the shape the rest of this crate already uses, and the A/B switch the
+/// feature was measured with: comparing two *builds* on a shared machine could not separate
+/// the effect from the noise, whereas one binary run both ways can.
+fn row_filter_enabled() -> bool {
+    static E: OnceLock<bool> = OnceLock::new();
+    *E.get_or_init(|| std::env::var("BATCHER_PARQUET_ROW_FILTER").as_deref() != Ok("0"))
+}
 
 /// Every column the predicate reads, in first-seen order and without duplicates.
 fn columns_of(pred: &Pred, out: &mut Vec<String>) {
@@ -463,8 +481,8 @@ pub(crate) async fn verdict(p: Probe<'_>) -> Result<Option<Vec<String>>, crate::
         // share of it than anything the filter could save. A caller reading one row group at a
         // time (`read_parquet_row_group`) therefore never installs one: probing each file once
         // for all its row groups was measured and was a net loss (TPC-H sf10 q19 +20-50 ms).
-        if crate::row_filter_enabled()
-            && probe_rows >= crate::ROW_FILTER_MIN_ROWS
+        if row_filter_enabled()
+            && probe_rows >= ROW_FILTER_MIN_ROWS
             && row_groups.get(p.targets[0]).is_some()
         {
             // Free pre-check before the probe: if the zone maps already say the predicate keeps
@@ -516,7 +534,7 @@ pub(crate) async fn verdict(p: Probe<'_>) -> Result<Option<Vec<String>>, crate::
                     // answer "is this selective?" just as well and cost ~1 ms. The estimate is a
                     // sample, so a clustered column can mislead it — which changes only speed.
                     let (mut selected, mut total) = (0usize, 0usize);
-                    while total < crate::ROW_FILTER_PROBE_ROWS {
+                    while total < ROW_FILTER_PROBE_ROWS {
                         let Some(batch) = probe.try_next().await? else {
                             break;
                         };

@@ -5,11 +5,14 @@
 //! partitioning both sides by `by` makes a global ASOF the union of per-partition
 //! ASOFs (the distributed seam).
 
+use std::borrow::Cow;
+
 use arrow::array::{Array, ArrayRef, UInt32Array};
 use arrow::buffer::NullBuffer;
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, TimeUnit};
 use arrow::row::{OwnedRow, RowConverter, SortField};
 use indexmap::IndexMap;
+use rayon::prelude::*;
 
 use super::{null_mask, JoinIndices};
 use crate::error::RuntimeError;
@@ -84,25 +87,24 @@ pub fn asof_join_indices(
     right_by: &[ArrayRef],
     spec: AsofSpec,
 ) -> Result<JoinIndices, RuntimeError> {
-    if let Some(idx) = asof_int_fast(left_on, right_on, left_by, right_by, spec) {
+    if let Some(idx) = asof_merge(left_on, right_on, left_by, right_by, spec) {
         return Ok(idx);
     }
     asof_join_indices_general(left_on, right_on, left_by, right_by, spec)
 }
 
-/// An integer or temporal key's values widened to `i64`, or `None` for any other type.
+/// A key's values as `i64`s that order exactly as the key does, or `None` for a type with no
+/// such form: integers and temporals widened, and a float through [`float_order`].
 ///
-/// Every type here orders exactly as its `i64` value does, which is what lets the fast path
-/// compare plain integers where the general path compares arrow row encodings. Values under
-/// a null slot are read and ignored, as arrow's own kernels do; the caller masks them.
-fn int_key(a: &ArrayRef) -> Option<std::borrow::Cow<'_, [i64]>> {
+/// This is what lets the fast path compare plain integers where the general path compares
+/// arrow row encodings. Values under a null slot are read and ignored, as arrow's own kernels
+/// do; the caller masks them.
+fn order_key(a: &ArrayRef) -> Option<Cow<'_, [i64]>> {
     use arrow::array::AsArray;
     use arrow::datatypes::{
-        DataType, Date32Type, Date64Type, Int32Type, Int64Type, TimeUnit, TimestampMicrosecondType,
+        Date32Type, Date64Type, Float64Type, Int32Type, Int64Type, TimestampMicrosecondType,
         TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType,
     };
-    use rayon::prelude::*;
-    use std::borrow::Cow;
     let widen = |v: &[i32]| Cow::Owned(v.par_iter().map(|&x| i64::from(x)).collect());
     Some(match a.data_type() {
         DataType::Int64 => Cow::Borrowed(a.as_primitive::<Int64Type>().values().as_ref()),
@@ -124,47 +126,131 @@ fn int_key(a: &ArrayRef) -> Option<std::borrow::Cow<'_, [i64]>> {
         }),
         DataType::Int32 => widen(a.as_primitive::<Int32Type>().values()),
         DataType::Date32 => widen(a.as_primitive::<Date32Type>().values()),
+        DataType::Float64 => Cow::Owned(
+            a.as_primitive::<Float64Type>()
+                .values()
+                .par_iter()
+                .map(|&x| float_order(bc_arrow::canon_f64_bits(x) as i64))
+                .collect(),
+        ),
         _ => return None,
     })
 }
 
-/// Whether [`asof_join_indices`] takes its parallel integer path for these key types and spec.
+/// Map a float's bits to an `i64` in IEEE total order, and back: the function is its own
+/// inverse. Applied to canonical floats, so `-0.0` equals `0.0` and every NaN is one value.
+fn float_order(bits: i64) -> i64 {
+    bits ^ (((bits >> 63) as u64) >> 1) as i64
+}
+
+/// How far apart two [`order_key`]s are, for `Nearest` and for a tolerance.
+///
+/// Integer and temporal keys subtract in their own unit, so two nanosecond timestamps in the
+/// same microsecond still compare; the tolerance, which arrives in microseconds for a temporal
+/// key, is rescaled to that unit once instead.
+struct Distance {
+    float: bool,
+    limit: Option<f64>,
+}
+
+impl Distance {
+    fn new(on: &DataType, tolerance: Option<f64>) -> Self {
+        let limit = tolerance.map(|t| match on {
+            DataType::Timestamp(TimeUnit::Nanosecond, _) => t * 1e3,
+            DataType::Timestamp(TimeUnit::Millisecond, _) | DataType::Date64 => t / 1e3,
+            DataType::Timestamp(TimeUnit::Second, _) => t / 1e6,
+            DataType::Date32 => t / 86_400e6,
+            _ => t,
+        });
+        Distance {
+            float: *on == DataType::Float64,
+            limit,
+        }
+    }
+
+    fn floats(a: i64, b: i64) -> f64 {
+        let value = |k: i64| f64::from_bits(float_order(k) as u64);
+        (value(a) - value(b)).abs()
+    }
+
+    /// Whether `fwd` is strictly closer to `t` than `back` is; a tie goes backward.
+    fn prefers_forward(&self, t: i64, back: i64, fwd: i64) -> bool {
+        if self.float {
+            Self::floats(fwd, t) < Self::floats(back, t)
+        } else {
+            fwd.abs_diff(t) < back.abs_diff(t)
+        }
+    }
+
+    /// Whether `m` is beyond the tolerance from `t`. An undefined float distance is not.
+    fn too_far(&self, t: i64, m: i64) -> bool {
+        self.limit.is_some_and(|limit| {
+            let apart = if self.float {
+                Self::floats(m, t)
+            } else {
+                m.abs_diff(t) as f64
+            };
+            apart > limit
+        })
+    }
+}
+
+/// Both sides' `by` columns as one `i64` per row, equal exactly when the keys are, or `None`
+/// inside when there are no `by` columns. The outer `None` declines the fast path.
+///
+/// A single integer key is its own id. Any other key -- a robot's name, a (fleet, robot) pair --
+/// is numbered by the group-by's assigner over both sides at once, which also makes the ids
+/// dense, the case the counting sort is built for.
+#[allow(clippy::type_complexity)]
+fn by_ids<'a>(
+    left: &'a [ArrayRef],
+    right: &'a [ArrayRef],
+) -> Option<Option<(Cow<'a, [i64]>, Cow<'a, [i64]>)>> {
+    match (left, right) {
+        ([], []) => return Some(None),
+        ([l], [r]) if is_int(l.data_type()) => return Some(Some((order_key(l)?, order_key(r)?))),
+        _ => {}
+    }
+    let both = left
+        .iter()
+        .zip(right)
+        .map(|(l, r)| arrow::compute::concat(&[l.as_ref(), r.as_ref()]).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let both = crate::keys::canonicalize_float_keys(&both).unwrap_or(both);
+    let n_left = left[0].len();
+    let (ids, _, _) = crate::agg::assign_groups(&both, both[0].len()).ok()?;
+    let wide = |v: &[u32]| Cow::Owned(v.par_iter().map(|&g| i64::from(g)).collect());
+    Some(Some((wide(&ids[..n_left]), wide(&ids[n_left..]))))
+}
+
+fn is_int(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Int64
+            | DataType::Int32
+            | DataType::Date32
+            | DataType::Date64
+            | DataType::Timestamp(_, _)
+    )
+}
+
+/// Whether [`asof_join_indices`] takes its parallel merge path for these key types.
 ///
 /// That path parallelizes inside one call, over the whole input, so a caller that would
 /// otherwise hash-partition both sides by `by` to get parallelism -- copying every column of
 /// both -- should hand it the whole input instead. Decided from types alone, before any data is
-/// touched; it is exactly the precondition the path itself checks.
+/// touched.
 pub fn asof_is_whole_input(
     left_on: &DataType,
     right_on: &DataType,
     left_by: &[DataType],
     right_by: &[DataType],
-    spec: AsofSpec,
 ) -> bool {
-    let int = |t: &DataType| {
-        matches!(
-            t,
-            DataType::Int64
-                | DataType::Int32
-                | DataType::Date32
-                | DataType::Date64
-                | DataType::Timestamp(_, _)
-        )
-    };
-    spec.tolerance.is_none()
-        && spec.direction != AsofDirection::Nearest
-        && left_on == right_on
-        && int(left_on)
-        && match (left_by, right_by) {
-            ([], []) => true,
-            ([l], [r]) => l == r && int(l),
-            _ => false,
-        }
+    left_on == right_on && (is_int(left_on) || *left_on == DataType::Float64) && left_by == right_by
 }
 
-/// [`asof_join_indices`] for the shape nearly every ASOF join has: an integer or temporal `on`
-/// key, at most one integer `by` key, a backward or forward match, no tolerance. `None` for any
-/// other shape, which takes the general path.
+/// [`asof_join_indices`] for an integer, temporal or `Float64` `on` key: every direction, any
+/// tolerance, and `by` keys of any type. `None` for any other `on`, which takes the general path.
 ///
 /// The general path is fully general -- row-encoded keys of any type -- and pays for it per
 /// row: a heap-allocated group key and an owned `on` row for every right row, a hash lookup
@@ -177,7 +263,7 @@ pub fn asof_is_whole_input(
 /// by `on` with ties in row order, which is exactly what the general path's *stable* sort of
 /// each group by `on` produces; the searches are the same `partition_point`s over it; and the
 /// null rules are its own -- a null `on` or `by` on either side matches nothing.
-fn asof_int_fast(
+fn asof_merge(
     left_on: &ArrayRef,
     right_on: &ArrayRef,
     left_by: &[ArrayRef],
@@ -185,7 +271,6 @@ fn asof_int_fast(
     spec: AsofSpec,
 ) -> Option<JoinIndices> {
     use arrow::buffer::BooleanBuffer;
-    use rayon::prelude::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     let types = |a: &[ArrayRef]| a.iter().map(|c| c.data_type().clone()).collect::<Vec<_>>();
@@ -194,24 +279,24 @@ fn asof_int_fast(
         right_on.data_type(),
         &types(left_by),
         &types(right_by),
-        spec,
     ) {
         return None;
     }
-    let (lby, rby) = match (left_by, right_by) {
-        ([l], [r]) => (Some((l, int_key(l)?)), Some((r, int_key(r)?))),
-        _ => (None, None),
-    };
-    let (lon, ron) = (int_key(left_on)?, int_key(right_on)?);
-    let entries = &sorted_tuples(right_on, &ron, rby.as_ref());
+    let (lon, ron) = (order_key(left_on)?, order_key(right_on)?);
+    let (lby, rby) = by_ids(left_by, right_by)?.unzip();
+    let entries = &sorted_tuples(right_on, &ron, right_by, rby.as_deref());
+    let distance = Distance::new(left_on.data_type(), spec.tolerance);
     let exact = spec.allow_exact_matches;
-    let backward = spec.direction == AsofDirection::Backward;
-    // The general path's two boundaries, over `on` within one `by` group: `back` takes the
-    // last right row at (or, strictly, before) the left key, `fwd` the first at (or after) it.
-    // `passed` says whether right entry `e` lies before that boundary for probe `(k, t)`.
-    let passed = |e: &(i64, i64, u32), k: i64, t: i64| {
-        let at_or_before = if backward == exact { e.1 <= t } else { e.1 < t };
-        e.0 < k || (e.0 == k && at_or_before)
+    // The general path's two boundaries, over `on` within one `by` group: the backward match is
+    // the last right row at (or, strictly, before) the left key, the forward one the first at
+    // (or after) it. Each says whether right entry `e` lies before it for probe `(k, t)`.
+    let before = |e: &(i64, i64, u32), k: i64, t: i64, or_at: bool| {
+        e.0 < k || (e.0 == k && (e.1 < t || (or_at && e.1 == t)))
+    };
+    let (wants_back, wants_fwd) = match spec.direction {
+        AsofDirection::Backward => (true, false),
+        AsofDirection::Forward => (false, true),
+        AsofDirection::Nearest => (true, true),
     };
     // Sort the left side on the same `(by, on)` order and merge, rather than binary-searching
     // the right side once per left row. A left side handed in `on` order -- the usual input --
@@ -226,7 +311,7 @@ fn asof_int_fast(
     if u32::try_from(right_on.len()).ok()? == NONE {
         return None;
     }
-    let probes = sorted_tuples(left_on, &lon, lby.as_ref());
+    let probes = sorted_tuples(left_on, &lon, left_by, lby.as_deref());
     let chunk = probes
         .len()
         .div_ceil(rayon::current_num_threads().max(1) * 4)
@@ -239,13 +324,28 @@ fn asof_int_fast(
         .collect();
     probes.par_chunks(chunk).for_each(|part| {
         let (k0, t0, _) = part[0];
-        let mut p = entries.partition_point(|e| passed(e, k0, t0));
+        // One past the backward match, and the forward match itself.
+        let mut back_end = entries.partition_point(|e| before(e, k0, t0, exact));
+        let mut fwd_at = entries.partition_point(|e| before(e, k0, t0, !exact));
         for &(k, t, i) in part {
-            while p < entries.len() && passed(&entries[p], k, t) {
-                p += 1;
+            let (mut back, mut fwd) = (None, None);
+            if wants_back {
+                while back_end < entries.len() && before(&entries[back_end], k, t, exact) {
+                    back_end += 1;
+                }
+                back = entries[..back_end].last().filter(|e| e.0 == k);
             }
-            let at = if backward { p.checked_sub(1) } else { Some(p) };
-            if let Some(e) = at.and_then(|q| entries.get(q)).filter(|e| e.0 == k) {
+            if wants_fwd {
+                while fwd_at < entries.len() && before(&entries[fwd_at], k, t, !exact) {
+                    fwd_at += 1;
+                }
+                fwd = entries.get(fwd_at).filter(|e| e.0 == k);
+            }
+            let chosen = match (back, fwd) {
+                (Some(b), Some(f)) if distance.prefers_forward(t, b.1, f.1) => Some(f),
+                (b, f) => b.or(f),
+            };
+            if let Some(e) = chosen.filter(|e| !distance.too_far(t, e.1)) {
                 slots[i as usize].store(e.2, Ordering::Relaxed);
             }
         }
@@ -274,8 +374,6 @@ fn asof_int_fast(
 /// validity: a per-row `is_valid` through `ArrayRef` was most of the 34 ms this took serially
 /// over a million rows.
 fn tuples(on_v: &[i64], by_v: Option<&[i64]>, mask: Option<&NullBuffer>) -> Vec<(i64, i64, u32)> {
-    use rayon::prelude::*;
-
     let row = |i: usize| (by_v.map_or(0, |v| v[i]), on_v[i], i as u32);
     match mask {
         None => (0..on_v.len()).into_par_iter().map(row).collect(),
@@ -300,18 +398,18 @@ fn tuples(on_v: &[i64], by_v: Option<&[i64]>, mask: Option<&NullBuffer>) -> Vec<
 fn sorted_tuples(
     on: &ArrayRef,
     on_v: &[i64],
-    by: Option<&(&ArrayRef, std::borrow::Cow<'_, [i64]>)>,
+    by: &[ArrayRef],
+    by_v: Option<&[i64]>,
 ) -> Vec<(i64, i64, u32)> {
-    use rayon::prelude::*;
-
-    let by_nulls = by.and_then(|(a, _)| a.logical_nulls());
-    let mask = NullBuffer::union(on.logical_nulls().as_ref(), by_nulls.as_ref());
+    let mask = by.iter().fold(on.logical_nulls(), |mask, column| {
+        NullBuffer::union(mask.as_ref(), column.logical_nulls().as_ref())
+    });
     let mask = mask.as_ref();
     let ordered_within_groups = |rows: &[(i64, i64, u32)]| {
         rows.par_windows(2)
             .all(|w| w[0].0 != w[1].0 || w[0].1 <= w[1].1)
     };
-    let Some(by_v) = by.map(|(_, v)| v.as_ref()) else {
+    let Some(by_v) = by_v else {
         let mut rows = tuples(on_v, None, mask);
         if !ordered_within_groups(&rows) {
             rows.par_sort_unstable();
@@ -374,8 +472,6 @@ fn counting_sort(
     width: usize,
     mask: Option<&NullBuffer>,
 ) -> Vec<(i64, i64, u32)> {
-    use rayon::prelude::*;
-
     let n = by_v.len();
     let kept = |i: usize| mask.is_none_or(|m| m.is_valid(i));
     let bucket = |i: usize| by_v[i].abs_diff(lo) as usize;
@@ -899,11 +995,12 @@ mod tests {
         assert_eq!(right, vec![Some(0), None]);
     }
 
-    /// The fast path is the general path, row for row, on every shape it accepts: both
-    /// directions, exact matches allowed or not, ties within a group, nulls in either key on
-    /// either side, no `by` key, and `on`/`by` of each integer-like type it widens.
+    /// The merge path is the general path, row for row, on every shape it accepts: every
+    /// direction, with and without a tolerance, exact matches allowed or not, ties within a
+    /// group, nulls in either key on either side, `on` of each type it orders, and `by` keys
+    /// that are absent, integers, strings, floats, or a pair of columns.
     #[test]
-    fn the_integer_fast_path_matches_the_general_path() {
+    fn the_merge_path_matches_the_general_path() {
         use arrow::array::{Date32Array, Int32Array};
 
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
@@ -913,7 +1010,7 @@ mod tests {
             seed ^= seed << 17;
             seed % m
         };
-        for round in 0..48 {
+        for round in 0..96 {
             let (n_l, n_r) = (1 + next(300) as usize, next(300) as usize);
             let mut col = |n: usize, range: u64, nulls: bool| -> Vec<Option<i64>> {
                 (0..n)
@@ -938,8 +1035,19 @@ mod tests {
                 }
             }
             let as_type = |v: &[Option<i64>]| -> ArrayRef {
-                match round % 3 {
+                match round % 4 {
                     0 => i64s(v.to_vec()),
+                    // Halves and quarters are exact, and a zero of either sign is one key.
+                    3 => f64s(
+                        v.iter()
+                            .enumerate()
+                            .map(|(i, x)| match x {
+                                Some(0) if i % 2 == 0 => Some(-0.0),
+                                Some(19) => Some(f64::NAN),
+                                x => x.map(|x| x as f64 / 4.0),
+                            })
+                            .collect(),
+                    ),
                     1 => Arc::new(Int32Array::from(
                         v.iter().map(|x| x.map(|x| x as i32)).collect::<Vec<_>>(),
                     )),
@@ -949,29 +1057,49 @@ mod tests {
                 }
             };
             let (lo, ro) = (as_type(&l_on), as_type(&r_on));
-            let grouped = round % 4 != 0;
-            let (lb, rb) = if grouped {
-                (vec![as_type(&l_by)], vec![as_type(&r_by)])
-            } else {
-                (vec![], vec![])
+            let named = |v: &[Option<i64>]| -> ArrayRef {
+                Arc::new(StringArray::from(
+                    v.iter()
+                        .map(|x| x.map(|x| format!("robot-{x}")))
+                        .collect::<Vec<_>>(),
+                ))
             };
-            for direction in [AsofDirection::Backward, AsofDirection::Forward] {
+            let by = |v: &[Option<i64>]| -> Vec<ArrayRef> {
+                match round % 5 {
+                    0 => vec![],
+                    1 | 2 => vec![as_type(v)],
+                    3 => vec![named(v)],
+                    _ => {
+                        let halves: Vec<_> = v.iter().map(|x| x.map(|x| x / 2)).collect();
+                        vec![named(&halves), as_type(v)]
+                    }
+                }
+            };
+            let (lb, rb) = (by(&l_by), by(&r_by));
+            // A tolerance on a date arrives in microseconds.
+            let unit = if round % 4 == 2 { 86_400e6 } else { 1.0 };
+            for direction in [
+                AsofDirection::Backward,
+                AsofDirection::Forward,
+                AsofDirection::Nearest,
+            ] {
                 for allow_exact_matches in [true, false] {
-                    let spec = AsofSpec {
-                        direction,
-                        tolerance: None,
-                        allow_exact_matches,
-                    };
-                    let fast = asof_int_fast(&lo, &ro, &lb, &rb, spec).expect("fast path shape");
-                    let general = asof_join_indices_general(&lo, &ro, &lb, &rb, spec).unwrap();
-                    assert_eq!(fast.left, general.left, "round {round}");
-                    assert_eq!(fast.right, general.right, "round {round} {direction:?}");
+                    for tolerance in [None, Some(0.0), Some(1.0), Some(2.5)] {
+                        let spec = AsofSpec {
+                            direction,
+                            tolerance: tolerance.map(|t| t * unit),
+                            allow_exact_matches,
+                        };
+                        let merged = asof_merge(&lo, &ro, &lb, &rb, spec).expect("a merge shape");
+                        let general = asof_join_indices_general(&lo, &ro, &lb, &rb, spec).unwrap();
+                        assert_eq!(merged.left, general.left, "round {round}");
+                        assert_eq!(merged.right, general.right, "round {round} {spec:?}");
+                    }
                 }
             }
         }
     }
 
-    /// Shapes the fast path does not take go to the general path untouched.
     #[test]
     fn sorted_tuples_matches_a_plain_sort_on_every_route() {
         let ordered: Vec<(i64, i64, u32)> = (0..500u32)
@@ -1031,8 +1159,8 @@ mod tests {
                 .map(|(_, r)| *r)
                 .collect();
             want.sort_unstable();
-            let (on_v, by_v) = (int_key(&on).unwrap(), int_key(&by).unwrap());
-            let got = sorted_tuples(&on, &on_v, Some(&(&by, by_v)));
+            let (on_v, by_v) = (order_key(&on).unwrap(), order_key(&by).unwrap());
+            let got = sorted_tuples(&on, &on_v, std::slice::from_ref(&by), Some(&by_v));
             assert_eq!(got, want, "case {c}");
             // Keyless: every row is one group.
             let mut want_keyless: Vec<_> = rows
@@ -1042,26 +1170,42 @@ mod tests {
                 .map(|(_, r)| (0, r.1, r.2))
                 .collect();
             want_keyless.sort_unstable();
-            assert_eq!(sorted_tuples(&on, &on_v, None), want_keyless, "case {c}");
+            assert_eq!(
+                sorted_tuples(&on, &on_v, &[], None),
+                want_keyless,
+                "case {c}"
+            );
         }
     }
 
     #[test]
-    fn the_fast_path_declines_what_it_does_not_cover() {
-        let on = i64s(vec![Some(1), Some(2)]);
-        let nearest = AsofSpec {
+    fn the_merge_path_declines_an_on_key_with_no_integer_order() {
+        let on = strs(vec![Some("a"), Some("b")]);
+        assert!(asof_merge(&on, &on, &[], &[], AsofSpec::default()).is_none());
+    }
+
+    /// Two readings inside one microsecond are still at different distances, and a tolerance
+    /// in microseconds bounds a nanosecond key exactly. Measuring both in whole microseconds
+    /// took the earlier reading and let a match 1.9 us away through a 1 us tolerance.
+    #[test]
+    fn nanosecond_keys_are_measured_in_nanoseconds() {
+        use arrow::array::TimestampNanosecondArray;
+
+        let ns = |v: Vec<i64>| -> ArrayRef { Arc::new(TimestampNanosecondArray::from(v)) };
+        let base = 1_700_000_000_000_000_000;
+        let (left, right) = (ns(vec![base + 500]), ns(vec![base + 100, base + 600]));
+        let nearest = |tolerance| AsofSpec {
             direction: AsofDirection::Nearest,
+            tolerance,
             ..AsofSpec::default()
         };
-        assert!(asof_int_fast(&on, &on, &[], &[], nearest).is_none());
-        let tolerant = AsofSpec {
-            tolerance: Some(1.0),
-            ..AsofSpec::default()
-        };
-        assert!(asof_int_fast(&on, &on, &[], &[], tolerant).is_none());
-        let by = vec![strs(vec![Some("a"), Some("b")])];
-        assert!(asof_int_fast(&on, &on, &by, &by, AsofSpec::default()).is_none());
-        let two = vec![on.clone(), on.clone()];
-        assert!(asof_int_fast(&on, &on, &two, &two, AsofSpec::default()).is_none());
+        let idx = asof_join_indices(&left, &right, &[], &[], nearest(None)).unwrap();
+        assert_eq!(asof_right(&idx), vec![Some(1)]);
+
+        let (left, right) = (ns(vec![base]), ns(vec![base + 1_900]));
+        let one_us = asof_join_indices(&left, &right, &[], &[], nearest(Some(1.0))).unwrap();
+        assert_eq!(asof_right(&one_us), vec![None]);
+        let two_us = asof_join_indices(&left, &right, &[], &[], nearest(Some(2.0))).unwrap();
+        assert_eq!(asof_right(&two_us), vec![Some(0)]);
     }
 }

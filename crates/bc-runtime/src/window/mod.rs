@@ -33,6 +33,7 @@ mod partition_agg;
 mod qcut;
 mod running_par;
 mod series;
+mod shift;
 mod topk;
 
 use std::sync::Arc;
@@ -739,6 +740,14 @@ fn value_window(
     if func.is_fill() {
         return crate::window::fill::fill_window(func, ordered, values, num_rows);
     }
+    let ahead = match func {
+        WindowFn::Lead => Some(offset),
+        WindowFn::Lag => offset.checked_neg(),
+        _ => None,
+    };
+    if let Some(out) = ahead.and_then(|by| shift::shift_numbers(ordered, values, by)) {
+        return Ok(out);
+    }
     let mut src: Vec<Option<u32>> = vec![None; num_rows];
     for part in ordered {
         let len = part.len();
@@ -1104,9 +1113,15 @@ fn row_number(ordered: &[Vec<usize>], num_rows: usize) -> ArrayRef {
         .map(|_| std::sync::atomic::AtomicI64::new(0))
         .collect();
     for part in ordered {
-        part.par_iter().enumerate().for_each(|(rank0, &row)| {
-            out[row].store(rank0 as i64 + 1, std::sync::atomic::Ordering::Relaxed);
-        });
+        // Only a large partition is worth cutting up. Without the floor, 80,000 partitions of
+        // 250 rows were 80,000 fan-outs of single rows, and spent 40 core-seconds stealing work
+        // that takes two.
+        part.par_iter()
+            .enumerate()
+            .with_min_len(running_par::MIN_ROWS_TO_SPLIT)
+            .for_each(|(rank0, &row)| {
+                out[row].store(rank0 as i64 + 1, std::sync::atomic::Ordering::Relaxed);
+            });
     }
     Arc::new(Int64Array::from(
         out.into_iter()

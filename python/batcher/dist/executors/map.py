@@ -22,7 +22,9 @@ import atexit
 import contextlib
 import contextvars
 import functools
+import heapq
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -319,7 +321,7 @@ def release_foreign_agg_pools(plan0, needed_cpus: float) -> bool:
     Returns:
         True when a pool was killed, so the caller can note that it made room.
     """
-    if not _AGG_POOLS:
+    if not _AGG_POOLS or _AGG_IN_USE:  # another thread's stage is running on them
         return False
     sig = _pipeline_signature(plan0)
     foreign = [k for k in _AGG_POOLS if k[0] != sig]
@@ -371,7 +373,8 @@ def resident_inference_pools():
 
     A `map_batches` pipeline run more than once inside the block (across adaptive stages
     or repeated terminals) reuses the same model-loaded actors instead of rebuilding the
-    model each time — so the GPU stays fed. All pools are torn down on exit.
+    model each time — so the GPU stays fed. All pools are torn down on exit. An idle pool that
+    holds cores goes earlier if another stage in the block cannot be placed without them.
     """
     token = _INFERENCE_POOLS.set({})
     try:
@@ -547,6 +550,10 @@ def _evict_stale_configurations(key: tuple, registry: dict) -> None:
 #: reads the evicted pool as still resident.
 _EVICTION_SETTLE_S = 10.0
 
+#: The same lag, for a stage of tasks: long enough for cores just given up to be read as free,
+#: short enough that a stage which does need a pool gone is not held up by finding out.
+_TASK_SETTLE_S = 1.0
+
 
 def _free_actor_slots(grant: dict, want: int, settle_s: float = 0.0) -> int | None:
     """Actors of `grant` the cluster's *free* resources host now (summed per node), polled
@@ -587,6 +594,41 @@ def _evict_foreign_pools(plan0, key: tuple, registry: dict, grant: dict) -> bool
             _kill_pool_keys(foreign, reg)
             killed = True
     return release_foreign_agg_pools(plan0, float(grant.get("num_cpus", 0.0))) or killed
+
+
+def release_pools_blocking_tasks(task_cpus: float, tasks: int = 1) -> None:
+    """Release idle warm pools when `tasks` tasks of `task_cpus` cores do not fit beside them.
+
+    A stage of tasks asks for no pool, so nothing on its way evicted the one an earlier query
+    left warm, and it waited out `distributed.warm_inference_idle_s`: on a 12-core machine a
+    plain `map_batches` after a load-once one took 120 s instead of one. A pool some stage is
+    running on is left alone, as is every pool while the tasks still fit.
+
+    A shuffle asks for all its workers, because its fleet is placed whole or not at all: a
+    sort after a map-then-aggregate waited 30 s for that stage's idle pool.
+    """
+    if task_cpus <= 0:  # an accelerator's actors wait on devices, never on cores
+        return
+    grant = {"num_cpus": task_cpus}
+
+    def short() -> bool:
+        fits = _free_actor_slots(grant, tasks, _TASK_SETTLE_S)
+        return fits is not None and fits < tasks  # `None`: cannot be read
+
+    # An accelerator pool reserves no core (`_gpu_options`), so killing it would cost a model
+    # load and free nothing.
+    # The pools of a `resident_inference_pools` scope count too: a reload costs less than a
+    # stage that waits for the scope to end while the scope waits for the stage.
+    held = [] if _INFER_IN_USE else [_SESSION_POOLS, _INFERENCE_POOLS.get() or {}]
+    models = [(reg, k) for reg in held for k in reg if ("num_cpus", "0") not in k[1]]
+    scans = [] if _AGG_IN_USE else list(_AGG_POOLS)
+    if not (models or scans) or not short():
+        return
+    # The scan caches first: a model is the dearer of the two to load again.
+    _kill_pool_keys(scans, _AGG_POOLS)
+    if models and (not scans or short()):
+        for registry, key in models:
+            _kill_pool_keys([key], registry)
 
 
 def _may_get_devices(demand) -> bool:
@@ -1015,7 +1057,8 @@ def _run_scoped_pool(
     from batcher.dist.executors.ray_runtime.policies._faults import runs_elsewhere
 
     try:
-        return _run_resident_pool(plan0, partitions, opts, hi, scope, devices, launch)
+        with _inference_pool_in_use():
+            return _run_resident_pool(plan0, partitions, opts, hi, scope, devices, launch)
     except RayError as exc:
         if not runs_elsewhere(exc):  # the function's own error, not a lost pool
             raise
@@ -1164,6 +1207,42 @@ def _clamped_to_fleet_bundles(shares: list[float], sched: dict) -> list[float]:
     return [min(s, ceiling) for s in shares]
 
 
+def _fit_together(shares: list[float], free: list[float]) -> bool:
+    """Whether tasks of `shares` cores all run at once on nodes with `free` cores each."""
+    room = [-cores for cores in free]
+    heapq.heapify(room)
+    for share in sorted(shares, reverse=True):
+        if not room or -room[0] < share:
+            return False
+        heapq.heapreplace(room, room[0] + share)
+    return True
+
+
+def _shared_beside_a_fleet(shares: list[float]) -> list[float]:
+    """`shares`, capped so the tasks run together on the cores a held fleet leaves free.
+
+    A share is sized to a node. A fleet spawned while something else held cores takes only
+    part of one, and the tasks then ran one at a time in the rest: three asking for 3.9
+    cores each, with six of twelve free. Only the largest are cut, and never below one core,
+    where more tasks than cores queue as they always do. Unchanged when no fleet is held.
+    """
+    from batcher.dist.fleet import held_placement_group
+
+    cap = max(shares, default=0.0)
+    if cap <= 1.0 or held_placement_group() is None:
+        return shares
+    try:
+        from ray._private.state import available_resources_per_node
+
+        free = [float(n.get("CPU", 0.0)) for n in available_resources_per_node().values()]
+    except Exception as exc:  # a private Ray API: leave the shares as sized
+        note_suppressed("dist", "read free cores beside a shuffle fleet", exc)
+        return shares
+    while cap > 1.0 and not _fit_together([min(s, cap) for s in shares], free):
+        cap = max(1.0, cap / 2)
+    return [min(s, cap) for s in shares]
+
+
 @contextlib.contextmanager
 def _placeable_scheduling(needed_cpus: float) -> Iterator[dict]:
     """Make room for this stage's tasks against a fleet holding the whole cluster.
@@ -1183,6 +1262,9 @@ def _placeable_scheduling(needed_cpus: float) -> Iterator[dict]:
        *published on those very actors*, so the fleet cannot be released — and that is the
        shape the deadlock was found on. The bundles keep `fleet_task_headroom` unclaimed for
        exactly this, so the tasks run beside the actors, on the nodes holding their data.
+
+    With no fleet up, what holds the cores may be an idle warm actor pool, which is released
+    (`release_pools_blocking_tasks`).
 
     Never raises: a stage that cannot be helped is left exactly where it was, and the
     barrier's own stall reporting says so.
@@ -1216,6 +1298,8 @@ def _placeable_scheduling(needed_cpus: float) -> Iterator[dict]:
                 from batcher.dist.executors.ray_runtime import fleet_task_options
 
                 opts = fleet_task_options(pg)
+            else:
+                release_pools_blocking_tasks(needed_cpus)
         if opts:
             log_kv(
                 get_logger("dist"),
@@ -1234,6 +1318,67 @@ def _placeable_scheduling(needed_cpus: float) -> Iterator[dict]:
         # Re-read under the lease, which nothing can tear down: a fleet released between the
         # choice above and the lease leaves the open cluster, not a group nothing can join.
         yield opts if held_placement_group() is pg else {}
+
+
+def overlap_blocked_by_fleet(stages: list[LogicalPlan]) -> bool:
+    """Whether the overlapped pipeline's later pools would wait on a held fleet's cores.
+
+    Its pools are placed on the open cluster, and one that asks for devices alone still is.
+    One that asks for cores is not, so such a chain runs as a single pool, which is.
+
+    Any fleet that must stay counts, however much it leaves free: every pool here is up at
+    once, sized to a node, and one that did not fit in the remainder waited forever.
+    """
+
+    def wants_cores(stage: LogicalPlan) -> bool:
+        gpus, _pool, _concurrency, _type, resources = _map_resources(stage)
+        return not (gpus or resources)
+
+    return any(wants_cores(stage) for stage in stages[1:]) and _fleet_in_the_way(math.inf)
+
+
+def _fleet_in_the_way(needed_cpus: float) -> bool:
+    """Whether a shuffle fleet that cannot be released holds the cores one actor needs."""
+    from batcher.dist.fleet import cluster_can_place, held_placement_group, yield_session_fleet
+
+    return (
+        held_placement_group() is not None
+        and not cluster_can_place(needed_cpus)
+        and not yield_session_fleet(needed_cpus)
+    )
+
+
+@contextlib.contextmanager
+def _pool_inside_fleet(plan0, opts: dict, warm: bool) -> Iterator[dict | None]:
+    """Actor options that place a pool inside a held fleet's reservation, or `None`.
+
+    A stage that reads what a sort left on the shuffle fleet needs that fleet alive, and the
+    fleet holds the cores the stage's actors would ask for: both waited forever. The bundles
+    keep `fleet_task_headroom` free for the query's own later stages, so the actors go there,
+    as a stage of tasks does (`_placeable_scheduling`).
+
+    Args:
+        plan0: The pipeline the pool runs.
+        opts: The stage's actor options.
+        warm: Whether the stage may use a pool left by an earlier query, which has its cores.
+
+    Yields:
+        The options to spawn each actor with, or `None` to place the pool as usual.
+    """
+    # Ray schedules an actor that states no cores as if it had asked for one.
+    cpus = float(_actor_grant(opts).get("num_cpus", 1.0))
+    key = _pool_key(plan0, opts)
+    ready = warm and any(
+        _healthy_actors(reg.get(key, [])) for reg in (_SESSION_POOLS, _INFERENCE_POOLS.get() or {})
+    )
+    if ready or not _fleet_in_the_way(cpus):
+        yield None
+        return
+    with _placeable_scheduling(cpus) as room:
+        if not room:
+            yield None
+            return
+        yield {**opts, **room, "num_cpus": _clamped_to_fleet_bundles([cpus], room)[0]}
 
 
 def _run_pool_stage(
@@ -1277,7 +1422,6 @@ def _run_pool_stage(
     Returns:
         One result per partition, in partition order.
     """
-    from batcher.dist.executors.ray_runtime import recovery_policy
 
     if isinstance(concurrency, tuple):
         lo, hi = concurrency
@@ -1304,38 +1448,51 @@ def _run_pool_stage(
     # An actor reserves no core (`_gpu_options`), so its grant says nothing about its width:
     # the pool's actors divide the fleet between them, as a CPU aggregate pool's do.
     launch = functools.partial(launch, cfg_json=engine_config_json(_agg_actor_width(hi)))
+    with _pool_inside_fleet(plan0, opts, warm=write_spec is None) as inside:
+        if inside is not None:
+            # One actor to a bundle, which is all its headroom holds.
+            bundles = inside["scheduling_strategy"].placement_group.bundle_count
+            lo, hi = min(lo, bundles), min(hi, bundles)
+        results, gpu_util, gpu_vram = _run_sized_pool(
+            plan0, partitions, opts, lo, hi, cold_devices, write_spec, launch, inside
+        )
+    _record_gpu_feedback(hub, plan, gpu_util, gpu_vram, _actors_per_device(hi, num_gpus))
+    return results
+
+
+def _run_sized_pool(
+    plan0, partitions, opts, lo, hi, cold_devices, write_spec, launch, inside: dict | None
+):
+    """Run `partitions` on a pool of `lo` to `hi` actors with the lifetime this stage allows.
+
+    `inside` is `_pool_inside_fleet`'s placement. Returns what `_drive_actor_pool` does.
+    """
     # Pick the pool lifetime: an explicit `resident_inference_pools()` scope (query
     # lifetime) wins; else the SESSION-warm registry when `warm_inference_pools` is on
     # (model loads once per session, reused across `collect()`s — the 2x win on repeated
     # / iterative / cold-start-bound inference); else the per-call pool with autoscaling +
     # preemption recovery (spawned and killed each call, the historical default).
     from batcher.config import active_config
+    from batcher.dist.executors.ray_runtime import recovery_policy
 
     scope = _INFERENCE_POOLS.get()
     warm = active_config().distributed.warm_inference_pools
-    if write_spec is not None:
+    if write_spec is not None or inside is not None:
         # A writing stage builds its actors with the sink bound in, so it cannot borrow a
         # pool from the session-warm / resident registries (those actors were built to
-        # RETURN batches). Use the per-call pool, which also carries preemption recovery.
+        # RETURN batches), and actors inside a fleet end with it. Use the per-call pool,
+        # which also carries preemption recovery.
         with _write_attempts(write_spec) as (policy, once):
+            opts = inside or opts
             once_opts = {**opts, "max_task_retries": 0} if once else opts
-            results, gpu_util, gpu_vram = _drive_actor_pool(
+            return _drive_actor_pool(
                 plan0, partitions, once_opts, lo, hi, policy, write_spec, launch
             )
-    elif scope is not None:
-        results, gpu_util, gpu_vram = _run_scoped_pool(
-            plan0, partitions, opts, lo, hi, scope, cold_devices, launch
-        )
-    elif warm:
-        results, gpu_util, gpu_vram = _run_warm_pool(
-            plan0, partitions, opts, lo, hi, cold_devices, launch
-        )
-    else:
-        results, gpu_util, gpu_vram = _drive_actor_pool(
-            plan0, partitions, opts, lo, hi, recovery_policy(), launch=launch
-        )
-    _record_gpu_feedback(hub, plan, gpu_util, gpu_vram, _actors_per_device(hi, num_gpus))
-    return results
+    if scope is not None:
+        return _run_scoped_pool(plan0, partitions, opts, lo, hi, scope, cold_devices, launch)
+    if warm:
+        return _run_warm_pool(plan0, partitions, opts, lo, hi, cold_devices, launch)
+    return _drive_actor_pool(plan0, partitions, opts, lo, hi, recovery_policy(), launch=launch)
 
 
 def _spec_sink(write_spec: dict):
@@ -1384,7 +1541,9 @@ def _map_launcher(
     learned = _learned_weight_factor(plan, hub)
     # A held shuffle fleet reserves the cluster's whole CPU capacity, and these tasks
     # are submitted outside it — so they are unplaceable, not merely slow.
-    with _placeable_scheduling(learned * max(planned, default=1.0)) as placeable:
+    # An accelerator task asks for no core (`opts`), so a fleet of cores is not in its way.
+    needed = opts.get("num_cpus", learned * max(planned, default=1.0))
+    with _placeable_scheduling(needed) as placeable:
         # Resolve SPREAD vs Ray's locality-aware DEFAULT against the live cluster: SPREAD
         # only where these right-sized (often sub-node) tasks would otherwise pack onto one
         # node and idle the rest, DEFAULT (restoring argument locality) when packing isn't a
@@ -1401,6 +1560,10 @@ def _map_launcher(
             # opposite of what this fallback is for. `fleet_task_headroom` is the CPU those
             # bundles actually keep unclaimed for these tasks, so it is the ceiling.
             planned = _clamped_to_fleet_bundles(planned, placeable)
+        elif "num_cpus" not in opts:
+            # Whether the tasks fit is a question about the cores they reserve.
+            reserved = _shared_beside_a_fleet([p * learned for p in planned])
+            planned = [r / learned for r in reserved]
         # What a task reserves is what its UDF was measured to use of its planned share. How
         # many threads it runs stays the planned share's: a stage waiting on a network needs
         # its threads and not their cores.
@@ -1478,6 +1641,8 @@ def _distributed_map(
     `dist/executor.py::_partition_aligned_aggregate`."""
     _ensure_ray(workers)
     plan0, sid = _relabel_single_source(plan)
+    # The stage below may have been a sort, and its order is part of the answer.
+    preserve_order = preserve_order or getattr(sources[sid], "ephemeral", False)
     num_gpus, wants_pool, concurrency, accelerator_type, resources = _map_resources(plan)
     # Carbonite's scheduling envelope carries the *adapted* GPU request (the raw
     # `map_batches(num_gpus=...)` tag tuned by measured utilization). When present it
@@ -2586,13 +2751,17 @@ def _drive_actor_pool(
     # runs correctly under default scheduling. So a reservation that times out (returns
     # None) or outright fails (raises — no placement API, a Ray version without it) must
     # degrade to default scheduling rather than take the whole stage down with it.
+    # A pool already placed inside a shuffle fleet's group has its reservation.
+    placed = "scheduling_strategy" in opts
+    if not placed:
+        release_pools_blocking_tasks(float(_actor_grant(opts).get("num_cpus", 1.0)), lo)
     try:
-        pg = create_worker_placement(hi, env)
+        pg = None if placed else create_worker_placement(hi, env)
         reason = "the cluster could not satisfy the reservation in time"
     except Exception as exc:  # placement is best-effort; never fail the stage on it
         pg = None
         reason = f"placement was unavailable ({type(exc).__name__}: {exc})"
-    if pg is None and hi > 1:
+    if pg is None and hi > 1 and not placed:
         # Not fatal, but a real capacity signal, and it silently forfeits gang scheduling.
         # Degrading without a word is how a stalled or badly-placed GPU pool becomes
         # unexplainable after the fact.
@@ -3165,6 +3334,70 @@ def _write_udf_output(batches: list, write_spec: dict, idx: int) -> tuple[list, 
     return files, table.schema
 
 
+def _stream_udf_shard(
+    plan, partition: dict, write_spec: dict, idx: int, cfg_json: str | None
+) -> tuple[list, pa.Schema | None] | None:
+    """Write a task's shard a window at a time, or `None` where it has to be held whole.
+
+    Held whole, a stage that decodes put a worker's share of the *decoded* result in its
+    memory at once, which for camera frames is thousands of times the partition it was handed.
+
+    Only where the plan declares its output types. Without them a column can be typed `null`
+    in one window and `string` in the next, which `execute_with_udfs` reconciles over the
+    whole shard and a file already being written cannot. And only with no file layout asked
+    for: a size target is met from the whole shard's bytes per row, which the first window of
+    a few hundred rows need not resemble.
+
+    Args:
+        plan: The task's pipeline over its single input.
+        partition: The partition descriptor.
+        write_spec: The sink bound into the stage.
+        idx: This shard's index.
+        cfg_json: The engine configuration for this task.
+
+    Returns:
+        The shard's files and schema, as `_write_udf_output` returns them.
+    """
+    from batcher import core
+    from batcher.config import active_config
+    from batcher.core.streaming.windows import output_bound_for, stream_windowed
+    from batcher.dist.executors.partition_io.shard_stream import shard_streams, stream_shard
+    from batcher.io.source import InMemorySource
+
+    sink = _spec_sink(write_spec)
+    layout = write_spec.get("layout")
+    if layout is not None and not layout.is_default:
+        return None
+    if not shard_streams(sink, write_spec.get("partition_by"), None):
+        return None
+    declared = plan.available_schema()
+    if declared is None:
+        return None
+    source = _lazy_partition_source(partition)
+    if source is None:
+        return [], None
+    resident = core.prebuild_factories(plan)
+
+    def run_window(batches: list[pa.RecordBatch]) -> list[pa.RecordBatch]:
+        return core.execute_with_udfs(resident, [InMemorySource(batches)], engine_config=cfg_json)
+
+    try:
+        windows = stream_windowed(
+            source,
+            run_window,
+            active_config().optimizer.target_rows_per_task,
+            None,
+            output_bound=output_bound_for(resident),
+        )
+        files, schema = stream_shard(
+            sink, windows, write_spec["path"], idx, None, bool(write_spec.get("resume", False))
+        )
+        # A shard whose rows all filtered away still says what the stage emits (`_empty_write`).
+        return files, declared.arrow if schema is None else schema
+    finally:
+        core.release_prebuilt(resident)
+
+
 def _empty_write(out: list[pa.RecordBatch] | None) -> tuple[list, pa.Schema | None]:
     """A writing shard that produced no rows: no locators, but the UDF's schema if it ran.
 
@@ -3199,12 +3432,15 @@ def _map_udf_task(
     from batcher.dist.executors.partition_io import read_partition_descriptor
     from batcher.io.source import InMemorySource
 
+    plan = _with_map_workers(plan0, workers)
+    if write_spec is not None:
+        streamed = _stream_udf_shard(plan, partition, write_spec, idx, cfg_json)
+        if streamed is not None:
+            return streamed
     rows = read_partition_descriptor(partition)
     if not rows:
         return ([], None) if write_spec is not None else None
-    out = core.execute_with_udfs(
-        _with_map_workers(plan0, workers), [InMemorySource(rows)], engine_config=cfg_json
-    )
+    out = core.execute_with_udfs(plan, [InMemorySource(rows)], engine_config=cfg_json)
     if not out or sum(b.num_rows for b in out) == 0:
         return _empty_write(out) if write_spec is not None else _udf_output(out)
     # Write in place so the post-UDF rows never travel back through the driver.
@@ -3492,7 +3728,14 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     # and it would otherwise protect a stale pool from a previous query too — which is the
     # self-deadlock `release_foreign_agg_pools` describes.
     release_foreign_agg_pools(map_plan, _agg_actor_width(max(1, workers)))
-    actors = _agg_actor_pool(map_plan, workers)
+    # A pool cannot place beside a fleet holding the rows it would read, and tasks can.
+    cpus = float(_actor_grant({}).get("num_cpus", 1.0))
+    key = _pool_key(map_plan, _gpu_options(accel_gpus, accel_type, accel_res))
+    ready = [_agg_actor_width(max(1, workers))] == _AGG_POOL_WIDTH and bool(
+        _healthy_actors(_AGG_POOLS.get(key, []))
+    )
+    pool = ready or not _fleet_in_the_way(cpus)
+    actors = _agg_actor_pool(map_plan, workers) if pool else None
     unit_cpus = _agg_actor_width(max(1, workers)) if actors else None
     n_parts = _adaptive_partition_count(sources[sid], agg.input, workers, task_cpus=unit_cpus)
     proj, pred = _scan_pushdown(map_plan)
@@ -3562,7 +3805,15 @@ def _distributed_map_aggregate(above, agg, sources, workers):
         gather_map_results(launch, len(partitions), task_cpus=cpus, sink=fold.add)
         return fold.finish(_again)
 
-    with _agg_pool_in_use():
+    needed = accel_opts.get("num_cpus", max(shares, default=1.0))
+    with (
+        contextlib.nullcontext({}) if actors else _placeable_scheduling(needed) as placeable,
+        _agg_pool_in_use(),
+    ):
+        if placeable:
+            shares, sched = _clamped_to_fleet_bundles(shares, placeable), placeable
+        elif not actors and "num_cpus" not in accel_opts:
+            shares = _shared_beside_a_fleet(shares)
         try:
             state = _gather_with_pool_recovery(
                 _gather, _actor_launch, _task_launch, map_plan, actors

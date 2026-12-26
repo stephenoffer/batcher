@@ -52,11 +52,15 @@ functions below and add no new engine surface.
 
    pose_interpolate
    quat_from_euler
+   quat_from_rot6d
+   quat_from_rotvec
    quat_inverse
    quat_multiply
    quat_normalize
    quat_slerp
    quat_to_euler
+   quat_to_rot6d
+   quat_to_rotvec
    se3_compose
    se3_inverse
    se3_inverse_transform
@@ -160,6 +164,22 @@ Euler angles in any of the 12 axis orders, intrinsic or extrinsic, named SciPy's
    quat_to_euler_seq_first
    quat_to_euler_seq_second
    quat_to_euler_seq_third
+```
+
+## Boxes and cameras
+
+An upright box is `(x, y, z, length, width, height, yaw)`, with `z` at its middle and length along its heading. {py:func}`box_3d_iou <batcher.box_3d_iou>` and {py:func}`box_3d_iou_bev <batcher.box_3d_iou_bev>` score how much two overlap, and {py:func}`box_3d_contains <batcher.box_3d_contains>` tests a point. {py:func}`camera_project <batcher.camera_project>` and {py:func}`camera_unproject <batcher.camera_unproject>` move between a camera's optical frame and its pixels.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   box_3d_contains
+   box_3d_iou
+   box_3d_iou_bev
+   camera_project
+   camera_unproject
 ```
 
 ## Checking and repairing a rotation

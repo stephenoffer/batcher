@@ -141,7 +141,6 @@ fn map_asof_direction(d: bc_ir::AsofDirection) -> join::AsofDirection {
 /// Whether an ASOF join over these batches parallelizes inside one call over the whole
 /// input ([`join::asof_is_whole_input`]), so a parallel caller should not hash-partition both
 /// sides by `by` first. An unknown column answers `false`, leaving the error to the join.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn asof_whole_input(
     left: &RecordBatch,
     right: &RecordBatch,
@@ -149,9 +148,6 @@ pub(crate) fn asof_whole_input(
     right_on: &str,
     left_by: &[String],
     right_by: &[String],
-    direction: bc_ir::AsofDirection,
-    tolerance: Option<f64>,
-    allow_exact_matches: bool,
 ) -> bool {
     let types = |b: &RecordBatch, names: &[String]| -> Option<Vec<DataType>> {
         names
@@ -167,17 +163,7 @@ pub(crate) fn asof_whole_input(
     ) else {
         return false;
     };
-    join::asof_is_whole_input(
-        lon.data_type(),
-        ron.data_type(),
-        &lby,
-        &rby,
-        join::AsofSpec {
-            direction: map_asof_direction(direction),
-            tolerance,
-            allow_exact_matches,
-        },
-    )
+    join::asof_is_whole_input(lon.data_type(), ron.data_type(), &lby, &rby)
 }
 
 /// ASOF (nearest-match) join: each left row matched to the right row whose `on` key
