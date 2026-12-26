@@ -353,12 +353,12 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `autoconfig.py` | 205 | Zero-config resolution: sense the machine once, and pin it for the query's scope. |
 | `chunked.py` | 601 | Run a scan-heavy plan with its largest input streamed into the engine, not read up front. |
 | `chunked_sideways.py` | 661 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
-| `fast_path.py` | 263 | The small-query fast path: Kyber and the engine, and nothing else. |
+| `fast_path.py` | 265 | The small-query fast path: Kyber and the engine, and nothing else. |
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 112 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
-| `prepared.py` | 273 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
+| `prepared.py` | 279 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
 | `sizing.py` | 441 | What the conductor needs to know about a plan's size before it runs it. |
-| `stages.py` | 607 | The three ways the conductor can execute an admitted plan, plus the source read. |
+| `stages.py` | 623 | The three ways the conductor can execute an admitted plan, plus the source read. |
 | `topn_seeding.py` | 148 | Run a top-N from a bound: remembered from the last run, or proved by the source's footers. |
 
 ### `batcher/api/orchestration/run/` — 5 · conductor
@@ -368,7 +368,7 @@ The contract loop: Kyber optimizes, Carbonite admits, Core executes, metadata fl
 | module | lines | what it is |
 |---|---|---|
 | `execute.py` | 104 | Run an admitted plan through the local engine, and give the result its declared types. |
-| `learning_loops.py` | 151 | Close the learning loops: what a completed run measured flows back to the learners. |
+| `learning_loops.py` | 153 | Close the learning loops: what a completed run measured flows back to the learners. |
 | `planning.py` | 129 | Plan and admit: one Kyber run over the plan, then one Carbonite verdict on the result. |
 | `relational.py` | 437 | The relational conductor: Kyber optimizes, Carbonite admits, Core executes, metadata flows back. |
 
@@ -444,7 +444,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 
 | module | lines | what it is |
 |---|---|---|
-| `_metadata.py` | 750 | Post-execution column-statistics learning (Core measures, Kyber persists). |
+| `_metadata.py` | 753 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
 | `core.py` | 1667 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 137 | Distributed streaming terminals — pull a distributed result back in bounded memory. |

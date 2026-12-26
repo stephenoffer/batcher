@@ -617,6 +617,7 @@ def learn_column_stats(
     sources: list[Source] | None = None,
     plan: LogicalPlan | None = None,
     complete_scan: list[bool] | None = None,
+    selected: list[bool] | None = None,
 ) -> None:
     """Measure per-column ndv/quantiles from the just-scanned input and record them.
 
@@ -693,6 +694,8 @@ def learn_column_stats(
             source_key = source_stats_key(source) if source is not None else None
             if source_key is None:
                 continue  # unkeyable: cannot be told apart from another source's columns
+            if selected is not None and selected[i]:
+                continue  # the rows `x > 0.8` kept would say the column starts at 0.8, for good
             # An adaptive stage boundary's intermediate is keyed by object identity and does
             # not survive the execution, so everything sketched from it is written under a
             # key no later query can name. See `seed_column_ndv` for the three costs that
@@ -718,7 +721,7 @@ def learn_column_stats(
             # record `ndv=100` under the *source's* key, and `approx_n_unique("id")` — which
             # reads exactly that record — would then answer 100 for the whole table. So the ndv
             # is recorded only when this query scanned the source *whole* (no predicate pushed,
-            # every row read); a filtered or limited scan still contributes quantiles and MCVs.
+            # every row read); a sample of it still contributes quantiles and MCVs.
             saw_whole = complete_scan is None or (i < len(complete_scan) and complete_scan[i])
             # Distinct counts read every row; the quantile/MCV sketches read a bounded
             # sample. See `_sketch_sample` — one is ~4 ns a cell, the others ~56.

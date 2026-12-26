@@ -27,7 +27,9 @@ def _close_learning_loops(
     """
     from batcher.api.terminal._metadata import learn_column_stats
 
-    learn_column_stats(ctx.hub, resolved.batches, sources, plan, resolved.complete)
+    learn_column_stats(
+        ctx.hub, resolved.batches, sources, plan, resolved.complete, resolved.selected
+    )
     _close_resident_free_loops(
         plan, logical_opt, ctx, rm, sources, table.num_rows, decisions, started=started
     )

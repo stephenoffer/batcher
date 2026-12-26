@@ -237,7 +237,9 @@ def run_fast(
         wall_ms = (time.perf_counter() - started) * 1000.0
         record_failed_run(ctx.hub, plan, [(logical_opt, decisions)], exc, wall_ms)
         raise
-    learn_column_stats(ctx.hub, resolved.batches, sources, plan, resolved.complete)
+    learn_column_stats(
+        ctx.hub, resolved.batches, sources, plan, resolved.complete, resolved.selected
+    )
     close_plan_learning_loops(
         plan, logical_opt, ctx, sources, table.num_rows, decisions, started=started
     )

@@ -381,11 +381,6 @@ def test_approx_count_where_and_selectivity_bound_the_exact_count(skewed, duck):
     assert measured.selectivity(predicate) == pytest.approx(exact / _SKEW_N, rel=0.05)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="kyber: a learned selectivity is keyed by a literal-blind filter signature, so after "
-    "`k > 100` runs, `k > 4500` is estimated at the learned 0.98 instead of ~0.10",
-)
 def test_a_learned_selectivity_does_not_leak_onto_a_different_literal(skewed):
     path, _ = skewed
     bt.read.parquet(path).filter(bt.col("k") > 100).collect()
@@ -393,12 +388,6 @@ def test_a_learned_selectivity_does_not_leak_onto_a_different_literal(skewed):
     assert approx.selectivity(bt.col("k") > 4500) == pytest.approx(499 / _SKEW_N, abs=0.05)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="core/kyber: on a hive-partitioned ParquetDatasetSource the filter is pushed into the "
-    "pyarrow scan, so the quantile grid a filtered run records describes the surviving rows "
-    "and is then attributed to the whole source",
-)
 def test_a_hive_sketch_describes_the_source_not_a_filtered_read(tmp_path):
     rng = random.Random(3)
     table = pa.table(
@@ -406,6 +395,10 @@ def test_a_hive_sketch_describes_the_source_not_a_filtered_read(tmp_path):
     )
     pq.write_to_dataset(table, str(tmp_path), partition_cols=["day"])
     bt.read.parquet(str(tmp_path)).filter(bt.col("x") > 0.8).collect()
+    # The surviving rows say nothing about the column, so nothing is claimed from them...
+    assert bt.read.parquet(str(tmp_path)).meta.approx.histogram("x", 2) is None
+    # ...and the column is still open to being measured by a read that does see all of it.
+    bt.read.parquet(str(tmp_path)).group_by("x").agg(n=bt.count()).collect()
     buckets = bt.read.parquet(str(tmp_path)).meta.approx.histogram("x", 2)
     assert buckets is not None
     assert buckets[0][0] == pytest.approx(0.0, abs=0.05), "the grid must span the whole column"

@@ -422,13 +422,26 @@ class ResolvedSources:
     learner a source-level distinct count, because a partial scan's distinct count is an
     under-count rather than an estimate. An unknown row count counts as partial: a distinct
     count Batcher might be wrong about is one it declines to record.
+
+    `selected` records whether the rows are ones a predicate or a limit picked (`selected_rows`),
+    which describe the query rather than the source.
     """
 
-    __slots__ = ("batches", "complete")
+    __slots__ = ("batches", "complete", "selected")
 
-    def __init__(self, batches: list, complete: list[bool]) -> None:
+    def __init__(self, batches: list, complete: list[bool], selected: list[bool]) -> None:
         self.batches = batches
         self.complete = complete
+        self.selected = selected
+
+
+def selected_rows(predicate, limit, scanned: int, declared: int | None) -> bool:
+    """Whether a read kept only the rows a pushed predicate or limit asked for.
+
+    A source that was offered one and returned every row it declares ignored it, and its rows
+    still describe the whole column. An unknown count is taken as a selection.
+    """
+    return (predicate is not None or limit is not None) and scanned != declared
 
 
 def read_scanned(
@@ -571,6 +584,7 @@ def resolve_sources(sources: list[Source], opt: PhysicalPlan, ctx: ExecutionCont
     reads = read_scanned(sources, opt, scanned_ids)
     batches_per_source = []
     complete: list[bool] = []
+    selected: list[bool] = []
     for i, src in enumerate(sources):
         if i not in scanned_ids:
             # No rows, and `complete=False`: nothing was read, so nothing was proven about
@@ -578,6 +592,7 @@ def resolve_sources(sources: list[Source], opt: PhysicalPlan, ctx: ExecutionCont
             # cardinality model that the table is empty.
             batches_per_source.append([])
             complete.append(False)
+            selected.append(False)
             continue
         predicate = opt.source_predicates.get(i)
         limit = opt.source_limits.get(i)
@@ -596,6 +611,7 @@ def resolve_sources(sources: list[Source], opt: PhysicalPlan, ctx: ExecutionCont
         complete.append(
             predicate is None and limit is None and declared is not None and scanned == declared
         )
+        selected.append(selected_rows(predicate, limit, scanned, declared))
 
         identity = _source_identity(src)
         record_source_io(
@@ -604,4 +620,4 @@ def resolve_sources(sources: list[Source], opt: PhysicalPlan, ctx: ExecutionCont
             scanned_byte_count(identity, opt.source_projections.get(i), scanned, batches),
             elapsed_ms,
         )
-    return ResolvedSources(batches_per_source, complete)
+    return ResolvedSources(batches_per_source, complete, selected)
