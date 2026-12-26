@@ -1027,7 +1027,7 @@ Per-operator distributed executor implementations.
 |---|---|---|
 | `aggregate.py` | 419 | Distributed aggregation over a disk Arrow-IPC shuffle. |
 | `distinct.py` | 197 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
-| `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
+| `join.py` | 772 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 231 | Shuffle raw rows by key columns, then run one plan per bucket. |
 | `map.py` | 3854 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 665 | Plan-shape analysis for the distributed dispatcher. |
@@ -2311,7 +2311,7 @@ Parquet — lazy projection/predicate read + write, plus the dataset reader.
 | `partitions.py` | 314 | What a Hive ``col=value`` directory segment means, and what it proves. |
 | `routing.py` | 160 | How a predicated Parquet read spends its work: skip row groups on the footers, decode the rest. |
 | `sink.py` | 223 | `ParquetSink` — the Parquet writer. |
-| `source.py` | 751 | `ParquetSource` — lazy projection/predicate read of one or more Parquet files. |
+| `source.py` | 765 | `ParquetSource` — lazy projection/predicate read of one or more Parquet files. |
 | `units.py` | 108 | Hand a Parquet scan to the engine to read row group by row group, when that reads the same rows. |
 
 ### `batcher/io/formats/unstructured/` — 2 · neutral IO

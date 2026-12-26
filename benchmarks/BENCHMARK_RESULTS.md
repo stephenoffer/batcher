@@ -1,6 +1,35 @@
 # Batcher CPU benchmark results
 
-## An aligned plan's residual is searched once: TPC-H q20 at SF1000 26% faster (2026-12-26, latest)
+## Planning asks each table for its footers' answers once: TPC-H q5 at SF1000 9% faster (2026-12-26, latest)
+
+Base is `c664cc1a`; the change is `aligned/route.py` and `parquet/source.py`. Every candidate plan asked each source for its statistics, and for its files' key ranges, again. Both answers came from cached footers, but the first re-checked all 1,000 files' versions and the second sent 1,000 lookups through a thread pool. `choose_plan` now asks for a source's statistics once, and `ParquetSource.key_bounds` keeps its answer until a file changes.
+
+Whole queries on `dist8` (8 x `m5d.4xlarge`) over `s3://ray-benchmark-data/tpch/parquet/sf1000`, base and change alternating twice, three runs per process (`prodjob_8ld7preipngikk43zaq1sj6hd1`). Seconds; the first column of each pair is the process's first run of that query.
+
+| Query | Base, first run | Base, later runs | Changed, first run | Changed, later runs |
+|---|---|---|---|---|
+| q9 | 74.3, 60.7 | 53.7, 53.5, 56.0, 53.0 | 59.7, 55.5 | 55.0, 52.4, 49.8, 48.8 |
+| q5 | 37.7, 38.3 | 32.8, 32.5, 32.8, 32.8 | 39.3, 42.0 | 31.5, 29.1, 29.5, 29.2 |
+| q7 | 37.8, 39.6 | 34.8, 35.5, 34.4, 36.2 | 36.8, 36.6 | 35.2, 32.1, 30.8, 37.9 |
+| q20 | 44.0, 42.6 | 39.9, 38.1, 38.1, 38.3 | 40.6, 39.7 | 36.3, 42.0, 37.9, 34.3 |
+
+Every run of a query returned the same row count, column types and digest of its rows. Only q5's later runs separate cleanly. q9's averages fall from 54.0 to 51.5 s with overlap, and q7 and q20 are within noise. No other engine was compared.
+
+## The disk join's skew sample stops reading at the sample (2026-12-26)
+
+A memory fix. Before a join shuffled through disk, each task sampled its partition for hot keys, but loaded the whole partition first. On one 64 GB node at SF1000 the tasks for TPC-H q13 reached 54 GB, were killed for memory and were restarted by Ray until the job timed out (`prodjob_ap7uwrq1pxjx5y7vk8vd71t56t`). The task now streams the partition and stops at the sample.
+
+One task over `orders` at SF1000, three columns, one `m6id.4xlarge` (`prodjob_pihfbtdwm2cdfpj2gcgzn9y52y`):
+
+| | Partition | Time | Peak memory | Rows sampled |
+|---|---|---|---|---|
+| Base | 1 of 32 | 2.84 s | 4.8 GB | 2,054,048 |
+| Changed | 1 of 32 | 0.78 s | 1.2 GB | 2,054,048 |
+| Changed | 1 of 8 | 0.73 s | 1.1 GB | 2,068,704 |
+
+q13 at SF100 on the same machine did not change in time or answer, distributed or not (`prodjob_bydiftiejxmuv7s32xdwunatcv`). q13 at SF1000 was not rerun.
+
+## An aligned plan's residual is searched once: TPC-H q20 at SF1000 26% faster (2026-12-26)
 
 Base is `2839cf19`; the change is `aligned/route.py` alone. Weighing a candidate asks whether its residual aligns on its own, once per large residual source, and each answer is a search that asks again a level down. q20 made 1,142 searches of 96 distinct questions to choose one plan. `choose_plan` now remembers each answer for the length of the call.
 

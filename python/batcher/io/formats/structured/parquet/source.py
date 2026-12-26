@@ -28,7 +28,7 @@ from batcher.io.predicate import to_pyarrow_expression
 from batcher.io.splits import FileSplit, Split, parquet_row_group_splits
 from batcher.io.splits.parquet import FileKeyBounds, _parquet_footer
 from batcher.io.stats import RowGroupBounds
-from batcher.io.stats.file_identity import FileMetaCache, file_identity
+from batcher.io.stats.file_identity import FileMetaCache, file_identity, files_version
 from batcher.plan.source_stats import SourceStatistics
 
 __all__ = ["ParquetSource"]
@@ -45,6 +45,12 @@ __all__ = ["ParquetSource"]
 # integers, so the budget is generous: comfortably more than the per-file-sweep ceiling, so a
 # whole planning pass stays resident and the bound only ever trims history.
 _ROW_COUNT_CACHE = FileMetaCache(65_536)
+
+# `key_bounds` per version of a file set and column, weighed by files. The aligned route asks
+# for the same bounds for every candidate it weighs, and although each footer is cached, a
+# remote store's lookups still went through a thread pool: 27,000 of them, about half of the
+# time to plan TPC-H q9 over 1,000-file tables.
+_KEY_BOUNDS_CACHE = FileMetaCache(262_144)
 
 
 @SOURCES.register("parquet")
@@ -663,7 +669,15 @@ class ParquetSource(FileSource):
 
         if self._too_many_files_to_sweep() or self._filesystem is not None:
             return None
-        return file_key_bounds(self._files(), column, self._fs)
+        files = self._files()
+        version = files_version(files, self._fs)
+        hit = _KEY_BOUNDS_CACHE.get((version, column)) if version is not None else None
+        if hit is not None:
+            return list(hit)
+        bounds = file_key_bounds(files, column, self._fs)
+        if version is not None and bounds is not None:
+            _KEY_BOUNDS_CACHE.put((version, column), tuple(bounds), weight=len(bounds))
+        return bounds
 
     def row_group_bounds(self, columns: list[str]) -> list[RowGroupBounds] | None:
         """Per-row-group min/max/null-count of `columns`, read from the footers alone.

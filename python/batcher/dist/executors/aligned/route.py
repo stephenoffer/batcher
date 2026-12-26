@@ -15,6 +15,8 @@ two aligned sources is exactly the exchange the layout makes unnecessary.
 from __future__ import annotations
 
 import contextvars
+from collections.abc import Callable
+from typing import Any
 
 import pyarrow as pa
 
@@ -54,15 +56,20 @@ from batcher.plan.logical import LogicalPlan
 __all__ = ["aligned_route", "choose_plan", "scan_plan", "try_aligned", "unbroadcastable"]
 
 
-#: Per `choose_plan` call, so it never outlives the sources it was asked about: what the call
-#: has already answered, each answer costly and asked again of every candidate.
-#: `(id(source), column)`: whether the source is stored in that column's order, a sweep over
-#: every file's footer -- on TPC-H q10 at SF1000, 90 sweeps of ~1000 files, 7.8 s of 8.8 s.
-#: `(content_key, strict)`: whether that residual aligns on its own, a whole search that asks
-#: it again a level down -- TPC-H q20 at SF1000 ran over a thousand to plan one query.
+#: What one `choose_plan` call has answered (`_once`), so it never outlives its sources.
 _ANSWERED: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "aligned_answered", default=None
 )
+
+
+def _once(key: tuple, answer: Callable[[], Any]) -> Any:
+    """`answer()`, computed once per `choose_plan` call however many candidates ask for `key`."""
+    memo = _ANSWERED.get()
+    if memo is None:
+        return answer()
+    if key not in memo:
+        memo[key] = answer()
+    return memo[key]
 
 
 def choose_plan(
@@ -379,15 +386,16 @@ def _weigh(found: AlignedPlan, sources: list[Source], strict: bool) -> int | Non
 
 
 def _residual_aligns(residual: LogicalPlan, sources: list[Source], strict: bool) -> bool:
-    """Whether `residual` has an aligned plan of its own, searched once per `choose_plan`."""
-    memo = _ANSWERED.get()
-    key = (residual.content_key(), strict)
-    if memo is not None and key in memo:
-        return memo[key][0]
-    aligns = choose_plan(residual, sources, strict=strict) is not None
-    if memo is not None:
-        memo[key] = (aligns, residual)  # held: an opaque plan is keyed by its `id`
-    return aligns
+    """Whether `residual` has an aligned plan of its own: a whole search, which asks this again
+    a level down. TPC-H q20 at SF1000 ran over a thousand of them to plan one query.
+
+    The residual is held with its answer, since an opaque plan is keyed by its `id`.
+    """
+
+    def search() -> tuple[bool, LogicalPlan]:
+        return choose_plan(residual, sources, strict=strict) is not None, residual
+
+    return _once(("aligns", residual.content_key(), strict), search)[0]
 
 
 def _reread(found: AlignedPlan, sources: list[Source], spread_by: dict) -> int:
@@ -443,7 +451,8 @@ def _filtered(
                 return found
         return None
 
-    columns = footer_columns(source)
+    # Once: a source checks every file for a change each time, 1500 times over 1000 files on q20.
+    columns = _once(("statistics", id(source)), lambda: footer_columns(source))
 
     def real(ir: dict) -> bool:
         if ir.get("e") == "is_not_null":
@@ -481,17 +490,17 @@ def _aligned_on(key: KeyClass, sources: list[Source]) -> frozenset[int]:
 
 
 def _clustered_on(source: Source, column: str | None) -> bool:
-    """Whether `source`'s files store `column` in order, per their footers."""
+    """Whether `source`'s files store `column` in order: a sweep over every file's footer, 90
+    of them and 7.8 s of an 8.8 s call on TPC-H q10 at SF1000 before it was asked once.
+    """
     if column is None:
         return False
-    memo = _ANSWERED.get()
-    if memo is not None and (id(source), column) in memo:
-        return memo[(id(source), column)]
-    bounds = source_key_bounds(source, column)
-    answer = bounds is not None and clustered(bounds)
-    if memo is not None:
-        memo[(id(source), column)] = answer
-    return answer
+
+    def sweep() -> bool:
+        bounds = source_key_bounds(source, column)
+        return bounds is not None and clustered(bounds)
+
+    return _once(("clustered", id(source), column), sweep)
 
 
 def aligned_route(plan: LogicalPlan, sources: list[Source]) -> bool:
