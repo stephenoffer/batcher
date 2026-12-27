@@ -1,6 +1,24 @@
 # Batcher CPU benchmark results
 
-## An aggregate over a cross join to one row groups first: TPC-DS q23 over Parquet from 1,879 ms to 542 (2026-12-26, latest)
+## A date range pushed into a worker's Parquet read: lost, TPC-H at SF1000 4% slower on eight nodes (2026-12-26, latest)
+
+Not shipped. A distributed worker reads Parquet natively whatever the predicate, and a date had no native translation, so TPC-H q14 at SF1000 handed the engine all 5,999,989,709 `lineitem` rows to keep the 74,818,904 in its one-month range (`explain(analyze=True)`, `prodjob_g2k6vrb2zgsu4vv5yhwi5qtsgf`). The change sent the date to that read as a tagged day count, resolved only against a Parquet `DATE` column, and only for distributed reads: item 27g of `docs/architecture/internals/competitor_technique_review.md` records why single-node reads lose with it.
+
+`dist8n` (8 x `m5dn.4xlarge`), all 22 TPC-H queries at SF1000 from S3, best of two runs a side, in one job with the engine rebuilt between sides: changed (a warm-up, discarded), then base, then changed (`prodjob_153mujhbf4igcpfk1ie3qc3ne3`).
+
+| Query | Base, s | Changed, s | Base / changed |
+|---|---|---|---|
+| q1 | 9.86 | 13.63 | 0.72 |
+| q4 | 10.79 | 12.74 | 0.85 |
+| q7 | 20.74 | 24.63 | 0.84 |
+| q14 | 40.22 | 41.07 | 0.98 |
+| q19 | 16.32 | 18.24 | 0.89 |
+| q20 | 23.43 | 28.55 | 0.82 |
+| All 22 | 420.0 | 436.0 | 0.96 |
+
+Of the queries that filter on a date, q1, q4, q7, q19 and q20 took 12-38% longer and q12 took 10% less time; every other query, with a date filter or without, moved by under 7% either way. q1 kept its CPUs 65% busy against 91%. Which step of the pushed predicate costs this on S3 was not measured. q14, the query it was for, did not move: the same profile shows each of its 77 aligned units hashing all 200,000,000 rows of `part`, which this does not touch.
+
+## An aggregate over a cross join to one row groups first: TPC-DS q23 over Parquet from 1,879 ms to 542 (2026-12-26)
 
 One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `923ee147`. Every answer was checked against DuckDB.
 
