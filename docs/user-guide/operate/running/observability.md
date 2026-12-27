@@ -253,7 +253,7 @@ set_option("observability.ui_result_rows", 20)
 
 ### Runs from before the dashboard started
 
-The dashboard also reads the [event log](#the-json-event-log), so it lists runs that finished before it started and runs of other processes that write to the same directory. Those have their plan, timings, and error. They don't have log lines or result rows, which are only held in memory. How far back it goes depends on `event_log_max_files`, which keeps the newest 200 runs unless you raise it.
+The dashboard also reads the {ref}`event log <json-event-log>`, so it lists runs that finished before it started and runs of other processes that write to the same directory. Those have their plan, timings, and error. They don't have log lines or result rows, which are only held in memory. How far back it goes depends on `event_log_max_files`, which keeps the newest 200 runs unless you raise it.
 
 ```{note}
 The dashboard shows what was measured. A step the engine didn't time shows no time rather than zero, and there is no chart of when each step started because the engine records how long a step took, not when it began.
@@ -297,6 +297,7 @@ whatever authentication your environment provides. Batcher ships no authenticati
 own.
 ```
 
+(json-event-log)=
 ## The JSON event log
 
 Independently of the live surfaces, every query writes one structured JSON document to
