@@ -154,6 +154,7 @@
     "tests/unit/test_device_specs_ray_labels.py",
     "tests/unit/test_disk_shuffle_scratch_guard.py",
     "tests/unit/test_dist_runtime_env.py",
+    "tests/unit/test_distributed_run_learns_as_the_workers.py",
     "tests/unit/test_distributed_stream_splits.py",
     "tests/unit/test_even_cpu_share.py",
     "tests/unit/test_executor_select.py",
