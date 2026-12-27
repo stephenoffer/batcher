@@ -9,13 +9,16 @@ empty input — the edges the rules reason about.
 from __future__ import annotations
 
 import pyarrow as pa
+import pytest
 
 import batcher as bt
-from _harness import assert_same
-from batcher import col
+from _harness import assert_same, assert_same_for_query, duck_materialize
+from batcher import col, kyber
 from batcher.api.dataset.frame import Dataset
 from batcher.kyber.rules.extra import agg_extra as _agg_extra  # noqa: F401  (registers the rules)
+from batcher.plan.expr_ir import NullIf
 from batcher.plan.logical import Aggregate, Projection
+from batcher.plan.visitor import walk
 
 # g has a NULL group, duplicate rows, and an all-NULL x within one group.
 _DATA = pa.table(
@@ -49,6 +52,57 @@ def test_drop_constant_group_key(duck):
     out = bt.from_arrow(_DATA).group_by("g", c=bt.lit(5)).agg(s=col("x").sum()).collect()
     expected = duck.sql("SELECT g, 5 AS c, sum(x) AS s FROM t GROUP BY g")
     assert_same(out, expected)
+
+
+# A grouping level groups each key it rolls up by `nullif(k, k)`, a NULL of k's type on every
+# row; the rule drops that key and projects the NULL. A float key with NaN and NULL and a string
+# key with '' and NULL, which a subtotal's NULL must stay apart from.
+_LEVELS = pa.table(
+    {
+        "id": pa.array([1, 2, 3, 4, 5, 6], pa.int64()),
+        "s": pa.array(["x", "x", "", None, "y", "y"]),
+        "f": pa.array([1.5, float("nan"), float("nan"), None, -2.0, 1.5]),
+        "v": pa.array([1, 2, None, 4, 5, 6], pa.int64()),
+    }
+)
+_IDS = pa.table({"id": pa.array([1, 2, 3, 4, 5, 6], pa.int64())})
+# Over the table itself every level groups the input on its own; over a join every level
+# re-aggregates one shared finest aggregate (`api.multi_group`). The rule meets both.
+_LEVEL_SOURCES = ["FROM lv", "FROM lv JOIN ids ON lv.id = ids.id"]
+
+
+def _levels_session() -> bt.Session:
+    session = bt.Session()
+    session.register("lv", _LEVELS)
+    session.register("ids", _IDS)
+    return session
+
+
+@pytest.mark.parametrize("grouping", ["ROLLUP(s, f)", "CUBE(s, f)", "GROUPING SETS ((s), (f), ())"])
+@pytest.mark.parametrize("source", _LEVEL_SOURCES)
+def test_drop_rolled_up_null_group_key(duck, grouping, source):
+    duck_materialize(duck, "lv", _LEVELS)
+    duck_materialize(duck, "ids", _IDS)
+    query = f"SELECT s, f, sum(v) AS t, count(v) AS n, count(*) AS c {source} GROUP BY {grouping}"
+    assert_same_for_query(_levels_session().sql(query).collect(), duck.sql(query), query)
+
+
+@pytest.mark.parametrize("source", _LEVEL_SOURCES)
+def test_the_levels_lose_their_rolled_up_null_keys(source):
+    """The cases above run the rewrite: written with `nullif(k, k)` keys, optimized without."""
+    ds = _levels_session().sql(f"SELECT s, f, sum(v) AS t {source} GROUP BY ROLLUP(s, f)")
+
+    def rolled_up(plan):
+        return [
+            key
+            for node in walk(plan)
+            if isinstance(node, Aggregate)
+            for key in node.group_keys
+            if isinstance(key.expr, NullIf)
+        ]
+
+    assert rolled_up(ds._plan), "the levels as written group a rolled-up key by nullif(k, k)"
+    assert not rolled_up(kyber.optimize_logical(ds._plan, sources=ds._sources))
 
 
 # --- redundant_aggregate_of_group_key ---------------------------------------

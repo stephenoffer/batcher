@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import pyarrow as pa
+
 import batcher as bt
 from batcher import col
 from batcher.kyber.registry import DEFAULT_REGISTRY
 from batcher.kyber.rules.extra import agg_extra as m
-from batcher.plan.expr_ir import AggExpr, Col, Lit
+from batcher.plan.expr_ir import AggExpr, Col, Lit, NullIf
+from batcher.plan.expr_ir.constructors import null_of_type
 from batcher.plan.logical import Aggregate, AggregateSpec, Distinct, Project, Projection
 
 _RULE_NAMES = {
@@ -99,6 +102,40 @@ def test_drop_constant_group_key_negative_sole_key():
     # Sole constant key: dropping it would change empty-input semantics -> no fire.
     agg = Aggregate(
         _base(), (Projection("c", Lit(5)),), (AggregateSpec("s", AggExpr("sum", Col("x"))),)
+    )
+    assert m.drop_constant_group_key(agg, None) is None
+
+
+def test_drop_constant_group_key_drops_a_rolled_up_null():
+    # `nullif(x, x)` is how a ROLLUP level groups by a key it rolls up: NULL on every row.
+    agg = Aggregate(
+        _base(),
+        (Projection("g", Col("g")), Projection("x", NullIf(Col("x"), Col("x")))),
+        (AggregateSpec("n", AggExpr("count_star", None)),),
+    )
+    out = m.drop_constant_group_key(agg, None)
+    assert isinstance(out, Project)
+    assert [k.alias for k in out.input.group_keys] == ["g"]
+    projected = {i.alias: i.expr.to_ir() for i in out.items}
+    assert projected["x"] == null_of_type(pa.int64()).to_ir(), "a NULL of the column's own type"
+    assert m.drop_constant_group_key(out.input, None) is None
+
+
+def test_drop_constant_group_key_keeps_a_nullif_of_two_columns():
+    # `nullif(g, x)` is NULL only where the two agree, so it does split groups.
+    agg = Aggregate(
+        _base(),
+        (Projection("x", Col("x")), Projection("d", NullIf(Col("g"), Col("x")))),
+        (AggregateSpec("n", AggExpr("count_star", None)),),
+    )
+    assert m.drop_constant_group_key(agg, None) is None
+
+
+def test_drop_constant_group_key_keeps_a_sole_rolled_up_null():
+    agg = Aggregate(
+        _base(),
+        (Projection("x", NullIf(Col("x"), Col("x"))),),
+        (AggregateSpec("n", AggExpr("count_star", None)),),
     )
     assert m.drop_constant_group_key(agg, None) is None
 

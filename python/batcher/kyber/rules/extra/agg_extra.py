@@ -38,8 +38,8 @@ import json
 from batcher.kyber.pass_base import OptimizerContext
 from batcher.kyber.registry import rule
 from batcher.kyber.rule import Phase
-from batcher.plan.expr_ir import AggExpr, Col, Expr, Lit
-from batcher.plan.expr_ir.constructors import when
+from batcher.plan.expr_ir import AggExpr, Col, Expr, Lit, NullIf
+from batcher.plan.expr_ir.constructors import null_of_type, when
 from batcher.plan.expr_rewrite import expr_key
 from batcher.plan.logical import (
     Aggregate,
@@ -178,7 +178,7 @@ def dedupe_group_keys(node: Aggregate, _ctx: OptimizerContext) -> LogicalPlan | 
 
 @rule(name="drop_constant_group_key", phase=Phase.REWRITE, matches=(Aggregate,))
 def drop_constant_group_key(node: Aggregate, _ctx: OptimizerContext) -> LogicalPlan | None:
-    """Drop a literal-constant group key, re-deriving it as a projected constant.
+    """Drop a constant group key, re-deriving it as a projected constant.
 
     A group key that is a (non-null) literal is the same value in every row, so it
     never splits a group — dropping it leaves the grouping unchanged, and the constant
@@ -186,12 +186,20 @@ def drop_constant_group_key(node: Aggregate, _ctx: OptimizerContext) -> LogicalP
     *non-constant* key remains: dropping the sole key would turn a grouped aggregate
     (0 rows over empty input) into a global one (1 row over empty input), changing the
     empty-input result.
+
+    ``nullif(c, c)`` is constant too: NULL on every row, NaN included, because the engine's
+    equality is reflexive on NaN. It is how a ROLLUP, CUBE or GROUPING SETS level groups by
+    a key it rolls up (`api.multi_group`, `_sql.parser.grouping_sets`), and unlike a literal
+    it is not free to evaluate: the engine compares the column with itself on every input
+    row, a string comparison for a string key, before hashing the null it produced. It is
+    re-added as a NULL of the column's own type (`_rolled_up_null`).
     """
-    const: dict[str, Expr] = {
-        k.alias: k.expr
-        for k in node.group_keys
-        if isinstance(k.expr, Lit) and k.expr.value is not None
-    }
+    const: dict[str, Expr] = {}
+    for key in node.group_keys:
+        if isinstance(key.expr, Lit) and key.expr.value is not None:
+            const[key.alias] = key.expr
+        elif (null := _rolled_up_null(key.expr, node.input)) is not None:
+            const[key.alias] = null
     if not const:
         return None
     kept = [k for k in node.group_keys if k.alias not in const]
@@ -199,6 +207,26 @@ def drop_constant_group_key(node: Aggregate, _ctx: OptimizerContext) -> LogicalP
         return None  # would become a global aggregate — empty-input semantics differ
     inner = dataclasses.replace(node, group_keys=tuple(kept))
     return _project_over(node, inner, key_map=dict(const))
+
+
+def _rolled_up_null(expr: Expr, below: LogicalPlan) -> Expr | None:
+    """A ``nullif(c, c)`` key as a NULL of `c`'s type in `below`, or None for any other key.
+
+    None as well when `below` has no static schema or the cast vocabulary cannot name `c`'s
+    type (`null_of_type`): the key then stays, since a null of a guessed type would break
+    the union that stacks the levels.
+    """
+    if not (
+        isinstance(expr, NullIf)
+        and isinstance(expr.left, Col)
+        and isinstance(expr.right, Col)
+        and expr.left.name == expr.right.name
+    ):
+        return None
+    schema = below.available_schema()
+    if schema is None or expr.left.name not in schema.arrow.names:
+        return None
+    return null_of_type(schema.arrow.field(expr.left.name).type)
 
 
 # --- aggregate-of-a-group-key rules -----------------------------------------

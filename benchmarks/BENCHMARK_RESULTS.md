@@ -1,6 +1,14 @@
 # Batcher CPU benchmark results
 
-## Rows leave a distributed Python step in the source's order: `limit` after `map_batches` returns the right rows (2026-12-27, latest)
+## A rolled-up ROLLUP key is a constant, not a group key: TPC-DS q67 over Parquet from 1,172 ms to 962 (2026-12-27, latest)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1. Every answer was checked against DuckDB.
+
+A `ROLLUP`, `CUBE` or `GROUPING SETS` level groups by `nullif(c, c)` for each key it rolls up (`api.multi_group`, `_sql.parser.grouping_sets`): NULL on every row, of the column's own type. That is a constant, and it was still a group key, which the engine evaluates on every input row (a string comparison of the column with itself, for a string key) before hashing the null it produced. Kyber's `drop_constant_group_key` already dropped a literal key and projected it back after the aggregate. It now does the same for `nullif(c, c)`, projecting a NULL cast to `c`'s type, and keeps the key when the input has no static schema or the cast vocabulary cannot name the type. As written, q67's levels carry 28 such keys; after optimization they carry none. Optimizing the 22 TPC-H and 99 TPC-DS queries at sf0.1 with and without the change alters nine plans, all with grouping sets: q5, q14, q18, q22, q67, q70, q77, q80 and q86.
+
+Job `ab-nullkey` (`prodjob_qaw9jkyb4wvsqjmemr4xvsvcff`) ran the change, the base, the change and the base over those nine and 21 queries whose plans it does not change, in TPC-DS sf10, in memory and over Parquet, isolated, three rounds each, switching this Python change by `git apply`. q67 took 0.795 of the base's time in memory and 0.813 over Parquet, and q22 0.967 and 0.943; the 21 unchanged queries took 1.009 and 0.988, the noise floor of that job. q14 over Parquet read 1.086, all of it in each run's third round, which is the query's fifth execution in its process: the first two rounds matched the base. Job `ab8-nullkey` (`prodjob_1zhvwams2u99n1wwybvd2r83l7`) then ran q14 and q67 over Parquet for eight rounds. With the change, q14's median was 456.2 ms against 456.2 and 457.5 for the base, and q67's 962.0 ms against 1,178.4 and 1,166.7. The job's second run of the change did not start: the harness refused a load average of 0.45 per core left over from the step before. DuckDB ran q67 in 606.8 to 617.3 ms, so it remains about 1.6 times faster on it, because every level still re-aggregates the 4.84M rows of the finest one.
+
+## Rows leave a distributed Python step in the source's order: `limit` after `map_batches` returns the right rows (2026-12-27)
 
 A correctness fix, recorded for its cluster run rather than for a gain. On a cluster, the scan under a `map_batches` had its files dealt out to balance the workers, so a worker held files that were not next to each other and the assembled result was not in the source's order. Whatever read a position afterwards was wrong. In a small local run, `limit(25_000)` returned 25,000 rows of which none were among the source's first 25,000. Each worker now takes a run of adjacent files, as a plain scan already did.
 

@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1719 Python modules across 243 packages and 372 Rust files across 14 crates.
+Covering 1720 Python modules across 243 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -1460,7 +1460,7 @@ Extended Kyber rule families.
 | module | lines | what it is |
 |---|---|---|
 | `adaptive_meta.py` | 160 | Adaptive metadata rules — simplifications a provably-EXACT cardinality unlocks. |
-| `agg_extra.py` | 505 | Extra aggregate / GROUP BY rewrites — small, local, always-correct simplifications. |
+| `agg_extra.py` | 533 | Extra aggregate / GROUP BY rewrites — small, local, always-correct simplifications. |
 | `agg_rules.py` | 504 | Aggregate rewrites driven by *proven* metadata — uniqueness, constancy, exact counts. |
 | `arith_algebra.py` | 421 | Arithmetic algebraic simplification — integer constant reassociation & factoring. |
 | `arith_extra.py` | 546 | NORMALIZE-phase arithmetic the other families leave on the table — math-function |
