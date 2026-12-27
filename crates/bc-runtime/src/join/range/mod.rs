@@ -214,15 +214,27 @@ impl Out {
         Self::new(self.join_type, self.right_matched.len(), hint)
     }
 
-    /// Fold a worker's `Out` back in. Called in slice order, which is the same order the
-    /// sequential sweep emits in — so the parallel result is byte-identical, not merely
-    /// equivalent as an unordered relation.
-    fn absorb(&mut self, other: Self) {
-        for (mine, theirs) in self.right_matched.iter_mut().zip(&other.right_matched) {
-            *mine |= *theirs;
+    /// Fold every worker's `Out` back in, after what this one already holds, in slice order —
+    /// the order the sequential sweep emits in, so the parallel result is byte-identical, not
+    /// merely equivalent as an unordered relation.
+    ///
+    /// The index copies run in parallel ([`IndexBuf::concat`]). Appended one part at a time,
+    /// six million pairs were 6 to 14 ms of `op-join-range`'s 75, all on one core.
+    fn absorb_all(&mut self, parts: Vec<Self>) {
+        for part in &parts {
+            for (mine, theirs) in self.right_matched.iter_mut().zip(&part.right_matched) {
+                *mine |= *theirs;
+            }
         }
-        self.left.extend(other.left);
-        self.right.extend(other.right);
+        let left: Vec<&IndexBuf> = std::iter::once(&self.left)
+            .chain(parts.iter().map(|p| &p.left))
+            .collect();
+        let right: Vec<&IndexBuf> = std::iter::once(&self.right)
+            .chain(parts.iter().map(|p| &p.right))
+            .collect();
+        let (left, right) = (IndexBuf::concat(&left), IndexBuf::concat(&right));
+        self.left = left;
+        self.right = right;
     }
 
     /// Whether the caller must keep enumerating a left row's matches after the first one.
@@ -352,13 +364,28 @@ pub fn range_join_indices(
     let left_keys: &[ArrayRef] = l_canon.as_deref().unwrap_or(left_keys);
     let right_keys: &[ArrayRef] = r_canon.as_deref().unwrap_or(right_keys);
 
-    let left_excluded = null_mask(left_keys, n_left);
     let right_excluded = null_mask(right_keys, n_right);
-    let lmap: Vec<u32> = (0..n_left as u32)
-        .filter(|&i| !left_excluded[i as usize])
-        .collect();
     let rmap: Vec<u32> = (0..n_right as u32)
         .filter(|&i| !right_excluded[i as usize])
+        .collect();
+
+    // With no null left key no left row is excluded, so the small-right scan takes every one as
+    // it stands, the same rows `lmap` would list. Building the exclusion mask, the list of all
+    // of them and the pass over the mask was ~20 ms of `op-join-range`'s 75, all on one core,
+    // for six million rows of which none was excluded.
+    if n_left > 0
+        && !rmap.is_empty()
+        && small::worth_it(n_left, rmap.len())
+        && left_keys.iter().all(|k| k.logical_null_count() == 0)
+    {
+        let mut out = Out::new(join_type, n_right, n_left.max(rmap.len()));
+        small::run(left_keys, right_keys, ops, None, &rmap, &mut out)?;
+        return Ok(out.into_indices(&right_excluded));
+    }
+
+    let left_excluded = null_mask(left_keys, n_left);
+    let lmap: Vec<u32> = (0..n_left as u32)
+        .filter(|&i| !left_excluded[i as usize])
         .collect();
 
     let mut out = Out::new(join_type, n_right, lmap.len().max(rmap.len()));
@@ -379,7 +406,7 @@ pub fn range_join_indices(
         // A right side of a handful of rows is answered by `|R|` vectorized comparisons over
         // the left key column, which is cheaper than any sort of the left side — whatever the
         // predicate's shape. See `small`.
-        small::run(left_keys, right_keys, ops, &lmap, &rmap, &mut out)?;
+        small::run(left_keys, right_keys, ops, Some(&lmap), &rmap, &mut out)?;
     } else if ops.len() == 1 {
         // A single inequality is a band with an open upper bound, so it takes the same
         // parallel merge — see `band::run_single` for what it replaced and why the
@@ -568,9 +595,7 @@ fn two_conditions(
             o
         })
         .collect();
-    for part in parts {
-        out.absorb(part);
-    }
+    out.absorb_all(parts);
     Ok(())
 }
 
@@ -842,6 +867,61 @@ mod tests {
                             actual(&got),
                             brute(&la, &ra, &[op1, op2], Some(&lb), Some(&rb), jt),
                             "trial {trial} ops {op1:?}/{op2:?} join {jt:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A left side large enough for `small` against a right side small enough for it, through
+    /// the public entry, against the cross-product oracle: with no null left key, which takes
+    /// every left row without a row list, and with one, which takes the list. The right side
+    /// holds a null, and every operator, operator pair and join type is run.
+    #[test]
+    fn the_small_right_scan_matches_the_oracle_with_and_without_left_nulls() {
+        let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+        let nl = 16_401;
+        let ra: Vec<Option<i64>> = vec![Some(-3), None, Some(0), Some(4), Some(-7), Some(2)];
+        let rb: Vec<Option<i64>> = vec![Some(5), Some(1), None, Some(-2), Some(6), Some(0)];
+        assert!(
+            small::worth_it(nl, ra.len()),
+            "the test must reach the scan"
+        );
+        for left_null in [None, Some(9_000)] {
+            let la: Vec<Option<i64>> = (0..nl)
+                .map(|i| (left_null != Some(i)).then(|| (rng.next() % 16) as i64 - 8))
+                .collect();
+            let lb: Vec<Option<i64>> = (0..nl)
+                .map(|_| Some((rng.next() % 16) as i64 - 8))
+                .collect();
+            assert_eq!(
+                arr(&la).logical_null_count(),
+                usize::from(left_null.is_some())
+            );
+            for op1 in OPS {
+                for jt in TYPES {
+                    let got = range_join_indices(&[arr(&la)], &[arr(&ra)], &[op1], jt)
+                        .expect("join runs");
+                    assert_eq!(
+                        actual(&got),
+                        brute(&la, &ra, &[op1], None, None, jt),
+                        "left null {left_null:?} op {op1:?} join {jt:?}"
+                    );
+                }
+                for op2 in OPS {
+                    for jt in TYPES {
+                        let got = range_join_indices(
+                            &[arr(&la), arr(&lb)],
+                            &[arr(&ra), arr(&rb)],
+                            &[op1, op2],
+                            jt,
+                        )
+                        .expect("join runs");
+                        assert_eq!(
+                            actual(&got),
+                            brute(&la, &ra, &[op1, op2], Some(&lb), Some(&rb), jt),
+                            "left null {left_null:?} ops {op1:?}/{op2:?} join {jt:?}"
                         );
                     }
                 }

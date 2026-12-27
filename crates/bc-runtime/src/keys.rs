@@ -82,6 +82,27 @@ fn contains_float(dt: &DataType) -> bool {
     }
 }
 
+/// Values above which [`any_needs_canon`] scans on rayon: a million is ~1.5 ms of one core,
+/// against tens of microseconds to hand the work out.
+const CANON_SCAN_PAR_MIN: usize = 1 << 20;
+
+/// Values one worker of [`any_needs_canon`] scans.
+const CANON_SCAN_CHUNK: usize = 1 << 16;
+
+/// Whether `values` holds a NaN or a `-0.0`, by `bc-arrow`'s branch-free block `scan`, split
+/// across rayon once the column is large.
+///
+/// The scan guards a rewrite that real keys seldom need, so it is all most columns pay, and on
+/// one core it is a pass over the whole column before the operator starts: 9 ms of
+/// `op-join-range`'s 75 for six million `l_discount` values. `any` stops the other workers at
+/// the first chunk that finds one, so the answer is the single-core scan's.
+fn any_needs_canon<T: Sync>(values: &[T], scan: fn(&[T]) -> bool) -> bool {
+    if values.len() < CANON_SCAN_PAR_MIN {
+        return scan(values);
+    }
+    values.par_chunks(CANON_SCAN_CHUNK).any(scan)
+}
+
 /// Canonicalize the float leaves of one array, preserving its type, offsets, and nulls.
 ///
 /// Returns `None` when the array holds no float leaf (nothing to rewrite), so a
@@ -101,7 +122,7 @@ fn canon_array(arr: &ArrayRef) -> Option<ArrayRef> {
             // 6M rows, serially) before anything else in the operator starts. Slots under a
             // null are read here too; a null's payload is arbitrary, so at worst it triggers a
             // rewrite that was not needed, which is still correct.
-            if !any_needs_canon_f64(f.values()) {
+            if !any_needs_canon(f.values(), any_needs_canon_f64) {
                 return None;
             }
             // `canon_f64` returns hash bits; map back to the f64 they denote so the column
@@ -114,7 +135,7 @@ fn canon_array(arr: &ArrayRef) -> Option<ArrayRef> {
         }
         DataType::Float32 => {
             let f = arr.as_any().downcast_ref::<Float32Array>()?;
-            if !any_needs_canon_f32(f.values()) {
+            if !any_needs_canon(f.values(), any_needs_canon_f32) {
                 return None;
             }
             let canon: Float32Array = f.iter().map(|v| v.map(canon_f32)).collect();
@@ -411,6 +432,36 @@ mod tests {
         // distinct finite values stay distinct
         assert_ne!(canon_f64(1.0), canon_f64(1.5));
         assert_ne!(canon_f64(1.0), canon_f64(-1.0));
+    }
+
+    /// A column large enough to be scanned on rayon finds a `-0.0` or a NaN wherever it sits,
+    /// the last chunk and a short tail included, and finds nothing in a column holding neither.
+    #[test]
+    fn the_parallel_scan_finds_what_the_serial_one_does() {
+        let n = CANON_SCAN_PAR_MIN + CANON_SCAN_CHUNK + 17;
+        let clean: Vec<f64> = (0..n).map(|i| i as f64 * 0.5 - 1000.0).collect();
+        assert!(!any_needs_canon(&clean, any_needs_canon_f64));
+        for (at, bad) in [
+            (0, -0.0),
+            (n / 2, f64::NAN),
+            (n - 1, -0.0),
+            (n - 5, f64::NAN),
+        ] {
+            let mut v = clean.clone();
+            v[at] = bad;
+            assert!(
+                any_needs_canon(&v, any_needs_canon_f64),
+                "missed {bad} at {at}"
+            );
+            assert_eq!(
+                any_needs_canon(&v, any_needs_canon_f64),
+                any_needs_canon_f64(&v)
+            );
+        }
+        let mut v32: Vec<f32> = (0..n).map(|i| i as f32).collect();
+        assert!(!any_needs_canon(&v32, any_needs_canon_f32));
+        v32[n - 2] = -0.0;
+        assert!(any_needs_canon(&v32, any_needs_canon_f32));
     }
 
     #[test]

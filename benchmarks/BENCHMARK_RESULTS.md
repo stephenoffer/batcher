@@ -65,6 +65,35 @@ Job `ab-dictgate` (`prodjob_167iay5zx8mm1isdf1py6dtp9j`) ran the change, the bas
 
 Job `ab-dsgate` (`prodjob_vukggumhz84xgs8pbcgcpezzlj`) ran the change, the base, the change and the base over TPC-DS sf10 Parquet. Change time over base was 1.006 (13,666 against 13,631 ms summed; geomean against DuckDB 0.877 and 0.871). Only q18 was slower in both of the change's runs, 73.3 and 74.9 ms against 67.1 and 71.2; q11 ran 284.9 and 291.3 against 303.5 and 302.1. q78 was DIVERGENT in every run, the known `ratio` rounding entry, and q17 DEGENERATE, as on the base.
 
+## A range join against a few rows stops listing every left row: `op-join-range` 65 -> 43 ms (2026-12-26)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `923ee147`. Job `rangejoin-ab` (`prodjob_nvr5whnm6ix2m1dirx6r9ekaj2`) ran the new tree, the base twice, then the new tree again, best of five samples a run.
+
+`op-join-range` joins sf1 `lineitem` to six discount bands on `l_discount >= lo AND l_discount < hi`. The join ran 55 ms of a 63 ms query with the machine 22% busy. Timers in each phase of the operator, in a build run once and not committed (`range-timers`, `prodjob_wztjs3deede1lqg8n92xkj93ph`), put a steady 75 ms run at:
+
+| Phase | ms | Threads |
+|---|---|---|
+| scan `l_discount` for a NaN or a `-0.0` | 9 | one |
+| null mask and a list of all six million left rows | 19 to 23 | one |
+| walk the mask for excluded rows | 2 | one |
+| the small-right scan itself (`small.rs`) | 8 | all |
+| append the workers' index pairs | 6 to 14 | one |
+
+None of the six million rows was null, so the mask, the list and the walk did nothing. Three changes:
+
+- With no null left key, `range_join_indices` gives `small::run` no row list, and the scan reads every left row of each chunk directly. With a null left key the old path runs as before.
+- `Out::absorb_all` folds the workers' pairs in with `IndexBuf::concat`, whose copies run in parallel. The band and IEJoin sweeps use it too, and the order is unchanged.
+- `keys::any_needs_canon` splits the NaN and `-0.0` scan across rayon above a million values. Every float key that `canonicalize_float_keys` sees takes it, not only this join's.
+
+| Case | Base ms | New ms | DuckDB ms |
+|---|---|---|---|
+| `op-join-range` | 65.31, 67.85 | 43.01, 43.40 | 35.73 to 41.06 |
+| `op-window-topk` | 21.92, 21.62 | 17.90, 19.08 | 20.22 to 20.66 |
+
+`op-join-range` still loses to DuckDB, 1.20x against 1.83x. Over the ten operator cases the job ran, base time over new is 1.061, and over TPC-H sf1 it is 1.020. `op-join-semi` read 0.88; it joins on an integer key, which none of these changes reaches, and its samples overlap between arms (9.7 to 15.4 ms base, 11.0 to 14.7 new). TPC-H q10, q18 and q20 read 0.88 to 0.94 with the same overlap, each with a 30 ms sample in every run of both arms.
+
+Checks on the new tree, in the same job: fmt, clippy `-D warnings` and `cargo test` over the workspace without `bc-py` (63 binaries, 3,014 tests), and 102 differential files on joins, ranges, floats and grouping, which fail the same one test on both arms. New tests: the small-right scan against the cross-product oracle at 16,401 left rows, with and without a null left key, every operator, operator pair and join type; the scan without a row list against the scan given every row, pair for pair and in order; and the parallel NaN/`-0.0` scan against the serial one. Each fails with a planted bug.
+
 ## File discovery takes sizes from the listing: 1,000 files on S3 from 12 s to 0.2 s (2026-12-26)
 
 Base is `3be21387`; the changes are `streaming/autoloader.py`, the streaming runners and `delta/stream.py`. `IncrementalFileSource` asked S3 for each new file's size, one request at a time, and twice when `max_bytes_per_trigger` was set. It also listed the directory again for every capped trigger. It now uses the sizes the listing already returned, and keeps up to 10,000 listed files for the triggers that follow. A file that waited is asked for its size again, in parallel, because it may have been rewritten.

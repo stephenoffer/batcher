@@ -73,13 +73,14 @@ fn mask(
     })
 }
 
-/// Emit every pair for the left rows `lmap[..]` covering `[base, base + span)`.
+/// Emit every pair for the left rows covering `[base, base + span)`: the ones `chunk` lists, or
+/// every row of the span when it is `None`.
 fn scan_chunk(
     left_keys: &[ArrayRef],
     right_keys: &[ArrayRef],
     ops: &[RangeOp],
     (base, span): (usize, usize),
-    (chunk, rmap): (&[u32], &[u32]),
+    (chunk, rmap): (Option<&[u32]>, &[u32]),
     out: &mut Out,
 ) -> Result<(), RuntimeError> {
     let sliced: Vec<ArrayRef> = left_keys.iter().map(|k| k.slice(base, span)).collect();
@@ -99,7 +100,7 @@ fn scan_chunk(
     }
 
     let all = out.needs_all_matches();
-    for &l in chunk {
+    let mut emit = |l: u32| {
         let i = l as usize - base;
         let mut matched = false;
         for (m, &r) in masks.iter().zip(rmap) {
@@ -112,6 +113,19 @@ fn scan_chunk(
             }
         }
         out.finish_left(l, matched);
+    };
+    match chunk {
+        Some(rows) => {
+            for &l in rows {
+                emit(l);
+            }
+        }
+        // Left rows are `u32` here as they are in every row list this module builds.
+        None => {
+            for l in base..base + span {
+                emit(l as u32);
+            }
+        }
     }
     Ok(())
 }
@@ -119,12 +133,13 @@ fn scan_chunk(
 /// Run the join by scanning each right row against the left key column.
 ///
 /// `lmap` and `rmap` are the non-excluded rows of each side, ascending, exactly as the sorted
-/// paths take them.
+/// paths take them. `lmap` is `None` when no left row is excluded: the caller then skips
+/// building a list of every left row, which at six million rows was most of 20 ms on one core.
 pub(super) fn run(
     left_keys: &[ArrayRef],
     right_keys: &[ArrayRef],
     ops: &[RangeOp],
-    lmap: &[u32],
+    lmap: Option<&[u32]>,
     rmap: &[u32],
     out: &mut Out,
 ) -> Result<(), RuntimeError> {
@@ -138,14 +153,18 @@ pub(super) fn run(
         .map(|base| (base, CHUNK.min(n_left - base)))
         .collect();
     // `lmap` is ascending, so each chunk's rows are a contiguous run of it.
-    let mut cuts: Vec<&[u32]> = Vec::with_capacity(bounds.len());
-    let mut rest = lmap;
-    for &(base, span) in &bounds {
-        let end = rest.partition_point(|&l| (l as usize) < base + span);
-        let (here, after) = rest.split_at(end);
-        cuts.push(here);
-        rest = after;
-    }
+    let cuts: Vec<Option<&[u32]>> = match lmap {
+        None => vec![None; bounds.len()],
+        Some(mut rest) => bounds
+            .iter()
+            .map(|&(base, span)| {
+                let end = rest.partition_point(|&l| (l as usize) < base + span);
+                let (here, after) = rest.split_at(end);
+                rest = after;
+                Some(here)
+            })
+            .collect(),
+    };
 
     let workers = rayon::current_num_threads()
         .min(bounds.len())
@@ -157,18 +176,16 @@ pub(super) fn run(
         return Ok(());
     }
 
-    let parts: Vec<Result<Out, RuntimeError>> = bounds
+    let parts: Vec<Out> = bounds
         .par_iter()
         .zip(cuts)
         .map(|(&b, chunk)| {
-            let mut o = out.sibling(chunk.len());
+            let mut o = out.sibling(chunk.map_or(b.1, <[u32]>::len));
             scan_chunk(left_keys, right_keys, ops, b, (chunk, rmap), &mut o).map(|()| o)
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     // Absorbed in chunk order, so the parallel result is byte-identical to the sequential one.
-    for part in parts {
-        out.absorb(part?);
-    }
+    out.absorb_all(parts);
     Ok(())
 }
 
@@ -205,7 +222,7 @@ mod tests {
         let rmap: Vec<u32> = (0..nr as u32).collect();
         let mut out = Out::new(join_type, nr, nl);
         if scan {
-            run(left, right, ops, &lmap, &rmap, &mut out).unwrap();
+            run(left, right, ops, Some(&lmap), &rmap, &mut out).unwrap();
         } else {
             two_conditions(left, right, ops, &lmap, &rmap, &mut out).unwrap();
         }
@@ -276,6 +293,41 @@ mod tests {
         for i in 0..idx.left.len() {
             let (l, r) = (idx.left.value(i), idx.right.value(i));
             assert_eq!(r, l / 200, "row {l} landed in bucket {r}");
+        }
+    }
+
+    /// With no left row excluded the caller passes no row list, and the scan must emit what it
+    /// emits given the list of every row: the same pairs in the same order, for every join type,
+    /// across several chunks.
+    #[test]
+    fn no_row_list_emits_what_the_list_of_every_row_does() {
+        let n = CHUNK * 2 + 101;
+        let left = vec![sample(n, 7, 50), sample(n, 99, 50)];
+        let right = vec![sample(9, 31, 50), sample(9, 5, 50)];
+        let lmap: Vec<u32> = (0..n as u32).collect();
+        let rmap: Vec<u32> = (0..9).collect();
+        let ops = [RangeOp::Ge, RangeOp::Lt];
+        for jt in [
+            JoinType::Inner,
+            JoinType::Left,
+            JoinType::Right,
+            JoinType::Full,
+            JoinType::Semi,
+            JoinType::Anti,
+        ] {
+            let (mut listed, mut unlisted) = (Out::new(jt, 9, n), Out::new(jt, 9, n));
+            run(&left, &right, &ops, Some(&lmap), &rmap, &mut listed).unwrap();
+            run(&left, &right, &ops, None, &rmap, &mut unlisted).unwrap();
+            let (a, b) = (
+                listed.into_indices(&[false; 9]),
+                unlisted.into_indices(&[false; 9]),
+            );
+            assert!(
+                a.left.len() > n / 10,
+                "{jt:?}: the join emitted almost nothing"
+            );
+            assert_eq!(a.left, b.left, "{jt:?}: left indices differ");
+            assert_eq!(a.right, b.right, "{jt:?}: right indices differ");
         }
     }
 
