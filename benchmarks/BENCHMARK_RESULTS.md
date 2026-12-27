@@ -1,6 +1,30 @@
 # Batcher CPU benchmark results
 
-## A ROLLUP level grouped by every shared key reads the shared aggregate: TPC-DS q67 8% faster (2026-12-27, latest)
+## Measured, not landed: a native NDJSON parse would take `op-read-ndjson` from 254 ms to about 160, behind DuckDB's 127 (2026-12-27, latest)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1. `op-read-ndjson` parses a 624 MB, 6,001,215-row NDJSON file of five `lineitem` columns and groups it by ship mode. Job `ndjson-probe` (`prodjob_49n3kk1hx7azd5xh7rn2snyd7j`) timed Batcher's read in parts:
+
+| Part | ms |
+|---|---|
+| whole query, Batcher | 254.1 |
+| whole query, DuckDB `read_json` | 127.0 |
+| `JSONSource._read_by_path`, 45 ranges parsed by pyarrow in parallel | 228.8 |
+| one 13.9 MB range, pyarrow, one thread | 90.0 (154 MB/s) |
+| finding the line starts | 4.2 |
+| the engine's aggregate | 11.8 |
+
+The parse is the query, and pyarrow's parser is the limit: with every range on its own thread, perfect scaling would still take about 90 ms. Arrow's Rust JSON decoder, which the `arrow` crate already compiles in, parsed the same file against the same schema in a throwaway example (`ndjson-rs-mimalloc2`, `prodjob_zc5ulf9rj6n995b1xh54ncp4wc`):
+
+| Threads | glibc ms | mimalloc ms |
+|---|---|---|
+| 1 | 1,886.5 (331 MB/s) | 1,882.4 (331 MB/s) |
+| 16 | 199.5 | 182.9 |
+| 32 | 168.9 | 131.6 (4.7 GB/s) |
+| 45 | 163.2 | 138.7 |
+
+With mimalloc, the engine's allocator, the parse would fall from 229 to about 135 ms and the query to about 160, a real gain that still loses to DuckDB. It is not landed for that reason and one other: `arrow-json`'s primitive decoder parses a quoted number such as `"17"` into a numeric column, which pyarrow rejects, so using it as it stands would change which files read. Keeping today's results needs strict per-type decoders through `ReaderBuilder::with_decoder_factory` and a fall back to the pyarrow path on any error. Beating DuckDB's parse would take a SIMD-class JSON parser.
+
+## A ROLLUP level grouped by every shared key reads the shared aggregate: TPC-DS q67 8% faster (2026-12-27)
 
 One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1. Every answer was checked against DuckDB.
 
