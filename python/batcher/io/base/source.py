@@ -670,6 +670,18 @@ class FileSource(ABC):
             )
         return pa.schema([schema.field(c) for c in self._columns])
 
+    def _pushdown_keeps_rows(self) -> bool:
+        """Whether a reader that filters as it reads, past `iter_batches` here, is sound.
+
+        Three options are applied by this class to unfiltered files, and a format's own
+        filtered scan would skip them: a row cap counts rows *before* the filter, a unified
+        schema reshapes each file, and `on_error` drops a file that cannot be read. The
+        engine keeps its `Filter`, so declining the pushdown costs I/O and never an answer.
+        """
+        return (
+            self._n_rows is None and self._schema_mode == "strict" and self._errors.mode == "raise"
+        )
+
     def _cap(self, batches: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
         """Yield at most `n_rows` rows, stopping the read as soon as the cap is met.
 

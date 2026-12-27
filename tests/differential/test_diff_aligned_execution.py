@@ -1383,3 +1383,34 @@ def test_a_residual_is_searched_once_however_many_candidates_leave_it(tables, mo
     assert len(keys) == len(set(keys))
     got = aligned_run.run_plan(found, ds._sources, 2)
     assert_same_for_query(got, _duck(tables, query), query)
+
+
+def test_choosing_a_plan_reads_each_sources_statistics_once(tables, monkeypatch):
+    """A Parquet source checks every file for a change each time it is asked for statistics.
+
+    Judging whether a broadcast is filtered asked it per candidate and per source: 1,500 times
+    over 1,000 files to choose one plan for TPC-H q20 at SF1000. The predicate must reach the
+    broadcast side, or nothing asks for its bounds and the count proves nothing.
+    """
+    from collections import Counter
+
+    from batcher.io.formats.structured.parquet.source import ParquetSource
+
+    asked: Counter[int] = Counter()
+    statistics = ParquetSource.statistics
+
+    def spy(self):
+        asked[id(self)] += 1
+        return statistics(self)
+
+    ds = (
+        _read(tables, "lineitem")
+        .join(_read(tables, "orders"), left_on="l_ok", right_on="o_ok")
+        .join(_read(tables, "customer").filter(col("c_ck") < 100), left_on="o_ck", right_on="c_ck")
+        .group_by("c_seg")
+        .agg(q=col("l_qty").sum())
+    )
+    opt = kyber.optimize_logical(ds._plan, sources=ds._sources)
+    monkeypatch.setattr(ParquetSource, "statistics", spy)
+    assert choose_plan(opt, ds._sources, strict=False) is not None
+    assert asked and max(asked.values()) == 1

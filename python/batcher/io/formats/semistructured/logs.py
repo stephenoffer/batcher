@@ -16,6 +16,7 @@ from typing import IO, Any
 import pyarrow as pa
 
 from batcher.config import active_config
+from batcher.io._concurrent import live_sizes
 from batcher.io.base import FileSource
 from batcher.io.base._lines import iter_line_blocks, one_array
 from batcher.io.formats.base import SOURCES
@@ -110,11 +111,8 @@ class LogSource(FileSource):
 
             chunk = target_size or active_config().execution.split_bytes
             out: list[Split] = []
-            for f in self._files():
-                try:
-                    size = self._fs.size(f)
-                except (OSError, ValueError):
-                    size = None
+            files = self._files()
+            for f, size in zip(files, live_sizes(self._fs, files), strict=True):
                 if size is None or size <= chunk:
                     out.append(FileSplit(self.format_name, f, self._reader_kwargs()))
                     continue

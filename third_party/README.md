@@ -8,17 +8,19 @@ from the sdist cannot resolve the dependency.
 
 ## parquet 60.0.0
 
-`third_party/parquet` is the crates.io release of `parquet` 60.0.0, unchanged except for the three
+`third_party/parquet` is the crates.io release of `parquet` 60.0.0, unchanged except for the four
 patches in `third_party/patches/parquet/`. The first two stop parquet-rs filling a buffer with zeros
 that the decoder then overwrites in full, a pass over every decoded byte that DuckDB's reader does
 not make. The third decodes runs of dictionary indices one value long without a full run-header
-parse per value.
+parse per value. The fourth moves a nullable column's packed values out to their rows a validity
+byte at a time instead of one value at a time.
 
 | Patch | Where | What it removes |
 |---|---|---|
 | `0001-snappy-decompress-without-zero-fill.patch` | `third_party/parquet/src/compression.rs`, `SnappyCodec::decompress` | `output_buf.resize(len, 0)` before Snappy writes the page |
 | `0002-value-decode-without-zero-fill.patch` | `third_party/parquet/src/column/reader/decoder.rs`, `ColumnValueDecoderImpl::read` | `out.resize(n, T::default())` before the decoder writes the values (upstream TODO #5177) |
 | `0003-rle-decode-short-runs-in-a-loop.patch` | `third_party/parquet/src/encodings/rle.rs`, `RleDecoder`; two accessors in `src/util/bit_util.rs` | a `reload` (varint parse, aligned read) per value when every run is a few values long |
+| `0004-pad-nulls-a-byte-at-a-time.patch` | `third_party/parquet/src/arrow/record_reader/buffer.rs`, `ValuesBuffer::pad_nulls` for `Vec<T>` | an iterator walk that moves one value per valid row, through a bounds-checked index |
 
 Measured on TPC-H sf100, read from local Parquet on a 64-core Anyscale node against the unpatched
 build, the two together took the geometric mean over all 22 queries from 1.171x DuckDB to 1.085x,
@@ -108,6 +110,37 @@ three-value RLE runs, runs with two-byte headers, bit-packed groups, bit widths 
 `crates/bc-io/tests/parquet_rle_runs.rs` reads such a column through the public column reader
 with reads and skips that split runs. Both fail when the run split or the value written is broken.
 The vendored crate's own suite passes with them: 1,382 library tests, with the Apache
+`parquet-testing` and `arrow-testing` data.
+
+### The null padding (0004)
+
+A nullable column's values arrive packed: the decoder writes the non-null values one after
+another, and `pad_nulls` then moves each to the row the definition levels give it, from the last
+row back so a value is never overwritten before it moves. Upstream walks the set bits of the
+validity mask through an iterator chain and moves one value per valid row. On TPC-DS, whose fact
+columns hold nulls, that walk took 10.9% of q62's CPU at sf10 over Parquet, its hottest function,
+and 18.3% of q90's, second only to the dictionary decode, in a `perf` profile (`diag-dsprof`,
+`prodjob_y4tekrf3caivi2xch2cknys7ye`).
+
+The patch walks back a validity byte at a time. A table gives each of a byte's eight rows the index
+of its value among the byte's packed values; all eight are loaded before any is stored, because
+the packed values can overlap the rows they move to; and a null row takes `T::default()` by a
+select rather than a branch. The rows at an unaligned end go one at a time. Rows below the point
+where the packed values already sit in place are left alone, as upstream leaves them. A null row
+above that point now holds `T::default()` where upstream left whichever value had been there, which
+no reader may look at. A mask too short for the rows, or with too few valid rows above the in-place
+point for the values left to place there, is an error, never a panic, as the trait requires. One
+that is wrong only below that point is not noticed: the walk stops there, as upstream's early stop
+does, and `pad_nulls(0, 2, 3, &[0b001])` returns `[100, 101, 0]` from `[100, 101]` either way. The
+reader never builds such a mask.
+
+The unit tests at the end of `src/arrow/record_reader/buffer.rs` compare it with upstream's
+algorithm on 4,000 random masks, at null rates from none to all, with offsets on and off a byte
+and a prefix of earlier rows that must not move, and check that an inconsistent mask is refused.
+`crates/bc-io/tests/parquet_pad_nulls.rs` reads nullable columns through the public Arrow reader,
+plain and dictionary-encoded, with batch sizes that start reads at every offset within a byte and
+with a selection that skips runs of rows. Both fail when the rows are placed wrongly. Of the
+crate's own `arrow` tests, the same 29 fail with and without it here, all for want of the
 `parquet-testing` and `arrow-testing` data.
 
 ### Upgrading parquet

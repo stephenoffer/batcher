@@ -645,12 +645,14 @@ def _detect_hot_keys(parts, subplan_ir, key_name, fraction, cfg_json) -> tuple[s
 
 
 def _join_detect_task(subplan_ir, key_name, part_path, fraction, engine_config):
-    from batcher.dist.executors.partition_io import read_partition
+    from batcher.dist.executors.partition_io import iter_partition
     from batcher.dist.skew import sample_heavy_hitters
 
     # The same bounded sample the Flight transport takes, so the two agree on what is hot.
+    # Streamed, because the sample stops early: reading the partition whole took 54 GB for one
+    # side of TPC-H q13 at SF1000, and Ray restarts a task killed for memory without limit.
     return sample_heavy_hitters(
-        engine(), subplan_ir, key_name, iter(read_partition(part_path)), fraction, engine_config
+        engine(), subplan_ir, key_name, iter_partition(part_path), fraction, engine_config
     )
 
 

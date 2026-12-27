@@ -67,3 +67,40 @@ def test_an_empty_split_counts_nothing():
         engine(), _SCAN, "k", iter([]), 0.1, engine_config_json()
     )
     assert (pairs, seen) == ([], 0)
+
+
+def test_the_disk_shuffle_task_stops_reading_at_the_sample(monkeypatch, tmp_path):
+    """The shuffle-to-disk join samples a partition file without loading all of it."""
+    from batcher.dist.executors.join import _join_detect_task
+
+    monkeypatch.setattr(skew, "_SAMPLE_ROWS", 100_000)
+    monkeypatch.setattr(skew, "_SAMPLE_CHUNK_ROWS", 20_000)
+    read: list[int] = []
+
+    class Split:
+        """One batch of the split's input, noting that it was read."""
+
+        def __init__(self, i: int) -> None:
+            self.i = i
+
+        def schema(self) -> pa.Schema:
+            return pa.schema([("k", pa.int64())])
+
+        def read(self, projection=None):
+            return list(self.iter_batches(projection))
+
+        def iter_batches(self, projection=None):
+            read.append(self.i)
+            yield pa.record_batch({"k": pa.array(range(_BATCH), pa.int64())})
+
+    part = tmp_path / "part.splits"
+    part.write_bytes(b"")
+    manifest = {
+        "projection": None,
+        "predicate": None,
+        "splits": [Split(i) for i in range(200)],
+    }
+    monkeypatch.setattr("pickle.load", lambda _fh: manifest)
+    _pairs, seen = _join_detect_task(_SCAN, "k", str(part), 0.1, engine_config_json())
+    assert 100_000 <= seen <= 140_000
+    assert len(read) < 60, f"read {len(read)} of 200 splits for a sample of ten"

@@ -88,6 +88,9 @@ class DeltaStreamSource:
     """
 
     bounded = False
+    #: A pass reads the commits since the last one, so asking again is how the stream
+    #: continues. See `io.source.continues_across_passes`.
+    continues_across_passes = True
 
     __slots__ = ("_cdf", "_cursor", "_max_versions", "_storage_options", "_table", "_table_uri")
 
@@ -170,15 +173,24 @@ class DeltaStreamSource:
     def iter_batches(self, projection: list[str] | None = None) -> Iterator[pa.RecordBatch]:
         table = self._delta_table()
         latest = int(table.version())
-        start = self._cursor + 1
-        if start > latest:
-            return  # no new commits since the last pass
-        if self._max_versions is not None:
+        yielded = False
+        # A window can hold nothing to deliver (deletes, say). Under a drain a pass without
+        # rows is the end of the stream, so go on to the next window instead of ending on it.
+        while not yielded and self._cursor < latest:
+            start = self._cursor + 1
             # Leave the rest of the backlog for later passes, oldest-version-first, so a
             # large catch-up drains across bounded epochs each of which checkpoints.
-            latest = min(latest, start + self._max_versions - 1)
+            end = latest if self._max_versions is None else start + self._max_versions - 1
+            for batch in self._window(table, start, min(latest, end), projection):
+                yielded = True
+                yield batch
+
+    def _window(
+        self, table: Any, start: int, end: int, projection: list[str] | None
+    ) -> Iterator[pa.RecordBatch]:
+        """The rows of versions ``start..end``; the cursor advances once all are handed over."""
         try:
-            reader = table.load_cdf(starting_version=start, ending_version=latest)
+            reader = table.load_cdf(starting_version=start, ending_version=end)
             batches = pa.RecordBatchReader.from_stream(reader)
         except Exception as exc:
             raise BackendError(
@@ -209,7 +221,7 @@ class DeltaStreamSource:
         # replays the whole window, which is the correct failure mode for a change feed and
         # the one every checkpointing consumer is already built to handle. Abandoning the
         # generator early likewise leaves the cursor where it was, by construction.
-        self._cursor = latest
+        self._cursor = end
 
 
 @SOURCES.register("delta_cdf")

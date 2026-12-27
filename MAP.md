@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1696 Python modules across 241 packages and 372 Rust files across 14 crates.
+Covering 1697 Python modules across 241 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -533,7 +533,7 @@ Conductor adaptive-tuning: activate the learned decisions and close the feedback
 
 | module | lines | what it is |
 |---|---|---|
-| `decisions.py` | 452 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
+| `decisions.py` | 469 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
 
 ### `batcher/ml/` — 6 · front-end
 
@@ -1027,7 +1027,7 @@ Per-operator distributed executor implementations.
 |---|---|---|
 | `aggregate.py` | 425 | Distributed aggregation over a disk Arrow-IPC shuffle. |
 | `distinct.py` | 197 | Distributed deduplication — whole-row via the aggregate shuffle, keyed via a row shuffle. |
-| `join.py` | 770 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
+| `join.py` | 772 | Distributed join: a broadcast path and a co-partition hash-shuffle path. |
 | `keyed_shuffle.py` | 234 | Shuffle raw rows by key columns, then run one plan per bucket. |
 | `map.py` | 3885 | Distributed `map_batches` (batch inference) — the Ray Data competitor path. |
 | `plan_analysis.py` | 665 | Plan-shape analysis for the distributed dispatcher. |
@@ -1050,7 +1050,7 @@ Key-range-aligned distributed execution: joins over tables laid out in key order
 | `overrun.py` | 92 | What an aligned plan turned out to be too large for, remembered for its next run. |
 | `reduce.py` | 297 | Shrink what every unit joins: hash joins, and broadcasts cut to the keys that can match. |
 | `rewrite.py` | 572 | Push each join against a broadcast input down to the broadcast input it keys on. |
-| `route.py` | 580 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
+| `route.py` | 589 | Choose the alignment key for a plan and route it to the aligned executor, or decline. |
 | `run.py` | 564 | Run an `AlignedCut`: one engine call per key-range unit, then combine on the driver. |
 | `transfer.py` | 461 | Moving an aligned run's inputs and results between the driver and the fleet. |
 | `units.py` | 367 | Cut the key domain into units from the files' footer ranges, and prove the layout holds. |
@@ -1233,7 +1233,7 @@ Distributed streaming heterogeneous execution — overlapped, resource-class sta
 | module | lines | what it is |
 |---|---|---|
 | `consumers.py` | 173 | The GPU consumer pool of the streaming pipeline: how many, and which one next. |
-| `microbatch.py` | 486 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
+| `microbatch.py` | 493 | A streaming micro-batch, run across the cluster — one epoch, one transaction. |
 | `producers.py` | 302 | The CPU producer stage of the streaming CPU-to-GPU pipeline. |
 | `relay.py` | 143 | The middle stage of an N-stage streaming pipeline: fetch upstream, transform, republish. |
 
@@ -1831,7 +1831,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 | `runtime.py` | 552 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
 | `scan_only.py` | 163 | A bare scan needs no engine — the reader has already produced the plan's output. |
 | `stats.py` | 256 | Column-statistics measurement — Core's lane. |
-| `streaming_runner.py` | 457 | How one micro-batch gets run — the seam between the loop and where the work happens. |
+| `streaming_runner.py` | 470 | How one micro-batch gets run — the seam between the loop and where the work happens. |
 
 ### `batcher/core/gpu_plan/` — 3 · subsystem
 
@@ -1890,8 +1890,9 @@ The streaming-query engine — the micro-batch loop behind a unified `ds.write`.
 
 | module | lines | what it is |
 |---|---|---|
-| `engine.py` | 698 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
+| `engine.py` | 669 | The micro-batch loop — trigger cadence, checkpointing, recovery, and progress. |
 | `processors.py` | 652 | What a micro-batch *becomes* — the per-batch processors and the routing that picks one. |
+| `recovery.py` | 109 | Where a streaming query goes back to after a fault, and when it may. |
 | `state_policy.py` | 98 | How much of a streaming query's state to persist on any one micro-batch. |
 
 ### `batcher/core/udf/` — 3 · subsystem
@@ -1946,7 +1947,7 @@ Credential verification: turning a presented credential into a verified `Princip
 | module | lines | what it is |
 |---|---|---|
 | `_backend.py` | 699 | The `pyarrow.fs`-backed filesystem façade every IO source and sink talks to. |
-| `_concurrent.py` | 223 | Concurrent per-file reads — the shared fan-out for footer/header stats and file bytes. |
+| `_concurrent.py` | 240 | Concurrent per-file reads — the shared fan-out for footer/header stats and file bytes. |
 | `_file_cache.py` | 502 | Local-SSD read-through file cache (the Disk-Cache analog) for remote reads. |
 | `catalog.py` | 131 | Unified lakehouse catalog resolver. |
 | `credentials.py` | 353 | Credential resolution for connectors, plus Databricks Unity Catalog vending. |
@@ -1973,7 +1974,7 @@ Template-Method base classes for file-backed sources and sinks.
 | `_tolerance.py` | 140 | The per-file error policy a `FileSource` read applies to an unreadable file. |
 | `_transient.py` | 237 | Retry for the IO failures that are worth retrying, and only those. |
 | `sink.py` | 774 | `FileSink` — the Template-Method base every file-format writer subclasses. |
-| `source.py` | 1670 | `FileSource` — the Template-Method base every file-format reader subclasses. |
+| `source.py` | 1682 | `FileSource` — the Template-Method base every file-format reader subclasses. |
 
 ### `batcher/io/formats/` — 2 · neutral IO
 
@@ -2038,7 +2039,7 @@ Genomics file formats — sequences, reads, intervals, annotations, and variants
 | `maintenance.py` | 172 | Delta table maintenance: OPTIMIZE, ZORDER, VACUUM, and log checkpointing. |
 | `sink.py` | 523 | Writing a Delta Lake table: workers write final data files, the driver commits metadata. |
 | `source.py` | 522 | Reading a Delta Lake table: log-driven file skipping, time travel, and CDF. |
-| `stream.py` | 395 | Reading a Delta table's Change Data Feed, unbounded or over a fixed version window. |
+| `stream.py` | 407 | Reading a Delta table's Change Data Feed, unbounded or over a fixed version window. |
 
 ### `batcher/io/formats/lakehouse/iceberg/` — 2 · neutral IO
 
@@ -2146,7 +2147,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 | `json_encoding.py` | 231 | Process-pool machinery for the JSON **write** path. |
 | `json_tolerance.py` | 212 | Dropping the unparseable line from a newline-delimited JSON buffer. |
 | `json_vector.py` | 317 | Vectorized NDJSON encoding — the JSON writer's fast path, built from Arrow kernels. |
-| `logs.py` | 222 | Log format — line-delimited text logs read as raw lines (core, no extra). |
+| `logs.py` | 220 | Log format — line-delimited text logs read as raw lines (core, no extra). |
 | `msgpack.py` | 100 | MessagePack format — row-oriented read + write via `ormsgpack`, to Arrow. |
 | `protobuf.py` | 145 | Protobuf format — length-delimited message stream → Arrow via `protarrow`. |
 | `xml.py` | 406 | XML format — a flat Arrow read via `xml2arrow`, and a row-element writer. |
@@ -2213,7 +2214,7 @@ Robotics / ADAS log formats — the containers a vehicle or robot records into.
 
 | module | lines | what it is |
 |---|---|---|
-| `autoloader.py` | 657 | Incremental file discovery — the Auto Loader analog (Databricks ``cloudFiles``). |
+| `autoloader.py` | 713 | Incremental file discovery — the Auto Loader analog (Databricks ``cloudFiles``). |
 | `dev.py` | 372 | Development streaming sources — `rate`, `rate_micro_batch`, and `socket` (Spark parity). |
 | `eventhubs.py` | 370 | Azure Event Hubs broker source — one Split per partition, via ``azure-eventhub``. |
 | `kafka.py` | 765 | Kafka broker source — one Split per topic-partition, exactly-once commits. |
@@ -2287,7 +2288,7 @@ Streaming-query checkpointing — offset log, commit log, and state store.
 | `csv.py` | 675 | CSV format — lazy read + write via pyarrow, with byte-range splits. |
 | `excel.py` | 139 | Excel format — read-only sheet ingestion via `python-calamine`, to Arrow. |
 | `lance.py` | 349 | Lance format — columnar, random-access read + write via `pylance` (lance). |
-| `orc.py` | 416 | ORC format — lazy, projection-pushdown read + write via `pyarrow.orc`. |
+| `orc.py` | 420 | ORC format — lazy, projection-pushdown read + write via `pyarrow.orc`. |
 
 ### `batcher/io/formats/structured/_csv_options/` — 2 · neutral IO
 
@@ -2311,7 +2312,7 @@ Parquet — lazy projection/predicate read + write, plus the dataset reader.
 | `partitions.py` | 314 | What a Hive ``col=value`` directory segment means, and what it proves. |
 | `routing.py` | 160 | How a predicated Parquet read spends its work: skip row groups on the footers, decode the rest. |
 | `sink.py` | 223 | `ParquetSink` — the Parquet writer. |
-| `source.py` | 750 | `ParquetSource` — lazy projection/predicate read of one or more Parquet files. |
+| `source.py` | 765 | `ParquetSource` — lazy projection/predicate read of one or more Parquet files. |
 | `units.py` | 108 | Hand a Parquet scan to the engine to read row group by row group, when that reads the same rows. |
 
 ### `batcher/io/formats/unstructured/` — 2 · neutral IO
@@ -2323,7 +2324,7 @@ Parquet — lazy projection/predicate read + write, plus the dataset reader.
 | `_extract.py` | 303 | Reading prose out of the document formats a corpus actually contains. |
 | `binary.py` | 216 | Binary-blob source — whole files as ``{uri, bytes, size, mime}`` rows. |
 | `documents.py` | 241 | Document format — text extraction from PDF, HTML, Word, decks, EPUB and Markdown. |
-| `text.py` | 590 | Plain-text source and sink — one row per line or per whole file, one line per value. |
+| `text.py` | 587 | Plain-text source and sink — one row per line or per whole file, one line per value. |
 | `warc.py` | 319 | WARC source — web-archive records (ISO 28500) as Arrow rows. |
 
 ### `batcher/io/formats/vector/` — 2 · neutral IO
@@ -3711,7 +3712,7 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `avro.rs` | 31 | Native Avro (object-container-file) decode to Arrow, via `arrow-avro`. |
 | `bloom.rs` | 167 | Bloom-filter pruning: skip a row group whose bloom proves an equality cannot match. |
 | `footer_stats.rs` | 594 | Aggregate Parquet footer statistics across many files, natively. |
-| `late.rs` | 588 | Late materialization: decode a row group's predicate columns first, evaluate the caller's own filter on them, and decode every other column only for the rows… |
+| `late.rs` | 658 | Late materialization: decode a row group's predicate columns first, evaluate the caller's own filter on them, and decode every other column only for the rows… |
 | `lib.rs` | 783 | Native Rust format readers (Parquet over object storage; Avro OCF to Arrow). |
 | `mapped.rs` | 213 | Serve a local Parquet file's column chunks straight out of a shared memory map. |
 | `page_index.rs` | 302 | Page-level pruning: turn a pushed predicate into a `RowSelection` over one row group. |

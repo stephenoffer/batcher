@@ -55,6 +55,11 @@ __all__ = [
 # shuffle partition sizing (and whose presence means partition sizing even applies).
 _BREAKERS = (Aggregate, Sort, Distinct, Window, Join, Union)
 
+#: Cores each worker holds when a one-node cluster runs several. A lone worker shuffles a join
+#: through one task a side: TPC-H q13 at SF100 on 16 cores took 68 s with one worker, 26 s with
+#: four or eight and 38 s with sixteen, while q3 and q18 hardly moved.
+_ONE_NODE_WORKER_CORES = 4
+
 
 # --- learned reads (conductor decisions) -----------------------------------------------------
 def learned_output_rows(hub: MetadataHub | None, plan: LogicalPlan) -> float | None:
@@ -77,12 +82,12 @@ def learned_output_rows(hub: MetadataHub | None, plan: LogicalPlan) -> float | N
 
 
 def learned_num_workers(
-    hub: MetadataHub | None, plan: LogicalPlan, sources: list[Source], cluster_nodes: int
+    hub: MetadataHub | None, plan: LogicalPlan, sources: list[Source], most: int
 ) -> int | None:
     """Worker fan-out sized from the learned/estimated data volume, or `None` cold.
 
     Targets ``target_rows_per_task`` rows per worker over the volume the workers actually
-    **process**, clamped to ``[1, cluster_nodes]`` so it never over-asks the cluster. Returns
+    **process**, clamped to ``[1, most]`` so it never over-asks the cluster. Returns
     ``None`` when nothing is known, so the caller keeps its own default. Worker count only shards
     the work — the mergeable algebra makes the result identical for any count.
 
@@ -93,7 +98,7 @@ def learned_num_workers(
     the ``max`` so a row-*expanding* plan (a fan-out join, an ``unnest``) — which does more work
     than its input implies — is sized up rather than down.
     """
-    if hub is None or cluster_nodes <= 0:
+    if hub is None or most <= 0:
         return None
     try:
         # The scan/shuffle volume the workers must chew through...
@@ -107,7 +112,7 @@ def learned_num_workers(
         target = active_config().optimizer.target_rows_per_task
         if target <= 0:
             return None
-        return min(max(1, math.ceil(rows / target)), cluster_nodes)
+        return min(max(1, math.ceil(rows / target)), most)
     except Exception as exc:  # pragma: no cover - sizing must never break a query
         note_suppressed("api", "size worker count", exc)
         return None
@@ -190,6 +195,18 @@ def spill_compression_scope(rm, opt: PhysicalPlan):
     return config_context(dataclasses.replace(cfg, memory=memory))
 
 
+def _most_workers(topology: Mapping[str, Any]) -> int:
+    """The widest fan-out to derive for a cluster: one worker a node, or several on a lone node.
+
+    `execute_distributed` replaces the derived count with its own fill on a multi-node cluster
+    and takes it as given on one node, where capping it at the node count left one worker.
+    """
+    nodes = int(topology.get("nodes", 0))
+    if nodes != 1:
+        return nodes
+    return max(1, int(topology.get("cpus", 0)) // _ONE_NODE_WORKER_CORES)
+
+
 def distributed_grant(
     rm, opt: PhysicalPlan, plan: LogicalPlan, sources: list[Source], ctx: ExecutionContext
 ) -> tuple[int | None, SchedulingEnvelope]:
@@ -216,11 +233,11 @@ def distributed_grant(
     derived = workers
     if derived is None:
         try:
-            nodes = int(dist.cluster_topology().get("nodes", 0))
+            most = _most_workers(dist.cluster_topology())
         except Exception as exc:  # topology probe must never break a query
             note_suppressed("api", "read cluster topology for the distributed grant", exc)
-            nodes = 0
-        derived = learned_num_workers(ctx.hub, plan, sources, nodes)
+            most = 0
+        derived = learned_num_workers(ctx.hub, plan, sources, most)
     envelope = rm.scheduling_envelope(opt, derived)
     max_credits = max((op.bounds.c_max_credits for op in opt.ops), default=0)
     if max_credits > 0:

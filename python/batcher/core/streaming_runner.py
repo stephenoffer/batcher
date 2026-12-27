@@ -98,6 +98,7 @@ class LocalRunner:
         "_drain",
         "_iterator",
         "_last_token",
+        "_on_pass_end",
         "_pass_yielded",
         "_predicate",
         "_processor",
@@ -117,8 +118,12 @@ class LocalRunner:
         predicate: dict | None = None,
         should_stop: Callable[[], bool] | None = None,
         drain: bool = False,
+        on_pass_end: Callable[[], None] | None = None,
     ) -> None:
         self._source = source
+        # Called when a pass that produced rows is spent, for the engine to record where the
+        # source then stands (a change feed moves its cursor only at that point).
+        self._on_pass_end = on_pass_end
         # True under `Trigger.once()` / `Trigger.available_now()`: process what is
         # available and stop, rather than waiting for more. See the class docstring.
         self._drain = drain
@@ -187,6 +192,8 @@ class LocalRunner:
             # Drop the spent iterator so the next one re-runs the source's discovery.
             productive, self._iterator, self._pass_yielded = self._pass_yielded, None, False
             if productive:
+                if self._on_pass_end is not None:
+                    self._on_pass_end()
                 continue  # more may already be waiting — look again without a wait
             if self._drain:
                 return None
@@ -207,7 +214,13 @@ class LocalRunner:
             from batcher.io.source import iter_source
 
             self._iterator = iter_source(self._source, self._projection, self._predicate)
-        return next(self._iterator, None)
+        try:
+            return next(self._iterator, None)
+        except BaseException:
+            # A generator that raised is finished, and asking it again reads as "no more
+            # data": a query that recovered from the fault would end as if it had drained.
+            self._iterator = None
+            raise
 
     def positions(self) -> dict[int, dict]:
         from batcher.io.source import is_checkpointable

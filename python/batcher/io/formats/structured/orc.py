@@ -18,6 +18,7 @@ from typing_extensions import override
 
 from batcher._internal.optional import require
 from batcher.config.env import env_int
+from batcher.io._concurrent import read_each_file
 from batcher.io.base import FileSink, FileSource
 from batcher.io.filesystem import resolve_filesystem
 from batcher.io.formats.base import SINKS, SOURCES
@@ -283,25 +284,28 @@ class ORCSource(FileSource):
     def read(
         self, projection: list[str] | None = None, predicate: dict | None = None
     ) -> list[pa.RecordBatch]:
-        flt = to_pyarrow_expression(predicate, self.schema())
-        if flt is None:
-            return super().read(projection)
-        import pyarrow.dataset as pads
-
-        dataset = pads.dataset(self._files(), format="orc")
-        return dataset.to_table(columns=projection, filter=flt).to_batches()
+        scan = self._filtered_scan(projection, predicate)
+        return super().read(projection) if scan is None else scan.to_table().to_batches()
 
     def iter_batches(
         self, projection: list[str] | None = None, predicate: dict | None = None
     ) -> Iterator[pa.RecordBatch]:
+        scan = self._filtered_scan(projection, predicate)
+        yield from super().iter_batches(projection) if scan is None else scan.to_batches()
+
+    def _filtered_scan(self, projection: list[str] | None, predicate: dict | None) -> Any | None:
+        """A pyarrow scan of the files that returns only matching rows, or None to read plainly."""
+        if predicate is None or not self._pushdown_keeps_rows():
+            return None
         flt = to_pyarrow_expression(predicate, self.schema())
-        if flt is None:
-            yield from super().iter_batches(projection)
-            return
+        # pyarrow takes a filesystem and paths within it, never a URI such as `s3://...`.
+        targets = [self._fs.native_read_target(f) for f in self._files()]
+        if flt is None or not targets or None in targets:
+            return None
         import pyarrow.dataset as pads
 
-        dataset = pads.dataset(self._files(), format="orc")
-        yield from dataset.to_batches(columns=projection, filter=flt)
+        dataset = pads.dataset([t[1] for t in targets], filesystem=targets[0][0], format="orc")
+        return dataset.scanner(columns=projection, filter=flt)
 
     def _file_row_count(self, path: str) -> int | None:
         return _orc_footer(path).nrows
@@ -361,9 +365,9 @@ class ORCSource(FileSource):
         if stats is None:
             return None
         try:
-            footers = [_orc_footer(path) for path in self._files()]
+            footers = read_each_file(self._fs, self._files(), lambda _fs, path: _orc_footer(path))
             stripes = sum(footer.nstripes for footer in footers)
-            size = sum(self._fs.size(path) for path in self._files())
+            size = self._total_byte_size()
         except Exception:
             # A footer or stat that cannot be read makes the *totals* partial, and a partial
             # total is worse than none (both consumers sum across sources and would silently

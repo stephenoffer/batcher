@@ -341,6 +341,18 @@ q = bt.read.kafka(topic="orders").write(
 # exactly where it left off.
 ```
 
+### Losing a worker or a connection mid-stream
+
+A checkpointed query recovers from a lost worker or a dropped connection without a restart from you. It goes back to its last committed micro-batch, restores the state and source position recorded there, and carries on. It gives up after `distributed.recovery_max_attempts` faults in a row with no micro-batch committed between them, and raises the last fault. A query without a checkpoint raises the first one.
+
+Three kinds of query raise the fault even with a checkpoint, because there is nothing recorded to go back to. The first two apply only until the first micro-batch commits:
+
+- **A stateful query whose first micro-batch had already updated its state.** Running it again in place would count those rows twice.
+- **A broker query that had already read messages.** Its starting offsets were never recorded, and `"latest"` names a later offset by then.
+- **A query over a source that can't record its position.** The checkpoint has no place in the input to return to.
+
+In the first two cases, start the query again. The new run begins from empty state, and an incremental file stream offers every file that wasn't committed.
+
 ### Restarting an incremental file stream
 
 The incremental file source records its position to the row. A checkpoint holds the files finished since the last commit and the file the source is part-way through, with how many of that file's rows it has handed out. A file counts as finished in the micro-batch that carries its last rows. So a query stopped in its trigger wait, or killed at any point in a micro-batch, restarts without reading a finished file again, and reopens a part-read file past the rows it already committed. A micro-batch that was staged but never committed is read again from exactly the files and rows it recorded, even when a file that sorts earlier has arrived since. The sink may already hold that batch number, and it would skip different rows offered under it. The seen-file store learns about a file only after the micro-batch that finished it commits, so the store never runs ahead of the checkpoint. [`tests/integration/test_streaming_file_restart.py`](https://github.com/stephenoffer/batcher/blob/main/tests/integration/test_streaming_file_restart.py) stops and kills a query at each of those points and checks that every row lands once.

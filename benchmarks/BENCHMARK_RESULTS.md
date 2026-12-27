@@ -1,6 +1,85 @@
 # Batcher CPU benchmark results
 
-## What the engine learns from its own measurements: four repairs, TPC-H level and TPC-DS 1% slower in memory (2026-12-26, latest)
+## File discovery takes sizes from the listing: 1,000 files on S3 from 12 s to 0.2 s (2026-12-26, latest)
+
+Base is `3be21387`; the changes are `streaming/autoloader.py`, the streaming runners and `delta/stream.py`. `IncrementalFileSource` asked S3 for each new file's size, one request at a time, and twice when `max_bytes_per_trigger` was set. It also listed the directory again for every capped trigger. It now uses the sizes the listing already returned, and keeps up to 10,000 listed files for the triggers that follow. A file that waited is asked for its size again, in parallel, because it may have been rewritten.
+
+`IncrementalFileSource.discover` on TPC-H SF1000 `lineitem` (1,000 Parquet files, S3) from one `m6id.4xlarge`, two runs each (`prodjob_y9ujyhaxewzhkznka88qitakvk`). This times discovery alone and reads no rows. The base ran first and the sides did not alternate.
+
+| Discovery | Base, seconds | Base, requests | Changed, seconds | Changed, requests |
+|---|---|---|---|---|
+| No cap, 1,000 files | 11.8, 12.3 | 2 listings, 1,000 sizes | 0.20, 0.16 | 2 listings |
+| A byte cap that admits all 1,000 | 23.2, 23.7 | 2 listings, 2,000 sizes | 0.17, 0.22 | 2 listings |
+| 20 files a trigger, first 25 triggers | 8.2, 7.9 | 25 listings, 500 sizes | 0.55, 0.50 | 1 listing, 480 sizes |
+
+Distributed correctness on a one-node Ray cluster of the same type (`prodjob_tx17mac8vpeq7rsg5a1xdqcf5k`): `test_empty_files_do_not_end_a_capped_distributed_drain` and `test_a_worker_lost_in_the_first_epoch_loses_no_file` fail on the base and pass on the change, in a run of 35 passed. The wider Ray streaming files gave 606 passed and 73 skipped (`prodjob_iyt1v5dt46qm4e17sc7nwupceg`). That run came before the recovery code moved into `streaming_query/recovery.py`, and Delta was not installed for it. No run used more than one node.
+
+## A lone Ray node runs several workers: TPC-H q13 at SF100 67 s to 26 s (2026-12-26)
+
+Base is `1fb5b854`; the change is `api/tuning/decisions.py`. On a one-node Ray the derived worker count was capped at the node count, so every query after a session's first ran as one worker and shuffled a join through one task a side. It is now capped at one worker per four cores. A cluster of several nodes still gets its fill of at least one worker a node.
+
+Whole queries with `distributed=True` and no `num_workers`, one `m6id.4xlarge` (16 cores), three runs of each query in one process per side (`prodjob_866ly4xpqga1lw2ethu5zgc9rp`). Seconds. A session's first query, q13's first run here, is sized before Ray is up and does not use the cap.
+
+| Query | Base, first run | Base, later runs | Changed, first run | Changed, later runs |
+|---|---|---|---|---|
+| q13 | 38.1 | 67.6, 67.0 | 33.7 | 25.7, 25.9 |
+| q3 | 15.8 | 12.7, 13.6 | 16.2 | 13.3, 15.0 |
+| q18 | 13.9 | 17.8, 13.1 | 12.1 | 10.2, 10.0 |
+| q1 | 11.1 | 10.4, 10.4 | 9.8 | 8.6, 8.6 |
+| q9 | 25.7 | 17.9, 18.7 | 19.8 | 14.7, 14.9 |
+
+The base ran first and the sides did not alternate. q3 is no faster and may be slightly slower. q13, q3, q18 and q9 returned the same digest on both sides. q1's floating-point sums, up to 1.1e13, moved by at most 9e-16 of their value between one, four and sixteen workers and the single-node engine, with counts and keys equal (`prodjob_iikvzlynjqg2vtid2l68cxub5d`).
+
+The four-core share comes from a sweep of explicit counts (`prodjob_gg1kgmhx85whycafnrrpw835i1`): q13 took 67-68, 38, 26-27, 26 and 38 s with 1, 2, 4, 8 and 16 workers, and q3 and q18 varied by about 2 s. Only a 16-core node was measured.
+
+## Planning asks each table for its footers' answers once: TPC-H q5 at SF1000 9% faster (2026-12-26)
+
+Base is `c664cc1a`; the change is `aligned/route.py` and `parquet/source.py`. Every candidate plan asked each source for its statistics, and for its files' key ranges, again. Both answers came from cached footers, but the first re-checked all 1,000 files' versions and the second sent 1,000 lookups through a thread pool. `choose_plan` now asks for a source's statistics once, and `ParquetSource.key_bounds` keeps its answer until a file changes.
+
+Whole queries on `dist8` (8 x `m5d.4xlarge`) over `s3://ray-benchmark-data/tpch/parquet/sf1000`, base and change alternating twice, three runs per process (`prodjob_8ld7preipngikk43zaq1sj6hd1`). Seconds; the first column of each pair is the process's first run of that query.
+
+| Query | Base, first run | Base, later runs | Changed, first run | Changed, later runs |
+|---|---|---|---|---|
+| q9 | 74.3, 60.7 | 53.7, 53.5, 56.0, 53.0 | 59.7, 55.5 | 55.0, 52.4, 49.8, 48.8 |
+| q5 | 37.7, 38.3 | 32.8, 32.5, 32.8, 32.8 | 39.3, 42.0 | 31.5, 29.1, 29.5, 29.2 |
+| q7 | 37.8, 39.6 | 34.8, 35.5, 34.4, 36.2 | 36.8, 36.6 | 35.2, 32.1, 30.8, 37.9 |
+| q20 | 44.0, 42.6 | 39.9, 38.1, 38.1, 38.3 | 40.6, 39.7 | 36.3, 42.0, 37.9, 34.3 |
+
+Every run of a query returned the same row count, column types and digest of its rows. Only q5's later runs separate cleanly. q9's averages fall from 54.0 to 51.5 s with overlap, and q7 and q20 are within noise. No other engine was compared.
+
+## The disk join's skew sample stops reading at the sample (2026-12-26)
+
+A memory fix. Before a join shuffled through disk, each task sampled its partition for hot keys, but loaded the whole partition first. On one 64 GB node at SF1000 the tasks for TPC-H q13 reached 54 GB, were killed for memory and were restarted by Ray until the job timed out (`prodjob_ap7uwrq1pxjx5y7vk8vd71t56t`). The task now streams the partition and stops at the sample.
+
+One task over `orders` at SF1000, three columns, one `m6id.4xlarge` (`prodjob_pihfbtdwm2cdfpj2gcgzn9y52y`):
+
+| | Partition | Time | Peak memory | Rows sampled |
+|---|---|---|---|---|
+| Base | 1 of 32 | 2.84 s | 4.8 GB | 2,054,048 |
+| Changed | 1 of 32 | 0.78 s | 1.2 GB | 2,054,048 |
+| Changed | 1 of 8 | 0.73 s | 1.1 GB | 2,068,704 |
+
+q13 at SF100 on the same machine did not change in time or answer, distributed or not (`prodjob_bydiftiejxmuv7s32xdwunatcv`). q13 at SF1000 was not rerun.
+
+## A nullable Parquet column's values move to their rows a validity byte at a time: TPC-DS sf10 1.019 base over new, beside a no-op control's 0.992 (2026-12-26)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `8c79064e`. Job `ab-padnulls` (`prodjob_euwuxav4rh226r4bqh95rcr17p`) ran new, base, base, new over TPC-DS sf10 and TPC-H sf10 Parquet, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+A phase split of 22 TPC-DS sf10 losers over Parquet (`diag-dsphases`, `prodjob_leske3rcke7wm4aqrbqrj9q6yb`) put 4 to 8 ms of the small ones in the Python control plane and the rest in the engine, which spent about twice DuckDB's CPU on almost all of them. A `perf` profile of five (`diag-dsprof`, `prodjob_y4tekrf3caivi2xch2cknys7ye`) put 10.9% of q62's CPU, its hottest function, and 18.3% of q90's in the vendored reader's `pad_nulls`, which moves a nullable column's packed values out to their rows; TPC-DS's fact columns hold nulls. It walked the validity mask's set bits through an iterator chain, one value per valid row. Patch `0004` in `third_party/patches/parquet/` walks back a validity byte at a time, the eight rows' sources from a table, all eight loaded before any is stored and nulls taken by a select; `third_party/README.md` records it and its tests.
+
+Base time over new: TPC-DS sf10 1.019 (geomean against DuckDB 0.890 to 0.875), TPC-H sf10 Parquet 0.992, whose columns hold no nulls, so the patch never runs there and that ratio is the comparison's noise. Batcher lost 44 and 39 of 97 TPC-DS queries per new run against 44 and 45 per base run. q84 ran 42.5 and 37.4 ms against 46.7 and 42.5, and q99 68.9 and 69.6 against 70.9 and 72.7, still behind DuckDB's 33 and 46. q62 and q90, whose profiles the walk led, did not move (31.2 and 35.7 against 36.9 and 31.0; 42.5 and 43.6 against 42.7 and 42.6), so on those the time saved is not on the path their wall time waits for. The TPC-DS queries the comparison of bests puts behind each had one fast base run, q36 79.3 ms against 93.1, 92.0 and 91.8. q78 was DIVERGENT in every run, the known `ratio` rounding entry.
+
+## A Parquet prefilter's later stages read only the rows the earlier ones kept: TPC-H q8 and q19 at sf100 10% faster (2026-12-26)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `f5761a8e` (`2839cf19` on main). Job `ab-prefilter2` (`prodjob_xwlatm639qazi8xqmwvu9mk7c8`) ran new, base, base, new, rebuilding the engine between arms, best of two runs per arm, every answer checked against DuckDB.
+
+A flat profile of q8 at sf100 (`diag-q1058`, `prodjob_sy6rfwt4kv76cpcfqtndqjn4gn`) put 20.8% of its CPU in `KeyFilter::mask`, under the late key stages of the `lineitem` read. Timing each stage (`diag-keycost`, `prodjob_9q77zvd97kni7kuy614v5vazks`) showed every one of them evaluated over all 600M rows: `l_orderkey` at 4.9 ns a row keeping 6.1%, `l_partkey` at 9.5 ns keeping 0.67%, and `l_suppkey` at 4.9 ns keeping every row, 19.3 ns a row in all. q9 tested `l_partkey` twice and a keep-everything `l_suppkey`, and q5, q7 and q21 two stages each. The read was a prefiltering one: `dictionary_read` admits any small dictionary-encoded string of the file, read or not, so `lineitem`'s flags make every keyed read decode that way, and `LateFilter::prefilter` (`crates/bc-io/src/late.rs`) evaluated each stage over the whole batch and ANDed the masks. Reversing the stage order changed nothing (`diag-keyorder`, `prodjob_3ceeb614e8v72b2h6ja2lazf8e`), which is what that predicts.
+
+A stage now reads only the rows the stages before it kept once those are at most half the batch: its own columns are gathered to them and its mask spread back over the batch, and the batch is cut once, at the end. The stages run cheapest per row removed first, as each has measured over the scan. A first version that cut the whole batch after each selective stage copied every column of the survivors and made q5 slower (`ab-prefilter`, `prodjob_yyyjdzk71keiwzi3ejv2g1b2wf`); with it q8's masks fell from 11.6 s of CPU a run to 4.2 s (`diag-keycost2`, `prodjob_7jxyt7zl8jw12n257arfaxkrjk`), the `l_partkey` stage then costing 31 ns a row over its 6% of rows. Neither order nor narrowing changes a row: every stage removes exactly what its mask rejects.
+
+Base time over new: TPC-H sf10 Parquet 1.013, sf100 1.020, TPC-DS sf10 0.999, sf10 in memory 1.001 (an in-memory read takes no Parquet prefilter). At sf100 q8 ran 1,322.7 and 1,330.4 ms against 1,472.3 and 1,456.1, against DuckDB's 1,303 to 1,311; q19 1,019.0 and 1,024.2 against 1,138.8 and 1,115.9; q9 2,497.1 and 2,407.6 against 2,660.8 and 2,518.7; q5 1,195.2 and 1,172.2 against 1,239.8 and 1,223.0, still 1.06x behind DuckDB. The new runs lost five or six of 22 at sf100 (q10 1.14x to 1.15x, q1 1.12x, q6 1.08x to 1.22x, q5 1.06x, q8 1.01x to 1.02x) against six and eight per base run, where q8 was 1.11x to 1.12x and q9 and q7 also lost; over sf10 Parquet they lost q1 (1.05x to 1.06x) and q6 (1.02x to 1.03x), and q20 by 1.01x in one run. The TPC-DS queries the comparison of bests puts behind (q16, q30, q50, q2) each had one fast base run, and their new runs fall within the base runs' range. q78 was DIVERGENT in every run, the known `ratio` rounding entry.
+
+## What the engine learns from its own measurements: four repairs, TPC-H level and TPC-DS 1% slower in memory (2026-12-26)
 
 A correctness change, timed to see what it costs. Base is `2839cf19`; the changed build is `obs/validate-adaptive`, at `ab901e9a` for the in-memory rows and `2fa6ecba` for the Parquet ones. One `single64` (64 vCPU, 45 threads), DuckDB 1.5.4, every job alternating the two builds. Answers were checked against DuckDB, except Join Order q15a to q15d, whose alias `at` DuckDB cannot parse.
 

@@ -138,9 +138,10 @@ strip = "debuginfo"
 # dev build keeps its overflow/bounds checks.
 debug = "line-tables-only"
 
-# parquet 60.0.0 with three patches: two stop it zero-filling buffers it then overwrites (the
-# Snappy decompress and the value decode), 7.1% off TPC-H sf100 over Parquet, and one decodes
-# one-value RLE runs in a loop, reading a one-byte value as a byte, 4.3% more. What they are, what
+# parquet 60.0.0 with four patches: two stop it zero-filling buffers it then overwrites (the
+# Snappy decompress and the value decode), 7.1% off TPC-H sf100 over Parquet; one decodes
+# one-value RLE runs in a loop, reading a one-byte value as a byte, 4.3% more; and one moves a
+# nullable column's packed values out to their rows a validity byte at a time. What they are, what
 # they rely on, their limits, and how to reapply them on an upgrade: third_party/README.md.
 [patch.crates-io]
 parquet = { path = "third_party/parquet" }

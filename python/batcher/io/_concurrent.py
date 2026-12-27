@@ -22,6 +22,7 @@ from batcher.io._backend import _scheme
 __all__ = [
     "is_local_path",
     "listed_sizes",
+    "live_sizes",
     "parse_each",
     "parse_range_bytes",
     "read_each_file",
@@ -67,6 +68,22 @@ def read_each_file(fs: Any, files: list[str], read_one: Callable[[Any, str], T])
     workers = min(len(files), _CONCURRENCY)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(lambda path: read_one(fs, path), files))  # order preserved
+
+
+def live_sizes(fs: Any, files: list[str]) -> list[int | None]:
+    """Each file's size as it stands now, None where it cannot be read, in file order.
+
+    For planning byte ranges, which must cover a file that grew since it was listed. Where the
+    listing's own figure will do, `listed_sizes` answers with no request at all.
+    """
+
+    def size(filesystem: Any, path: str) -> int | None:
+        try:
+            return filesystem.size(path)
+        except (OSError, ValueError):
+            return None
+
+    return read_each_file(fs, files, size)
 
 
 #: The smallest byte range a file is cut into for `parse_range_bytes`: below a few MiB a

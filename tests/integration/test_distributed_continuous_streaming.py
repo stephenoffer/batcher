@@ -301,3 +301,45 @@ def test_a_crash_before_the_commit_loses_no_epoch_of_a_stateful_stream(
     stream("run").await_termination()
     assert rows("run") == rows("ref")
     assert rows("ref")[-1] == (3, 15)  # the fold really carried every epoch
+
+
+def test_empty_files_do_not_end_a_capped_distributed_drain(cluster_tmp_path):
+    """A pass of files without rows says nothing about the backlog behind it."""
+    src, state, out, ckpt = (cluster_tmp_path / n for n in ("src", "state", "tbl", "ckpt"))
+    src.mkdir()
+    pq.write_table(pa.table({"id": pa.array([], type=pa.int64())}), str(src / "a-empty.parquet"))
+    _land(src, 1)
+    ds = bt.read.files_incremental(
+        str(src), "parquet", state_dir=str(state), max_files_per_trigger=1
+    )
+    ds.write(
+        str(out),
+        format="delta",
+        trigger=bt.Trigger.available_now(),
+        checkpoint=str(ckpt),
+        distributed=True,
+        num_workers=2,
+    ).await_termination()
+    assert _ids(out) == [1000 + i for i in range(30)]
+
+
+def test_a_worker_lost_in_the_first_epoch_loses_no_file(cluster_tmp_path, monkeypatch):
+    """Nothing is committed yet, so the source itself has to go back to where it started."""
+    from batcher._internal.errors import ResourceError
+    from batcher.dist.streaming.microbatch import DistributedRunner
+
+    src, state, out, ckpt = (cluster_tmp_path / n for n in ("src", "state", "tbl", "ckpt"))
+    src.mkdir()
+    _land(src, 0)
+    real, failed = DistributedRunner._fan_out, []
+
+    def flaky(self, batch_id, splits):
+        if not failed:
+            failed.append(batch_id)
+            raise ResourceError("worker lost")
+        return real(self, batch_id, splits)
+
+    monkeypatch.setattr(DistributedRunner, "_fan_out", flaky)
+    _stream(src, state, out, ckpt, workers=2)
+    assert failed
+    assert _ids(out) == list(range(30))

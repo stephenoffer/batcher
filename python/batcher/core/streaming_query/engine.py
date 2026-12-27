@@ -23,6 +23,12 @@ from time import perf_counter, time
 from typing import TYPE_CHECKING
 
 from batcher._internal.concurrency import start_context_thread
+from batcher.core.streaming_query.recovery import (
+    can_restart,
+    max_consecutive_restarts,
+    recover_engine,
+    restartable_errors,
+)
 from batcher.core.streaming_query.state_policy import write_state
 from batcher.plan.streaming import (
     SinkProgress,
@@ -129,6 +135,7 @@ class StreamingQueryEngine:
                 # one. Without this the runner stopped an Auto Loader stream after its
                 # first discovery pass — see `LocalRunner`.
                 drain=trigger.is_drain,
+                on_pass_end=self._checkpoint_pass,
             )
         )
         self._thread: threading.Thread | None = None
@@ -137,7 +144,12 @@ class StreamingQueryEngine:
         # Changelog deltas written since the last whole snapshot. Bounds how long a chain
         # recovery has to replay — see `_write_state`.
         self._deltas_written = 0
-        self._pending_finalize = False  # a logged, uncommitted final flush (see `_recover`)
+        # Where the source stood before this run read anything, once the run has begun, and
+        # whether an uncommitted epoch has reached the processor. See `recovery.can_restart`.
+        self._origin: dict[int, dict] | None = None
+        self._publishing = False
+        self._recorded: dict[int, dict] = {}  # the positions last written ahead
+        self._pending_finalize = False  # a logged, uncommitted final flush (see `recovery`)
         self._error: BaseException | None = None
         self._active = False
         # Lifetime totals for this run. `_progress` is a bounded window, so a sum over it
@@ -151,7 +163,9 @@ class StreamingQueryEngine:
     def start(self) -> None:
         """Recover from the checkpoint (if any), open the sink, launch the loop."""
         self._active = True
+        origin = self._runner.positions() if self._checkpoint is not None else {}
         self._recover()
+        self._origin = origin
         if self._sink is not None:
             self._sink.open()  # a distributed runner owns its sinks (one per worker)
         # The loop runs under a *snapshot of the caller's context*, not a fresh one.
@@ -180,38 +194,7 @@ class StreamingQueryEngine:
 
     def _recover(self) -> None:
         """Restore source position, batch counter, and running state from a checkpoint."""
-        if self._checkpoint is None:
-            return
-        from batcher.io.formats.streaming.checkpoint import recover
-
-        plan = recover(self._checkpoint)
-        self._batches = plan.start_batch
-        self._pending_finalize = plan.pending_finalize
-        if plan.seek and 0 in plan.seek:
-            self._runner.seek(plan.seek[0])
-        if 0 in plan.replay:
-            self._runner.replay(plan.replay[0])
-        if plan.state is None:
-            return
-        # Continue the chain rather than restarting the count. A restart that reset this to
-        # zero could write another full interval of deltas on top of the ones it just
-        # replayed, so the chain recovery has to walk grows by an interval per restart — a
-        # query restarted often enough would replay an unbounded one.
-        self._deltas_written = len(plan.state_deltas)
-        if plan.state_deltas and getattr(self._runner, "restore_state_chain", None) is None:
-            # A multi-part *snapshot* (a spilled fold), not a changelog: the parts are halves
-            # of one state and are combined, which `restore_state_parts` does.
-            self._runner.restore_state_parts([plan.state, *plan.state_deltas])
-            return
-        chain = getattr(self._runner, "restore_state_chain", None)
-        if plan.state_deltas and chain is not None:
-            # A base plus the changelog after it. Combining is the aggregate algebra, so the
-            # runner does it — this layer only knows the checkpoint held a sequence.
-            chain([plan.state, *plan.state_deltas])
-            return
-        restore = getattr(self._runner, "restore_state", None)
-        if restore is not None:
-            restore(plan.state)
+        recover_engine(self)
 
     def stop(self, timeout: float | None = None) -> bool:
         """Signal the loop to halt at the next micro-batch boundary and join.
@@ -357,11 +340,11 @@ class StreamingQueryEngine:
             try:
                 self._loop()
                 return
-            except self._restartable_errors() as exc:
-                if self._checkpoint is None or self._stop.is_set():
+            except restartable_errors() as exc:
+                if self._checkpoint is None or self._stop.is_set() or not can_restart(self):
                     raise
                 restarts = 0 if self._batches > progress_mark else restarts + 1
-                if restarts > self._max_consecutive_restarts():
+                if restarts > max_consecutive_restarts():
                     raise
                 from batcher._internal.logging import get_logger
 
@@ -372,35 +355,6 @@ class StreamingQueryEngine:
                     self._batches,
                 )
                 self._recover()  # roll back to the last committed state, then replay
-
-    @staticmethod
-    def _max_consecutive_restarts() -> int:
-        """How many *consecutive* (no-progress) restarts before a stream surfaces the
-        fault — the profile-aware recompute budget (higher under `resilience="spot"`)."""
-        from batcher.config import active_config
-
-        return active_config().distributed.recovery_max_attempts
-
-    @staticmethod
-    def _restartable_errors() -> tuple[type[BaseException], ...]:
-        """Transient fault types worth a checkpoint restart (a lost worker / dropped
-        connection), not a logic error. Built lazily so `ray` stays optional.
-
-        `RayTaskError` itself is deliberately absent: it carries whatever a task raised, so a
-        restart on it re-runs a deterministic bug, and every side effect of the epoch, up to
-        `recovery_max_attempts` times before the same error surfaces. Ray fuses the task's
-        own exception type into the class it raises, so a task that lost data is still caught
-        here as the `ResourceError` or `RetryableShuffleError` it raised -- the same rule
-        `dist`'s `is_recoverable_task_failure` applies, which `core` cannot import.
-        """
-        from batcher._internal.errors import ResourceError, RetryableShuffleError
-
-        errs: tuple[type[BaseException], ...] = (ResourceError, RetryableShuffleError)
-        with contextlib.suppress(Exception):
-            import ray
-
-            errs = (*errs, ray.exceptions.RayActorError)
-        return errs
 
     def _emit_finalize(self, *, replay: bool = False) -> None:
         """Flush any windows still open when the loop ends, and *claim* the batch id it used.
@@ -501,13 +455,16 @@ class StreamingQueryEngine:
         start_offset = self._runner.positions()
         if self._checkpoint is not None:
             self._checkpoint.record_offsets(self._batches, start_offset)
+            self._recorded = start_offset
         wal_at = perf_counter()
+        self._publishing = True
         consumed, emitted = self._runner.publish(self._batches, staged)
         published_at = perf_counter()
         if self._checkpoint is not None:
             self._commit_microbatch(self._published_token())
         else:
             self._runner.acknowledge()
+        self._publishing = False
         end = perf_counter()
         duration_ms = (end - t0) * 1000.0
         # Keyed as Spark keys `durationMs`, because a total alone cannot distinguish a slow
@@ -628,6 +585,19 @@ class StreamingQueryEngine:
             return 0.0
         return max(0.0, duration_ms - interval * 1000.0)
 
+    def _checkpoint_pass(self) -> None:
+        """Checkpoint where a source stands between passes, when the epochs did not say.
+
+        A long-running change feed is idle here, with its last window written and its cursor
+        only now past it. Unrecorded, a crash while idle resumed before that window and wrote
+        it again under new batch ids. A source that acknowledges its own input (`confirm`)
+        has already recorded it, and a broker's position does not move between passes.
+        """
+        if self._checkpoint is None or getattr(self._source, "confirm", None) is not None:
+            return
+        if self._runner.positions() != self._recorded:
+            self._checkpoint_drain()
+
     def _checkpoint_drain(self) -> None:
         """Checkpoint where the source finally stood once it reported itself spent.
 
@@ -654,6 +624,7 @@ class StreamingQueryEngine:
         if not positions:
             return  # a source with no checkpointable position has nothing to record
         self._checkpoint.record_offsets(self._batches, positions)
+        self._recorded = positions
         # Through `_commit_microbatch`, not a bare `commit`: recovery restores the snapshot
         # belonging to the *last committed* batch, so a committed batch with no snapshot
         # beside it silently resumes a stateful query with **empty** state. A drain marker
