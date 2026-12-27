@@ -207,7 +207,8 @@ It opens on **Home**, which answers whether anything needs attention: pipelines 
 | **Runs** | Every run, with a chart of when each one ran and how long it took |
 | **Warnings** | What Batcher noticed, grouped by kind, with the pipelines each one affects |
 | **Logs** | The engine's log lines, searchable and filtered by level |
-| **System** | The machine, the engine version, and the settings your queries run with |
+| **Streams** | Continuous queries: whether each keeps up, its throughput, and the state it holds. Shown once a stream has run |
+| **System** | The machine, the CPU and memory this process uses, every setting, the cluster's workers, and what each thread is doing |
 
 Press `Ctrl+K`, or `Cmd+K` on a Mac, on any page to search everything at once: pipeline names, tables, columns, tags, run ids, and error text. Press `?` for the other keys and for a definition of each term.
 
@@ -234,14 +235,24 @@ The lists are filtered and sorted in the process that serves the dashboard, and 
 
 ### Inspect one run
 
-A run opens on a summary: how long it took against the runs before it, what needs attention, and what the optimizer, the resource manager, and the scheduler decided. The other tabs hold the detail:
+A run opens on a summary: how long it took against the runs before it, a timeline of its phases, the steps that cost the most, the SQL it was written as, what needs attention, and what the optimizer, the resource manager, and the scheduler decided. The other tabs hold the detail:
 
-- **Plan** draws the steps as a graph, or lists them in a table. Select a step to see what it does, its rows, its CPU time, and how far off the row estimate was. Switch from **As run** to **As written** to see the plan before the optimizer changed it. The graph follows the data from its sources to the result. Rest the pointer on a step to trace what it depends on and what depends on it, or select **Walk through** to go through the steps one at a time.
+- **Plan** draws the steps as a graph, lists them in a table, or prints them as text you can copy. Select a step to see what it does, its rows, its CPU time, and how far off the row estimate was. Switch from **As run** to **As written** to see the plan before the optimizer changed it. The graph follows the data from its sources to the result. Rest the pointer on a step to trace what it depends on and what depends on it, or select **Walk through** to go through the steps one at a time.
 - **Result** lists the columns the run returned, and where a write landed.
 - **Log** holds the lines logged while the run was going.
 - **Details** has the run's id, its inputs, the time each phase took, what it used of the machine, and a link to the full record as JSON.
 
 A run that failed shows its error first, with the place in your code that raised it. Any two runs can be compared step by step.
+
+**Save to file** writes a run's full record as JSON, and **Open a saved run** on the Runs page shows one that somebody sent you. A file you open stays in your browser and isn't added to the history. The record holds the plan, including the literal values in it, and the SQL.
+
+### Watch and cancel a running query
+
+While a run is going, its page shows the phase it's in and how long it has taken against its usual time, or how many partitions have finished on a cluster. The steps appear when it finishes, because the engine reports them all at once.
+
+Select **Cancel run** twice to stop it, which does what {py:func}`bt.cancel_query <batcher.cancel_query>` does. The query stops at its next batch of rows and raises `QueryCancelledError` where it was called. A cancelled run is listed as cancelled and isn't counted as a failure.
+
+Cancelling works only on a dashboard bound to loopback, and only for queries of the process that serves it. The dashboard has no sign-in, so one bound to a wider address refuses.
 
 Rows of the result are left out by default, because the dashboard has no sign-in and rows are the data itself. To keep the first few rows of each collected result while the process runs, set `ui_result_rows`. They're never written to disk:
 
@@ -256,7 +267,7 @@ set_option("observability.ui_result_rows", 20)
 The dashboard also reads the {ref}`event log <json-event-log>`, so it lists runs that finished before it started and runs of other processes that write to the same directory. Those have their plan, timings, and error. They don't have log lines or result rows, which are only held in memory. How far back it goes depends on `event_log_max_files`, which keeps the newest 200 runs unless you raise it.
 
 ```{note}
-The dashboard shows what was measured. A step the engine didn't time shows no time rather than zero, and there is no chart of when each step started because the engine records how long a step took, not when it began.
+The dashboard shows what was measured. A step the engine didn't time shows no time rather than zero, and the timeline shows phases rather than steps, because the engine records how long a step took, not when it began.
 ```
 
 {py:func}`start_ui <batcher.start_ui>` is idempotent. Calling it again returns the URL of the dashboard already

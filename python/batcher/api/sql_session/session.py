@@ -32,6 +32,7 @@ from batcher.api.sql_session.registry import (
     validate_null_handling,
     validate_options,
 )
+from batcher.api.terminal.reports.sql_text import note_sql
 
 __all__ = ["Session"]
 
@@ -706,7 +707,9 @@ class Session:
                 f"sql() expects a SQL string as its first argument, got {type(query).__name__}"
             )
         session = self if dialect is None else self._with_dialect(dialect)
-        return session._run(query, bindings.bind_tables(tables, kwargs), values=params)
+        result = session._run(query, bindings.bind_tables(tables, kwargs), values=params)
+        note_sql(result._plan, query)
+        return result
 
     def execute_script(
         self, script: str, tables: Mapping[str, Any] | None = None, **kwargs: Any

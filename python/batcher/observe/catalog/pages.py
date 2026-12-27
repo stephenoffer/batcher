@@ -64,7 +64,15 @@ _PIPELINE_SORTS = frozenset(
         "label",
     ]
 )
-_STATUS_ORDER = {"failing": 0, "failed": 0, "running": 1, "ok": 2, "done": 2, "idle": 3}
+_STATUS_ORDER = {
+    "failing": 0,
+    "failed": 0,
+    "running": 1,
+    "ok": 2,
+    "done": 2,
+    "cancelled": 3,
+    "idle": 3,
+}
 
 
 @dataclass(frozen=True, slots=True)

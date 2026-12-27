@@ -78,7 +78,7 @@ def test_every_address_the_page_fetches_is_served():
         m.rstrip("/") for text in SOURCE.values() for m in re.findall(r"['\"`](/api/[a-z/]+)", text)
     }
     assert "/api/runs" in used
-    assert used <= set(ROUTES) | {"/api/query", "/api/pipeline/meta"}
+    assert used <= set(ROUTES) | {"/api/query", "/api/pipeline/meta", "/api/run/cancel"}
 
 
 def test_ids_in_the_shell_are_unique():

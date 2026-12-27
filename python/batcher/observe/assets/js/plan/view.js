@@ -1,27 +1,29 @@
 /** The Plan tab of a run: graph or steps, search, versions, and the step that is selected. */
 import { esc, plural } from '../core/format.js';
-import { $, go, here, pref, put, route } from '../core/ui.js';
+import { $, copy, go, here, pref, put, route } from '../core/ui.js';
 import { clean, kind } from '../core/words.js';
 import { icon } from '../look/icons.js';
 import { play, swap } from '../look/motion.js';
 import { METRICS, PlanGraph, found } from './graph.js';
 import { drawSteps, stepPanel } from './steps.js';
+import { planText } from './text.js';
 
 export class PlanView {
   constructor(el) {
     this.el = el; this.search = ''; this.sort = 'order'; this.variant = 'run'; this.run = null;
-    el.innerHTML = `<div class="sh"><div class="seg" role="group" aria-label="Plan view"><button type="button" data-plan="graph">Graph</button><button type="button" data-plan="steps">Steps</button></div>
+    el.innerHTML = `<div class="sh"><div class="seg" role="group" aria-label="Plan view"><button type="button" data-plan="graph">Graph</button><button type="button" data-plan="steps">Steps</button><button type="button" data-plan="text">Text</button></div>
     <input id="ps" type="search" placeholder="Find a step" aria-label="Find a step"><span id="pn" class="d"></span><span class="grow"></span>
     <label class="g">Bars show <select id="pm">${Object.entries(METRICS).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('')}</select></label>
     <select id="pv" aria-label="Plan version"><option value="run">As run</option><option value="written">As written</option></select>
     <span class="seg g">${[['turn', 'turn', 'Turn the graph'], ['full', 'full', 'Full screen'], ['save', 'svg', 'Save as SVG']].map(([i, act, label]) => `<button type="button" data-do="${act}" aria-label="${label}" data-tip="${label}">${icon(i)}</button>`).join('')}</span></div>
-    <p id="pd" class="d"></p><div class="pw"><div><div id="pg"></div><div id="pt"></div></div><aside id="pa" hidden></aside></div>`;
+    <p id="pd" class="d"></p><div class="pw"><div><div id="pg"></div><div id="pt"></div><div id="px"></div></div><aside id="pa" hidden></aside></div>`;
     $('#pm', el).value = pref.get('metric', 'cpu');
     el.addEventListener('click', e => {
       const t = e.target, step = t.closest('[data-step]'), view = t.closest('[data-plan]'), act = t.closest('[data-do]')?.dataset.do, sort = t.closest('[data-psort]');
       if (step) this.pick(+step.dataset.step === this.step ? null : +step.dataset.step);
       else if (view) { pref.set('plan', view.dataset.plan); this.draw(); }
       else if (sort) { this.sort = this.sort === sort.dataset.psort ? 'order' : sort.dataset.psort; this.draw(); }
+      else if (act === 'copyplan') copy(planText(this.rows(), this.run.sources), 'the plan');
       else if (act === 'unpick') this.pick(null);
       else if (act === 'turn') { pref.set('across', !this.graph.across); this.draw(); }
       else if (act === 'full') document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen?.();
@@ -40,7 +42,8 @@ export class PlanView {
   }
   get step() { const s = route().params.step; return s == null ? null : +s; }
   pick(id) { go(here({ step: id }), { replace: true }); }
-  toggle() { pref.set('plan', pref.get('plan', 'graph') === 'graph' ? 'steps' : 'graph'); this.draw(); }
+  toggle() { const all = ['graph', 'steps', 'text']; pref.set('plan', all[(all.indexOf(pref.get('plan', 'graph')) + 1) % 3]); this.draw(); }
+  rows() { return (this.variant === 'written' ? this.run.logical_explain : this.run.explain) || []; }
   steps() { return (this.variant === 'written' ? this.run.logical_dag?.nodes : this.run.profile?.ops) || []; }
   destroy() { this.graph?.destroy(); }
 
@@ -58,14 +61,15 @@ export class PlanView {
     $('#pn', el).textContent = search ? hits ? plural(hits, 'match', 'matches') : 'No match' : '';
     const gone = (diff?.changes || []).filter(c => c.change === 'removed');
     put($('#pd', el), !ops.length && written ? 'The run failed, so this is the plan as you wrote it, without measurements.' : view === 'graph' && !asGraph ? 'This kind of run records its steps but not how they connect, so there is no graph.' : diff?.available ? esc(diff.summary) + (written && gone.length ? ` Removed: ${esc(gone.map(c => `${kind(c.kind).toLowerCase()} ${clean(c.detail)}`).join('; '))}.` : '') : '');
-    $('#pg', el).hidden = !asGraph; $('#pt', el).hidden = asGraph;
+    $('#pg', el).hidden = !asGraph; const asText = view === 'text' && this.rows().length > 0; $('#pt', el).hidden = asGraph || asText; $('#px', el).hidden = !asText;
     const metric = pref.get('metric', 'cpu'), across = pref.get('across', null), selected = this.step;
     if (asGraph) {
       this.graph ||= new PlanGraph($('#pg', el), id => this.pick(id));
       const tags = new Map(written ? [] : (diff?.changes || []).filter(c => c.change === 'added' && c.op_id != null).map(c => [c.op_id, ['Added by the optimizer', 0]]));
       const key = [run.query_id, run.status, this.variant, selected, search, metric, across].join('|');
       if (this.drawn !== key) { this.drawn = key; this.graph.update({ graph: { ...g, measured: !written }, id: `${run.query_id}/${this.variant}`, metric, across, selected, search, sources, cpu: s.cpu, path: written ? [] : g.critical_path, tags }); }
-    } else drawSteps($('#pt', el), { ops: this.steps(), cpu: s.cpu, sort: this.sort, search, selected, sources });
+    } else if (asText) put($('#px', el), `<div class="sh"><span class="grow"></span><button type="button" data-do="copyplan">Copy</button></div><pre class="code full">${esc(planText(this.rows(), sources))}</pre>`);
+    else drawSteps($('#pt', el), { ops: this.steps(), cpu: s.cpu, sort: this.sort, search, selected, sources });
     const o = this.steps().find(x => x.op_id === selected), side = $('#pa', el);
     const opened = side.hidden && !!o; side.hidden = !o; side.parentElement.classList.toggle('side', !!o);
     if (o) put(side, stepPanel(o, { cpu: s.cpu, sources, written, problems: written ? [] : (s.problems || []).filter(w => w.op === o.op_id), change: written ? null : (diff?.changes || []).find(c => c.op_id === o.op_id) }));

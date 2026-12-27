@@ -46,6 +46,7 @@ PHASE_LABELS = {
     "kyber.optimize_full": "optimizing",
     "carbonite.validate": "admission",
     "core.execute": "executing",
+    "core.execute.chunked": "executing",
     "core.execute.spilled": "spilling",
     "distributed_grant": "sizing fan-out",
     "execute_distributed": "on cluster",

@@ -79,6 +79,19 @@ class QueryRecord:
     shortcut: str = ""
     #: The first rows of the result, held only when `observability.ui_result_rows` asks for them.
     preview: list[list[Any]] | None = None
+    #: The executor's id for this query while it runs, which is what `cancel` takes.
+    cancel_id: str = ""
+    #: Each control-plane phase as it began: its label, and milliseconds after the start.
+    phases: list[dict[str, Any]] = field(default_factory=list)
+
+    def timeline(self) -> list[dict[str, Any]]:
+        """The phases as spans. The last one ends with the run, or is still open."""
+        last = None if self.status == "running" else self.total_ms
+        ends = [*(p["at"] for p in self.phases[1:]), last]
+        return [
+            {**p, "ms": None if end is None else max(end - p["at"], 0.0)}
+            for p, end in zip(self.phases, ends, strict=False)
+        ]
 
     def to_dict(
         self,
@@ -126,6 +139,9 @@ class QueryRecord:
             "output": profile.get("output"),
             "raised_at": profile.get("raised_at", []),
             "preview": self.preview,
+            "sql": profile.get("sql"),
+            "timeline": self.timeline(),
+            "cancellable": bool(self.cancel_id) and self.status == "running",
             "stages": [s.to_dict() for s in sorted(self.stages.values(), key=lambda s: s.op_id)],
             "decisions": list(self.decisions),
             "profile": self.profile,

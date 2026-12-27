@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1710 Python modules across 242 packages and 372 Rust files across 14 crates.
+Covering 1716 Python modules across 243 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -355,7 +355,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `chunked_sideways.py` | 661 | Stream a decorrelated subquery's aggregate restricted to the keys its outer query produces. |
 | `fast_path.py` | 265 | The small-query fast path: Kyber and the engine, and nothing else. |
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
-| `phases.py` | 112 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
+| `phases.py` | 113 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 279 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
 | `sizing.py` | 455 | What the conductor needs to know about a plan's size before it runs it. |
 | `stages.py` | 623 | The three ways the conductor can execute an admitted plan, plus the source read. |
@@ -423,7 +423,7 @@ The SQL `Session`: a table catalog, a Python-function registry, and a read diale
 | `catalog_sql.py` | 396 | SQL over a session's catalogs: ``USE``, ``SHOW``, schema DDL, and catalog table references. |
 | `params.py` | 258 | The per-call bindings of a SQL statement: the tables it names and the values it binds. |
 | `registry.py` | 141 | What a Python function registered for SQL looks like to the translator. |
-| `session.py` | 1074 | The SQL `Session` — a context binding named tables, Python functions, and a dialect. |
+| `session.py` | 1077 | The SQL `Session` — a context binding named tables, Python functions, and a dialect. |
 | `statements.py` | 330 | SQL statements that change the catalog rather than only reading it. |
 | `views.py` | 145 | Session views bound at query time, and the one case rule every session name follows. |
 
@@ -448,7 +448,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
 | `core.py` | 1721 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 169 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
-| `event_log.py` | 795 | Per-query event log — one JSON document per query (Spark's event-log analog). |
+| `event_log.py` | 798 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
 | `map_stream.py` | 70 | Folding and typing an already-mapped `map_batches` stream (control plane, `api`). |
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
@@ -487,8 +487,9 @@ What a terminal operation reports about itself, beside the event log that carrie
 
 | module | lines | what it is |
 |---|---|---|
-| `facts.py` | 213 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
+| `facts.py` | 217 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
 | `scope.py` | 41 | The report an operation has open, so the queries it runs join it instead of reporting too. |
+| `sql_text.py` | 47 | Remembers the SQL a plan was written as, so a run can show it. |
 | `stages.py` | 110 | A measured profile's operators as bus events, one start and one end each. |
 | `writes.py` | 124 | One report per write: what running the plan and storing its result cost. |
 
@@ -1830,7 +1831,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 | `executor.py` | 553 | The Core local executor. |
 | `gpu_transform.py` | 312 | GPU-accelerated relational transform kernels (the compute core of a GPU backend). |
 | `mergeable.py` | 190 | The one running fold over the mergeable aggregate algebra. |
-| `runtime.py` | 552 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
+| `runtime.py` | 557 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
 | `scan_only.py` | 163 | A bare scan needs no engine — the reader has already produced the plan's output. |
 | `stats.py` | 256 | Column-statistics measurement — Core's lane. |
 | `streaming_runner.py` | 470 | How one micro-batch gets run — the seam between the loop and where the work happens. |
@@ -2454,9 +2455,9 @@ Observability sinks — the terminal reporter, the activity store, and the web d
 | `fabric.py` | 49 | The node's wires as flat metric rows, for a dashboard that watches a fleet rather than a run. |
 | `metrics.py` | 359 | Process-wide counters and timings, as a plain dict. |
 | `node_metrics.py` | 219 | What the *hardware* is doing, as gauges a fleet alerts on. |
-| `records.py` | 153 | One run as it is folded from bus events, and the full document the run page is drawn from. |
-| `store.py` | 529 | The bounded in-memory record of recent engine activity — the UI's data model. |
-| `system.py` | 271 | The host and engine the queries are running on — the dashboard's hardware panel. |
+| `records.py` | 169 | One run as it is folded from bus events, and the full document the run page is drawn from. |
+| `store.py` | 561 | The bounded in-memory record of recent engine activity — the UI's data model. |
+| `system.py` | 313 | The host and engine the queries are running on — the dashboard's hardware panel. |
 | `theme.py` | 211 | Terminal capability detection, the color ramp, and the glyph set — the console's look. |
 
 ### `batcher/observe/accelerators/` — 2 · neutral sinks
@@ -2490,11 +2491,11 @@ The searchable catalog of runs and pipelines behind the dashboard.
 | `feed.py` | 135 | Keeps the catalog current: runs of this process as they happen, saved ones as they appear. |
 | `filters.py` | 188 | The dashboard's search language: free text plus `field:value`, with `-` in front for "not". |
 | `findings.py` | 283 | What is worth telling somebody about a run, stated only from what was measured. |
-| `index.py` | 254 | The runs the dashboard knows about, and the pipelines they belong to. |
+| `index.py` | 256 | The runs the dashboard knows about, and the pipelines they belong to. |
 | `names.py` | 190 | What to call a run nobody has named: the plan as its author wrote it, in their column names. |
-| `pages.py` | 352 | What each dashboard page asks the catalog for: filtered, sorted, counted and cut to a page. |
-| `saved.py` | 104 | Runs left in the event log, by this process earlier or by any other. |
-| `summary.py` | 141 | One run reduced to what a list, a filter or a search needs. |
+| `pages.py` | 360 | What each dashboard page asks the catalog for: filtered, sorted, counted and cut to a page. |
+| `saved.py` | 105 | Runs left in the event log, by this process earlier or by any other. |
+| `summary.py` | 157 | One run reduced to what a list, a filter or a search needs. |
 
 ### `batcher/observe/console/` — 2 · neutral sinks
 
@@ -2537,7 +2538,7 @@ Live progress for a long-running distributed or batch-inference job.
 | module | lines | what it is |
 |---|---|---|
 | `measures.py` | 70 | Stateless computations behind the live-progress snapshot and its diagnostics. |
-| `progress.py` | 479 | Live progress for a long-running distributed or batch-inference job. |
+| `progress.py` | 488 | Live progress for a long-running distributed or batch-inference job. |
 
 ### `batcher/observe/insights/` — 2 · neutral sinks
 
@@ -2552,6 +2553,16 @@ Automatic findings for one run — what is wrong, the evidence, and what to do.
 | `planning.py` | 166 | Findings about how the work was distributed and how well it was predicted. |
 | `resources.py` | 502 | Findings about the machine: memory, spill, and CPU the run did or did not get. |
 | `stages.py` | 213 | Findings about the Python-UDF stages of an ML pipeline. |
+
+### `batcher/observe/live/` — 2 · neutral sinks
+
+What the process is doing now: its streams, its resource use, its threads.
+
+| module | lines | what it is |
+|---|---|---|
+| `resources.py` | 75 | CPU and memory of this process over the last half hour, for the System page's charts. |
+| `streams.py` | 70 | The recent micro-batches of every continuous query, for the Streams page. |
+| `threads.py` | 37 | Where every Python thread of this process is right now. |
 
 ### `batcher/observe/pipelines/` — 2 · neutral sinks
 
@@ -2569,9 +2580,9 @@ The Batcher UI — a local web dashboard for queries, plans, metrics, and logs.
 | module | lines | what it is |
 |---|---|---|
 | `core.py` | 91 | The dashboard's lifecycle: bind a port, serve in a daemon thread, detach cleanly. |
-| `handler.py` | 334 | The HTTP layer: dispatch, compression, caching, and the headers a browser needs. |
+| `handler.py` | 365 | The HTTP layer: dispatch, compression, caching, and the headers a browser needs. |
 | `params.py` | 50 | Reading the query string of an API request, forgiving anything that does not parse. |
-| `routes.py` | 187 | The read-only JSON API — one table mapping a path to the store call behind it. |
+| `routes.py` | 211 | The read-only JSON API — one table mapping a path to the store call behind it. |
 
 ### `batcher/plan/` — 1 · contract
 
@@ -3011,6 +3022,7 @@ Threading primitives the whole tree may use — layer 0, no engine, no plan.
 
 | module | lines | what it is |
 |---|---|---|
+| `cancel.py` | 32 | Asks the executor to stop a query, from a layer that may not import it. |
 | `context.py` | 86 | Carrying the caller's context onto a worker thread. |
 | `serial.py` | 122 | One background thread that runs submitted calls in order — off the caller's critical path. |
 | `timeout.py` | 160 | Bounding a call that can hang, without leaving the process unable to exit. |

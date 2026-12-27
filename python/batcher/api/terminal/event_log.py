@@ -149,6 +149,7 @@ def start_query_report(label: str, signature: str = "") -> str:
         return enclosing[0]
     from batcher._internal import events
     from batcher.api.terminal.lineage import openlineage_enabled
+    from batcher.core.runtime import current_query_id
 
     # Lineage emission consumes the id too: without this the START event minted its own
     # placeholder and the COMPLETE event used the one `write_event_log` allocated, so the
@@ -164,6 +165,8 @@ def start_query_report(label: str, signature: str = "") -> str:
         label=label,
         signature=signature,
         query_label=user_query_label(),
+        # The executor's own id for this query, which is a different one: see `query_scope`.
+        cancel_id=current_query_id(),
     )
     return query_id
 

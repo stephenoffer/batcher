@@ -14,12 +14,13 @@ import * as pipeline from './pages/pipeline.js';
 import * as pipelines from './pages/pipelines.js';
 import * as run from './pages/run.js';
 import * as runs from './pages/runs.js';
+import * as streams from './pages/streams.js';
 import * as system from './pages/system.js';
 import * as warnings from './pages/warnings.js';
 
-const PAGES = { home, pipelines, pipeline, runs, run, compare, warnings, logs, system, help };
-const PARENT = { pipeline: 'pipelines', run: 'runs', compare: 'runs' }, JUMP = { h: 'home', p: 'pipelines', r: 'runs', w: 'warnings', l: 'logs', s: 'system' };
-const TITLE = { home: 'Home', pipelines: 'Pipelines', runs: 'Runs', warnings: 'Warnings', logs: 'Logs', system: 'System', help: 'Help', compare: 'Compare runs' };
+const PAGES = { home, pipelines, pipeline, runs, run, compare, warnings, logs, streams, system, help };
+const PARENT = { pipeline: 'pipelines', run: 'runs', compare: 'runs' }, JUMP = { h: 'home', p: 'pipelines', r: 'runs', w: 'warnings', l: 'logs', t: 'streams', s: 'system' };
+const TITLE = { home: 'Home', pipelines: 'Pipelines', runs: 'Runs', warnings: 'Warnings', logs: 'Logs', streams: 'Streams', system: 'System', help: 'Help', compare: 'Compare runs' };
 const page = () => { const p = route().page; return Object.hasOwn(PAGES, p) ? p : 'home'; };
 let shown = '', jump = 0;
 
@@ -39,6 +40,8 @@ function draw() {
   const p = live.pulse;
   if (p) {
     $('#n-pipelines').textContent = full(p.pipelines); $('#n-runs').textContent = full(p.runs);
+    // Most programs run no stream, so the page is offered once there is one.
+    $('[data-nav=streams]').hidden = !p.streams && now !== 'streams'; $('#n-streams').textContent = full(p.streams);
     $('#n-open').hidden = !p.open; $('#n-open').textContent = full(p.open);
   }
   const doc = d.run?.data?.summary || d.report?.data?.pipeline;

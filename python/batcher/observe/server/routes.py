@@ -14,10 +14,11 @@ from typing import Any
 
 from batcher.observe.catalog import pages
 from batcher.observe.catalog.filters import PIPELINE_FIELDS, RUN_FIELDS, describe_fields
+from batcher.observe.live import thread_stacks
 from batcher.observe.metrics import metrics_snapshot
 from batcher.observe.server.params import ask, flag, number, text
 from batcher.observe.store import ActivityStore
-from batcher.observe.system import system_snapshot
+from batcher.observe.system import settings_list, system_snapshot
 
 __all__ = ["ROUTES", "Route", "resolve"]
 
@@ -38,6 +39,7 @@ def _pulse(store: ActivityStore) -> dict[str, Any]:
         "pipelines": len(catalog.pipelines()),
         "open": pages.open_problems(catalog),
         "log": store.log_cursor,
+        "streams": len(store.streams),
     }
 
 
@@ -144,6 +146,22 @@ ROUTES: dict[str, tuple[Route, str]] = {
         lambda store, q: store.live(text(q, "id") or None) or {},
         "Distributed and accelerator telemetry: partitions, GPU load, actor pool, drops.",
     ),
+    "/api/streams": (
+        lambda store, _q: {"streams": store.streams.snapshot()},
+        "Continuous queries and their newest micro-batches.",
+    ),
+    "/api/resources": (
+        lambda store, _q: store.resources.snapshot(),
+        "CPU and memory of this process over the last half hour.",
+    ),
+    "/api/settings": (
+        lambda store, _q: {"settings": settings_list(store.config)},
+        "Every setting, its default, and whether it was changed. Secrets are redacted.",
+    ),
+    "/api/threads": (
+        lambda _store, _q: {"threads": thread_stacks()},
+        "Where every Python thread is now. Places only, never source text.",
+    ),
     "/api/metrics": (
         lambda _store, _q: metrics_snapshot(),
         "Cumulative process counters — the same numbers as the Prometheus export.",
@@ -180,8 +198,14 @@ def index() -> dict[str, Any]:
                 "path": "/api/pipeline/meta",
                 "method": "POST",
                 "description": "Name, annotate, tag, star or mute a pipeline. Body: {pipeline_id, "
-                "name?, note?, tags?, starred?, muted?}. The only write; it never touches the "
+                "name?, note?, tags?, starred?, muted?}. It never touches the "
                 "engine.",
+            },
+            {
+                "path": "/api/run/cancel",
+                "method": "POST",
+                "description": "Ask a running query of this process to stop. Body: {run_id}. "
+                "Refused unless the dashboard is bound to loopback.",
             },
         ],
     }

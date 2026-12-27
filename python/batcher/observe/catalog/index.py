@@ -195,7 +195,9 @@ def _roll_up(key: str, runs: list[RunSummary], meta: PipelineMeta) -> Pipeline:
     last = ended[-1] if ended else newest
     # A failed run knows little about its plan, so the description comes from one that finished.
     told = next((r for r in reversed(ended) if r.status == "done"), last)
-    status = "failing" if last.status == "failed" else "ok"
+    # Stopping a run says nothing about the pipeline, so the one before it decides.
+    judged = next((r.status for r in reversed(ended) if r.status != "cancelled"), "")
+    status = {"failed": "failing", "done": "ok"}.get(judged, "idle")
     pipeline = Pipeline(
         id=key,
         name=meta.name,

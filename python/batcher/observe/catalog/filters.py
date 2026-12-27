@@ -68,7 +68,7 @@ _SHARED = {
 }
 
 RUN_FIELDS: dict[str, Field] = {
-    "status": Field("Status", _attr("status"), values=("running", "failed", "done")),
+    "status": Field("Status", _attr("status"), values=("running", "failed", "done", "cancelled")),
     "warning": _WARNING,
     "duration": Field("Duration", _attr("duration"), units=_TIME, hint=">1s"),
     "cpu": Field("CPU time", _attr("cpu"), units=_TIME, hint=">1s"),

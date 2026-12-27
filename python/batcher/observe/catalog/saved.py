@@ -19,6 +19,7 @@ from batcher._internal.logging import note_suppressed
 from batcher._internal.paths import batcher_home
 from batcher.config import Config, active_config
 from batcher.observe.catalog.names import name_plan
+from batcher.observe.catalog.summary import ended_as
 
 __all__ = ["SavedRuns", "event_log_dir"]
 
@@ -78,7 +79,7 @@ class SavedRuns:
         return {
             "id": query_id,
             "signature": str(document.get("signature") or _stand_in(document)),
-            "status": "failed" if error else "done",
+            "status": ended_as(error) if error else "done",
             "started": float(document.get("started_wall") or _started(query_id)),
             "duration": duration,
             "rows": int(document.get("rows") or 0),

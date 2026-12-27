@@ -56,6 +56,12 @@ export function brush(el) {
     go(here({ from: time(a).toFixed(2), to: time(b).toFixed(2), last: '', page: '' }));
   });
 }
+/** One measure over time as a filled line. `limit` is drawn as the top of the scale when the values come near it. */
+export function series(rows, { key, text, limit = null, height = 96 }) {
+  const v = rows.map(r => +r[key] || 0), high = Math.max(...v, 1e-9), top = limit && high > limit / 4 ? Math.max(limit, high) : high * 1.15, t0 = rows[0].wall, t1 = Math.max(rows.at(-1).wall, t0 + 1e-3);
+  const x = r => ((r.wall - t0) / (t1 - t0) * 1000).toFixed(1), y = n => (100 - n / top * 100).toFixed(2), line = rows.map((r, i) => `${x(r)} ${y(v[i])}`).join('L'), every = Math.ceil(rows.length / 80);
+  return `<div class="series"><div class="scale"><span>${text(top)}</span><span>0</span></div><div class="plot" style="height:${height}px"><svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="From ${text(Math.min(...v))} to ${text(high)}, now ${text(v.at(-1))}"><path d="M0 100L${line}L1000 100z" class="fill"/><path d="M${line}" class="line"/></svg>${rows.map((r, i) => i % every ? '' : `<i style="left:${x(r) / 10}%;width:${100 * every / rows.length}%" data-tip="${text(v[i])}\nAt\t${when(r.wall)}"></i>`).join('')}</div></div><div class="ends"><span>${when(t0)}</span><span>Now ${text(v.at(-1))}, highest ${text(high)}</span><span>${when(t1)}</span></div>`;
+}
 /** A pipeline's newest runs as bars. `me` marks one of them. */
 export function bars(runs, { me = '', height = 72 } = {}) {
   const top = Math.max(...runs.map(r => r.ms), 1);

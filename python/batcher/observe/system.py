@@ -41,7 +41,7 @@ from batcher._internal.native import engine_or_none
 if TYPE_CHECKING:
     from batcher.config import Config
 
-__all__ = ["system_snapshot"]
+__all__ = ["settings_list", "system_snapshot"]
 
 
 def system_snapshot(config: Config | None = None) -> dict[str, Any]:
@@ -213,6 +213,32 @@ def _config(config: Config | None) -> dict[str, Any]:
     }
 
 
+def settings_list(config: Config | None = None) -> list[dict[str, Any]]:
+    """Every setting with its value and default, secrets redacted, in the order of the sections.
+
+    Args:
+        config: The config to list, as in `system_snapshot`.
+
+    Returns:
+        One ``{"name", "value", "default", "changed"}`` per setting, named as `set_option` takes it.
+    """
+    from batcher.config import Config, active_config
+
+    now = _flat((config or active_config()).to_dict())
+    usual = _flat(Config().to_dict())
+    return [
+        {"name": k, "value": v, "default": usual.get(k), "changed": v != usual.get(k)}
+        for k, v in now.items()
+    ]
+
+
+def _flat(section: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in section.items():
+        out |= _flat(value, f"{prefix}{key}.") if isinstance(value, dict) else {prefix + key: value}
+    return out
+
+
 def _cluster() -> dict[str, Any]:
     """Ray cluster facts when one is attached, else ``{"attached": False}``.
 
@@ -226,9 +252,11 @@ def _cluster() -> dict[str, Any]:
             return {"attached": False}
         resources = ray.cluster_resources()
         available = ray.available_resources()
+        nodes = ray.nodes()
         return {
             "attached": True,
-            "nodes": len([n for n in ray.nodes() if n.get("Alive")]),
+            "nodes": len([n for n in nodes if n.get("Alive")]),
+            "workers": [_worker(n) for n in nodes],
             "cpus": resources.get("CPU"),
             "gpus": resources.get("GPU"),
             "memory_bytes": resources.get("memory"),
@@ -236,6 +264,20 @@ def _cluster() -> dict[str, Any]:
         }
     except Exception:  # pragma: no cover - ray not installed or not initialized
         return {"attached": False}
+
+
+def _worker(node: dict[str, Any]) -> dict[str, Any]:
+    """One cluster node as the Workers table shows it."""
+    has = node.get("Resources") or {}
+    return {
+        "id": str(node.get("NodeID", ""))[:12],
+        "host": node.get("NodeManagerHostname") or node.get("NodeManagerAddress") or "",
+        "alive": bool(node.get("Alive")),
+        "head": "node:__internal_head__" in has,
+        "cpus": has.get("CPU"),
+        "gpus": has.get("GPU"),
+        "memory_bytes": has.get("memory"),
+    }
 
 
 def _site() -> dict[str, Any]:

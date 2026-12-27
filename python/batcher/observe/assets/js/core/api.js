@@ -3,15 +3,28 @@ export const live = { pulse: null, online: null, paused: false };
 const held = new Map();
 let wanted = () => ({}), draw = () => {}, timer = 0, wait = 0, turn = 0;
 
+/** Records opened from a file, by run ID. They are read here instead of asked for. */
+export const opened = new Map();
 export async function get(url) {
+  const file = /^\/api\/query\/([^?]+)$/.exec(url);
+  if (file && opened.has(decodeURIComponent(file[1]))) return opened.get(decodeURIComponent(file[1]));
   const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`${url} answered ${r.status}`);
   return r.json();
 }
-/** The only thing this page can change: what people have said about a pipeline. */
+const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+/** Ask a run to stop. True when it was still running. */
+export async function cancel(id) {
+  const r = await post('/api/run/cancel', { run_id: id });
+  if (!r.ok) throw new Error(r.status === 403 ? 'refused' : 'failed');
+  const { cancelled } = await r.json();
+  await poll();
+  return cancelled;
+}
+/** Save what people have said about a pipeline. */
 export async function describe(id, fields) {
-  const r = await fetch('/api/pipeline/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pipeline_id: id, ...fields }) });
+  const r = await post('/api/pipeline/meta', { pipeline_id: id, ...fields });
   if (!r.ok) throw new Error('not saved');
   held.clear(); await poll();
 }
@@ -21,13 +34,15 @@ export const alike = (a, b) => [a, b].map(u => u.split('?')[0].split('/', 3).joi
 /** `{data, loading}` for each address the page wants. Old data stays up while newer data of the same kind loads. */
 export const data = () => Object.fromEntries(Object.entries(wanted()).map(([k, url]) => { const h = held.get(k); return [k, { data: h && alike(h.url, url) ? h.data : undefined, loading: !h || h.url !== url, failed: !!h?.failed }]; }));
 
+/** Readings that move without a run starting or ending, which is all the revision counts. */
+const MOVING = /^\/api\/(resources|streams|threads)\b/;
 /** Fetch whatever the page wants that is missing or out of date. */
 async function load() {
   const mine = ++turn, revision = live.pulse?.revision, busy = on => document.documentElement.classList.toggle('busy', on);
   busy(Object.entries(wanted()).some(([key, url]) => held.get(key)?.url !== url));
   await Promise.all(Object.entries(wanted()).map(async ([key, url]) => {
     const h = held.get(key);
-    if (h && h.url === url && h.revision === revision && !h.failed) return;
+    if (h && h.url === url && h.revision === revision && !h.failed && !MOVING.test(url) && h.data?.status !== 'running') return;
     try {
       const data = await get(url);
       if (mine === turn || wanted()[key] === url) held.set(key, { url, revision, data });

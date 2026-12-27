@@ -64,6 +64,7 @@ _MEM_HIGH = 0.90
 # model. This is the signal a single averaged number hides.
 _STARVE_LO = 10.0
 _STARVE_HI = 90.0
+_MAX_FINISHES = 2000
 
 
 @dataclass(slots=True)
@@ -73,6 +74,8 @@ class _Stage:
     done: int = 0
     total: int | None = None
     rows: int = 0
+    #: When each partition finished, on the bus's clock: what shows a straggler.
+    finished: deque[float] = field(default_factory=lambda: deque(maxlen=_MAX_FINISHES))
 
 
 @dataclass(slots=True)
@@ -180,6 +183,7 @@ class InferenceProgress:
     def _on_partition(self, job: _Job, event: events.Event) -> None:
         stage = job.stages.setdefault(event.name or "stage", _Stage())
         stage.done += 1
+        stage.finished.append(event.ts)
         total = event.fields.get("total")
         if total is not None:
             stage.total = int(total)
@@ -296,7 +300,12 @@ class InferenceProgress:
                     "total": total,
                     "fraction": safe_div(done, total, None),
                     "stages": {
-                        name: {"done": s.done, "total": s.total, "rows": s.rows}
+                        name: {
+                            "done": s.done,
+                            "total": s.total,
+                            "rows": s.rows,
+                            "finished": list(s.finished),
+                        }
                         for name, s in job.stages.items()
                     },
                 },

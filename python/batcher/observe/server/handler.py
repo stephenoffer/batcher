@@ -122,29 +122,35 @@ class Handler(BaseHTTPRequestHandler):
             get_logger("observe").debug("UI request failed: %s", self.path, exc_info=True)
             self._respond(500, b'{"error":"internal"}', "application/json", body=body)
 
-    #: The one write the dashboard makes. Naming a pipeline is durable state a person sets,
+    #: What a person says about a pipeline. Naming a pipeline is durable state a person sets,
     #: so it cannot be a GET — but it touches only the pipeline registry (a file of names and
-    #: notes), never the engine or a run, which is what keeps "the API cannot change a result"
-    #: true even with a write on it.
+    #: notes), never the engine or a run.
     _WRITE_ROUTE = "/api/pipeline/meta"
+    #: Stopping a run is the one thing here that reaches the engine. The dashboard has no
+    #: sign-in, so it is offered only where the network already limits who can ask.
+    _CANCEL_ROUTE = "/api/run/cancel"
     #: A body larger than this is not a pipeline name; reject it before reading it, so the
     #: endpoint cannot be used to make the dashboard buffer an arbitrary amount of memory.
     _MAX_BODY = 8192
 
     def do_POST(self) -> None:
-        """Handle the single write route; reject every other mutation."""
+        """Handle the two write routes; reject every other mutation."""
         if not self._host_allowed():
             self._forbid()
             return
         route = unquote(urlparse(self.path).path).rstrip("/")
-        if route != self._WRITE_ROUTE:
+        writes = {
+            self._WRITE_ROUTE: self._write_pipeline_meta,
+            self._CANCEL_ROUTE: self._cancel_run,
+        }
+        if route not in writes:
             self._reject_method()
             return
         if not self._write_is_same_origin():
             self._forbid()
             return
         try:
-            self._write_pipeline_meta()
+            writes[route]()
         except BrokenPipeError:  # pragma: no cover
             pass
         except Exception:  # pragma: no cover - a write bug must not kill the server thread
@@ -152,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
             self._respond(500, b'{"error":"internal"}', "application/json")
 
     def do_PUT(self) -> None:
-        """PUT/DELETE/PATCH are never served: the one write is a POST."""
+        """PUT/DELETE/PATCH are never served: both writes are a POST."""
         self._reject_method()
 
     do_DELETE = do_PUT
@@ -200,6 +206,37 @@ class Handler(BaseHTTPRequestHandler):
         self._common_headers()
         self.end_headers()
 
+    def _cancel_run(self) -> None:
+        """Ask a run to stop. The answer says whether it was still running."""
+        if str(self.server.server_address[0]).lower() not in _LOOPBACK_NAMES:
+            reason = b'{"error":"cancelling needs a dashboard bound to loopback"}'
+            self._respond(403, reason, "application/json")
+            return
+        payload = self._read_object()
+        if payload is None:
+            return
+        if not isinstance(payload.get("run_id"), str):
+            self._respond(400, b'{"error":"run_id is required"}', "application/json")
+            return
+        stopped = self._store.cancel(payload["run_id"])
+        self._respond(200, json.dumps({"cancelled": stopped}).encode(), "application/json")
+
+    def _read_object(self) -> dict[str, Any] | None:
+        """The request's JSON object, or None once a 400 has been sent."""
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > self._MAX_BODY:
+            self._respond(400, b'{"error":"missing or oversized body"}', "application/json")
+            return None
+        try:
+            payload = json.loads(self.rfile.read(length))
+        except ValueError:
+            self._respond(400, b'{"error":"body is not valid JSON"}', "application/json")
+            return None
+        if not isinstance(payload, dict):
+            self._respond(400, b'{"error":"body is not an object"}', "application/json")
+            return None
+        return payload
+
     def _write_pipeline_meta(self) -> None:
         """Rename or annotate a pipeline from a JSON body, then return the updated record.
 
@@ -207,16 +244,10 @@ class Handler(BaseHTTPRequestHandler):
         carry a `pipeline_id`. A bad request gets a 400 with a reason rather than a 500 or a
         silent no-op, because a control that fails invisibly is worse than one that errors.
         """
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > self._MAX_BODY:
-            self._respond(400, b'{"error":"missing or oversized body"}', "application/json")
+        payload = self._read_object()
+        if payload is None:
             return
-        try:
-            payload = json.loads(self.rfile.read(length))
-        except ValueError:
-            self._respond(400, b'{"error":"body is not valid JSON"}', "application/json")
-            return
-        if not isinstance(payload, dict) or not payload.get("pipeline_id"):
+        if not payload.get("pipeline_id"):
             self._respond(400, b'{"error":"pipeline_id is required"}', "application/json")
             return
         # Each field is passed through only when present, so setting one leaves the others

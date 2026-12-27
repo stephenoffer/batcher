@@ -6,6 +6,7 @@ import { listQuery, pager, table } from '../core/table.js';
 import { $, go, here, href, put, route } from '../core/ui.js';
 import * as views from '../core/views.js';
 import { status } from '../core/words.js';
+import { bindPicker, picker } from '../run/share.js';
 import { reflow } from '../look/motion.js';
 import { bindList, worst } from './pipelines.js';
 
@@ -32,11 +33,11 @@ const picked = new Map();
 export const wants = () => ({ list: `/api/runs?${listQuery(route().params, { pipeline: route().params.pipeline })}`, fields: '/api/fields' });
 export function mount(el) {
   picked.clear();
-  el.innerHTML = `<h1 class="sr">Runs</h1><div class="tools">${search.markup('Search by query, table, column or error')}<select id="last" aria-label="Time range">${RANGES.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}<option value="span" hidden>Chosen on the chart</option></select><span class="grow"></span>${views.markup}<details class="menu right" id="cols"><summary>Columns</summary><div class="pop" id="clist"></div></details><button type="button" id="csv">Export CSV</button></div><div class="chips" id="chips"></div><div id="chart"></div><div id="list"></div><div id="cmpbar" role="status" hidden></div>`;
+  el.innerHTML = `<h1 class="sr">Runs</h1><div class="tools">${search.markup('Search by query, table, column or error')}<select id="last" aria-label="Time range">${RANGES.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}<option value="span" hidden>Chosen on the chart</option></select><span class="grow"></span>${views.markup}<details class="menu right" id="cols"><summary>Columns</summary><div class="pop" id="clist"></div></details><button type="button" id="csv">Export CSV</button>${picker}</div><div class="chips" id="chips"></div><div id="chart"></div><div id="list"></div><div id="cmpbar" role="status" hidden></div>`;
   search.bind(el, 'runs'); views.bind(el, 'runs'); brush($('#chart'));
   bindList(el, 'runs', COLUMNS, '/api/runs', () => ({ pipeline: route().params.pipeline }));
   $('#last').addEventListener('change', e => go(here({ last: e.target.value, from: '', to: '', page: '' })));
-  bindPick(el);
+  bindPick(el); bindPicker(el);
 }
 export function bindPick(el) {
   el.addEventListener('change', e => {

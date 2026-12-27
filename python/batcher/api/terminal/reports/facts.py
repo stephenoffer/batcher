@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from batcher._internal.logging import note_suppressed
+from batcher.api.terminal.reports.sql_text import sql_of
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -61,6 +62,9 @@ def run_facts(
             facts["label"] = operator_label(plan)
             if functions := _function_names(plan):
                 facts["functions"] = functions
+            text, whole = sql_of(plan)
+            if text:
+                facts["sql"] = {"text": text, "whole": whole}
         except Exception as exc:  # describing a run must not fail the query that ran
             note_suppressed("api", "describe a query for the event log", exc)
     if columns is not None:

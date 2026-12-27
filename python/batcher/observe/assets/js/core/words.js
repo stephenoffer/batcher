@@ -15,7 +15,7 @@ export function miss(o) {
   return Math.max(actual / guess, guess / actual);
 }
 
-export const STATUS = { done: 'Done', failed: 'Failed', running: 'Running', failing: 'Failing', ok: 'OK', idle: 'No recent run' };
+export const STATUS = { done: 'Done', failed: 'Failed', running: 'Running', cancelled: 'Cancelled', failing: 'Failing', ok: 'OK', idle: 'No recent run' };
 export const status = s => `<span class="st ${esc(s)}">${STATUS[s] || esc(s)}</span>`;
 export const SEVERITY = { critical: 'Critical', warning: 'Warning', info: 'Note' };
 export const nameOf = p => p.name || p.title || `Pipeline ${p.id.slice(0, 8)}`;

@@ -26,6 +26,7 @@ from statistics import median
 from typing import Any
 
 from batcher._internal import events
+from batcher._internal.concurrency.cancel import request_cancel
 from batcher._internal.logging import get_logger
 from batcher.config import active_config
 from batcher.observe.analytics import (
@@ -38,7 +39,9 @@ from batcher.observe.analytics import (
     throughput_series,
 )
 from batcher.observe.catalog import Catalog, Feed, RunSummary, SavedRuns
+from batcher.observe.catalog.summary import ended_as
 from batcher.observe.inference import InferenceProgress
+from batcher.observe.live import ResourceHistory, StreamHistory
 from batcher.observe.pipelines import PipelineRegistry, group_pipelines
 from batcher.observe.records import QueryRecord, StageRecord
 
@@ -50,6 +53,8 @@ DEFAULT_MAX_LOGS = 10_000
 #: How many of a pipeline's runs a run page lists, and a pipeline page analyzes.
 _MAX_SIBLINGS = 100
 _MAX_ANALYZED = 40
+#: Phase changes kept per run. A staged query repeats its phases once per stage.
+_MAX_PHASES = 200
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 
 #: Event kinds that describe *how the work is being executed* rather than what the query
@@ -102,6 +107,8 @@ class ActivityStore:
         # same events is exactly the copy-paste that lets two panels disagree about how many
         # partitions finished. This store routes those kinds to it and reads its snapshot.
         self._live = InferenceProgress()
+        self.streams = StreamHistory()
+        self.resources = ResourceHistory()
         # Total lines ever appended (not `len(self._logs)`, which stops growing once the
         # ring is full). This is the cursor space `logs` reports against, so a poller can
         # tell "nothing new" apart from "everything I had was evicted".
@@ -113,10 +120,12 @@ class ActivityStore:
         """Subscribe this store to the event bus; returns the detach callable."""
         unsubscribe = events.subscribe(self.handle)
         self._feed.start()
+        self.resources.start()
 
         def detach() -> None:
             unsubscribe()
             self._feed.stop()
+            self.resources.stop()
 
         return detach
 
@@ -126,6 +135,9 @@ class ActivityStore:
         """Fold one bus event into the store. This is the sink handed to `subscribe`."""
         if event.kind == events.LOG:
             self._add_log(event)
+            return
+        if event.kind == events.STREAM:
+            self.streams.handle(event)
             return
         if event.kind in _LIVE_KINDS:
             # Distributed and accelerator telemetry. Handed straight on: these kinds carry no
@@ -154,6 +166,7 @@ class ActivityStore:
             started_wall=event.wall,
             started_ts=event.ts,
             query_label=str(event.fields.get("query_label") or ""),
+            cancel_id=str(event.fields.get("cancel_id") or ""),
         )
         self.config = active_config()  # a query announces itself on its own thread
         self._feed.begin(
@@ -200,6 +213,10 @@ class ActivityStore:
             # dashboard its whole feed rather than one event.
             record.rows_seen += int(fields.get("rows", 0) or 0)
             record.bytes_seen += int(fields.get("bytes", 0) or 0)
+        elif event.kind == events.PHASE:
+            if len(record.phases) < _MAX_PHASES:
+                at = (event.ts - record.started_ts) * 1000.0
+                record.phases.append({"label": event.name, "at": at})
         elif event.kind == events.DECISION:
             record.decisions.append(dict(fields))
         elif event.kind == events.QUERY_END:
@@ -221,7 +238,7 @@ class ActivityStore:
         return {
             "id": record.query_id,
             "signature": record.signature,
-            "status": "done" if record.status == "ok" else "failed",
+            "status": "done" if record.status == "ok" else ended_as(record.error),
             "started": record.started_wall,
             "duration": record.total_ms,
             "rows": record.rows,
@@ -287,7 +304,7 @@ class ActivityStore:
                 detail=True,
                 baseline=_baseline(record, others),
                 siblings=[_sibling(r) for r in reversed(others[:_MAX_SIBLINGS])],
-                live=self._live.snapshot(query_id),
+                live=_since(self._live.snapshot(query_id), record.started_ts),
             )
         document["summary"] = summary.to_dict() if summary else None
         return document
@@ -417,7 +434,7 @@ class ActivityStore:
     ) -> dict[str, Any]:
         """Name, annotate, tag, star or mute a pipeline, persisting it across restarts.
 
-        This is the dashboard's one write. It touches only the pipeline registry — a small
+        This touches only the pipeline registry — a small
         JSON file of what people said — never the engine or a run, so it cannot affect a
         result or a measurement.
 
@@ -435,6 +452,14 @@ class ActivityStore:
         return self._registry.set_meta(
             pipeline_id, name=name, note=note, tags=tags, starred=starred, muted=muted
         ).to_dict()
+
+    def cancel(self, query_id: str) -> bool:
+        """Ask a run of this process to stop. Returns whether it was still running."""
+        with self._lock:
+            record = self._by_id.get(query_id)
+        if record is None or record.status != "running":
+            return False
+        return request_cancel(record.cancel_id)
 
     def details(self) -> list[dict[str, Any]]:
         """Full documents for every retained run, for the cross-run analyses.
@@ -496,6 +521,13 @@ class ActivityStore:
             "rows_per_sec": (total_rows / (total_ms / 1000.0)) if total_ms > 0 else 0.0,
             "median_ms": median([q.total_ms for q in done]) if done else 0.0,
         }
+
+
+def _since(live: dict[str, Any] | None, started: float) -> dict[str, Any] | None:
+    """A live snapshot with partition finish times as milliseconds after the run began."""
+    for stage in (live or {}).get("partitions", {}).get("stages", {}).values():
+        stage["finished"] = [round((ts - started) * 1000.0, 1) for ts in stage["finished"]]
+    return live
 
 
 def _mentions(line: dict[str, Any], words: list[str]) -> bool:

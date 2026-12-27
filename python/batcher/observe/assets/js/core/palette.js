@@ -5,7 +5,7 @@ import { token } from './search.js';
 import { $, go, href, pref, put } from './ui.js';
 import { nameOf, status } from './words.js';
 
-const PAGES = [['Home', 'home', 'start overview attention'], ['Pipelines', 'pipelines', 'queries jobs list'], ['Runs', 'runs', 'history executions list'], ['Warnings', 'warnings', 'alerts problems failures'], ['Logs', 'logs', 'messages'], ['System', 'system', 'machine settings memory cores version'], ['Help', 'help', 'shortcuts terms search syntax']];
+const PAGES = [['Home', 'home', 'start overview attention'], ['Pipelines', 'pipelines', 'queries jobs list'], ['Runs', 'runs', 'history executions list'], ['Warnings', 'warnings', 'alerts problems failures'], ['Logs', 'logs', 'messages'], ['Streams', 'streams', 'continuous streaming batches lag'], ['System', 'system', 'machine settings memory cores version'], ['Settings', 'system', 'options config defaults', 'settings'], ['CPU and memory', 'system', 'resources usage', 'usage'], ['Threads', 'system', 'stack stuck hang', 'threads'], ['Help', 'help', 'shortcuts terms search syntax']];
 const KIND = { source: 'Table', column: 'Column', tag: 'Tag', label: 'Label' };
 let turn = 0, delay = 0, pick = 0;
 
@@ -13,13 +13,13 @@ let turn = 0, delay = 0, pick = 0;
 export function results(text, found) {
   const q = text.trim().toLowerCase(), out = [];
   const pages = PAGES.filter(([n, , more]) => !q || n.toLowerCase().startsWith(q) || (q.length > 2 && more.includes(q)));
-  if (!q) return [...pref.get('recent', []).map(r => ({ group: 'Recent', ...r })), ...pages.map(([n, p]) => ({ group: 'Go to', href: href(p), main: n, side: '' }))];
+  if (!q) return [...pref.get('recent', []).map(r => ({ group: 'Recent', ...r })), ...pages.map(([n, p, , t]) => ({ group: 'Go to', href: href(p, '', { tab: t }), main: n, side: '' }))];
   for (const p of found?.pipelines || []) out.push({ group: 'Pipelines', href: href('pipeline', p.id), main: nameOf(p), side: p.last ? `last run ${ago(p.last)}` : '', status: p.status });
   if (found?.n_pipelines > found?.pipelines?.length) out.push({ group: 'Pipelines', href: href('pipelines', '', { q: text.trim() }), main: `All ${found.n_pipelines} matching pipelines`, side: '' });
   for (const t of found?.terms || []) out.push({ group: 'Used by pipelines', href: href('pipelines', '', { q: token(t.kind, t.value) }), main: t.kind === 'source' ? base(t.value) : t.value, side: `${KIND[t.kind]}, ${t.pipelines} ${t.pipelines === 1 ? 'pipeline' : 'pipelines'}` });
   for (const r of found?.runs || []) out.push({ group: 'Runs', href: href('run', r.id), main: r.title, side: `${r.error ? r.error.split('\n')[0].slice(0, 70) : r.id}, ${ms(r.duration)}`, status: r.status });
   if (found?.n_runs > found?.runs?.length) out.push({ group: 'Runs', href: href('runs', '', { q: text.trim() }), main: `All ${found.n_runs} matching runs`, side: '' });
-  out.push(...pages.map(([n, p]) => ({ group: 'Go to', href: href(p), main: n, side: '' })));
+  out.push(...pages.map(([n, p, , t]) => ({ group: 'Go to', href: href(p, '', { tab: t }), main: n, side: '' })));
   out.push({ group: 'Go to', href: href('logs', '', { q: text.trim() }), main: `Search the logs for "${text.trim()}"`, side: '' });
   return out;
 }

@@ -24,6 +24,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TypeVar
 
+from batcher._internal.concurrency.cancel import provide_cancel
 from batcher._internal.logging import get_logger
 from batcher._internal.native import engine
 from batcher.config import active_config
@@ -118,6 +119,10 @@ def cancel_query(query_id: str) -> bool:
     if state is not None:
         state.cancelled.set()
     return running or state is not None
+
+
+# The dashboard's Cancel button lives in a layer that may not import this one.
+provide_cancel(cancel_query)
 
 
 def note_stage(name: str) -> None:
