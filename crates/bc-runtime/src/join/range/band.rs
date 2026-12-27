@@ -270,9 +270,7 @@ fn emit_slices(
             o
         })
         .collect();
-    for part in parts {
-        out.absorb(part);
-    }
+    out.absorb_all(parts);
 }
 
 /// Join by a **single** inequality `left key op right key`, appending index pairs to `out`.

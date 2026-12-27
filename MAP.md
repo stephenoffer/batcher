@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1709 Python modules across 242 packages and 372 Rust files across 14 crates.
+Covering 1710 Python modules across 242 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -1385,6 +1385,7 @@ Aggregate-through-join pushdown: pre-aggregate a join side to shrink its input.
 | `gates.py` | 342 | The cost gates the aggregate-through-join pushdown rules consult. |
 | `reassociate.py` | 560 | Re-associate a star join so its measures can be pre-aggregated by the dimension key. |
 | `rules.py` | 597 | Aggregate-through-join pushdown — pre-aggregate a join side to shrink its input. |
+| `single_row.py` | 147 | An aggregate over a cross join to a one-row relation, computed before the join. |
 
 ### `batcher/kyber/rules/aggregate_algebra/` — 3 · subsystem
 
@@ -3466,15 +3467,15 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `join/mod.rs` | 2258 | Hash join — produces match index-pairs, built to distribute. |
 | `join/probe_par.rs` | 113 | The flat hash join's probe, across cores, emitting exactly what the serial probe emits. |
 | `join/radix.rs` | 123 | Parallel radix partitioning — the scatter pass shared by both radix joins. |
-| `join/range/band.rs` | 378 | The band join: two inequalities that bound **one** right key from both sides. |
+| `join/range/band.rs` | 376 | The band join: two inequalities that bound **one** right key from both sides. |
 | `join/range/keys.rs` | 538 | Sortable key forms for a range join's axes, and the dense ranking built on them. |
 | `join/range/marks.rs` | 85 | The mark bitmap the IEJoin sweep reads, and the levels that make reading it cheap. |
-| `join/range/mod.rs` | 665 | Range (inequality) join: `L.x op R.y`, optionally with a second inequality. |
-| `join/range/small.rs` | 174 | A range join whose right side is a handful of rows: scan, don't sort. |
+| `join/range/mod.rs` | 690 | Range (inequality) join: `L.x op R.y`, optionally with a second inequality. |
+| `join/range/small.rs` | 191 | A range join whose right side is a handful of rows: scan, don't sort. |
 | `join/slots.rs` | 144 | The hash join's chain-head table: open addressing over packed 64-bit slots, laid out so a probe can prefetch where a key lives before it looks. |
 | `join/sort_merge.rs` | 206 | Sort-merge equi-join: the no-hash-table join for two large (or already-sorted) inputs. |
 | `join/stream.rs` | 394 | Streaming broadcast probe — build the hash table once, probe one morsel at a time. |
-| `keys.rs` | 397 | The one canonical form for grouping/partitioning keys. |
+| `keys.rs` | 418 | The one canonical form for grouping/partitioning keys. |
 | `lib.rs` | 33 | `bc-runtime` — the engine's runtime library. |
 | `measure.rs` | 111 | Reading an ordered key as a number, so two of them can be *subtracted*. |
 | `shuffle.rs` | 1224 | Hash repartitioning — the shuffle primitive. |

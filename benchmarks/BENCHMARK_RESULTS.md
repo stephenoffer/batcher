@@ -1,5 +1,15 @@
 # Batcher CPU benchmark results
 
+## An aggregate over a cross join to one row groups first: TPC-DS q23 over Parquet from 1,879 ms to 542 (2026-12-26, latest)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `923ee147`. Every answer was checked against DuckDB.
+
+q23 was the largest TPC-DS loser over Parquet, 1,843 ms against DuckDB's 421 in the tip's sweep, and steady in every run since 12-24. Timing each piece of its non-adaptive runs (`diag-q23reuse`, `prodjob_g6ue9kz4s6hfw6aiv9h251qlke`) put 1,430 to 1,670 ms of a 1,780 ms run in one engine call: the materialization of the shared `best_ss_customer` CTE. `frequent_ss_items` took 210 to 220 ms and the query over both 97 to 155. Run alone (`diag-q23pieces2`, `prodjob_him9sf4bx32lv7u4kp8x6xf5py`), that CTE took 1,438 ms against DuckDB's 178, 1,064 of them in its aggregate, while `max_store_sales`, which it cross-joins, took 96 ms and the CTE with that maximum written as a literal 92. The CTE groups `store_sales JOIN customer` by customer and compares each total with half of `max(tpcds_cmax)`, so the plan joined every row to the one-row maximum before grouping, and no pushdown could move the aggregate below the joins, because it reads a column of the one-row side.
+
+Joined on an always-true key to exactly one row, every row of the other input appears once, carrying the same values. So the Kyber rule `aggregate_before_single_row_cross_join` (`kyber/rules/agg_pushdown/single_row.py`, in `FUSION`) groups the other input first and joins the one row to its groups, and a `min` or `max` of a one-row column becomes the column. It fires only for a grouped aggregate whose keys and other aggregates read the other input, on an inner join whose keys are constants and whose other side has an EXACT count of one. Optimizing the 22 TPC-H queries at sf0.1 and the 99 TPC-DS queries at sf1 with and without it changes q23's plan alone.
+
+Job `ab-aggrule` (`prodjob_wsq4s9qwaqu113dh4r8hpytg55`) ran the rule, the base, the rule and the base over TPC-DS sf10 Parquet and then in memory. The change is Python only, so the arms shared one engine build and switched by `git apply`. Over Parquet q23 ran 541.5 and 546.4 ms against 1,973.6 and 1,879.1, with DuckDB at 418.7 to 429.2, and is still 1.27x behind it. Rule time over base was 0.981 over the suite, and the geomean against DuckDB went from 0.877 to 0.860. In memory q23 ran 394.6 and 387.7 ms against 408.6 and 402.8. The in-memory suite read 1.006, all of it q64, which ran in two modes independent of the rule: 137.2 and 541.4 ms in the base runs, 538.9 and 530.5 in the rule's.
+
 ## Learning from every distributed route: Join Order and TPC-H level, TPC-DS sf1 1% slower per query in memory (2026-12-26)
 
 A correctness change, timed to see what it costs. Base is `8dad0cae`; the changed build is `obs/remaining-issues` at `0e19ef28`. One `single64` a job, DuckDB 1.5.4, each job alternating the two builds. A UDF's CPU cost is now learned on every route and counts the programs it starts, a distributed join fused with its aggregate is measured, a run's history is filed under its workers' machine from its first query, and a Parquet source's column statistics come from row groups spread over it.
@@ -22,7 +32,7 @@ A learned filter count filed on the aggregate it was fused with was tried and ta
 
 `dist4` at `9fa57f41`, the merge with `460b4851`: 136 distributed, Flight, spill, write and feedback tests passed, then 652 distributed differential tests passed and 4 were skipped (`prodjob_n2hh5iq6r3awe7d5b78j5lz3qj`).
 
-## A session's first distributed query is planned for the cluster: q13 at SF100 35 s to 33 s (2026-12-26, latest)
+## A session's first distributed query is planned for the cluster: q13 at SF100 35 s to 33 s (2026-12-26)
 
 Base is `daf54ccf`; the change is `connected_hardware` in `api/orchestration/sizing.py`. A session's first distributed query was planned before anything had started Ray, so it was sized for the driver and its fan-out ignored the topology. Ray now comes up before planning.
 
@@ -54,6 +64,35 @@ The scan now keeps such a key encoded only when its chunk in the scan's first ro
 Job `ab-dictgate` (`prodjob_167iay5zx8mm1isdf1py6dtp9j`) ran the change, the base, a third arm that never keeps a key encoded, and the change again, over the ClickBench subset and TPC-H sf10 Parquet, rebuilding the engine between arms. q33 ran 1,848.2 and 1,786.0 ms against the base's 2,317.2, q34 1,790.3 and 1,785.6 against 2,297.7, q16 1,276.5 and 1,274.5 against 1,406.1, q17 1,259.7 and 1,262.0 against 1,400.6, and q39 125.8 and 126.8 against 146.1. Base time over the change on the subset was 1.131. The never-keep arm matched the change on ClickBench (1.010), which places the regression in keeping these keys encoded and not in the thread-count commits of the same range. On TPC-H sf10 Parquet the change against the base was 0.996 (2,432 against 2,434 ms summed), and the never-keep arm was 1.8% slower than the change, q1 156.3 ms against 146.5 and q3 123.1 against 111.9: the gain keeping a small dictionary bought stays.
 
 Job `ab-dsgate` (`prodjob_vukggumhz84xgs8pbcgcpezzlj`) ran the change, the base, the change and the base over TPC-DS sf10 Parquet. Change time over base was 1.006 (13,666 against 13,631 ms summed; geomean against DuckDB 0.877 and 0.871). Only q18 was slower in both of the change's runs, 73.3 and 74.9 ms against 67.1 and 71.2; q11 ran 284.9 and 291.3 against 303.5 and 302.1. q78 was DIVERGENT in every run, the known `ratio` rounding entry, and q17 DEGENERATE, as on the base.
+
+## A range join against a few rows stops listing every left row: `op-join-range` 65 -> 43 ms (2026-12-26)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1, base `923ee147`. Job `rangejoin-ab` (`prodjob_nvr5whnm6ix2m1dirx6r9ekaj2`) ran the new tree, the base twice, then the new tree again, best of five samples a run.
+
+`op-join-range` joins sf1 `lineitem` to six discount bands on `l_discount >= lo AND l_discount < hi`. The join ran 55 ms of a 63 ms query with the machine 22% busy. Timers in each phase of the operator, in a build run once and not committed (`range-timers`, `prodjob_wztjs3deede1lqg8n92xkj93ph`), put a steady 75 ms run at:
+
+| Phase | ms | Threads |
+|---|---|---|
+| scan `l_discount` for a NaN or a `-0.0` | 9 | one |
+| null mask and a list of all six million left rows | 19 to 23 | one |
+| walk the mask for excluded rows | 2 | one |
+| the small-right scan itself (`small.rs`) | 8 | all |
+| append the workers' index pairs | 6 to 14 | one |
+
+None of the six million rows was null, so the mask, the list and the walk did nothing. Three changes:
+
+- With no null left key, `range_join_indices` gives `small::run` no row list, and the scan reads every left row of each chunk directly. With a null left key the old path runs as before.
+- `Out::absorb_all` folds the workers' pairs in with `IndexBuf::concat`, whose copies run in parallel. The band and IEJoin sweeps use it too, and the order is unchanged.
+- `keys::any_needs_canon` splits the NaN and `-0.0` scan across rayon above a million values. Every float key that `canonicalize_float_keys` sees takes it, not only this join's.
+
+| Case | Base ms | New ms | DuckDB ms |
+|---|---|---|---|
+| `op-join-range` | 65.31, 67.85 | 43.01, 43.40 | 35.73 to 41.06 |
+| `op-window-topk` | 21.92, 21.62 | 17.90, 19.08 | 20.22 to 20.66 |
+
+`op-join-range` still loses to DuckDB, 1.20x against 1.83x. Over the ten operator cases the job ran, base time over new is 1.061, and over TPC-H sf1 it is 1.020. `op-join-semi` read 0.88; it joins on an integer key, which none of these changes reaches, and its samples overlap between arms (9.7 to 15.4 ms base, 11.0 to 14.7 new). TPC-H q10, q18 and q20 read 0.88 to 0.94 with the same overlap, each with a 30 ms sample in every run of both arms.
+
+Checks on the new tree, in the same job: fmt, clippy `-D warnings` and `cargo test` over the workspace without `bc-py` (63 binaries, 3,014 tests), and 102 differential files on joins, ranges, floats and grouping, which fail the same one test on both arms. New tests: the small-right scan against the cross-product oracle at 16,401 left rows, with and without a null left key, every operator, operator pair and join type; the scan without a row list against the scan given every row, pair for pair and in order; and the parallel NaN/`-0.0` scan against the serial one. Each fails with a planted bug.
 
 ## File discovery takes sizes from the listing: 1,000 files on S3 from 12 s to 0.2 s (2026-12-26)
 
