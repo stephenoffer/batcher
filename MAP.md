@@ -2973,7 +2973,7 @@ Configuration: one frozen, typed `Config` object.
 | `logs.py` | 258 | One-line switches for logging, verbosity, and the progress bar. |
 | `option_types.py` | 110 | `Literal` aliases for the closed option vocabularies on the public signatures. |
 | `options.py` | 357 | Dotted-string option access over the frozen `Config` tree. |
-| `profiles.py` | 336 | Named fault-tolerance profiles for the distributed engine. |
+| `profiles.py` | 361 | Named fault-tolerance profiles for the distributed engine. |
 | `serde.py` | 282 | Converting a `Config` to and from dicts, files, and environment-variable names. |
 
 ### `batcher/config/validation/` — 0 · utility
