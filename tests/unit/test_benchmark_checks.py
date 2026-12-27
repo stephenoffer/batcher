@@ -177,7 +177,7 @@ def test_any_other_difference_on_q78_still_fails() -> None:
     assert _q78(0.5, 0.5, duck_sales=7.0).status == "FAILED"
 
 
-def _q44(duck_rnk: int, batcher_rnk: int, duck_worst: str = "w7"):
+def _q44(duck_rnk: int, batcher_rnk: int, duck_worst: str = "w7", reference: str = "duckdb"):
     """TPC-DS q44's shape: one tied item's rank in row 7, product names alongside."""
     names = [f"p{i}" for i in range(10)]
     ranks = [1, 2, 3, 4, 5, 6, 7, 8, 8, 10]
@@ -196,18 +196,22 @@ def _q44(duck_rnk: int, batcher_rnk: int, duck_worst: str = "w7"):
             "worst_performing": worst,
         }
     )
-    fns = {"batcher": lambda: batcher, "duckdb": lambda: duck}
-    return compare("tpcds-q44", fns, ["batcher", "duckdb"], runs=1)
+    fns = {"batcher": lambda: batcher, reference: lambda: duck}
+    return compare("tpcds-q44", fns, ["batcher", reference], runs=1)
 
 
-def test_duckdb_breaking_q44s_float_tie_is_recorded_not_failed() -> None:
-    result = _q44(duck_rnk=9, batcher_rnk=8)
+# `duckdb_arrow` is DuckDB reading Arrow instead of its own storage: the same engine, so a
+# difference recorded against DuckDB is the same difference on either binding.
+@pytest.mark.parametrize("reference", ["duckdb", "duckdb_arrow"])
+def test_duckdb_breaking_q44s_float_tie_is_recorded_not_failed(reference: str) -> None:
+    result = _q44(duck_rnk=9, batcher_rnk=8, reference=reference)
     assert result.status == "DIVERGENT"
     assert result.engines["batcher"].checks["values"] == "divergent"
 
 
-def test_batcher_breaking_q44s_tie_still_fails() -> None:
-    assert _q44(duck_rnk=8, batcher_rnk=9).status == "FAILED"
+@pytest.mark.parametrize("reference", ["duckdb", "duckdb_arrow"])
+def test_batcher_breaking_q44s_tie_still_fails(reference: str) -> None:
+    assert _q44(duck_rnk=8, batcher_rnk=9, reference=reference).status == "FAILED"
 
 
 def test_any_other_difference_on_q44_still_fails() -> None:

@@ -27,6 +27,7 @@ import pyarrow as pa
 from .names import canonical_names
 
 __all__ = [
+    "DIALECT",
     "PERMITTED_PROMOTIONS",
     "UNEXPLAINED",
     "Promotion",
@@ -35,7 +36,7 @@ __all__ = [
 ]
 
 #: The SQL dialect each reference engine speaks. Two bindings of one engine share one.
-_DIALECT = {"duckdb": "duckdb", "duckdb_arrow": "duckdb"}
+DIALECT = {"duckdb": "duckdb", "duckdb_arrow": "duckdb"}
 
 #: What a type difference without a policy reads as.
 UNEXPLAINED = "unexplained"
@@ -101,7 +102,7 @@ def disposition(reference_engine: str, reference: pa.DataType, other: pa.DataTyp
     Returns:
         The permitting policy's name, or ``"unexplained"`` when none does.
     """
-    dialect = _DIALECT.get(reference_engine, reference_engine)
+    dialect = DIALECT.get(reference_engine, reference_engine)
     for promotion in PERMITTED_PROMOTIONS:
         if promotion.permits(dialect, reference, other):
             return promotion.name

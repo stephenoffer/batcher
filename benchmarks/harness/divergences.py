@@ -46,6 +46,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .promotions import DIALECT
+
 __all__ = ["KNOWN_DIVERGENCES", "Divergence", "explain"]
 
 
@@ -95,11 +97,15 @@ class Divergence:
         All three axes must agree. `message` is the diff `rowsets_match` returned, and
         requiring `signature` to appear in it is what stops a recorded difference from
         absorbing an unrelated one involving the same engine.
+
+        Engines are compared by `DIALECT`, so an entry naming DuckDB covers `duckdb_arrow`,
+        DuckDB reading Arrow instead of its own storage. Matched by name alone, every DuckDB
+        entry stopped applying on the like-for-like lineup and its rows read FAILED.
         """
-        pair = {ref, other}
-        if self.engine not in pair:
+        pair = {DIALECT.get(ref, ref), DIALECT.get(other, other)}
+        if DIALECT.get(self.engine, self.engine) not in pair:
             return False
-        if self.versus is not None and self.versus not in pair:
+        if self.versus is not None and DIALECT.get(self.versus, self.versus) not in pair:
             return False
         return (not self.case or self.case in case) and self.signature in message
 
