@@ -2,6 +2,8 @@
 import { esc, plural } from '../core/format.js';
 import { $, go, here, pref, put, route } from '../core/ui.js';
 import { clean, kind } from '../core/words.js';
+import { icon } from '../look/icons.js';
+import { play, swap } from '../look/motion.js';
 import { METRICS, PlanGraph, found } from './graph.js';
 import { drawSteps, stepPanel } from './steps.js';
 
@@ -12,7 +14,7 @@ export class PlanView {
     <input id="ps" type="search" placeholder="Find a step" aria-label="Find a step"><span id="pn" class="d"></span><span class="grow"></span>
     <label class="g">Bars show <select id="pm">${Object.entries(METRICS).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('')}</select></label>
     <select id="pv" aria-label="Plan version"><option value="run">As run</option><option value="written">As written</option></select>
-    <details class="menu right g"><summary>View</summary><div class="pop"><button type="button" data-do="turn">Turn the graph</button><button type="button" data-do="full">Full screen</button><button type="button" data-do="svg">Save as SVG</button></div></details></div>
+    <span class="seg g">${[['turn', 'turn', 'Turn the graph'], ['full', 'full', 'Full screen'], ['save', 'svg', 'Save as SVG']].map(([i, act, label]) => `<button type="button" data-do="${act}" aria-label="${label}" data-tip="${label}">${icon(i)}</button>`).join('')}</span></div>
     <p id="pd" class="d"></p><div class="pw"><div><div id="pg"></div><div id="pt"></div></div><aside id="pa" hidden></aside></div>`;
     $('#pm', el).value = pref.get('metric', 'cpu');
     el.addEventListener('click', e => {
@@ -21,8 +23,8 @@ export class PlanView {
       else if (view) { pref.set('plan', view.dataset.plan); this.draw(); }
       else if (sort) { this.sort = this.sort === sort.dataset.psort ? 'order' : sort.dataset.psort; this.draw(); }
       else if (act === 'unpick') this.pick(null);
-      else if (act === 'turn') { pref.set('across', !pref.get('across', false)); this.draw(); }
-      else if (act === 'full') el.requestFullscreen?.();
+      else if (act === 'turn') { pref.set('across', !this.graph.across); this.draw(); }
+      else if (act === 'full') document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen?.();
       else if (act === 'svg') this.graph?.export(`batcher-plan-${this.run.query_id}.svg`);
     });
     el.addEventListener('input', e => { if (e.target.id === 'ps') { this.search = e.target.value; this.draw(); } });
@@ -57,15 +59,17 @@ export class PlanView {
     const gone = (diff?.changes || []).filter(c => c.change === 'removed');
     put($('#pd', el), !ops.length && written ? 'The run failed, so this is the plan as you wrote it, without measurements.' : view === 'graph' && !asGraph ? 'This kind of run records its steps but not how they connect, so there is no graph.' : diff?.available ? esc(diff.summary) + (written && gone.length ? ` Removed: ${esc(gone.map(c => `${kind(c.kind).toLowerCase()} ${clean(c.detail)}`).join('; '))}.` : '') : '');
     $('#pg', el).hidden = !asGraph; $('#pt', el).hidden = asGraph;
-    const metric = pref.get('metric', 'cpu'), across = pref.get('across', false), selected = this.step;
+    const metric = pref.get('metric', 'cpu'), across = pref.get('across', null), selected = this.step;
     if (asGraph) {
       this.graph ||= new PlanGraph($('#pg', el), id => this.pick(id));
       const tags = new Map(written ? [] : (diff?.changes || []).filter(c => c.change === 'added' && c.op_id != null).map(c => [c.op_id, ['Added by the optimizer', 0]]));
       const key = [run.query_id, run.status, this.variant, selected, search, metric, across].join('|');
-      if (this.drawn !== key) { this.drawn = key; this.graph.update({ graph: { ...g, measured: !written }, id: `${run.query_id}/${this.variant}`, metric, across, selected, search, sources, path: written ? [] : g.critical_path, tags }); }
+      if (this.drawn !== key) { this.drawn = key; this.graph.update({ graph: { ...g, measured: !written }, id: `${run.query_id}/${this.variant}`, metric, across, selected, search, sources, cpu: s.cpu, path: written ? [] : g.critical_path, tags }); }
     } else drawSteps($('#pt', el), { ops: this.steps(), cpu: s.cpu, sort: this.sort, search, selected, sources });
     const o = this.steps().find(x => x.op_id === selected), side = $('#pa', el);
-    side.hidden = !o; side.parentElement.classList.toggle('side', !!o);
+    const opened = side.hidden && !!o; side.hidden = !o; side.parentElement.classList.toggle('side', !!o);
     if (o) put(side, stepPanel(o, { cpu: s.cpu, sources, written, problems: written ? [] : (s.problems || []).filter(w => w.op === o.op_id), change: written ? null : (diff?.changes || []).find(c => c.op_id === o.op_id) }));
+    if (opened) play(side, [{ opacity: 0, transform: 'translateX(14px)' }, { opacity: 1, transform: 'none' }], { ms: 240 }); else if (o) swap(side, String(selected));
+    swap($('.pw', el), view);
   }
 }

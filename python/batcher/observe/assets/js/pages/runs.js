@@ -6,6 +6,7 @@ import { listQuery, pager, table } from '../core/table.js';
 import { $, go, here, href, put, route } from '../core/ui.js';
 import * as views from '../core/views.js';
 import { status } from '../core/words.js';
+import { reflow } from '../look/motion.js';
 import { bindList, worst } from './pipelines.js';
 
 export const COLUMNS = [
@@ -59,6 +60,6 @@ export function draw({ list, fields }) {
   if (!d) return put($('#list'), `<p class="empty">${list.failed ? 'Batcher is not answering. The page keeps trying.' : 'Loading runs.'}</p>`);
   put($('#chips'), `${search.chips(d)}${p.from ? `<button type="button" data-do="span" aria-label="Remove time range">${when(+p.from)} to ${when(+p.to)} <span aria-hidden="true">×</span></button>` : ''}${d.terms.length + !!p.from > 1 ? '<button type="button" class="plain" data-do="clear">Clear all</button>' : ''}<span class="count">${d.matched === d.total ? plural(d.total, 'run') : `${full(d.matched)} of ${plural(d.total, 'run')}`}${d.counts.failed ? `, ${full(d.counts.failed)} failed` : ''}</span>`);
   if (!dragging()) drawChart($('#chart'), d.chart, $('#chart').parentElement.clientWidth - 40);
-  put($('#list'), d.rows.length ? table({ name: 'runs', columns: COLUMNS, rows: d.rows, sort: p.sort || '-started', link: r => href('run', r.id), pick: pick() }) + pager(d, 'run') : `<p class="empty">${d.total ? `No run matches. <button type="button" data-do="clear">Clear the search</button>` : 'No runs yet. <a href="#/">See how to run a query</a>'}</p>`);
+  reflow($('#list'), () => put($('#list'), d.rows.length ? table({ name: 'runs', columns: COLUMNS, rows: d.rows, sort: p.sort || '-started', link: r => href('run', r.id), pick: pick() }) + pager(d, 'run') : `<p class="empty">${d.total ? `No run matches. <button type="button" data-do="clear">Clear the search</button>` : 'No runs yet. <a href="#/">See how to run a query</a>'}</p>`));
   drawPick();
 }

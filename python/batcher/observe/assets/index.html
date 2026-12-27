@@ -13,26 +13,27 @@
 <div class="shell">
   <nav id="side" aria-label="Pages">
     <a class="mark" href="#/"><img src="brand/logo.png" alt="" width="20" height="20">Batcher</a>
-    <a href="#/" data-nav="home">Home</a>
-    <a href="#/pipelines" data-nav="pipelines">Pipelines <span id="n-pipelines" class="num"></span></a>
-    <a href="#/runs" data-nav="runs">Runs <span id="n-runs" class="num"></span></a>
-    <a href="#/warnings" data-nav="warnings">Warnings <span id="n-open" class="num" hidden></span></a>
-    <a href="#/logs" data-nav="logs">Logs</a>
-    <a href="#/system" data-nav="system">System</a>
-    <a href="#/help" data-nav="help">Help</a>
+    <a href="#/" data-nav="home"><span>Home</span></a>
+    <a href="#/pipelines" data-nav="pipelines"><span>Pipelines</span> <span id="n-pipelines" class="num"></span></a>
+    <a href="#/runs" data-nav="runs"><span>Runs</span> <span id="n-runs" class="num"></span></a>
+    <a href="#/warnings" data-nav="warnings"><span>Warnings</span> <span id="n-open" class="num" hidden></span></a>
+    <a href="#/logs" data-nav="logs"><span>Logs</span></a>
+    <a href="#/system" data-nav="system"><span>System</span></a>
+    <a href="#/help" data-nav="help"><span>Help</span></a>
   </nav>
   <div class="body">
     <header>
       <button type="button" id="menu" aria-controls="side" aria-expanded="false">Menu</button>
       <button type="button" id="find"><span>Search pipelines, runs, tables, columns</span><kbd id="find-key">Ctrl K</kbd></button>
       <span id="conn" role="status"></span>
-      <button type="button" id="pause" aria-pressed="false">Pause</button>
-      <button type="button" id="theme">Dark</button>
+      <button type="button" id="pause" aria-pressed="false" aria-label="Pause updates"></button>
+      <button type="button" id="theme" aria-label="Dark theme"></button>
     </header>
     <main id="main" tabindex="-1"><p class="empty">Loading Batcher. If this message stays, the page could not load its scripts: check that the process is still running, then reload.</p></main>
   </div>
 </div>
 <div id="say" role="status" aria-live="polite"></div>
+<div id="tip" role="tooltip" hidden></div>
 <dialog id="palette" aria-label="Search everything">
   <input id="pal-q" type="search" autocomplete="off" spellcheck="false" placeholder="Search pipelines, runs, tables, columns, tags" aria-label="Search everything" role="combobox" aria-expanded="true" aria-controls="pal-list">
   <span id="pal-note" class="d" role="status"></span>

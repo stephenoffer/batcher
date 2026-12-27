@@ -3,6 +3,9 @@ import { data, describe, live, pause, retry, start, visit } from './core/api.js'
 import { full } from './core/format.js';
 import { bindPalette, openPalette } from './core/palette.js';
 import { $, go, href, pref, put, route, say } from './core/ui.js';
+import { icon } from './look/icons.js';
+import { enter, glide } from './look/motion.js';
+import { bindTips, tidy } from './look/tip.js';
 import * as compare from './pages/compare.js';
 import * as help from './pages/help.js';
 import * as home from './pages/home.js';
@@ -26,11 +29,13 @@ function draw() {
     // A fresh node per page, so one page's listeners never outlive it.
     PAGES[shown.split('/')[0]]?.leave?.();
     const root = Object.assign(document.createElement('main'), { id: 'main', tabIndex: -1 }), first = !shown;
-    $('#main').replaceWith(root); shown = key; PAGES[now].mount(root); scrollTo(0, 0); menu(false);
+    $('#main').replaceWith(root); shown = key; PAGES[now].mount(root); scrollTo(0, 0); menu(false); document.dispatchEvent(new Event('batcher:page'));
+    if (!first) enter(root);
     if (!first && !$('dialog[open]')) root.focus({ preventScroll: true });
   }
   PAGES[now].draw(d);
-  document.querySelectorAll('[data-nav]').forEach(a => { if (a.dataset.nav === (PARENT[now] || now)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  tidy();
+  glide($('#side'), () => document.querySelectorAll('[data-nav]').forEach(a => { if (a.dataset.nav === (PARENT[now] || now)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }));
   const p = live.pulse;
   if (p) {
     $('#n-pipelines').textContent = full(p.pipelines); $('#n-runs').textContent = full(p.runs);
@@ -38,13 +43,14 @@ function draw() {
   }
   const doc = d.run?.data?.summary || d.report?.data?.pipeline;
   document.title = `${doc ? doc.name || doc.title : TITLE[now] || 'Not found'}, Batcher`;
-  const c = $('#conn'); c.className = live.online === false ? 'bad' : '';
+  const c = $('#conn'); c.className = live.online === false ? 'bad' : live.paused ? 'held' : 'live';
   put(c, live.online === false ? 'Cannot reach Batcher <button type="button" id="retry">Try again</button>' : live.paused ? 'Updates paused' : !p ? 'Connecting' : p.loading ? 'Reading saved runs' : p.running ? `${full(p.running)} running` : 'Live');
-  $('#pause').textContent = live.paused ? 'Resume' : 'Pause'; $('#pause').setAttribute('aria-pressed', String(live.paused));
+  button('#pause', live.paused ? 'runs' : 'pause', live.paused ? 'Resume updates' : 'Pause updates'); $('#pause').setAttribute('aria-pressed', String(live.paused));
 }
 
+const button = (id, name, label) => { const b = $(id); put(b, icon(name)); b.setAttribute('aria-label', label); b.dataset.tip = label; };
 const menu = on => { $('#side').classList.toggle('open', on); $('#menu').setAttribute('aria-expanded', String(on)); };
-const theme = t => { document.documentElement.dataset.theme = t; $('#theme').textContent = t === 'dark' ? 'Light' : 'Dark'; };
+const theme = t => { document.documentElement.dataset.theme = t; button('#theme', t === 'dark' ? 'sun' : 'moon', t === 'dark' ? 'Light theme' : 'Dark theme'); };
 const dark = matchMedia('(prefers-color-scheme: dark)');
 theme(pref.get('theme', null) || (dark.matches ? 'dark' : 'light'));
 dark.addEventListener('change', e => { if (!pref.get('theme', null)) theme(e.matches ? 'dark' : 'light'); });
@@ -52,7 +58,9 @@ $('#theme').addEventListener('click', () => { const t = document.documentElement
 $('#pause').addEventListener('click', () => pause(!live.paused));
 $('#menu').addEventListener('click', () => menu(!$('#side').classList.contains('open')));
 if (/Mac|iPhone|iPad/.test(navigator.platform)) $('#find-key').textContent = '⌘ K';
-bindPalette();
+bindPalette(); bindTips($('#tip'));
+document.querySelectorAll('[data-nav]').forEach(a => a.insertAdjacentHTML('afterbegin', icon(a.dataset.nav)));
+$('#find').insertAdjacentHTML('afterbegin', icon('search'));
 
 document.addEventListener('click', async e => {
   if (e.target.id === 'retry') retry();

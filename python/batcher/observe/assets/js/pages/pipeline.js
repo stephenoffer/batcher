@@ -6,6 +6,7 @@ import { listQuery, nextSort, pager, table } from '../core/table.js';
 import { $, copy, go, here, href, put, route, say } from '../core/ui.js';
 import { detail, kind, nameOf, status } from '../core/words.js';
 import { remember } from '../core/palette.js';
+import { glide, swap } from '../look/motion.js';
 import { share } from '../plan/steps.js';
 import { star, tags } from './pipelines.js';
 import { COLUMNS, bindPick, drawPick, pick } from './runs.js';
@@ -51,7 +52,8 @@ export function draw({ report, runs }) {
   current = p;
   const on = tab();
   put($('#p-head'), `<div class="top"><div><h1>${star(p)} ${esc(nameOf(p))}</h1><p>${esc(p.name ? [p.title, p.about].filter(Boolean).join('. ') : p.about)}</p>${p.tags.length ? `<p class="tags">${tags(p)}</p>` : ''}</div><div class="acts"><button type="button" data-do="edit">Edit name, tags and note</button><button type="button" data-do="id">Copy ID</button></div></div>${p.note ? `<p class="say note">${esc(p.note)}</p>` : ''}`);
-  put($('#p-tabs'), TABS.map(([id, t]) => `<a href="${esc(href('pipeline', p.id, { tab: id }))}"${id === on ? ' aria-current="page"' : ''}>${t}${id === 'runs' && p.runs ? ` <span class="num">${full(p.runs)}</span>` : ''}</a>`).join(''));
+  glide($('#p-tabs'), () => put($('#p-tabs'), TABS.map(([id, t]) => `<a href="${esc(href('pipeline', p.id, { tab: id }))}"${id === on ? ' aria-current="page"' : ''}>${t}${id === 'runs' && p.runs ? ` <span class="num">${full(p.runs)}</span>` : ''}</a>`).join('')));
+  swap($('#p-body'), `${p.id}/${on}`);
   put($('#p-body'), on === 'runs' ? runTable(runs.data) : on === 'steps' ? steps(d, p) : on === 'data' ? meta(p) : overview(d, p, runs.data));
   if (on === 'runs') drawPick(); else $('#cmpbar').hidden = true;
 }

@@ -7,6 +7,7 @@ import { columnMenu, listQuery, nextSort, pager, setColumn, table, toCSV } from 
 import { $, download, go, here, href, put, route, say } from '../core/ui.js';
 import * as views from '../core/views.js';
 import { nameOf, status } from '../core/words.js';
+import { reflow } from '../look/motion.js';
 
 export const star = p => `<button type="button" class="star" data-star="${esc(p.id)}" data-key="star-${esc(p.id)}" aria-pressed="${!!p.starred}" aria-label="${p.starred ? 'Remove star from' : 'Star'} ${esc(nameOf(p))}">${p.starred ? '★' : '☆'}</button>`;
 export const tags = p => p.tags.map(t => `<a class="tag" href="${esc(href('pipelines', '', { q: search.token('tag', t) }))}">${esc(t)}</a>`).join('');
@@ -64,5 +65,5 @@ export function draw({ list, fields }) {
   document.querySelectorAll('[data-status]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.status === on)));
   if (!d) return put($('#list'), `<p class="empty">${list.failed ? 'Batcher is not answering. The page keeps trying.' : 'Loading pipelines.'}</p>`);
   put($('#chips'), `${search.chips(d)}${d.terms.length > 1 ? '<button type="button" class="plain" data-do="clear">Clear all</button>' : ''}<span class="count">${d.matched === d.total ? plural(d.total, 'pipeline') : `${full(d.matched)} of ${plural(d.total, 'pipeline')}`}</span>`);
-  put($('#list'), d.rows.length ? table({ name: 'pipelines', columns: COLUMNS, rows: d.rows, sort: p.sort || '-last', link: r => href('pipeline', r.id) }) + pager(d, 'pipeline') : `<p class="empty">${d.total ? `No pipeline matches. <button type="button" data-do="clear">Clear the search</button>` : 'No pipelines yet. <a href="#/">See how to run a query</a>'}</p>`);
+  reflow($('#list'), () => put($('#list'), d.rows.length ? table({ name: 'pipelines', columns: COLUMNS, rows: d.rows, sort: p.sort || '-last', link: r => href('pipeline', r.id) }) + pager(d, 'pipeline') : `<p class="empty">${d.total ? `No pipeline matches. <button type="button" data-do="clear">Clear the search</button>` : 'No pipelines yet. <a href="#/">See how to run a query</a>'}</p>`));
 }

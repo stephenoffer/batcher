@@ -16,12 +16,15 @@ export async function describe(id, fields) {
   held.clear(); await poll();
 }
 
-/** `{data, loading}` for each address the page wants. Old data stays up while newer data loads. */
-export const data = () => Object.fromEntries(Object.entries(wanted()).map(([k, url]) => { const h = held.get(k); return [k, { data: h?.data, loading: !h || h.url !== url, failed: !!h?.failed }]; }));
+/** Whether two addresses ask the same kind of thing, so the answer to one can stand in for the other. */
+export const alike = (a, b) => [a, b].map(u => u.split('?')[0].split('/', 3).join('/')).every((u, _, all) => u === all[0]);
+/** `{data, loading}` for each address the page wants. Old data stays up while newer data of the same kind loads. */
+export const data = () => Object.fromEntries(Object.entries(wanted()).map(([k, url]) => { const h = held.get(k); return [k, { data: h && alike(h.url, url) ? h.data : undefined, loading: !h || h.url !== url, failed: !!h?.failed }]; }));
 
 /** Fetch whatever the page wants that is missing or out of date. */
 async function load() {
-  const mine = ++turn, revision = live.pulse?.revision;
+  const mine = ++turn, revision = live.pulse?.revision, busy = on => document.documentElement.classList.toggle('busy', on);
+  busy(Object.entries(wanted()).some(([key, url]) => held.get(key)?.url !== url));
   await Promise.all(Object.entries(wanted()).map(async ([key, url]) => {
     const h = held.get(key);
     if (h && h.url === url && h.revision === revision && !h.failed) return;
@@ -30,7 +33,7 @@ async function load() {
       if (mine === turn || wanted()[key] === url) held.set(key, { url, revision, data });
     } catch { if (wanted()[key] === url) held.set(key, { url, revision, data: h?.url === url ? h.data : undefined, failed: true }); }
   }));
-  if (mine === turn) draw();
+  if (mine === turn) { busy(false); draw(); }
 }
 async function poll() {
   try {

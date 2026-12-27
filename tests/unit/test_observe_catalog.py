@@ -420,3 +420,18 @@ def test_a_page_of_thousands_of_pipelines_stays_a_page(catalog):
     assert _ids(pipelines_page(catalog, Ask(text="source:t4321"))) == ["p4321"]
     assert len(json.dumps(home(catalog))) < 100_000
     assert len(json.dumps(search(catalog, "read"))) < 100_000
+
+
+def test_the_front_page_strip_counts_each_of_the_days_runs_once(catalog):
+    assert home(catalog)["activity"] is None
+    now = time.time()
+    ages = [90_000, 7200, 7100, 30, 0]  # the first is more than a day old
+    runs = [_run(i, status="failed" if i == 1 else "done") for i in range(len(ages))]
+    for run, age in zip(runs, ages, strict=True):
+        run.started = now - age
+    catalog.add(runs)
+    strip = home(catalog)["activity"]
+    assert sum(b[1] for b in strip["bars"]) == 4
+    assert sum(b[2] for b in strip["bars"]) == 1
+    assert strip["bars"][0][0] == pytest.approx(now - 7200, abs=1)
+    assert strip["bars"][0][1:] == [2, 1]  # each bar spans 150 seconds here

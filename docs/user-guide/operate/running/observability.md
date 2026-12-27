@@ -236,7 +236,7 @@ The lists are filtered and sorted in the process that serves the dashboard, and 
 
 A run opens on a summary: how long it took against the runs before it, what needs attention, and what the optimizer, the resource manager, and the scheduler decided. The other tabs hold the detail:
 
-- **Plan** draws the steps as a graph, or lists them in a table. Select a step to see what it does, its rows, its CPU time, and how far off the row estimate was. Switch from **As run** to **As written** to see the plan before the optimizer changed it.
+- **Plan** draws the steps as a graph, or lists them in a table. Select a step to see what it does, its rows, its CPU time, and how far off the row estimate was. Switch from **As run** to **As written** to see the plan before the optimizer changed it. The graph follows the data from its sources to the result. Rest the pointer on a step to trace what it depends on and what depends on it, or select **Walk through** to go through the steps one at a time.
 - **Result** lists the columns the run returned, and where a write landed.
 - **Log** holds the lines logged while the run was going.
 - **Details** has the run's id, its inputs, the time each phase took, what it used of the machine, and a link to the full record as JSON.

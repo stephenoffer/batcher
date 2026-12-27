@@ -2492,7 +2492,7 @@ The searchable catalog of runs and pipelines behind the dashboard.
 | `findings.py` | 283 | What is worth telling somebody about a run, stated only from what was measured. |
 | `index.py` | 254 | The runs the dashboard knows about, and the pipelines they belong to. |
 | `names.py` | 190 | What to call a run nobody has named: the plan as its author wrote it, in their column names. |
-| `pages.py` | 341 | What each dashboard page asks the catalog for: filtered, sorted, counted and cut to a page. |
+| `pages.py` | 352 | What each dashboard page asks the catalog for: filtered, sorted, counted and cut to a page. |
 | `saved.py` | 104 | Runs left in the event log, by this process earlier or by any other. |
 | `summary.py` | 141 | One run reduced to what a list, a filter or a search needs. |
 

@@ -118,11 +118,20 @@ def test_scripts_take_their_colors_from_the_theme():
         assert not bare, f"{name} hard-codes {bare}"
 
 
-def test_nothing_on_the_page_moves_by_itself():
-    """There is no animation to switch off for a reader who asked for reduced motion."""
-    assert not re.search(r"\b(animation|transition)\s*:", CSS)
-    assert "@keyframes" not in CSS
-    assert "requestAnimationFrame" not in "".join(SOURCE.values())
+def test_movement_stops_for_a_reader_who_asked_for_less_of_it():
+    """The stylesheet switches its own off, and scripts can only move things through one file."""
+    calm = CSS.split("@media(prefers-reduced-motion:reduce)")
+    assert "@keyframes" in calm[0]
+    assert "animation:none!important" in calm[1]
+    assert "transition:none!important" in calm[1]
+    moving = {n for n, t in SOURCE.items() if re.search(r"requestAnimationFrame|\.animate\(", t)}
+    assert moving == {"js/look/motion.js"}
+
+
+def test_every_animation_named_in_the_stylesheet_exists():
+    named = set(re.findall(r"animation:(?!none)(\w+)", CSS))
+    assert "along" in named
+    assert named == set(re.findall(r"@keyframes (\w+)", CSS))
 
 
 def test_the_hidden_attribute_always_hides():
@@ -233,7 +242,7 @@ def test_the_search_box_suggests_fields_then_their_values():
     assert js("search.removeTerm('a status:failed b', 'status:failed')") == "a b"
 
 
-def test_layout_puts_inputs_under_what_reads_them_without_overlap():
+def test_layout_follows_the_data_from_sources_to_result_without_overlap():
     js = Modules("plan/layout.js")
     edges = [(1, 0), (2, 1), (3, 1), (4, 2), (4, 3)]
     graph = json.dumps(
@@ -244,10 +253,41 @@ def test_layout_puts_inputs_under_what_reads_them_without_overlap():
     )
     plan = js(f"layout.layout({graph})")
     at = {n["id"]: (n["x"], n["y"]) for n in plan["nodes"]}
-    assert at[0][1] < at[1][1] < at[2][1] == at[3][1] < at[4][1]
+    assert at[0][1] > at[1][1] > at[2][1] == at[3][1] > at[4][1]
     assert len(set(at.values())) == 5
+    sideways = {n["id"]: n["x"] for n in js(f"layout.layout({graph}, {{across: true}})")["nodes"]}
+    assert sideways[4] < sideways[2] == sideways[3] < sideways[1] < sideways[0]
     folded = js(f"layout.layout({graph}, {{collapsed: new Set([1])}})")
     assert {n["id"] for n in folded["nodes"]} == {0, 1}
+    # The walkthrough reads every input before the step that needs it.
+    order = js(f"layout.flow(layout.layout({graph}).nodes)")
+    assert sorted(order) == list(range(5))
+    assert all(order.index(a) < order.index(b) for a, b in edges)
+
+
+def test_tracing_a_step_marks_what_it_depends_on_and_what_depends_on_it():
+    js = Modules("plan/layout.js")
+    edges = "[{from: 1, to: 0}, {from: 2, to: 1}, {from: 3, to: 1}, {from: 4, to: 2}]"
+    assert sorted(js(f"[...layout.lineage({edges}, 2)]")) == [0, 1, 2, 4]
+    assert sorted(js(f"[...layout.lineage({edges}, 1)]")) == [0, 1, 2, 3, 4]
+    assert js("[...layout.lineage([], 7)]") == [7]
+
+
+def test_one_page_is_never_handed_the_rows_of_another():
+    """Runs and Pipelines both call their data `list`, and their rows have different fields."""
+    js = Modules("core/api.js")
+    assert js("api.alike('/api/runs?q=a', '/api/runs?q=b')")
+    assert js("api.alike('/api/query/1', '/api/query/2')")
+    assert not js("api.alike('/api/runs?q=a', '/api/catalog?q=a')")
+
+
+def test_every_icon_is_drawn_and_every_step_has_one():
+    js = Modules("look/icons.js", "core/steps.js")
+    drawn = set(js("icons.ICONS"))
+    assert set(re.findall(r"icon\('(\w+)'", "".join(SOURCE.values()))) <= drawn
+    assert set(re.findall(r'data-nav="(\w+)"', HTML)) <= drawn
+    for tag in js("Object.keys(steps.STEPS)"):
+        assert js(f"icons.look({tag!r}).name") in drawn - {"dots"}, tag
 
 
 def test_steps_pair_by_what_they_do_even_when_repeated():

@@ -4,6 +4,7 @@ import { ago, against, at, bytes, count, esc, full, ms, pct, plural, stamp, when
 import { LEVELS, logCount, logNote, logRows } from '../core/logs.js';
 import { $, copy, go, here, href, put, route } from '../core/ui.js';
 import { detail, kind, status } from '../core/words.js';
+import { glide, swap } from '../look/motion.js';
 import { PlanView } from '../plan/view.js';
 import { share } from '../plan/steps.js';
 
@@ -41,7 +42,8 @@ export function draw({ run, log }) {
   const near = (n, t) => { const x = d.siblings[i + n]; return i >= 0 && x ? `<a class="btn" href="${esc(href('run', x.query_id, { tab: on }))}">${t}</a>` : ''; };
   put($('#r-crumb'), `<a href="#/pipelines">Pipelines</a> / <a href="${esc(href('pipeline', s.pipeline))}">${esc(s.title || kind(d.label))}</a> / <span>Run at ${esc(when(d.started_wall))}</span>`);
   put($('#r-head'), `<div class="top"><div><h1>${esc(s.title || kind(d.label))}</h1><p>${esc(s.about || '')}</p></div><div class="acts">${near(-1, 'Earlier run')}${near(1, 'Later run')}${others.length ? `<select id="with" aria-label="Compare with another run"><option value="">Compare with</option>${[...others].reverse().map(p => `<option value="${esc(p.query_id)}">${when(p.started_wall)}, ${p.status === 'error' ? 'failed' : ms(p.total_ms)}</option>`).join('')}</select>` : ''}<button type="button" data-do="link">Copy link</button></div></div><p class="say">${lead(d, s)}</p>${d.error ? `<pre class="err">${esc(d.error)}</pre>` : ''}`);
-  put($('#r-tabs'), TABS.map(([t, label]) => `<a href="${esc(href('run', id, { tab: t }))}"${t === on ? ' aria-current="page"' : ''}>${label}${t === 'log' && log.data?.total && log.data.matched ? ` <span class="num">${full(log.data.matched)}</span>` : ''}</a>`).join(''));
+  glide($('#r-tabs'), () => put($('#r-tabs'), TABS.map(([t, label]) => `<a href="${esc(href('run', id, { tab: t }))}"${t === on ? ' aria-current="page"' : ''}>${label}${t === 'log' && log.data?.total && log.data.matched ? ` <span class="num">${full(log.data.matched)}</span>` : ''}</a>`).join('')));
+  swap($('#r-body'), `${id}/${on}`); swap($('#r-log'), `${id}/${on}`);
   $('#r-plan').hidden = on !== 'plan'; $('#r-log').hidden = on !== 'log'; $('#r-body').hidden = on === 'log';
   if (on === 'plan') {
     const has = d.profile?.ops?.length || d.logical_dag?.nodes?.length;

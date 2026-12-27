@@ -30,6 +30,8 @@ _MAX_LIMIT = 10_000
 #: Up to this many runs are drawn one by one; past it they are counted into bars.
 _MAX_POINTS = 400
 _BARS = 60
+#: The bars of the front page's strip: half an hour each once there is a full day of runs.
+_DAY_BARS = 48
 _RUN_SORTS = frozenset(
     [
         "started",
@@ -161,11 +163,15 @@ def _chart(runs: list[RunSummary]) -> dict[str, Any]:
     """Runs over time: one point each, or counted into bars when there are too many to draw."""
     if len(runs) <= _MAX_POINTS:
         return {"points": [[r.id, r.started, r.duration, r.status, r.title] for r in runs]}
-    first, last = runs[-1].started, runs[0].started
-    width = max((last - first) / _BARS, 1e-3)
-    bars = [[first + i * width, 0, 0] for i in range(_BARS)]
+    return _bars(runs, runs[-1].started, runs[0].started, _BARS)
+
+
+def _bars(runs: list[RunSummary], first: float, last: float, count: int) -> dict[str, Any]:
+    """How many runs started, and how many of them failed, in each of `count` equal spans."""
+    width = max((last - first) / count, 1e-3)
+    bars = [[first + i * width, 0, 0] for i in range(count)]
     for run in runs:
-        bar = bars[min(int((run.started - first) / width), _BARS - 1)]
+        bar = bars[min(max(int((run.started - first) / width), 0), count - 1)]
         bar[1] += 1
         bar[2] += run.status == "failed"
     return {"bars": bars, "width": width}
@@ -274,7 +280,8 @@ def home(catalog: Catalog, *, rows: int = 8) -> dict[str, Any]:
     needs = [p for p in pipelines if _is_open(p, everywhere)]
     needs.sort(key=lambda p: (p.status != "failing", -p.last))
     kept = [p for p in pipelines if p.runs]
-    since = time.time() - 86_400
+    now = time.time()
+    since = now - 86_400
     recent = [r for r in catalog.runs() if r.started >= since]
     return {
         "pipelines": len(pipelines),
@@ -284,6 +291,10 @@ def home(catalog: Catalog, *, rows: int = 8) -> dict[str, Any]:
             "failed": sum(r.status == "failed" for r in recent),
             "time": sum(r.duration for r in recent),
         },
+        # The span starts at the first run of the day, so a morning's work is not one lone bar.
+        "activity": _bars(recent, min(recent[-1].started, now - 60), now, _DAY_BARS)
+        if recent
+        else None,
         "running": [r.to_dict() for r in catalog.runs() if r.status == "running"][:rows],
         "needs": [p.to_dict() for p in needs[:rows]],
         "n_needs": len(needs),
