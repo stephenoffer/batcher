@@ -13545,7 +13545,7 @@ every threshold downstream was calibrated while that input was ~10x low.
 
 ## The cross-query cardinality loop is writing to a key nothing reads — and correcting it regresses the suites, because everything downstream was calibrated on the gap (2026-08-16)
 
-> **Landed 2026-12-26.** The regression below no longer happens. With the count filed against the aggregate, on one `single64` with the two builds alternating twice: TPC-H sf10 0.999, TPC-DS sf1 1.000, Join Order Benchmark 1.005 by median and 1.000 by best run (`prodjob_t8s6x9t2x1zqlpa1tgzh61yx21`, `prodjob_kckwgwzzrd9c23k7cmmfwvt6ic`).
+> **Tried again 2026-12-26, and taken out again.** Run five times in a row, as the suites run them, the queries showed no loss: TPC-H sf10 0.999, TPC-DS sf1 1.000, Join Order Benchmark 1.005 (`prodjob_t8s6x9t2x1zqlpa1tgzh61yx21`, `prodjob_kckwgwzzrd9c23k7cmmfwvt6ic`). With the 99 TPC-DS queries taking turns in one session it is 1.10 times as slow, over two runs of each build, and 1.00 without the change (`prodjob_mjt8tj3ze3f63f13fc4vgbx1sh`). Two different counts reach one entry in q47, so the entry moves on every round, and each move makes every query reload what was learned: 100 reloads a round against 38. An entry has to settle before the count can be filed there.
 
 Chasing why the executor router declines the one aggregate shape it should take turned into
 a finding about the loop `CLAUDE.md` calls the moat. It is recorded here rather than fixed,

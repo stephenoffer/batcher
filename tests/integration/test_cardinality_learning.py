@@ -52,13 +52,6 @@ def _query(table: pa.Table):
     # removing the sample instead. Measured: with the filter, exactly one sample is ever
     # collected and no correction is derived; with the sort, four runs give four samples
     # for the aggregate's signature and one correction.
-    #
-    # The sort keeps a limit no result reaches. A plain sort emits every group, so the root's
-    # row count is the aggregate's and is recorded as such; one with a limit may not.
-    return _sorted_groups(table).limit(_ROWS)
-
-
-def _sorted_groups(table: pa.Table):
     return bt.from_arrow(table).group_by("g1", "g2").agg(s=col("v").sum()).sort("g1", "g2")
 
 
@@ -101,13 +94,3 @@ def test_correction_never_changes_results():
     assert len(got["g1"]) == _REAL_GROUPS
     assert sorted(got["g1"]) == sorted(expected["g1"])
     assert sorted(got["s"]) == sorted(expected["s"])
-
-
-@pytest.mark.integration
-def test_a_sorted_aggregate_is_estimated_at_the_count_it_was_measured_at():
-    """Nothing above it changes the count, so one run is enough and no correction is needed."""
-    query = _sorted_groups(_table())
-    cold = _root_estimate(query, MetadataHub(InProcessBackend()))
-    assert cold != _REAL_GROUPS, "the structural guess must be wrong for this to show learning"
-    query.collect()
-    assert _root_estimate(query, core.default_hub()) == _REAL_GROUPS

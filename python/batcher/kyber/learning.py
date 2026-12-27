@@ -40,7 +40,7 @@ from batcher.metadata import MetadataHub
 from batcher.metadata.hardware_scope import local_or_planned_fingerprint
 from batcher.metadata.smoothed import convergent_blend
 from batcher.metadata.udf_stats import load_udf_row_seconds_table
-from batcher.plan.logical import Filter, LogicalPlan, Project, Sort
+from batcher.plan.logical import Filter, LogicalPlan
 
 __all__ = [
     "bump_generation",
@@ -472,10 +472,6 @@ def record_execution(hub: MetadataHub | None, plan: LogicalPlan, output_rows: in
     Reads and writes only this signature's own key, so a concurrent record for a
     different shape cannot clobber it (no whole-blob lost-update race).
 
-    The count is filed against the operator that decided it. A projection, or a sort with no
-    limit, emits the rows it was given, and the estimator learns nothing about either, so a
-    count filed under one was never read back.
-
     **The generation moves on the *stored* value, not on the observation.** What a plan reads
     is the smoothed estimate; the raw count is one sample of it, and smoothing exists precisely
     so a single sample does not move the estimate by its own distance. Comparing the sample
@@ -496,8 +492,6 @@ def record_execution(hub: MetadataHub | None, plan: LogicalPlan, output_rows: in
         return
     try:
         rows = float(output_rows)
-        while isinstance(plan, Project) or (isinstance(plan, Sort) and plan.limit is None):
-            plan = plan.input
         before, after = _update_entry(
             hub, plan, lambda stored: _blended(stored, "rows", "n_obs", rows)
         )
