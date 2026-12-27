@@ -3459,6 +3459,12 @@ permissive predicate over a wide read. Choosing between them per read from foote
 the open item, and it is a cost model in the conductor rather than anything in `bc-io`. Do not
 re-add the literal without it.
 
+A fourth attempt, on 2026-12-26, pushed the literal from a distributed worker's read alone, where
+the read is native whatever the predicate and nothing routes on it. It lost too: TPC-H at SF1000 on
+eight nodes ran 4% slower, q1 took 38% longer and q20 22% longer, and q14 did not move
+(`benchmarks/BENCHMARK_RESULTS.md`). So the cost is in the pushed read itself on S3, not only in
+the routing, and it is not in the tree.
+
 ### 27h. The row filter's selectivity gate was set at half, and the cliff is below a tenth — **landed**
 
 Found while chasing 27g's q3. `bc-io`'s row filter was admitted for any predicate measured under
