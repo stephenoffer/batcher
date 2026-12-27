@@ -1,5 +1,27 @@
 # Batcher CPU benchmark results
 
+## Learning from every distributed route: Join Order and TPC-H level, TPC-DS sf1 1% slower per query in memory (2026-12-26)
+
+A correctness change, timed to see what it costs. Base is `8dad0cae`; the changed build is `obs/remaining-issues` at `0e19ef28`. One `single64` a job, DuckDB 1.5.4, each job alternating the two builds. A UDF's CPU cost is now learned on every route and counts the programs it starts, a distributed join fused with its aggregate is measured, a run's history is filed under its workers' machine from its first query, and a Parquet source's column statistics come from row groups spread over it.
+
+Time over the base's, so above 1 is slower. "Total" is the suite's summed medians.
+
+| | Median run | Best run | Total | Job |
+|---|---|---|---|---|
+| TPC-DS sf1 in memory | 1.008 | 1.016 | 1.002 | `prodjob_1ze7x5p55cadc8q2lfnle91hn7` |
+| TPC-H sf10 in memory | 0.980 | 1.001 | 0.987 | the same |
+| Join Order Benchmark in memory | 1.006 | 1.002 | 0.986 | `prodjob_vh3eeu3mnixftqdn58rv26nj4z` |
+| TPC-DS sf1 over Parquet | 1.000 | 1.005 | 0.994 | `prodjob_1rjpu9inb49kqcekdkuntd8srj` |
+| TPC-H sf10 over Parquet | 1.027 | 1.046 | 1.005 | the same |
+
+The TPC-DS in-memory cost is real: all four pairings of a changed round with a base round give 1.010 to 1.013, and two rounds of one build agree to 0.2%. It is about 0.1 ms a query. The largest movers changed join order. On q15, q25, q94 and q98 the changed build's estimate of the date filter is the exact number of days (91, 214, 61 and 31), where the base's was 91, 152, 77 and 50, so the dearer order was not picked from a worse estimate of that filter. A second harness on `prodjob_y6uuch65dercl2ka51138vw5yi` ran the same queries at 0.963 (median run) and 0.978 (best), mostly from q64, and also has q15 slower, at 1.23.
+
+The TPC-H Parquet row rests on one of the changed build's two rounds, 8% to 11% slower than either base round; the other was level. A second job ran the base first (`prodjob_jph241pl6g4lelvvmwrxqjctar`) and gave 1.025 (median run) and 1.015 (best), without a round that slow. Over all eight rounds, taking each query's median, the changed build is 1.010. Shuffling which rounds belong to which build gives a gap as large 16% of the time, so a cost near 1% is possible and not shown. q2 is the largest mover at 1.13, on runs that range from 115 to 363 ms across the two builds.
+
+A learned filter count filed on the aggregate it was fused with was tried and taken out. Back-to-back repeats showed no loss, but with the queries taking turns TPC-DS was 10% slower, because q47's entry never settled and made every query reload what was learned.
+
+`dist4` at `9fa57f41`, the merge with `460b4851`: 136 distributed, Flight, spill, write and feedback tests passed, then 652 distributed differential tests passed and 4 were skipped (`prodjob_n2hh5iq6r3awe7d5b78j5lz3qj`).
+
 ## A session's first distributed query is planned for the cluster: q13 at SF100 35 s to 33 s (2026-12-26, latest)
 
 Base is `daf54ccf`; the change is `connected_hardware` in `api/orchestration/sizing.py`. A session's first distributed query was planned before anything had started Ray, so it was sized for the driver and its fan-out ignored the topology. Ray now comes up before planning.
