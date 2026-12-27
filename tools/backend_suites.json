@@ -175,6 +175,7 @@
     "tests/unit/test_map_barrier_cancel.py",
     "tests/unit/test_map_node_cores.py",
     "tests/unit/test_partials_past_one_batch.py",
+    "tests/unit/test_profile_render.py",
     "tests/unit/test_published_bucket_bytes.py",
     "tests/unit/test_reduce_failure_blame.py",
     "tests/unit/test_reducer_host_locality.py",
