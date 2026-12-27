@@ -414,8 +414,11 @@ def _footer(profile: QueryProfile, opts: RenderOptions) -> list[str]:
         )
     if opts.analyze and profile.measured and profile.worker_ops:
         out.extend(["", style("head", "distributed map sub-plan (summed across workers):")])
-        worker_rows, _ = _rows(profile.worker_ops, opts)
-        out.extend("  " + line for line in _table(worker_rows, opts))
+        # The same table as the driver tree, so the same two footnotes: a worker sub-plan
+        # that branches draws the critical-path mark, and a cold subtree folds.
+        worker_rows, folded, marked = _rows(profile.worker_ops, opts)
+        notes = _footnotes(folded, marked, opts)
+        out.extend("  " + line for line in [*_table(worker_rows, opts), *notes])
     if opts.analyze and profile.measured and profile.adaptive_stages:
         out.extend(["", style("head", "adaptive re-optimization:")])
         for stage in profile.adaptive_stages:
@@ -425,6 +428,36 @@ def _footer(profile: QueryProfile, opts: RenderOptions) -> list[str]:
                 f"→ {stage.get('action', '')}"
             )
     return out
+
+
+def _footnotes(folded: int, marked: bool, opts: RenderOptions) -> list[str]:
+    """The lines explaining an operator table's critical-path mark and folded subtrees."""
+    notes = []
+    if marked:
+        # The mark was drawn with nothing anywhere saying what it meant. A glyph a reader
+        # has to guess at is worse than no glyph: the two readings available to them --
+        # "this operator is important" and "this operator is on the path that sets the
+        # query's duration" -- lead to different next actions, and only one is right.
+        notes.append(
+            opts.style(
+                "muted",
+                f"  {opts.glyphs['mark']} marks the critical path -- the operators whose "
+                "times set the query's duration.",
+            )
+        )
+    if folded:
+        # One footnote rather than an explanation on every marker: the markers are inside a
+        # width-constrained column and the reader needs the rule once, with the way to see
+        # what was hidden.
+        notes.append(
+            opts.style(
+                "muted",
+                f"  {plural(folded, 'operator')} folded: subtrees under "
+                f"{percent(FOLD_BELOW_SHARE)} of operator time. "
+                'explain(format="json") lists every one.',
+            )
+        )
+    return notes
 
 
 def render_profile(
@@ -468,30 +501,6 @@ def render_profile(
         head = _header(profile, opts, 40)
         return "\n".join([*head, "  (no operators)", *_footer(profile, opts)])
     rows, folded, marked = _rows(profile.ops, opts)
-    body = _table(rows, opts)
-    if marked:
-        # The mark was drawn with nothing anywhere saying what it meant. A glyph a reader
-        # has to guess at is worse than no glyph: the two readings available to them --
-        # "this operator is important" and "this operator is on the path that sets the
-        # query's duration" -- lead to different next actions, and only one is right.
-        body.append(
-            opts.style(
-                "muted",
-                f"  {opts.glyphs['mark']} marks the critical path -- the operators whose "
-                "times set the query's duration.",
-            )
-        )
-    if folded:
-        # One footnote rather than an explanation on every marker: the markers are inside a
-        # width-constrained column and the reader needs the rule once, with the way to see
-        # what was hidden.
-        body.append(
-            opts.style(
-                "muted",
-                f"  {plural(folded, 'operator')} folded: subtrees under "
-                f"{percent(FOLD_BELOW_SHARE)} of operator time. "
-                'explain(format="json") lists every one.',
-            )
-        )
+    body = [*_table(rows, opts), *_footnotes(folded, marked, opts)]
     table_width = max(display_width(line) for line in body)
     return "\n".join([*_header(profile, opts, table_width), *body, *_footer(profile, opts)])

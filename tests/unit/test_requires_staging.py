@@ -81,6 +81,18 @@ def test_breaker_beneath_an_aggregate_requires_staging(tables):
     assert requires_staging(a.limit(100).group_by("k").agg(s=col("v").sum())._plan) is True
 
 
+def test_an_empty_limit_beneath_an_aggregate_needs_no_staging(tables):
+    """`LIMIT 0` keeps no row on any partition, so the partitions' union is the empty answer.
+
+    The planner writes a filter it proved empty as `LIMIT 0`, and a global aggregate over one
+    was refused in distributed mode rather than answered with its one row of zeros and nulls.
+    """
+    a, _b, _c, _e = tables
+    assert requires_staging(a.limit(0).group_by().agg(s=col("v").sum())._plan) is False
+    # Any other count is kept per partition, and still stages.
+    assert requires_staging(a.limit(1).group_by().agg(s=col("v").sum())._plan) is True
+
+
 def test_nested_aggregate_requires_staging(tables):
     """`agg(agg(x))` — the outer aggregate would receive per-partition partial groups."""
     a, _b, _c, _e = tables
