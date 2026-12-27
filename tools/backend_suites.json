@@ -181,6 +181,7 @@
     "tests/unit/test_shuffle_barrier_cancel.py",
     "tests/unit/test_shuffle_token_default.py",
     "tests/unit/test_shuffle_worker_cancel.py",
+    "tests/unit/test_staged_plan_hardware.py",
     "tests/unit/test_staged_retry_is_for_worker_loss.py",
     "tests/unit/test_staging_gate_reads_the_optimized_plan.py",
     "tests/unit/test_stream_pipeline_actor_options.py",
