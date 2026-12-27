@@ -28,6 +28,13 @@ def _ray():
         configure_logging=False,
         log_to_driver=False,
     )
+    # Ray Data hands blocks on as they finish unless told to keep their order, and block order is
+    # what these tests compare.
+    options = ray.data.DataContext.get_current().execution_options
+    before = options.preserve_order
+    options.preserve_order = True
+    yield
+    options.preserve_order = before
 
 
 def _items(n: int, scale: int, name: str) -> list[dict]:
