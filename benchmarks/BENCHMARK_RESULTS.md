@@ -1,6 +1,14 @@
 # Batcher CPU benchmark results
 
-## The common-subexpression rule leaves a cast literal to the engine: TPC-DS q5 in memory from 197 ms to 165 (2026-12-27, latest)
+## A ROLLUP level grouped by every shared key reads the shared aggregate: TPC-DS q67 8% faster (2026-12-27, latest)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1. Every answer was checked against DuckDB.
+
+`api.multi_group` computes every level of a `ROLLUP`, `CUBE` or `GROUPING SETS` from one aggregate at the finest grouping, which holds each aggregate's partial state; each level is a second, smaller aggregate merging those partials. The level that groups by every key of the finest aggregate has nothing to merge, one partial row per group, and it still ran as an aggregate: q67's finest level re-grouped 4,844,524 rows into the same 4,844,524 groups, 126.7 ms of operator time and 5.1 s of CPU (`diag-dsprof3`, `prodjob_873lqv9ql8wg76ymh1m2pn47ee`). That level is now a projection of the finest aggregate. Optimizing the 22 TPC-H queries at sf0.1 and the 99 TPC-DS queries at sf1 with and without the change alters eight plans, every `ROLLUP` among them: q5, q14, q22, q67, q70, q77, q80 and q86.
+
+Job `ab-mg` (`prodjob_rykay5jhhh6y3tjs8qnre8yb1e`) ran the change, the base, the change and the base over those eight in TPC-DS sf10, in memory and over Parquet, isolated, switching this Python change by `git apply`. q67 ran 1,171.3 ms in memory against 1,274.0, and 1,111.1 over Parquet against 1,209.6; DuckDB, at 461 to 487 ms in memory and 581 to 596 over Parquet, stays 2.4 and 1.9 times faster on it, because the other eight levels each still re-group the 4.84M partial rows. q80 ran 66.2 ms in memory against 71.6, q77 26.7 against 28.6, q22 125.5 against 132.1, and q86 38.4 over Parquet against 41.7. Over everything the selection matched, change time over base was 0.988 in memory and 0.986 over Parquet; the two queries that read slower, q54 and q55, are not among the eight whose plans changed.
+
+## The common-subexpression rule leaves a cast literal to the engine: TPC-DS q5 in memory from 197 ms to 165 (2026-12-27)
 
 One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1. Every answer was checked against DuckDB.
 

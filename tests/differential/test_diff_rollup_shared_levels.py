@@ -133,6 +133,26 @@ def test_the_levels_really_share_one_aggregate():
     assert len({id(n) for n in shared}) == 1, "the levels must read one and the same aggregate"
 
 
+def test_the_finest_level_reads_the_shared_aggregate_without_regrouping(duck):
+    """The level grouped by every key is one row per shared group, so it is a projection.
+
+    ROLLUP(a, b) has three levels over the shared aggregate. Two of them merge partials in an
+    aggregate of their own; the (a, b) level's groups are the shared aggregate's groups, so it
+    reads them through a projection. Its answer, nulls and empty groups included, is held to
+    DuckDB's by the cases above, which all take this path.
+    """
+    query = _QUERIES[0]
+    plan = _session().sql(query)._plan
+    shared = _shared_aggregates(plan)
+    assert len({id(n) for n in shared}) == 1
+    (finest,) = {id(n): n for n in shared}.values()
+    over_finest = [n for n in walk(plan) if isinstance(n, Aggregate) and n.input is finest]
+    assert len(over_finest) == 2, "only the two coarser levels re-aggregate the shared groups"
+    duck.register("fact", _FACT)
+    duck.register("dim", _DIM)
+    assert_same_for_query(_session().sql(query).collect(), duck.sql(query), query)
+
+
 @pytest.mark.parametrize(("extra", "shares"), [(0, False), (1, True)])
 def test_a_plain_table_shares_once_it_pays(extra, shares):
     """No join or aggregate beneath the levels: the shared form applies past a size floor.
