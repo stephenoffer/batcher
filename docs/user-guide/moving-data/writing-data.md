@@ -367,6 +367,10 @@ print(manifest.total_rows, manifest.version)
 # 3 None
 ```
 
+An overwrite of a file directory is not one atomic step. New files take the names of the old ones as they are written, and leftover old files are deleted at the end, so a write that fails partway can leave the directory holding some old files and some new ones. The old `_SUCCESS` marker is still there too, so it does not reveal the failure. Run the write again to finish the replacement. When the old data has to survive a failure, write to a fresh directory and switch readers over, or use a Delta or Iceberg table, where an overwrite is one commit.
+
+The exception is a job that overwrites a directory it is also reading. Its new files get names of their own, the old files stay until the write has finished, and a write that fails deletes what it added. If storage refuses those deletes as well, a warning names the files to remove.
+
 ## Compact small files
 
 Incremental or streaming writes leave many tiny part files, which slow later reads. This
