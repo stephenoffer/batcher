@@ -327,37 +327,19 @@ def speculation_policy():
     is a duplicate of a deterministic task and the barrier keeps whichever copy finishes
     first.
 
-    The straggler *factor* (how many multiples of the median task time before a backup fires) is
-    tuned from the measured task-time spread of prior shuffle stages (`_learned_straggler_factor`):
-    a stage whose tasks finish uniformly gets a higher factor (rarely back up), a heavy-tailed one
-    a lower factor (back up sooner). A cold store keeps the config default. Speculation only
-    duplicates a slow task and keeps whichever copy finishes first, so the result is unchanged
-    regardless of the factor.
+    The straggler *factor* is a multiple of the running stage's own median task time, so it
+    already adapts to the stage. It was once also tuned from the spread of recorded operator
+    times, but those come from every query the process ran: small and large queries side by
+    side read as a heavy tail and a repeated query as a uniform one, whatever its tasks did.
     """
     from batcher.carbonite.resilience import SpeculationPolicy
 
     d = active_config().distributed
     return SpeculationPolicy(
-        straggler_factor=_learned_straggler_factor(d.speculation_straggler_factor),
+        straggler_factor=d.speculation_straggler_factor,
         min_finished_frac=d.speculation_min_finished_frac,
         max_backups=d.speculation_max_backups,
     )
-
-
-def _learned_straggler_factor(default: float) -> float:
-    """The learned straggler factor from measured shuffle-family task-time variance, else
-    `default`. Best-effort read of the process-wide MetadataHub; any failure returns `default`."""
-    try:
-        from batcher.core import default_hub
-        from batcher.dist.adaptive_sizing import learned_straggler_factor
-
-        for family in ("aggregate", "hash_join", "sort", "window"):
-            learned = learned_straggler_factor(default_hub(), family)
-            if learned is not None:
-                return learned
-    except Exception as exc:  # pragma: no cover - learning is best-effort
-        note_suppressed("dist", "read learned straggler factor", exc)
-    return default
 
 
 def skew_join_salt() -> tuple[int, float]:

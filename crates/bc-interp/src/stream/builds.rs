@@ -17,7 +17,7 @@ use arrow::array::RecordBatch;
 use bc_ir::{JoinType, RelOp};
 use bc_runtime::join::{streaming_shape_supported, BroadcastProbe};
 
-use super::{parallel, runtime_filter, Meter};
+use super::{parallel, runtime_filter, Clock, Meter};
 use crate::error::InterpError;
 use crate::ops;
 
@@ -39,6 +39,20 @@ impl JoinBuild {
     /// probes it would re-join the whole build side, so the driver must not shard through it.
     pub(crate) fn has_morsel_probe(&self) -> bool {
         self.probe.is_some()
+    }
+
+    /// What this side keeps resident: the relation, and the probe table over it. The table is
+    /// ~9 bytes per build row, about half as much again on a narrow side.
+    fn bytes(&self) -> u64 {
+        self.side.get_array_memory_size() as u64
+            + self.probe.as_ref().map_or(0, |p| p.heap_bytes()) as u64
+    }
+
+    /// Record this side against its join, `clock` covering its copy and its hashing.
+    fn note(&self, meter: Option<&Meter>, join: usize, clock: &Clock) {
+        if let Some(meter) = meter {
+            meter.built(join, self.side.num_rows() as u64, self.bytes(), clock);
+        }
     }
 }
 
@@ -108,11 +122,7 @@ impl BuildCache {
     }
 
     fn insert(&mut self, key: usize, build: Arc<JoinBuild>) {
-        // The probe table counts too. It is ~9 bytes per build row on top of the relation, and
-        // since a large build side now gets one (see [`Admission`]) leaving it out understates
-        // what this cache holds by roughly half on exactly the joins the envelope is about.
-        self.bytes += build.side.get_array_memory_size() as u64
-            + build.probe.as_ref().map_or(0, |p| p.heap_bytes()) as u64;
+        self.bytes += build.bytes();
         self.joins.insert(key, build);
     }
 
@@ -320,15 +330,12 @@ fn build_sideways(
         .map(|b| b.get_array_memory_size() as u64)
         .sum::<u64>();
     cache.probe_leaves.insert(node_key(left), Arc::new(probe));
+    let clock = Clock::start(meter, workers);
     if let Ok(side) = ops::materialize(&batches) {
-        let probe_table = make_probe(&side, right_keys, join_type, admission)?;
-        cache.insert(
-            node_key(plan),
-            Arc::new(JoinBuild {
-                side,
-                probe: probe_table,
-            }),
-        );
+        let probe = make_probe(&side, right_keys, join_type, admission)?;
+        let build = JoinBuild { side, probe };
+        build.note(meter, node_key(plan), &clock);
+        cache.insert(node_key(plan), Arc::new(build));
     }
     drop_across_pool(batches);
     cache.check_total(budget)
@@ -602,6 +609,7 @@ fn prepare_build(
         }
         None => parallel::run(p.right, sources, workers, meter, budget, false, None, opts)?,
     };
+    let clock = Clock::start(meter, workers);
     let batches = if restrict.is_empty() {
         batches
     } else {
@@ -610,7 +618,9 @@ fn prepare_build(
     let built = match ops::materialize(&batches) {
         Ok(side) => {
             let probe = make_probe(&side, p.right_keys, p.join_type, p.admission)?;
-            Some((p.key, JoinBuild { side, probe }))
+            let build = JoinBuild { side, probe };
+            build.note(meter, p.key, &clock);
+            Some((p.key, build))
         }
         Err(_) => None,
     };

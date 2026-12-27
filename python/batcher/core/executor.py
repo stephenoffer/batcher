@@ -181,6 +181,7 @@ def _record_op_feedback(
                 local_throttled,
                 local_thermal,
                 _cpu_utilization(op, query),
+                query,
             )
         except Exception:  # measurement must never break a query
             _log.warning("skipped an unreadable operator metrics entry", exc_info=True)
@@ -233,11 +234,10 @@ def _cpu_utilization(op: dict, query: Mapping[str, Any]) -> float:
 
     On the materializing executor an operator runs alone, so the CPU the process burned
     meanwhile is its own. On the streaming executor (marked by a `wall_span_ns`) operators
-    interleave and the engine reports *busy time* in `cpu_ns` instead. For a breaker that is
-    the driving thread's wall clock, whatever the pool did under it: a sort recorded exactly
-    ``1 / threads`` however many cores it used. What was measured there is the whole
-    execution, and it is also the figure wanted, since a task's CPU share covers the whole
-    pipeline it runs. An execution another one overlapped has no measurement of its own.
+    interleave, so no wall interval belongs to one of them to divide its CPU by. What was
+    measured there is the whole execution, and it is also the figure wanted, since a task's
+    CPU share covers the whole pipeline it runs. An execution another one overlapped has no
+    measurement of its own.
     """
     threads = int(_num(op, "threads", 1.0))
     if _num(op, "wall_span_ns") <= 0:
@@ -262,9 +262,15 @@ def _record_one(
     local_fingerprint: str,
     local_throttled: float,
     local_thermal: int,
-    utilization: float = 0.0,
+    utilization: float,
+    query: Mapping[str, Any],
 ) -> None:
     """Transcribe one metrics entry into an `OperatorFeedback` and record it."""
+    # The counts that say whether the box was contended. A streaming operator reports none of
+    # its own, and without the execution's the guard on shrinking a CPU share never fired on
+    # the default executor (`plan.feedback.oversubscribed`).
+    whole = utilization > 0.0 and _num(op, "wall_span_ns") > 0
+    contention = query if whole else op
     rows_in = _num(op, "rows_in")
     rows_out = _num(op, "rows_out")
     runtime_filtered = bool(op.get("runtime_filtered"))
@@ -284,6 +290,7 @@ def _record_one(
             spill_bytes=int(_num(op, "spill_bytes")),
             peak_rss_bytes=int(_num(op, "peak_rss_bytes")),
             cpu_utilization=utilization,
+            cpu_ms=_num(op, "cpu_ns") / 1e6,
             threads=int(_num(op, "threads")),
             n_input=int(rows_in),
             n_build=int(_num(op, "rows_build")),
@@ -300,9 +307,10 @@ def _record_one(
             # read as ordinary keys. `or 0` covers both an older engine that omits the key
             # and a platform that reports null for a counter it cannot read.
             minor_faults=int(_num(op, "minor_faults")),
-            major_faults=int(_num(op, "major_faults")),
+            major_faults=int(_num(contention, "major_faults")),
             vol_ctx_switches=int(_num(op, "vol_ctx_switches")),
-            invol_ctx_switches=int(_num(op, "invol_ctx_switches")),
+            invol_ctx_switches=int(_num(contention, "invol_ctx_switches")),
+            hw_window_ms=_num(query, "wall_ns") / 1e6 if whole else 0.0,
             io_read_bytes=int(_num(op, "io_read_bytes")),
             io_write_bytes=int(_num(op, "io_write_bytes")),
             hw_fingerprint=str(op.get("hw_fingerprint", "") or local_fingerprint),

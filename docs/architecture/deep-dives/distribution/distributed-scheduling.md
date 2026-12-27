@@ -85,7 +85,7 @@ print(cfg.optimizer.target_rows_per_task, cfg.optimizer.target_bytes_per_task >>
 print(cfg.distributed.max_shuffle_partitions)  # 2048
 ```
 
-Per-task CPU is adaptive. `dist/executors/map.py::_adaptive_task_cpus` asks for `descriptor_rows * weight / rows_per_cpu` cores, clamped to `[0.125, node_cores]`, so a tiny partition gets a fraction of a core and Ray packs many onto one. A UDF stage carries `_MAP_COMPUTE_WEIGHT` (4.0), because a single-threaded Python UDF parallelizes only by more tasks, scaled by a per-core busy fraction learned for the plan family. Measured at sf10 on the project cluster, a UDF-plus-aggregate pipeline went from 1.89 s to 0.88 s, and mean cluster utilization rose from 9% to 52%.
+Per-task CPU is adaptive. `dist/executors/map.py::_adaptive_task_cpus` asks for `descriptor_rows * weight / rows_per_cpu` cores, clamped to `[0.125, node_cores]`, so a tiny partition gets a fraction of a core and Ray packs many onto one. A UDF stage carries `_MAP_COMPUTE_WEIGHT` (4.0), because a single-threaded Python UDF parallelizes only by more tasks. Across runs the reservation follows the UDF: `adaptive_sizing/sizing.py::record_task_load` records how much of its planned share each UDF kept busy, and after three runs a UDF that waits on a network or a device reserves only the cores it uses, down to a quarter, while running the same number of threads. A run that was preempted, throttled or paging teaches nothing, because its low reading means too little CPU rather than too much. Measured at sf10 on the project cluster, a UDF-plus-aggregate pipeline went from 1.89 s to 0.88 s, and mean cluster utilization rose from 9% to 52%.
 
 A Flight shuffle's map stage cuts its input into `workers x distributed.map_partition_multiplier` partitions (four per worker by default), capped at the splits the source has, and `map_barrier` deals them to actors as they go idle with exactly `workers` tasks in flight. A slow node takes fewer partitions, and a lost worker loses one small partition rather than a node's whole share.
 
@@ -172,7 +172,7 @@ A sort's buckets are *ranges* of the leading key, listed in range order, so read
 | Per-operator executors | `python/batcher/dist/executors/{aggregate,join,sort,map,window,union,distinct}.py` |
 | Ray tasks/actors, placement, autoscale, fault policy | [`python/batcher/dist/executors/ray_runtime/`](https://github.com/stephenoffer/batcher/tree/main/python/batcher/dist/executors/ray_runtime) |
 | Split balancing | [`python/batcher/dist/executors/partition_io/assignment.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/dist/executors/partition_io/assignment.py) |
-| Learned sizing (partitions, actor pool, straggler factor) | [`python/batcher/dist/adaptive_sizing/sizing.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/dist/adaptive_sizing/sizing.py) |
+| Learned sizing (partitions, UDF cores, reducers) | [`python/batcher/dist/adaptive_sizing/sizing.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/dist/adaptive_sizing/sizing.py) |
 | Join-skew learning | [`python/batcher/dist/skew.py`](https://github.com/stephenoffer/batcher/blob/main/python/batcher/dist/skew.py) |
 | Rust mergeable primitives | [`crates/bc-interp/src/dist.rs`](https://github.com/stephenoffer/batcher/blob/main/crates/bc-interp/src/dist.rs) |
 

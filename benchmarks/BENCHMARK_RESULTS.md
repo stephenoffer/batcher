@@ -1,5 +1,27 @@
 # Batcher CPU benchmark results
 
+## Learning from every distributed route: Join Order and TPC-H level, TPC-DS sf1 1% slower per query in memory (2026-12-26)
+
+A correctness change, timed to see what it costs. Base is `8dad0cae`; the changed build is `obs/remaining-issues` at `0e19ef28`. One `single64` a job, DuckDB 1.5.4, each job alternating the two builds. A UDF's CPU cost is now learned on every route and counts the programs it starts, a distributed join fused with its aggregate is measured, a run's history is filed under its workers' machine from its first query, and a Parquet source's column statistics come from row groups spread over it.
+
+Time over the base's, so above 1 is slower. "Total" is the suite's summed medians.
+
+| | Median run | Best run | Total | Job |
+|---|---|---|---|---|
+| TPC-DS sf1 in memory | 1.008 | 1.016 | 1.002 | `prodjob_1ze7x5p55cadc8q2lfnle91hn7` |
+| TPC-H sf10 in memory | 0.980 | 1.001 | 0.987 | the same |
+| Join Order Benchmark in memory | 1.006 | 1.002 | 0.986 | `prodjob_vh3eeu3mnixftqdn58rv26nj4z` |
+| TPC-DS sf1 over Parquet | 1.000 | 1.005 | 0.994 | `prodjob_1rjpu9inb49kqcekdkuntd8srj` |
+| TPC-H sf10 over Parquet | 1.027 | 1.046 | 1.005 | the same |
+
+The TPC-DS in-memory cost is real: all four pairings of a changed round with a base round give 1.010 to 1.013, and two rounds of one build agree to 0.2%. It is about 0.1 ms a query. The largest movers changed join order. On q15, q25, q94 and q98 the changed build's estimate of the date filter is the exact number of days (91, 214, 61 and 31), where the base's was 91, 152, 77 and 50, so the dearer order was not picked from a worse estimate of that filter. A second harness on `prodjob_y6uuch65dercl2ka51138vw5yi` ran the same queries at 0.963 (median run) and 0.978 (best), mostly from q64, and also has q15 slower, at 1.23.
+
+The TPC-H Parquet row rests on one of the changed build's two rounds, 8% to 11% slower than either base round; the other was level. A second job ran the base first (`prodjob_jph241pl6g4lelvvmwrxqjctar`) and gave 1.025 (median run) and 1.015 (best), without a round that slow. Over all eight rounds, taking each query's median, the changed build is 1.010. Shuffling which rounds belong to which build gives a gap as large 16% of the time, so a cost near 1% is possible and not shown. q2 is the largest mover at 1.13, on runs that range from 115 to 363 ms across the two builds.
+
+A learned filter count filed on the aggregate it was fused with was tried and taken out. Back-to-back repeats showed no loss, but with the queries taking turns TPC-DS was 10% slower, because q47's entry never settled and made every query reload what was learned.
+
+`dist4` at `9fa57f41`, the merge with `460b4851`: 136 distributed, Flight, spill, write and feedback tests passed, then 652 distributed differential tests passed and 4 were skipped (`prodjob_n2hh5iq6r3awe7d5b78j5lz3qj`).
+
 ## A session's first distributed query is planned for the cluster: q13 at SF100 35 s to 33 s (2026-12-26, latest)
 
 Base is `daf54ccf`; the change is `connected_hardware` in `api/orchestration/sizing.py`. A session's first distributed query was planned before anything had started Ray, so it was sized for the driver and its fan-out ignored the topology. Ray now comes up before planning.
@@ -111,6 +133,33 @@ A flat profile of q8 at sf100 (`diag-q1058`, `prodjob_sy6rfwt4kv76cpcfqtndqjn4gn
 A stage now reads only the rows the stages before it kept once those are at most half the batch: its own columns are gathered to them and its mask spread back over the batch, and the batch is cut once, at the end. The stages run cheapest per row removed first, as each has measured over the scan. A first version that cut the whole batch after each selective stage copied every column of the survivors and made q5 slower (`ab-prefilter`, `prodjob_yyyjdzk71keiwzi3ejv2g1b2wf`); with it q8's masks fell from 11.6 s of CPU a run to 4.2 s (`diag-keycost2`, `prodjob_7jxyt7zl8jw12n257arfaxkrjk`), the `l_partkey` stage then costing 31 ns a row over its 6% of rows. Neither order nor narrowing changes a row: every stage removes exactly what its mask rejects.
 
 Base time over new: TPC-H sf10 Parquet 1.013, sf100 1.020, TPC-DS sf10 0.999, sf10 in memory 1.001 (an in-memory read takes no Parquet prefilter). At sf100 q8 ran 1,322.7 and 1,330.4 ms against 1,472.3 and 1,456.1, against DuckDB's 1,303 to 1,311; q19 1,019.0 and 1,024.2 against 1,138.8 and 1,115.9; q9 2,497.1 and 2,407.6 against 2,660.8 and 2,518.7; q5 1,195.2 and 1,172.2 against 1,239.8 and 1,223.0, still 1.06x behind DuckDB. The new runs lost five or six of 22 at sf100 (q10 1.14x to 1.15x, q1 1.12x, q6 1.08x to 1.22x, q5 1.06x, q8 1.01x to 1.02x) against six and eight per base run, where q8 was 1.11x to 1.12x and q9 and q7 also lost; over sf10 Parquet they lost q1 (1.05x to 1.06x) and q6 (1.02x to 1.03x), and q20 by 1.01x in one run. The TPC-DS queries the comparison of bests puts behind (q16, q30, q50, q2) each had one fast base run, and their new runs fall within the base runs' range. q78 was DIVERGENT in every run, the known `ratio` rounding entry.
+
+## What the engine learns from its own measurements: four repairs, TPC-H level and TPC-DS 1% slower in memory (2026-12-26)
+
+A correctness change, timed to see what it costs. Base is `2839cf19`; the changed build is `obs/validate-adaptive`, at `ab901e9a` for the in-memory rows and `2fa6ecba` for the Parquet ones. One `single64` (64 vCPU, 45 threads), DuckDB 1.5.4, every job alternating the two builds. Answers were checked against DuckDB, except Join Order q15a to q15d, whose alias `at` DuckDB cannot parse.
+
+Four things the engine learned were wrong:
+
+- A join's CPU was split into a build cost and a probe cost, which its timings cannot separate. The ratio ran from 4.4 to 8.2 within one suite and put TPC-H sf10 q9's last join on the wrong side. Joins now teach one scale, and q9's best runs take 82 to 90 ms on both builds (`prodjob_b4fwubykc6k7lyeypx7dyd2471`).
+- A filter's measured selectivity was shared by every filter on the same column, whatever its constants.
+- A column's common values came from one run of neighbouring rows per batch. On data clustered in runs of 50,000, a value holding 4% of the rows was measured at 0% to 19%. It is now 3.9% each time, for about 0.3 ms a source.
+- The rows a pushed filter kept were taken to describe the whole column, so a Hive-partitioned column first read with `x > 0.8` was believed to start at 0.8 from then on.
+
+Time over the base's, so above 1 is slower:
+
+| | Every timed run | Best of each run | Job |
+|---|---|---|---|
+| TPC-H sf10 in memory | 1.000 | 0.999 | `prodjob_b4fwubykc6k7lyeypx7dyd2471` |
+| TPC-DS sf1 in memory | 1.006 | 1.012 | the same |
+| Join Order Benchmark in memory | 1.009 | 1.011 | `prodjob_avpqhksjp6v7xa5e7ie4q1c2xl` |
+| TPC-H sf10 over Parquet | 0.974 | 0.972 | `prodjob_x8x717bay1c76vr6xp5dhfqrcc` |
+| TPC-DS sf1 over Parquet | 1.002 | 1.004 | `prodjob_8kph4sz9pvfpuk2jwnnpfa71ar` |
+
+The Join Order and TPC-H Parquet differences are smaller than the spread between runs of one build (6% and 10%), so neither is a result. Three TPC-DS queries are slower in memory because their join order changed: q15 at 7.7 to 8.6 ms against 5.7 to 6.5, q94 at 7.4 to 8.0 against 6.6 to 7.3, and q98 at 8.7 to 9.3 against 6.8 to 8.5. For q98 the base used a row count another query had measured.
+
+TPC-H q5 looks slower on a second registration of the tables, on both builds. Each new registration may plan a query again up to three times, and the few timed runs fall inside that. Left to run, it settles at 38 to 42 ms (`prodjob_r4xcbfmrbcmwiru69y946s5hdz`).
+
+Suites at `2fa6ecba`: 27,033 unit tests passed and 9 failed, 21,774 differential, 4,171 integration and 2,986 Rust tests passed, and on `dist4` 776 passed and 1 failed. The ten that failed had all failed before these changes.
 
 ## An aligned plan's residual is searched once: TPC-H q20 at SF1000 26% faster (2026-12-26)
 
@@ -13629,6 +13678,8 @@ writing to a key nothing reads — and that correcting the key regresses the sui
 every threshold downstream was calibrated while that input was ~10x low.
 
 ## The cross-query cardinality loop is writing to a key nothing reads — and correcting it regresses the suites, because everything downstream was calibrated on the gap (2026-08-16)
+
+> **Tried again 2026-12-26, and taken out again.** Run five times in a row, as the suites run them, the queries showed no loss: TPC-H sf10 0.999, TPC-DS sf1 1.000, Join Order Benchmark 1.005 (`prodjob_t8s6x9t2x1zqlpa1tgzh61yx21`, `prodjob_kckwgwzzrd9c23k7cmmfwvt6ic`). With the 99 TPC-DS queries taking turns in one session it is 1.10 times as slow, over two runs of each build, and 1.00 without the change (`prodjob_mjt8tj3ze3f63f13fc4vgbx1sh`). Two different counts reach one entry in q47, so the entry moves on every round, and each move makes every query reload what was learned: 100 reloads a round against 38. An entry has to settle before the count can be filed there.
 
 Chasing why the executor router declines the one aggregate shape it should take turned into
 a finding about the loop `CLAUDE.md` calls the moat. It is recorded here rather than fixed,

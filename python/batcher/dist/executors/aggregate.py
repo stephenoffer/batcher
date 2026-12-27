@@ -20,6 +20,7 @@ import json
 import pyarrow as pa
 
 from batcher._internal.native import engine
+from batcher.dist.adaptive_sizing import aggregate_reducer_count
 from batcher.dist.executors.partition_io import (
     _apply_above,
     _partition_source,
@@ -67,8 +68,13 @@ def _distributed_aggregate(
     group_keys_json, aggregates_json = agg_spec_json(agg)
     branches = aggregate_branches(agg)
     n_keys = len(agg.group_keys)
-    # Global aggregate (no keys) cannot shuffle by key → a single reducer.
-    n_reducers = 1 if n_keys == 0 else shuffle_partitions(workers)
+    # Global aggregate (no keys) cannot shuffle by key → a single reducer. Otherwise the group
+    # count may raise the fan-out but not lower it: the near-empty all-to-all that makes fewer
+    # reducers pay (`_MIN_GROUPS_PER_REDUCER`) was measured on Flight streams, not on files.
+    base = shuffle_partitions(workers)
+    n_reducers = (
+        1 if n_keys == 0 else max(base, aggregate_reducer_count(agg, base, workers, sources))
+    )
 
     from batcher.dist.shuffle_io import distributed_work_dir
 

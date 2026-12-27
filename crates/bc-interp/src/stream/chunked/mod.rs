@@ -48,7 +48,9 @@ use rayon::prelude::*;
 
 use super::parallel::{effective_shard_count, shard, with_cancellation};
 use super::pipeline::masked_stream;
-use super::{build_with, combine_and_finalize, fold_partials, prebuild_joins_for_chunks, Ctx};
+use super::{
+    build_with, combine_and_finalize, fold_partials, prebuild_joins_for_chunks, Clock, Ctx,
+};
 use crate::error::InterpError;
 use crate::ops;
 use crate::par::ExecOptions;
@@ -460,12 +462,17 @@ impl Run<'_> {
                     .par_iter()
                     .map(|view| {
                         let ctx = Ctx::new(view, &cache, meter, self.budget);
-                        fold_partials(
+                        let own = Clock::start(meter, 1);
+                        let folded = fold_partials(
                             masked_stream(input, ctx, group_keys.is_empty())?,
                             group_keys,
                             aggregates,
                             &jit,
-                        )
+                        );
+                        if let Some(m) = meter {
+                            m.shard(m.id(node), &own);
+                        }
+                        folded
                     })
                     .collect::<Result<Vec<_>, InterpError>>()
             })?;
@@ -498,12 +505,11 @@ impl Run<'_> {
             empty[self.driving] = self.carrier.clone();
             return crate::execute(node, &empty);
         }
-        let t = std::time::Instant::now();
+        let t = Clock::start(meter, self.workers).after(busy);
         let out = self
             .pool
             .install(|| combine_and_finalize(&partials, group_keys, aggregates))?;
-        let ns = (busy + t.elapsed()).as_nanos() as u64;
-        drive::note_aggregate(meter, node, rows_in, state_bytes, &out, &jit, ns);
+        drive::note_aggregate(meter, node, rows_in, state_bytes, &out, &jit, &t);
         Ok(out)
     }
 
@@ -609,11 +615,11 @@ impl Run<'_> {
                 .flat_map(|p| p.group_columns.iter().chain(p.states.iter().flatten())),
         ) as usize;
         self.over_budget(state, "the chunked aggregate does not spill")?;
+        let t = Clock::start(meter, self.workers).after(t.elapsed());
         let out = self
             .pool
             .install(|| combine_and_finalize(&partials, group_keys, aggregates))?;
-        let ns = t.elapsed().as_nanos() as u64;
-        drive::note_aggregate(meter, node, folded.rows_in, state, &out, &folded.jit, ns);
+        drive::note_aggregate(meter, node, folded.rows_in, state, &out, &folded.jit, &t);
         Ok(out)
     }
 
@@ -666,7 +672,11 @@ impl Run<'_> {
                         cancel,
                         0,
                     );
+                    let own = Clock::start(meter, 1);
                     let (partials, n) = fold_partials(morsels, group_keys, aggregates, &jit)?;
+                    if let Some(m) = meter.filter(|m| m.numbers(node)) {
+                        m.shard(m.id(node), &own);
+                    }
                     rows_in.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                     Ok(partials)
                 })

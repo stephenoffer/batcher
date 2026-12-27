@@ -36,7 +36,7 @@ def _cores(monkeypatch, n: float) -> None:
 def test_a_stage_asking_for_less_than_the_fleet_is_scaled_up_to_it(monkeypatch):
     _cores(monkeypatch, 1024.0)
     wants = [4.0] * 75  # the measured shape: 300 of 1,024 cores
-    filled = _filled_to_the_fleet(wants, node_cores=16.0, learned=1.0)
+    filled = _filled_to_the_fleet(wants, node_cores=16.0)
     assert sum(filled) == pytest.approx(1024.0)
     assert all(f == pytest.approx(filled[0]) for f in filled)
 
@@ -44,7 +44,7 @@ def test_a_stage_asking_for_less_than_the_fleet_is_scaled_up_to_it(monkeypatch):
 def test_the_skew_between_partitions_survives_the_fill(monkeypatch):
     """Proportional, so a partition with twice the rows keeps twice the share."""
     _cores(monkeypatch, 1024.0)
-    filled = _filled_to_the_fleet([1.0, 2.0, 4.0, 8.0], node_cores=1000.0, learned=1.0)
+    filled = _filled_to_the_fleet([1.0, 2.0, 4.0, 8.0], node_cores=1000.0)
     assert filled[1] == pytest.approx(2 * filled[0])
     assert filled[3] == pytest.approx(8 * filled[0])
     assert sum(filled) == pytest.approx(1024.0)
@@ -54,7 +54,7 @@ def test_a_stage_that_already_meets_the_fleet_is_untouched(monkeypatch):
     """Scales up only. A stage sized past the cluster keeps its own sizing."""
     _cores(monkeypatch, 64.0)
     wants = [8.0] * 16  # 128 against a 64-core fleet
-    assert _filled_to_the_fleet(wants, node_cores=16.0, learned=1.0) == wants
+    assert _filled_to_the_fleet(wants, node_cores=16.0) == wants
 
 
 def test_the_fill_never_asks_for_a_bundle_no_node_can_host(monkeypatch):
@@ -64,7 +64,7 @@ def test_the_fill_never_asks_for_a_bundle_no_node_can_host(monkeypatch):
     proportionally would put 256 cores on each of four tasks; no node has that.
     """
     _cores(monkeypatch, 1024.0)
-    filled = _filled_to_the_fleet([1.0] * 4, node_cores=16.0, learned=1.0)
+    filled = _filled_to_the_fleet([1.0] * 4, node_cores=16.0)
     assert max(filled) <= 16.0
     assert sum(filled) == pytest.approx(64.0)
 
@@ -72,29 +72,14 @@ def test_the_fill_never_asks_for_a_bundle_no_node_can_host(monkeypatch):
 @pytest.mark.parametrize("wants", [[], [0.0, 0.0]])
 def test_nothing_to_scale_is_returned_unchanged(monkeypatch, wants):
     _cores(monkeypatch, 1024.0)
-    assert _filled_to_the_fleet(list(wants), node_cores=16.0, learned=1.0) == wants
+    assert _filled_to_the_fleet(list(wants), node_cores=16.0) == wants
 
 
 def test_an_unreadable_cluster_leaves_the_sizing_alone(monkeypatch):
     """`_cluster_cores` falls back to the local count; a zero must not erase the shares."""
     _cores(monkeypatch, 0.0)
     wants = [2.0, 3.0]
-    assert _filled_to_the_fleet(wants, node_cores=16.0, learned=1.0) == wants
-
-
-def test_a_family_measured_as_cpu_idle_is_not_filled_back_up(monkeypatch):
-    """The fill must not undo `_learned_weight_factor`, which is the measured term.
-
-    A family recorded as using a quarter of its reserved cores has its reservation cut to a
-    quarter; filling it to the whole fleet afterwards would hand an IO- or GPU-bound stage
-    every core in the cluster to leave idle. The fill target carries the same factor.
-    """
-    _cores(monkeypatch, 1024.0)
-    full = _filled_to_the_fleet([4.0] * 64, node_cores=16.0, learned=1.0)
-    idle = _filled_to_the_fleet([1.0] * 64, node_cores=16.0, learned=0.25)
-    assert sum(full) == pytest.approx(1024.0)
-    assert sum(idle) == pytest.approx(256.0)
-    assert sum(idle) < sum(full)
+    assert _filled_to_the_fleet(wants, node_cores=16.0) == wants
 
 
 def test_only_a_udf_stage_is_filled(monkeypatch):
@@ -108,7 +93,6 @@ def test_only_a_udf_stage_is_filled(monkeypatch):
 
     _cores(monkeypatch, 1024.0)
     monkeypatch.setattr("batcher.dist.executors.map._placeable_node_cores", lambda: 16.0)
-    monkeypatch.setattr("batcher.dist.executors.map._learned_weight_factor", lambda p, h=None: 1.0)
     monkeypatch.setattr("batcher.dist.executors.map.descriptor_rows", lambda p: 2_000_000)
 
     scan = bt.from_pydict({"a": [1]}).filter(bt.col("a") > 0)._plan

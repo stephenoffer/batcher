@@ -17,7 +17,7 @@ import pytest
 import batcher as bt
 from batcher import col, count, kyber
 from batcher.kyber.cardinality import CardinalityEstimator
-from batcher.kyber.learning import _NAMESPACE, _filter_over_scan
+from batcher.kyber.learning import _NAMESPACE, _filter_over_scan, load_learned_stats
 from batcher.kyber.signature import plan_signature
 from batcher.metadata import MetadataHub
 from batcher.metadata.backends import InProcessBackend
@@ -39,7 +39,7 @@ def test_measured_selectivity_recorded_and_generalizes():
     plan, sources = _filter_plan(1000)  # lsx<400 over 1000 → kept 400 → selectivity 0.4
     kyber.record_selectivity(hub, plan, sources, 400)
 
-    learned = hub.load_keyed_params(_NAMESPACE)
+    learned = load_learned_stats(hub)
     sig = plan_signature(plan)
     assert abs(learned[sig]["selectivity"] - 0.4) < 1e-6
 
@@ -57,7 +57,7 @@ def test_selectivity_smoothing_across_runs():
     kyber.record_selectivity(hub, plan, sources, 400)  # 0.4
     kyber.record_selectivity(hub, plan, sources, 200)  # 0.2 → smoothed 0.5*0.2+0.5*0.4
     sig = plan_signature(plan)
-    assert abs(hub.load_keyed_params(_NAMESPACE)[sig]["selectivity"] - 0.3) < 1e-6
+    assert abs(load_learned_stats(hub)[sig]["selectivity"] - 0.3) < 1e-6
 
 
 def test_selectivity_writes_advance_the_learned_generation_like_row_counts():
@@ -88,7 +88,7 @@ def test_record_execution_preserves_selectivity():
     plan, sources = _filter_plan(100)
     kyber.record_selectivity(hub, plan, sources, 50)  # selectivity 0.5
     kyber.record_execution(hub, plan, 50)  # must not clobber selectivity
-    entry = hub.load_keyed_params(_NAMESPACE)[plan_signature(plan)]
+    entry = load_learned_stats(hub)[plan_signature(plan)]
     assert "selectivity" in entry and "rows" in entry
 
 
@@ -134,8 +134,6 @@ def _min_samples():
 
 
 def test_measured_history_yields_a_selectivity_for_a_nested_filter():
-    from batcher.kyber.learning import load_learned_stats
-
     hub = _DictHub()
     for _ in range(_min_samples()):
         hub.record(_feedback("sig-nested", 0.25))
@@ -144,8 +142,6 @@ def test_measured_history_yields_a_selectivity_for_a_nested_filter():
 
 def test_one_observation_is_not_enough():
     """Below `min_samples` the structural estimate stands — one run cannot anchor a plan."""
-    from batcher.kyber.learning import load_learned_stats
-
     hub = _DictHub()
     hub.record(_feedback("sig-thin", 0.25))
     if _min_samples() > 1:
@@ -153,8 +149,6 @@ def test_one_observation_is_not_enough():
 
 
 def test_the_mean_of_recent_observations_is_used():
-    from batcher.kyber.learning import load_learned_stats
-
     hub = _DictHub()
     hub.record(_feedback("sig-mean", 0.2))
     hub.record(_feedback("sig-mean", 0.4))
@@ -163,8 +157,6 @@ def test_the_mean_of_recent_observations_is_used():
 
 def test_only_filters_contribute():
     """A join's or aggregate's ratio is not a filter selectivity and must not be read as one."""
-    from batcher.kyber.learning import load_learned_stats
-
     hub = _DictHub()
     for kind in ("hash_join", "aggregate", "sort"):
         for _ in range(_min_samples() + 1):
@@ -178,8 +170,6 @@ def test_only_filters_contribute():
 
 def test_an_unsigned_row_contributes_nothing():
     """Distributed workers report op ids for their own sub-plan and send no signature."""
-    from batcher.kyber.learning import load_learned_stats
-
     hub = _DictHub()
     for _ in range(_min_samples() + 1):
         hub.record(_feedback("", 0.25))
@@ -188,8 +178,6 @@ def test_an_unsigned_row_contributes_nothing():
 
 def test_an_explicitly_recorded_selectivity_wins():
     """`record_selectivity`'s keyed param is authoritative; the derivation only fills gaps."""
-    from batcher.kyber.learning import load_learned_stats
-
     hub = _DictHub()
     plan, sources = _filter_plan(1000)
     kyber.record_selectivity(hub, plan, sources, 400)  # 0.4, stored under the plan signature
@@ -197,3 +185,30 @@ def test_an_explicitly_recorded_selectivity_wins():
     for _ in range(_min_samples() + 1):
         hub.record(_feedback(sig, 0.9))  # a contradicting measured history
     assert load_learned_stats(hub)[sig]["selectivity"] == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize("predicate", [lambda i: col("lsx") > i, lambda i: col("lsx") == i])
+def test_a_filter_whose_constant_always_changes_keeps_a_bounded_history(predicate):
+    """Every constant left an entry for good, in a store each planner reads in full."""
+    hub = _DictHub()
+    table = bt.from_arrow(pa.table({"lsx": list(range(1000))}))
+    first = None
+    for i in range(500):
+        ds = table.filter(predicate(i))
+        kyber.record_selectivity(hub, ds._plan, ds._sources, 999 - i)
+        kyber.record_execution(hub, ds._plan, 999 - i)
+        first = first or plan_signature(ds._plan)
+    learned = load_learned_stats(hub)
+    newest = learned[plan_signature(ds._plan)]
+    assert (newest["selectivity"], newest["rows"]) == (0.5, 500.0)
+    assert len(learned) <= 64
+    assert first not in learned
+
+
+def test_what_a_filter_taught_before_families_still_counts():
+    """A durable store written by an earlier version is where the next observation starts."""
+    hub = _DictHub()
+    plan, sources = _filter_plan(1000)
+    hub.put_keyed_param(_NAMESPACE, plan_signature(plan), {"selectivity": 0.4, "sel_n_obs": 1})
+    kyber.record_selectivity(hub, plan, sources, 200)
+    assert load_learned_stats(hub)[plan_signature(plan)]["selectivity"] == pytest.approx(0.3)

@@ -114,7 +114,7 @@ def split_expensive_filter(node: Filter, ctx: OptimizerContext) -> LogicalPlan |
     if len(conjuncts) < 2:
         return None
 
-    # Price through the cost model so conjuncts are costed at the *measured* JIT
+    # Price through the cost model so conjuncts are costed at its JIT
     # speedup, exactly as `op_cost` prices the filter this rule is rewriting.
     cost_of = ctx.costs().expr_cost
     costs = [cost_of(c) for c in conjuncts]

@@ -44,6 +44,11 @@ def submitted(monkeypatch):
 
     monkeypatch.setattr(ray, "is_initialized", lambda: True)
     monkeypatch.setattr(ray, "remote", _remote)
+    # Whether the job ships Batcher is remembered per Ray session, so after an earlier file ran
+    # a cluster the options below tried to upload the package into one that no longer exists.
+    monkeypatch.setattr(
+        "batcher.dist.executors.ray_runtime.scheduling.job_ships_batcher", lambda: True
+    )
     monkeypatch.setattr(
         "batcher.dist.executors.ray_runtime.fabric.gpu_node_topology",
         # A tuple, as the real `gpu_node_topology` returns — a generator would be

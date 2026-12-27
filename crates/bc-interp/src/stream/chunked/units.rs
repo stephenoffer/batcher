@@ -78,6 +78,12 @@ pub trait UnitSource: Sync {
         Err(InterpError::NotChunkable)
     }
 
+    /// Whether reading a unit can wait on storage or a network, so that the time it takes is not
+    /// all CPU. A source already in memory says no and is spared the clock reads.
+    fn may_wait(&self) -> bool {
+        true
+    }
+
     /// Whether [`UnitSource::read_keyed`] may drop rows its keys refute, which makes the scan's
     /// row count something other than the relation's. A source that never does reports the
     /// whole relation, so its scan is not marked as runtime-filtered.

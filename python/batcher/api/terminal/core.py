@@ -18,6 +18,7 @@ from batcher._internal import events as _events
 from batcher._internal.errors import PlanError
 from batcher._internal.optional import require
 from batcher.api.orchestration import with_auto_config
+from batcher.api.orchestration.sizing import run_scope
 from batcher.api.terminal.metadata_answer import (
     metadata_aggregate_table,
     metadata_count,
@@ -343,9 +344,10 @@ def _collect(
     from batcher import core
     from batcher.api.adaptive import resolve_adaptive
 
-    adaptive = resolve_adaptive(
-        adaptive, plan, sources, core.default_hub(), distributed=distributed
-    )
+    with run_scope(distributed, num_workers):
+        adaptive = resolve_adaptive(
+            adaptive, plan, sources, core.default_hub(), distributed=distributed
+        )
 
     # `head(n)` / `limit(n)` over a breaker-free pipeline reads the source only until
     # `n` rows are produced, then stops — no whole-source scan (Ray's `limit` does not
@@ -490,7 +492,8 @@ def _collect(
     # Both arms of the route bandit are measured here, over the whole query rather than per
     # stage: what the routes differ in is the work outside any stage (materializing, re-planning,
     # and the fusion and parallel width a pipeline loses by being cut at every breaker).
-    record_adaptive_route(ctx.hub, plan, bool(adaptive), total_ms, misses)
+    with run_scope(distributed, num_workers):
+        record_adaptive_route(ctx.hub, plan, bool(adaptive), total_ms, misses)
     return table
 
 
@@ -1062,17 +1065,19 @@ def _write_distributed_pipeline(
     from batcher.dist import resolve_worker_fanout
     from batcher.dist.executors.write import _distributed_write_plan
 
-    manifest = _distributed_write_plan(
-        plan,
-        sources,
-        path,
-        fmt,
-        sink_kwargs,
-        partition_by,
-        resolve_worker_fanout(num_workers),
-        layout=layout,
-        resume=resume,
-    )
+    # The workers do the measuring, so what the run learns is filed under their machine.
+    with run_scope(True, num_workers):
+        manifest = _distributed_write_plan(
+            plan,
+            sources,
+            path,
+            fmt,
+            sink_kwargs,
+            partition_by,
+            resolve_worker_fanout(num_workers),
+            layout=layout,
+            resume=resume,
+        )
     # The schema is asked for after the write, cheapest source first. `_schema`'s last
     # resort executes the plan under a zero-row limit, which for a `map_batches` stage builds
     # the UDF on the driver: for a batch-inference write that loads the model there, which

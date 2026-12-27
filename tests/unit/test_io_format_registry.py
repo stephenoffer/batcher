@@ -10,7 +10,10 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 
+import pytest
+
 import batcher.io  # noqa: F401 -- import triggers format registration
+from batcher._internal.errors import BatcherError
 from batcher._internal.registry import Registry
 from batcher.io.formats.base import SINKS, SOURCES
 
@@ -49,3 +52,45 @@ def test_a_lookup_waits_for_another_threads_load():
         wait([second], timeout=0.2)  # long enough for an unguarded lookup to miss
         finish.set()
         assert (first.result(10), second.result(10)) == (1, 1)
+
+
+def test_an_interrupted_load_is_finished_by_the_next_lookup():
+    """A cancelled Ray task left its worker unable to find any format it had not yet loaded."""
+    attempts = []
+
+    def define():
+        class Early:
+            pass
+
+        return Early
+
+    def load() -> None:
+        attempts.append(1)
+        registry.add("early", define())
+        if len(attempts) == 1:
+            raise KeyboardInterrupt
+        registry.add("late", 1)
+
+    registry: Registry[object] = Registry("thing", on_miss=load)
+    with pytest.raises(KeyboardInterrupt):
+        registry.get("late")
+    assert registry.get("late") == 1
+    assert registry.names() == ["early", "late"]
+    assert len(attempts) == 2, "a finished load is not repeated"
+
+
+def test_a_name_taken_by_something_else_is_still_refused():
+    registry: Registry[object] = Registry("thing")
+    registry.add("taken", Registry)
+    with pytest.raises(BatcherError, match="already registered"):
+        registry.add("taken", ThreadPoolExecutor)
+    registry.add("value", 1)
+    with pytest.raises(BatcherError, match="already registered"):
+        registry.add("value", 1)
+
+
+def test_two_lambdas_of_one_module_are_not_the_same_definition():
+    registry: Registry[object] = Registry("thing")
+    registry.add("taken", lambda: 1)
+    with pytest.raises(BatcherError, match="already registered"):
+        registry.add("taken", lambda: 2)

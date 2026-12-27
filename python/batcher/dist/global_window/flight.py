@@ -33,6 +33,7 @@ import json
 import pyarrow as pa
 
 from batcher.carbonite.resilience import SourcePlacement
+from batcher.dist.adaptive_sizing import row_shuffle_reducer_count
 from batcher.dist.executor import _apply_above, _ensure_ray, _relabel_single_source
 from batcher.dist.executors.partition_io import (
     partition_descriptors,
@@ -108,7 +109,10 @@ def execute_global_window_flight(
     # Borrow the query-lifetime fleet if installed (every Flight operator must, or a second
     # placement group deadlocks against the fleet's bundles); else spawn our own.
     actors, pg, fleet_addrs, workers, owns = acquire_fleet(workers, credits, cfg_json)
-    n_buckets = buckets_for_envelope(shuffle_partitions(workers), sources[sid])
+    n_buckets = buckets_for_envelope(
+        row_shuffle_reducer_count(map_plan, shuffle_partitions(workers), sources, sid),
+        sources[sid],
+    )
     failed = False
     try:
         # Read only the columns/rows this stage needs, asked of the whole stage (`above` over

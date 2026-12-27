@@ -53,10 +53,16 @@ from batcher.dist.executors.ray_runtime import (
     placement_actor_options,
     release_placement,
 )
-from batcher.dist.executors.ray_runtime.task_cost import ProcessCost, billed, collect_actor_costs
+from batcher.dist.executors.ray_runtime.task_cost import (
+    ProcessCost,
+    TaskCosts,
+    billed,
+    collect_actor_costs,
+)
 from batcher.dist.fleet.endpoint import FlightEndpoint
 from batcher.dist.reduction.drift import DriftingFold, partial_of_mapped
 from batcher.io.source import Source
+from batcher.metadata.udf_stats import udf_cost_key
 from batcher.plan.ir_specs import agg_spec_json
 from batcher.plan.logical import LogicalPlan, MapBatches, preserves_source_row_count
 from batcher.plan.visitor import scanned_source_ids
@@ -1212,6 +1218,33 @@ def _fit_together(shares: list[float], free: list[float]) -> bool:
     return True
 
 
+def _free_cores_by_node() -> list[float] | None:
+    """The cores each node has free, or `None` when a private Ray API does not say."""
+    try:
+        from ray._private.state import available_resources_per_node
+
+        return [float(n.get("CPU", 0.0)) for n in available_resources_per_node().values()]
+    except Exception as exc:
+        note_suppressed("dist", "read the free cores of each node", exc)
+        return None
+
+
+def _planned_beside_a_fleet(planned: list[float], learned: float) -> list[float]:
+    """`planned`, cut so that the part of it the tasks reserve fits beside a held fleet."""
+    reserved = _shared_beside_a_fleet([p * learned for p in planned])
+    # Rounded: 3 x 0.346 / 0.346 is just under 3, and a task's threads are its whole cores.
+    return [round(r / learned, 6) for r in reserved]
+
+
+def _reserved_shares(planned: list[float], learned: float) -> list[float]:
+    """The cores each task reserves: what its UDF was measured to use of its planned share.
+
+    How many threads it runs stays the planned share's. A stage waiting on a network needs its
+    threads and not their cores.
+    """
+    return [round(max(_MIN_TASK_CPU, p * learned), 3) for p in planned]
+
+
 def _shared_beside_a_fleet(shares: list[float]) -> list[float]:
     """`shares`, capped so the tasks run together on the cores a held fleet leaves free.
 
@@ -1225,12 +1258,8 @@ def _shared_beside_a_fleet(shares: list[float]) -> list[float]:
     cap = max(shares, default=0.0)
     if cap <= 1.0 or held_placement_group() is None:
         return shares
-    try:
-        from ray._private.state import available_resources_per_node
-
-        free = [float(n.get("CPU", 0.0)) for n in available_resources_per_node().values()]
-    except Exception as exc:  # a private Ray API: leave the shares as sized
-        note_suppressed("dist", "read free cores beside a shuffle fleet", exc)
+    free = _free_cores_by_node()
+    if free is None:
         return shares
     while cap > 1.0 and not _fit_together([min(s, cap) for s in shares], free):
         cap = max(1.0, cap / 2)
@@ -1329,6 +1358,17 @@ def overlap_blocked_by_fleet(stages: list[LogicalPlan]) -> bool:
         return not (gpus or resources)
 
     return any(wants_cores(stage) for stage in stages[1:]) and _fleet_in_the_way(math.inf)
+
+
+def _cores_to_find(cpus: float, actors: int) -> float:
+    """What to ask a held fleet for so that a pool of `actors`, each of `cpus` cores, can start.
+
+    One actor's cores when the free ones hold them all, since the fleet is then in nobody's
+    way. Otherwise more than any node has. Asking after a single actor found room for it in the
+    one core a fleet left free, and a pool of two then waited out two 30 s placement timeouts.
+    """
+    free = _free_cores_by_node()
+    return cpus if free is None or _fit_together([cpus] * actors, free) else math.inf
 
 
 def _fleet_in_the_way(needed_cpus: float) -> bool:
@@ -1448,17 +1488,10 @@ def _run_pool_stage(
             num_gpus, workers, len(partitions), accelerator_type, resources=resources
         )
         lo = hi = _resolve_pool_size(concurrency, len(partitions), default_pool)
-        # A recurring inference pipeline that has consistently served fewer partitions than
-        # it built actors right-sizes its (auto) pool from that measured reuse, so a small
-        # job stops over-provisioning GPU actors. Only trims an auto-resolved size, never an
-        # explicit `concurrency`; pool size is pure parallelism, so the result is identical.
+        # Never more actors than partitions to feed them: each is a full model load. Only an
+        # auto-resolved size, never an explicit `concurrency`.
         if concurrency is None:
-            from batcher.dist.adaptive_sizing import learned_actor_pool_size
-
-            learned = learned_actor_pool_size(hub, _pipeline_signature(plan0), hi)
-            if learned is not None:
-                lo = hi = learned
-    _record_actor_pool_reuse(hub, plan0, len(partitions))
+            lo = hi = max(1, min(hi, len(partitions)))
     # A first, unmeasured run starts at one actor per device and fills the devices from
     # the model's measured footprint once it has loaded (`_resident_pool_for`). Without
     # this, run 0 of every new pipeline is the unpacked configuration the measured loop
@@ -1560,11 +1593,12 @@ def _map_launcher(
     # own partition's data (x the plan's compute weight) — fractional for a tiny
     # partition (packed many-per-core), several cores for a large one. A heavier
     # (skewed) partition therefore gets proportionally more CPU than its peers.
-    shares = _adaptive_task_cpus(partitions, plan, hub)
+    planned = _adaptive_task_cpus(partitions, plan)
+    learned = _learned_weight_factor(plan, hub)
     # A held shuffle fleet reserves the cluster's whole CPU capacity, and these tasks
     # are submitted outside it — so they are unplaceable, not merely slow.
     # An accelerator task asks for no core (`opts`), so a fleet of cores is not in its way.
-    needed = opts.get("num_cpus", max(shares, default=1.0))
+    needed = opts.get("num_cpus", learned * max(planned, default=1.0))
     with _placeable_scheduling(needed) as placeable:
         # Resolve SPREAD vs Ray's locality-aware DEFAULT against the live cluster: SPREAD
         # only where these right-sized (often sub-node) tasks would otherwise pack onto one
@@ -1581,17 +1615,19 @@ def _map_launcher(
             # [{'CPU': 8.0}, ...]`. The query fails rather than running slowly, which is the
             # opposite of what this fallback is for. `fleet_task_headroom` is the CPU those
             # bundles actually keep unclaimed for these tasks, so it is the ceiling.
-            shares = _clamped_to_fleet_bundles(shares, placeable)
+            planned = _clamped_to_fleet_bundles(planned, placeable)
         elif "num_cpus" not in opts:
-            shares = _shared_beside_a_fleet(shares)
+            planned = _planned_beside_a_fleet(planned, learned)
+        shares = _reserved_shares(planned, learned)
         sched = placeable or _map_scheduling_options(env, shares)
+        costs = TaskCosts()
         plan_ref = _shared_arg(plan0)
         cfg_for = _engine_config_cache()
 
         def _launch(idx):
-            # Intra-task workers = this task's own CPU share (>=1); cluster-wide
+            # Intra-task workers = this task's planned CPU share (>=1); cluster-wide
             # parallelism is the many tasks, not a full-width pool inside each one.
-            workers = max(1, round(shares[idx]))
+            workers = max(1, round(planned[idx]))
             # Ship the DRIVER's engine config, with the engine's rayon width pinned to this
             # task's own CPU grant. Every other distributed operator does this; the map path
             # did not, so a worker fell back to its own `active_config()` — whose
@@ -1607,8 +1643,11 @@ def _map_launcher(
             # reservation the zero exists to escape.
             retries = ONE_RUN if once else {}
             task = {"num_cpus": shares[idx], **opts, **sched, **retries}
-            return _map_udf_task.options(**task).remote(
-                plan_ref, partitions[idx], workers, cfg_for(shares[idx]), write_spec, idx
+            return costs.submit(
+                lambda: _map_udf_task.options(**task).remote(
+                    plan_ref, partitions[idx], workers, cfg_for(planned[idx]), write_spec, idx
+                ),
+                planned[idx],
             )
 
         # `task_cpus` is the smallest share any of these tasks asks for, so the
@@ -1616,6 +1655,8 @@ def _map_launcher(
         # partitions runs several tasks per core, and a cores-derived window would cap
         # its concurrency at a fraction of what the cluster can hold.
         yield _launch, min(shares) if shares else 1.0
+        # Reached only when the stage finished: a failed one's survivors are the easy tasks.
+        _record_task_load(hub, plan, costs)
 
 
 def _distributed_map(
@@ -1878,19 +1919,17 @@ def _record_source_rows(hub, source, plan: LogicalPlan, rows: int) -> None:
         note_suppressed("dist", "record measured source rows", exc)
 
 
-def _record_actor_pool_reuse(hub, plan0, partitions: int) -> None:
-    """Persist how many partitions this inference pool served, so a recurring pipeline can
-    right-size its actor pool next run. Best-effort; never breaks a query.
+def _record_task_load(hub, plan: LogicalPlan, costs: TaskCosts) -> None:
+    """Learn how much of its planned CPU this stage's UDF used. Never breaks a query."""
+    key = _udf_key(plan)
+    if key is None:
+        return
+    from batcher.dist.adaptive_sizing import record_task_load
 
-    Noted rather than suppressed, for the reason `_record_source_rows` gives: silence here
-    reads as "this pipeline has never run", and every later run keeps over-provisioning GPU
-    actors — each one a full model load."""
     try:
-        from batcher.dist.adaptive_sizing import record_actor_pool_reuse
-
-        record_actor_pool_reuse(_learning_hub(hub), _pipeline_signature(plan0), partitions)
-    except Exception as exc:  # a learned write must never break a query
-        note_suppressed("dist", "record inference actor-pool reuse", exc)
+        record_task_load(_learning_hub(hub), key, costs.finished())
+    except Exception as exc:
+        note_suppressed("dist", "record a map stage's CPU use", exc)
 
 
 def _spread_helps(shares: list[float]) -> bool:
@@ -2015,29 +2054,22 @@ def _learning_hub(hub=None):
     return default_hub()
 
 
-def _plan_family(plan: LogicalPlan) -> str:
-    """The operator family key a plan's compute is dominated by, for learned per-family
-    sizing: a `map_batches`/UDF pipeline vs a plain relational scan."""
-    from batcher.core.udf import has_map_batches
+def _udf_key(plan: LogicalPlan) -> str | None:
+    """The identity a map pipeline's CPU use is learned under, or `None` when it has none.
 
-    return "map_batches" if has_map_batches(plan) else "scan"
+    Its `map_batches` functions by their cross-run names (`udf_cost_key`), because they are
+    what the stage's cores are spent on. `None` for a plain scan, whose busy cores say how
+    fast its storage answered, and for a function with no stable name.
+    """
+    keys = [udf_cost_key(fn) for fn in _pipeline_functions(plan)]
+    return "|".join(keys) if keys and None not in keys else None
 
 
 def _learned_weight_factor(plan: LogicalPlan, hub=None) -> float:
-    """A learned CPU-reservation multiplier for `plan`'s dominant family, or 1.0 when cold.
-
-    Reads the family's measured per-core busy fraction (`learned_cpu_weight_factor`): a family
-    that historically left its reserved cores idle (IO/GPU-bound) reserves proportionally fewer
-    cores next run, so the CPU share and task fan-out track how CPU-bound the work actually is —
-    a pure packing decision that never changes which rows a task holds."""
+    """The share of its planned cores `plan`'s UDFs were measured to need, or 1.0 when cold."""
     from batcher.dist.adaptive_sizing import learned_cpu_weight_factor
 
-    try:
-        factor = learned_cpu_weight_factor(_learning_hub(hub), _plan_family(plan))
-    except Exception as exc:  # pragma: no cover - learning is best-effort
-        note_suppressed("dist", "read learned task-weight factor", exc)
-        factor = None
-    return factor if factor is not None else 1.0
+    return learned_cpu_weight_factor(_learning_hub(hub), _udf_key(plan)) or 1.0
 
 
 def _source_total_rows(source) -> int | None:
@@ -2045,7 +2077,8 @@ def _source_total_rows(source) -> int | None:
     or `None` when it can't be known cheaply (an in-memory/iterator source)."""
     try:
         splits = source.splits()
-    except Exception:
+    except Exception as exc:
+        note_suppressed("dist", "read a source's splits for its row count", exc)
         return None
     total = 0
     for s in splits:
@@ -2426,12 +2459,13 @@ def _source_total_bytes(source) -> float | None:
     """
     try:
         stats = source.statistics()
-    except Exception:
+    except Exception as exc:
+        note_suppressed("dist", "read a source's statistics for its size", exc)
         return None
     return float(stats.byte_size) if stats is not None and stats.byte_size else None
 
 
-def _adaptive_task_cpus(partitions, plan, hub=None) -> list[float]:
+def _adaptive_task_cpus(partitions, plan) -> list[float]:
     """A per-task CPU share for each partition, sized to its data x the plan's compute
     weight (see `_MIN_TASK_CPU` / `_MAP_COMPUTE_WEIGHT`).
 
@@ -2442,10 +2476,8 @@ def _adaptive_task_cpus(partitions, plan, hub=None) -> list[float]:
     both data skew (row count) and plan-level compute skew (a `map_batches`/UDF stage is
     weighted heavier per row than a plain scan).
 
-    The plan-level weight is further scaled by a *measured* per-core busy fraction learned for
-    this family (`_learned_weight_factor`): a family that ran CPU-underutilized reserves fewer
-    cores next run. Reserving fewer/more cores only changes packing, never the rows a task
-    processes, so the result is identical.
+    This is the *planned* share. `_map_launcher` runs a task on that many threads and reserves
+    the part of it the UDF was measured to use (`_learned_weight_factor`).
 
     **A UDF stage's shares are then scaled up to fill the fleet**, and without that the ask is
     a function of the *data alone*. `want` sums to `total_rows x weight / rows_per_cpu` however
@@ -2486,14 +2518,13 @@ def _adaptive_task_cpus(partitions, plan, hub=None) -> list[float]:
     rows_per_cpu = max(1, active_config().optimizer.target_rows_per_task // 2)
     is_udf = has_map_batches(plan)
     weight = _MAP_COMPUTE_WEIGHT if is_udf else 1.0
-    learned = _learned_weight_factor(plan, hub)
-    wants = [(descriptor_rows(p) * weight * learned) / rows_per_cpu for p in partitions]
+    wants = [(descriptor_rows(p) * weight) / rows_per_cpu for p in partitions]
     if is_udf:
-        wants = _filled_to_the_fleet(wants, node_cores, learned)
+        wants = _filled_to_the_fleet(wants, node_cores)
     return [round(max(_MIN_TASK_CPU, min(node_cores, w)), 3) for w in wants]
 
 
-def _filled_to_the_fleet(wants: list[float], node_cores: float, learned: float) -> list[float]:
+def _filled_to_the_fleet(wants: list[float], node_cores: float) -> list[float]:
     """`wants`, scaled up so the stage occupies the cluster rather than a slice of it.
 
     Proportional, so the skew the per-partition sizing encodes survives: a partition with
@@ -2501,22 +2532,13 @@ def _filled_to_the_fleet(wants: list[float], node_cores: float, learned: float) 
     a node can host, because a share past `node_cores` is a bundle nothing can place — and
     that cap is also what keeps the fill honest on a fleet with fewer, fatter nodes.
 
-    **The target is the fleet scaled by `learned`, not the whole fleet**, and that is what
-    keeps the fill from undoing the one thing above it that is *measured*. A family recorded
-    as leaving three quarters of its reserved cores idle gets a quarter of the reservation
-    (`_learned_weight_factor`), and filling it back to the fleet afterwards would hand an
-    IO- or GPU-bound stage every core in the cluster to leave idle — the amplifying loop
-    `adaptive_sizing.learned_cpu_weight_factor` documents, run in the other direction. A
-    family with no history reads `1.0` and is filled to the fleet, which is the case the fill
-    was measured on.
-
     Returns `wants` unchanged when it already meets that target, when the cluster is
     unreadable, or when there is nothing to scale.
     """
     total = sum(wants)
     if total <= 0.0:
         return wants
-    target = _cluster_cores() * max(0.0, learned)
+    target = _cluster_cores()
     if target <= 0.0 or total >= target:
         return wants
     # Capped at the widest a single task may become, so the scale cannot be spent entirely on
@@ -3724,7 +3746,7 @@ def _finish_map_aggregate(above, agg, gk, aj, state):
     return table if not above else _apply_above(above, table)
 
 
-def _distributed_map_aggregate(above, agg, sources, workers):
+def _distributed_map_aggregate(above, agg, sources, workers, hub=None):
     """Distribute an aggregate over a linear `map_batches`/UDF pipeline.
 
     Each worker maps its source partition through the UDF prefix and partial-aggregates
@@ -3765,7 +3787,7 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     ready = [_agg_actor_width(max(1, workers))] == _AGG_POOL_WIDTH and bool(
         _healthy_actors(_AGG_POOLS.get(key, []))
     )
-    pool = ready or not _fleet_in_the_way(cpus)
+    pool = ready or not _fleet_in_the_way(_cores_to_find(cpus, max(1, workers)))
     actors = _agg_actor_pool(map_plan, workers) if pool else None
     unit_cpus = _agg_actor_width(max(1, workers)) if actors else None
     n_parts = _adaptive_partition_count(sources[sid], agg.input, workers, task_cpus=unit_cpus)
@@ -3778,8 +3800,11 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     )
     # Skew-aware adaptive CPU per task (sized to the partition that runs the UDF here);
     # placement resolves SPREAD vs locality-aware DEFAULT against the live cluster.
-    shares = _adaptive_task_cpus(partitions, agg.input)
+    planned = _adaptive_task_cpus(partitions, agg.input)
+    learned = _learned_weight_factor(agg.input, hub)
+    shares = _reserved_shares(planned, learned)
     sched = _map_scheduling_options(current_envelope(), shares)
+    costs = TaskCosts()
     # A *plain function* asking for a device wants no pool (there is no model to load once),
     # so it stays on tasks — but it still has to be given the device. This route named only
     # the CPU share, so `map_batches(fn, num_gpus=1) -> agg(...)` ran with no accelerator
@@ -3793,10 +3818,14 @@ def _distributed_map_aggregate(above, agg, sources, workers):
     cfg_for = _engine_config_cache()
 
     def _task_launch(idx, target=None):
-        task_workers = max(1, round(shares[idx]))
+        cores = planned[idx]
         options = {"num_cpus": shares[idx], **accel_opts, **sched}
-        return _map_agg_task.options(**options).remote(
-            plan_ref, partitions[idx], gk, aj, task_workers, cfg_for(shares[idx]), target
+        task = _map_agg_task.options(**options)
+        return costs.submit(
+            lambda: task.remote(
+                plan_ref, partitions[idx], gk, aj, max(1, round(cores)), cfg_for(cores), target
+            ),
+            cores,
         )
 
     def _actor_launch(idx, target=None):
@@ -3842,13 +3871,15 @@ def _distributed_map_aggregate(above, agg, sources, workers):
         _agg_pool_in_use(),
     ):
         if placeable:
-            shares, sched = _clamped_to_fleet_bundles(shares, placeable), placeable
+            planned, sched = _clamped_to_fleet_bundles(planned, placeable), placeable
         elif not actors and "num_cpus" not in accel_opts:
-            shares = _shared_beside_a_fleet(shares)
+            planned = _planned_beside_a_fleet(planned, learned)
+        shares = _reserved_shares(planned, learned)
         try:
             state = _gather_with_pool_recovery(
                 _gather, _actor_launch, _task_launch, map_plan, actors
             )
         finally:
             collect_actor_costs(actors or ())
+    _record_task_load(hub, agg.input, costs)
     return _finish_map_aggregate(above, agg, gk, aj, state)

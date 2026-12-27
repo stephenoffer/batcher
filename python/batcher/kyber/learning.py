@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import weakref
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -35,12 +35,12 @@ from batcher.kyber.column_tables import (
 from batcher.kyber.correction import correction_factor
 from batcher.kyber.measured_selectivity import measured_selectivities
 from batcher.kyber.measured_width import measured_widths
-from batcher.kyber.signature import plan_signature
+from batcher.kyber.signature import filter_family, plan_signature
 from batcher.metadata import MetadataHub
 from batcher.metadata.hardware_scope import local_or_planned_fingerprint
 from batcher.metadata.smoothed import convergent_blend
 from batcher.metadata.udf_stats import load_udf_row_seconds_table
-from batcher.plan.logical import LogicalPlan
+from batcher.plan.logical import Filter, LogicalPlan
 
 __all__ = [
     "bump_generation",
@@ -72,6 +72,12 @@ _CORRECTION_CACHE: weakref.WeakKeyDictionary[MetadataHub, tuple[int, tuple, dict
 # at most `cardinality_correction_window` floats, so this bounds the fold's memory for a
 # session that issues endlessly many distinct shapes.
 _MAX_TRACKED_SIGNATURES = 4096
+
+# What filters taught is filed per family (`signature.filter_family`), and a family keeps this
+# many predicates. A filter's signature holds its constants, so a dashboard asking for the last
+# hour, every minute, is a new signature every minute, and each was kept for good.
+_FILTERS_PREFIX = "filters:"
+_MAX_FILTERS_PER_FAMILY = 64
 
 
 @dataclass(slots=True)
@@ -186,7 +192,15 @@ def load_learned_stats(hub: MetadataHub | None) -> dict[str, Any]:
     cached = _BUNDLE_CACHE.get(hub)
     if cached is not None and cached[:3] == fingerprint:
         return cached[3]
-    stats = dict(hub.load_keyed_params(_NAMESPACE))
+    stats = {}
+    families = []
+    for key, entry in hub.load_keyed_params(_NAMESPACE).items():
+        if key.startswith(_FILTERS_PREFIX):
+            families.append(entry)
+        else:
+            stats[key] = entry
+    for family in families:
+        stats.update(family)
     corrections = _cardinality_corrections(hub)
     if corrections:
         stats[CARDINALITY_CORRECTION_KEY] = corrections
@@ -477,15 +491,39 @@ def record_execution(hub: MetadataHub | None, plan: LogicalPlan, output_rows: in
     if hub is None:
         return
     try:
-        sig = plan_signature(plan)
         rows = float(output_rows)
-        before, after = hub.update_keyed_param(
-            _NAMESPACE, sig, lambda stored: _blended(stored, "rows", "n_obs", rows)
+        before, after = _update_entry(
+            hub, plan, lambda stored: _blended(stored, "rows", "n_obs", rows)
         )
         if is_material_change((before or {}).get("rows"), after["rows"]):
             bump_generation()
     except Exception as exc:  # pragma: no cover - learning must never break execution
         note_suppressed("kyber", "persist a learned row count", exc)
+
+
+def _update_entry(
+    hub: MetadataHub, node: LogicalPlan, fold: Callable[[Any], dict]
+) -> tuple[dict | None, dict]:
+    """Fold an observation into `node`'s learned entry; return it as it was and as it is now.
+
+    A filter's entry is one of its family's, and recording it makes it the family's newest. The
+    oldest is dropped past `_MAX_FILTERS_PER_FAMILY`.
+    """
+    sig = plan_signature(node)
+    if not isinstance(node, Filter):
+        return hub.update_keyed_param(_NAMESPACE, sig, fold)
+    # An entry stored before families were is where this predicate's own starts from.
+    earlier = hub.get_keyed_param(_NAMESPACE, sig)
+
+    def within(family: dict | None) -> dict:
+        entries = dict(family or {})
+        entries[sig] = fold(entries.pop(sig, earlier))
+        return dict(list(entries.items())[-_MAX_FILTERS_PER_FAMILY:])
+
+    before, after = hub.update_keyed_param(
+        _NAMESPACE, _FILTERS_PREFIX + filter_family(node), within
+    )
+    return (before or {}).get(sig, earlier), after[sig]
 
 
 def _blended(stored: Any, field: str, count: str, observed: float) -> dict:
@@ -525,9 +563,8 @@ def record_selectivity(
         if not full or full <= 0:
             return
         sel = max(0.0, min(1.0, output_rows / full))
-        sig = plan_signature(flt)
-        before, after = hub.update_keyed_param(
-            _NAMESPACE, sig, lambda stored: _blended(stored, "selectivity", "sel_n_obs", sel)
+        before, after = _update_entry(
+            hub, flt, lambda stored: _blended(stored, "selectivity", "sel_n_obs", sel)
         )
         # The estimator reads this value, so a first write or a material correction must
         # invalidate memoized plans; only converged drift is exempt (see `bump_generation`).

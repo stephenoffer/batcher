@@ -2,19 +2,16 @@
 
 The distributed map/agg/shuffle path sizes several *scheduling* parameters from plan
 estimates: how many partitions to split a source into, how much CPU each task reserves, how
-many shuffle reducers to fan out to, how big an inference actor pool to build, how aggressive
-straggler speculation should be, and how deep to read ahead on a scan. Those estimates are
-cold on the first run and never improve — Ray Data has no such loop at all.
+many shuffle reducers to fan out to. Those estimates are cold on the first run and never
+improve — Ray Data has no such loop at all.
 
-This module closes that loop the way `kyber.gpu.adaptive` closes the GPU-crossover loop:
-Core **measures** the real outcome of every operator (rows in/out, per-core CPU busy fraction,
-wall time, peak bytes) into the `MetadataHub` as `OperatorFeedback` — the *existing* feedback,
-shared by the single-node executor and the distributed workers that ship their sub-plan metrics
-back to the driver. The readers here **consume** that measured history, keyed by operator family
-or source signature, and seed the next run's sizing decision so it converges to the workload
-instead of rediscovering it. Two parameters that have no per-operator feedback analogue
-(a source's measured total rows, a pool's served-partition count) keep a small EMA the executor
-folds directly.
+This module closes that loop the way `kyber.gpu.adaptive` closes the GPU-crossover loop: a run
+**measures** what it did and the next run's sizing **consumes** it. Every reader is keyed by
+what the value describes: the plan's signature, the source, or the UDF. Never by operator
+family, because a family's rows and times are whatever unrelated queries last ran, split over
+however many workers ran them. Output cardinalities come from the `OperatorFeedback` history
+Core records; a source's total rows and a UDF's busy cores have no feedback analogue and keep
+a small EMA the executor folds directly.
 
 A cold signature returns `None` from every reader, so the caller keeps today's default and a
 first run is byte-for-byte unchanged.
@@ -38,31 +35,33 @@ from batcher.metadata.smoothed import blend
 from batcher.plan.feedback import oversubscribed
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from batcher.metadata import MetadataHub
 
 __all__ = [
-    "learned_actor_pool_size",
     "learned_cpu_weight_factor",
     "learned_partition_rows",
-    "learned_shuffle_fanout",
-    "learned_straggler_factor",
-    "record_actor_pool_reuse",
     "record_partition_rows",
+    "record_task_load",
     "row_shuffle_reducer_count",
 ]
 
 # Namespaces for the two directly-folded EMAs (no per-operator feedback analogue exists).
 _NS_PARTITION = "dist_partition_rows"
-_NS_POOL = "dist_actor_pool"
+_NS_TASK_LOAD = "dist_task_load"
 
 # Trust a learned value only after this many measured samples — a single distributed run is
 # noisy (autoscaler warmup, cold caches, one stray straggler), so a few must agree before the
 # learned value displaces the plan estimate. Matches the crossover learner's conservatism.
 _MIN_SAMPLES = 3
-# Target per-core busy fraction the CPU-share loop aims a family at: at this utilization the
-# reserved cores are well spent, so the weight is kept; below it the family is IO/GPU-bound and
+# Target per-core busy fraction the CPU-share loop aims a UDF at: at this utilization the
+# reserved cores are well spent, so the weight is kept; below it the UDF is IO/GPU-bound and
 # cores sit idle, so the reservation shrinks proportionally.
 _CPU_TARGET_UTIL = 0.85
+# The floor also bounds memory, because a node runs more tasks at once as each reserves less:
+# a UDF row is planned at four times a scan row's cores (`map._MAP_COMPUTE_WEIGHT`), so a quarter
+# of that packs a node no fuller than a plain scan already does.
 _CPU_FACTOR_LO = 0.25
 _CPU_FACTOR_HI = 1.0
 
@@ -75,11 +74,8 @@ def _alpha() -> float:
 def _ema(hub: MetadataHub, namespace: str, key: str, value: float) -> None:
     """Fold one observation into a per-signature EMA bucket ``{ema, n}``. Best-effort.
 
-    Scoped to the machine class: every value stored here is a partition row count or a worker
-    pool size, chosen against the node's memory and cores. A partition sized for a 244 GiB
-    worker is an OOM on a 16 GiB one, and averaging the two teaches a size that is wrong on
-    both. An autoscaling group that mixes instance types is the ordinary case, not the exotic
-    one, so the scoping is on by default rather than a cluster-mode flag.
+    The caller scopes `namespace` to the machine class (`metadata.hardware_scope`) when the
+    value is a machine measurement, and leaves it alone when it describes the data.
     """
     # NaN *and* infinity, not just NaN. Exponential smoothing is `a*value + (1-a)*prior`, so a
     # non-finite observation does not merely produce one bad reading — it propagates into the
@@ -98,7 +94,7 @@ def _ema(hub: MetadataHub, namespace: str, key: str, value: float) -> None:
             ema = float(value) if prior is None else blend(float(prior), float(value), a)
             return {"ema": ema, "n": int(s.get("n", 0)) + 1}
 
-        hub.update_keyed_param(scoped(namespace), key, fold)
+        hub.update_keyed_param(namespace, key, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("dist", "fold sizing ema", exc)
         return
@@ -109,7 +105,7 @@ def _read_ema(hub: MetadataHub | None, namespace: str, key: str) -> float | None
     if hub is None:
         return None
     try:
-        s = hub.get_keyed_param(scoped(namespace), key) or {}
+        s = hub.get_keyed_param(namespace, key) or {}
     except Exception as exc:  # pragma: no cover - a learned read must never break a query
         note_suppressed("dist", f"read the learned {namespace} EMA", exc)
         return None
@@ -121,26 +117,6 @@ def _read_ema(hub: MetadataHub | None, namespace: str, key: str) -> float | None
     # raise `OverflowError` on an infinity — out of distributed *planning*, which is not a path
     # prepared for it. Reading a non-finite value as "never measured" costs one cold estimate.
     return ema if math.isfinite(ema) else None
-
-
-def _family_samples(hub: MetadataHub | None, family: str, field: str) -> list[float]:
-    """Every recorded `field` value for an operator `family` from the existing op-stats feedback.
-
-    Reads `MetadataHub.op_stats_by_kind` — the measured runtime history Core already records for
-    each native operator (and that distributed workers ship back) — so a learned decision reuses
-    that feedback instead of maintaining a parallel write path. Best-effort: empty on any error."""
-    if hub is None:
-        return []
-    try:
-        rows = hub.op_stats_by_kind().get(family, [])
-    except Exception:  # pragma: no cover
-        return []
-    out: list[float] = []
-    for r in rows:
-        v = r.get(field)
-        if isinstance(v, (int, float)) and v == v:
-            out.append(float(v))
-    return out
 
 
 # --- Partition count (map/agg source fan-out) -------------------------------------------
@@ -164,164 +140,60 @@ def learned_partition_rows(hub: MetadataHub | None, source_id: str) -> int | Non
     return int(ema) if ema is not None and ema >= 1.0 else None
 
 
-# --- Per-task CPU share (compute weight) -------------------------------------------------
-def learned_cpu_weight_factor(hub: MetadataHub | None, family: str) -> float | None:
-    """A multiplier in ``[_CPU_FACTOR_LO, _CPU_FACTOR_HI]`` for a family's compute weight, or
-    `None` when the family has no measured CPU-utilization history yet.
+# --- CPU share of a UDF's map tasks (measured busy cores) --------------------------------
+def record_task_load(
+    hub: MetadataHub | None, key: str | None, tasks: Iterable[tuple[dict[str, Any], float]]
+) -> None:
+    """Fold how much of its planned CPU share a UDF's map stage kept busy into its EMA.
 
-    Reads the mean `cpu_utilization` Core recorded for the operator `family` (CPU-time / (wall x
-    threads), in [0, 1]) and returns ``clamp(mean_util / _CPU_TARGET_UTIL)``: a family measured
-    at the target busy fraction keeps its full weight (factor 1.0); one that used only a quarter
-    of its reserved cores (IO/GPU-bound) reserves a quarter as many next time (factor 0.25). The
-    unmeasured 0.0 sentinel is dropped so an older engine's blank signal never collapses the
-    reservation. Purely a packing decision — the rows a task processes are unchanged.
+    One observation a stage: the tasks' CPU over the core-seconds planned for them, so a long
+    task counts for more than a short one. Measured against the *planned* share rather than
+    the one reserved, and the planned share also fixes how many threads a task runs
+    (`map._map_launcher`). Both therefore stay put when the learned factor shrinks the
+    reservation, and the loop has no way to feed on its own output.
 
-    **A contended family is not a low-utilization family**, and this is the one place the
-    distinction has to be made. A family whose threads were repeatedly evicted from their
-    cores, or whose pages were being fetched back from disk, measures exactly as low as one
-    that never wanted the cores — and the response the reading above would give is the
-    opposite of the right one. Shrinking a contended family's reservation lets Ray pack more
-    of its tasks onto the cores they are already fighting over, which lowers utilization
-    further, which shrinks the reservation again: a loop that tightens itself with no step in
-    it that looks wrong. `oversubscribed` reads the preemption and major-fault history Core
-    already records and suppresses the learned factor, so the caller keeps its planned weight.
+    Teaches nothing when the reading would not be the UDF's own: when the tasks were fighting
+    over the machine (`oversubscribed`), where a low figure means too little CPU rather than
+    too much, and when a task left child processes running on a machine that does not say what
+    they used.
 
-    Deliberately suppression rather than a *raise*: reserving more than planned under
-    contention would relieve it, but it also over-provisions a whole cluster off a signal
-    measured per operator family, and the loop this closes is the amplifying one."""
-    samples = [u for u in _family_samples(hub, family, "cpu_utilization") if u > 0.0]
-    if len(samples) < _MIN_SAMPLES:
-        return None
-    if _family_oversubscribed(hub, family):
-        return None
-    mean_util = sum(samples) / len(samples)
-    return max(_CPU_FACTOR_LO, min(_CPU_FACTOR_HI, mean_util / _CPU_TARGET_UTIL))
-
-
-def _family_oversubscribed(hub: MetadataHub | None, family: str) -> bool:
-    """Whether this family's measured history shows it competing for the machine.
-
-    Best-effort: any failure reads as "no evidence", which keeps the caller's prior behavior.
+    Args:
+        hub: The store to fold into.
+        key: The pipeline's UDFs (`map._udf_key`), or `None` when they have no stable name.
+        tasks: Each finished task's cost document (`task_cost.MeasuredTask`) and planned cores.
     """
-    if hub is None:
-        return False
-    try:
-        return oversubscribed(hub.op_stats_by_kind().get(family, []))
-    except Exception as exc:  # a learned read must never break a query
-        note_suppressed("dist", "read family contention", exc)
-        return False
+    if hub is None or key is None:
+        return
+    cpu_ns, planned_ns, rows = 0.0, 0.0, []
+    for document, cores in tasks:
+        query, load = document.get("query") or {}, document.get("task") or {}
+        wall = float(query.get("wall_ns") or 0)
+        if load.get("child_processes"):
+            return
+        if wall <= 0.0 or cores <= 0.0:
+            continue
+        cpu_ns += float(query.get("cpu_ns") or 0)
+        planned_ns += wall * cores
+        rows.append({**load, "t_op_ms": wall / 1e6, "threads": max(1, round(cores))})
+    if planned_ns > 0.0 and cpu_ns > 0.0 and not oversubscribed(rows):
+        _ema(hub, scoped(_NS_TASK_LOAD), key, cpu_ns / planned_ns)
 
 
-# --- Shuffle fan-out (reducer count) -----------------------------------------------------
-# The operator families whose distributed form is an all-to-all shuffle exchange.
-_SHUFFLE_FAMILIES = ("aggregate", "hash_join", "sort", "window")
+def learned_cpu_weight_factor(hub: MetadataHub | None, key: str | None) -> float | None:
+    """The share of its planned cores a UDF's map tasks need reserving, or `None` when cold.
 
+    ``clamp(busy / _CPU_TARGET_UTIL)`` over what `record_task_load` measured: a UDF that kept
+    its planned cores at the target busy fraction keeps the whole reservation (1.0), and one
+    that waits on a network or a device reserves only what it uses, never under
+    `_CPU_FACTOR_LO`. Purely a packing decision: the rows a task holds, and the threads it
+    runs them on, are the same.
 
-def learned_shuffle_fanout(hub: MetadataHub | None, family: str | None, workers: int) -> int | None:
-    """A learned reducer count for a shuffle exchange, or `None` when not yet learnable.
-
-    From the mean measured *input* rows Core recorded for the shuffle's operator `family`
-    (`aggregate` / `hash_join` / ...) — or, when `family` is `None`, pooled across every shuffle
-    family so the shared `shuffle_partitions` helper can consult it without the caller naming a
-    family: ``ceil(mean_rows / target_rows_per_task)`` clamped to ``[1, workers]``. A shuffle
-    whose measured volume needs fewer than `workers` reducers to keep each reducer's state in
-    memory fans out to only that many (fewer, fuller buckets — less ``mappers x reducers`` stream
-    overhead); a large shuffle keeps the full worker fan-out. Any reducer count is result-correct
-    under the mergeable algebra, so this only shapes the exchange."""
-    families = (family,) if family is not None else _SHUFFLE_FAMILIES
-    rows: list[float] = []
-    for fam in families:
-        rows.extend(r for r in _family_samples(hub, fam, "n_input") if r > 0.0)
-    if len(rows) < _MIN_SAMPLES:
+    Keyed per UDF, never per operator family. Averaged over a family, a downloader and a
+    tokenizer would each be reserved cores for the other's work."""
+    busy = _read_ema(hub, scoped(_NS_TASK_LOAD), key) if key is not None else None
+    if busy is None:
         return None
-    target = max(1, active_config().optimizer.target_rows_per_task)
-    want = math.ceil(_sizing_quantile(rows) / target)
-    return max(1, min(int(workers), want))
-
-
-# Which point of a family's measured input-volume history to size the exchange from. The
-# errors here are not symmetric, which is what picks the statistic:
-#
-#   * This count only ever *reduces* the fan-out (it is clamped to `[1, workers]`), so an
-#     under-estimate gives each reducer more state than it can hold and spills, while an
-#     over-estimate is capped at the worker count the query would have used anyway.
-#   * A family's history is routinely multi-modal — the same aggregate runs over a day and
-#     over a year — and a mean sits between the modes, describing neither.
-#
-# So the sizing point is a high quantile: fan out for the larger runs the family actually
-# sees. The `1 - 1/n` guard keeps a short history from picking anything but its maximum,
-# which is the conservative reading when there is little to go on.
-_SIZING_QUANTILE = 0.9
-
-
-def _sizing_quantile(values: list[float]) -> float:
-    """The `_SIZING_QUANTILE` point of `values` by nearest-rank; `0.0` when empty.
-
-    Nearest-rank rather than an interpolating quantile so the result is always a volume the
-    family was actually measured at, never a number between two modes that no run produced.
-    """
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    rank = math.ceil(_SIZING_QUANTILE * len(ordered))
-    return ordered[min(len(ordered), max(1, rank)) - 1]
-
-
-# --- Inference actor-pool size (measured reuse) ------------------------------------------
-def record_actor_pool_reuse(hub: MetadataHub | None, pipeline_sig: str, partitions: int) -> None:
-    """Fold the number of partitions an inference pool actually served into its EMA.
-
-    A pool sized to the worker/partition count but fed far fewer partitions per run wasted actor
-    builds (each a full model load); learning the real served count right-sizes the pool next run
-    so a small recurring inference job stops over-provisioning GPU actors."""
-    if hub is not None and partitions > 0:
-        _ema(hub, _NS_POOL, pipeline_sig, float(partitions))
-
-
-def learned_actor_pool_size(hub: MetadataHub | None, pipeline_sig: str, default: int) -> int | None:
-    """A learned actor-pool size for a pipeline signature, or `None` when not yet learnable.
-
-    The measured served-partition count clamped to ``[1, default]`` — never above what the caller
-    already resolved (autoscaling still grows within the run), only trimming a pool consistently
-    fed fewer partitions than it had actors. Pool size is pure parallelism; the partitions and
-    their rows are unchanged, so the result is identical."""
-    served = _read_ema(hub, _NS_POOL, pipeline_sig)
-    if served is None:
-        return None
-    return max(1, min(int(default), round(served)))
-
-
-# --- Straggler speculation threshold (task-time variance) --------------------------------
-def learned_straggler_factor(hub: MetadataHub | None, family: str) -> float | None:
-    """A learned straggler-speculation factor for an operator family, or `None` when not yet
-    learnable.
-
-    From the coefficient of variation (``stddev / mean``) of the wall times Core recorded for the
-    family: a family whose operators finish uniformly (low CV) gets a *higher* factor (don't waste
-    backups on a tight distribution), while a heavy-tailed family (high CV — real stragglers) gets
-    a lower factor so a backup fires sooner. Clamped to a band around the config default.
-    Speculation only duplicates a slow task and keeps whichever copy finishes first, so the result
-    is unchanged regardless of the factor."""
-    times = [t for t in _family_samples(hub, family, "t_op_ms") if t > 0.0]
-    if len(times) < _MIN_SAMPLES:
-        return None
-    mean = sum(times) / len(times)
-    if mean <= 0.0:
-        return None
-    variance = sum((t - mean) ** 2 for t in times) / len(times)
-    cv = (variance**0.5) / mean
-    default = float(active_config().distributed.speculation_straggler_factor)
-    # `default x (2 - cv)`, bounded by the band below. A uniform family (cv ~ 0) doubles its
-    # bar and effectively opts out; a family at cv = 1 sits exactly on the configured
-    # default; a heavier tail than that drops below it, which is the half this used to make
-    # unreachable. The expression was `1 + max(0, 1 - cv)`, whose inner floor pinned every
-    # family with cv >= 1 at exactly the default — so the *only* families the loop could act
-    # on were the ones that never straggle, and the `0.75 x default` lower bound guarded a
-    # region nothing could enter. Every docstring describing this loop (here, `_faults`, and
-    # `speculation_straggler_factor` in config) states the opposite behaviour, which is the
-    # one restored here.
-    factor = default * (2.0 - cv)
-    return max(default * 0.75, min(default * 2.0, factor))
+    return max(_CPU_FACTOR_LO, min(_CPU_FACTOR_HI, busy / _CPU_TARGET_UTIL))
 
 
 # --- Aggregate reducer count (learned output cardinality) --------------------------------
@@ -575,8 +447,7 @@ def row_shuffle_reducer_count(
     `aggregate_reducer_count` sizes the one exchange whose shuffled volume is *smaller* than
     its input: an aggregate exchanges partial state, so its reduce is sized by the group
     count. Every other shuffle exchanges the rows themselves, and until now every one of them
-    took `shuffle_partitions(workers)` — a count that consults only *learned* history and, on
-    a cold store, is exactly one bucket per worker.
+    took `shuffle_partitions(workers)`, which is exactly one bucket per worker.
 
     One bucket per worker is the wrong shape at scale for a reason that has nothing to do
     with parallelism. A bucket is the unit a reducer holds at once: a join builds its hash

@@ -16,7 +16,10 @@
 
 use arrow::array::{ArrayRef, Int64Array};
 use arrow::record_batch::RecordBatch;
-use bc_interp::{execute_metered, execute_streaming_metered, execute_streaming_parallel_metered};
+use bc_interp::{
+    execute_metered, execute_streaming_metered, execute_streaming_parallel_metered,
+    execute_units_metered, ExecOptions, InterpError, UnitSource,
+};
 use bc_ir::RelOp;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -247,4 +250,158 @@ fn a_computed_aggregate_reports_the_jit_and_a_bare_one_does_not() {
     let (_, m) = execute_streaming_metered(&bare, &[facts()], 0).unwrap();
     let agg = m.ops.iter().find(|o| o.kind == "aggregate").unwrap();
     assert_eq!(agg.backend, "interp");
+}
+
+fn join(kind: &str) -> String {
+    format!(
+        r#"{{"op":"hash_join","left":{SCAN},"right":{{"op":"scan","source_id":1}},
+            "left_keys":["k"],"right_keys":["k"],"join_type":"{kind}",
+            "output":[{{"side":"left","name":"v","alias":"v"}},
+                      {{"side":"right","name":"d","alias":"d"}}],
+            "strategy":"hash"}}"#
+    )
+}
+
+/// The operators of `json` on the sequential and the sharded streaming executor.
+fn streamed(json: &str, sources: &[Vec<RecordBatch>]) -> [Vec<bc_interp::OpMetric>; 2] {
+    let p = plan(json);
+    [
+        execute_streaming_metered(&p, sources, 0).unwrap().1.ops,
+        execute_streaming_parallel_metered(&p, sources, 4, 0, None)
+            .unwrap()
+            .1
+            .ops,
+    ]
+}
+
+fn op<'a>(ops: &'a [bc_interp::OpMetric], kind: &str) -> &'a bc_interp::OpMetric {
+    ops.iter()
+        .find(|o| o.kind == kind)
+        .unwrap_or_else(|| panic!("no {kind} was reported"))
+}
+
+/// The hashed side stays resident for the whole probe. Reporting only the largest output morsel
+/// put a 21.6 MB build side down as 1.3 MB, and Carbonite reserves from this number.
+#[test]
+fn a_streamed_joins_peak_includes_its_build_side() {
+    // `facts` on both sides, probed by the hundred rows of `dim`.
+    let build_bytes: usize = facts().iter().map(|b| b.get_array_memory_size()).sum();
+    let json = format!(
+        r#"{{"op":"hash_join","left":{SCAN},"right":{{"op":"scan","source_id":1}},
+            "left_keys":["k"],"right_keys":["k"],"join_type":"inner",
+            "output":[{{"side":"left","name":"d","alias":"d"}},
+                      {{"side":"right","name":"v","alias":"v"}}],
+            "strategy":"hash"}}"#
+    );
+    for ops in streamed(&json, &[dim(), facts()]) {
+        let j = op(&ops, "hash_join");
+        assert_eq!(j.rows_build, N as u64);
+        assert!(
+            j.peak_bytes >= build_bytes as u64,
+            "peak {} does not cover a {build_bytes} byte build side",
+            j.peak_bytes
+        );
+    }
+}
+
+/// A join the per-morsel probe cannot serve is joined once over its materialized probe side. It
+/// used to report nothing, so no such join ever taught a cardinality on this executor.
+#[test]
+fn a_join_without_a_per_morsel_probe_is_reported() {
+    for kind in ["right", "full"] {
+        for ops in streamed(&join(kind), &[facts(), dim()]) {
+            op(&ops, "hash_join");
+        }
+        assert_metrics_agree(&join(kind), &[facts(), dim()]);
+    }
+}
+
+/// `cpu_ns` is an operator's own work. An aggregate drives the pipeline beneath it, so its clock
+/// covers a costly filter that is not its work, and cost calibration charged it for one.
+#[test]
+fn a_breakers_cpu_leaves_out_the_pipeline_it_drains() {
+    let term = r#"{"e":"binary","op":"gt","left":{"e":"binary","op":"mul",
+        "left":{"e":"col","name":"v"},"right":{"e":"col","name":"k"}},
+        "right":{"e":"lit","value":{"int":-1}}}"#;
+    let costly = (0..40).fold(term.to_string(), |acc, _| {
+        format!(r#"{{"e":"binary","op":"and","left":{acc},"right":{term}}}"#)
+    });
+    let json = format!(
+        r#"{{"op":"aggregate","input":{{"op":"filter","input":{SCAN},"predicate":{costly}}},
+            "group_keys":[],"aggregates":[{{"func":"count_star","alias":"n"}}]}}"#
+    );
+    for ops in streamed(&json, &[facts()]) {
+        let (agg, filter) = (op(&ops, "aggregate"), op(&ops, "filter"));
+        assert!(
+            agg.cpu_ns * 8 < filter.cpu_ns,
+            "aggregate {} ns against a filter of {} ns",
+            agg.cpu_ns,
+            filter.cpu_ns
+        );
+    }
+}
+
+/// A breaker too small for a system call is timed by its own thread's clock instead, and must
+/// not read as unmeasured: cost calibration leaves out a row whose `cpu_ns` is 0.
+#[test]
+fn a_small_breaker_still_reports_its_cpu() {
+    let json = format!(
+        r#"{{"op":"aggregate","input":{SCAN},
+            "group_keys":[{{"expr":{{"e":"col","name":"k"}},"alias":"k"}}],
+            "aggregates":[{{"func":"count_star","alias":"n"}}]}}"#
+    );
+    let small = vec![facts()[0].slice(0, 100)];
+    for ops in streamed(&json, &[small]) {
+        let agg = op(&ops, "aggregate");
+        assert_eq!(agg.rows_in, 100);
+        assert!(agg.cpu_ns > 0, "a breaker that ran reported no CPU");
+        assert!(agg.cpu_ns <= agg.elapsed_ns * u64::from(agg.threads));
+    }
+}
+
+/// A relation whose units take a while to arrive, as they do from an object store.
+struct Slow(Vec<RecordBatch>);
+
+const FETCH: std::time::Duration = std::time::Duration::from_millis(20);
+
+impl UnitSource for Slow {
+    fn units(&self) -> usize {
+        self.0.len()
+    }
+
+    fn read(&self, unit: usize) -> Result<Vec<RecordBatch>, InterpError> {
+        std::thread::sleep(FETCH);
+        Ok(vec![self.0[unit].clone()])
+    }
+}
+
+/// Waiting for storage is not work. Counted as the scan's CPU, it used up every nanosecond the
+/// execution had burned, and the aggregate above it read as unmeasured.
+#[test]
+fn a_scans_wait_on_storage_is_not_its_cpu() {
+    let json = format!(
+        r#"{{"op":"aggregate","input":{SCAN},
+            "group_keys":[{{"expr":{{"e":"col","name":"v"}},"alias":"v"}}],
+            "aggregates":[{{"func":"count_star","alias":"n"}}]}}"#
+    );
+    let whole = &facts()[0];
+    let step = whole.num_rows() / 8;
+    let slow = Slow((0..8).map(|i| whole.slice(i * step, step)).collect());
+    let empty = vec![vec![whole.slice(0, 0)]];
+    let opts = ExecOptions::default();
+    let (out, metrics) =
+        execute_units_metered(&plan(&json), &empty, 0, &slow, 4, 0, &opts).unwrap();
+    assert_eq!(
+        out.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        N as usize
+    );
+    let (scan, agg) = (op(&metrics.ops, "scan"), op(&metrics.ops, "aggregate"));
+    let waited = 8 * FETCH.as_nanos() as u64;
+    assert!(scan.elapsed_ns >= waited, "the wait is still elapsed time");
+    assert!(
+        scan.cpu_ns < waited / 4,
+        "a scan that slept read {} ns of CPU",
+        scan.cpu_ns
+    );
+    assert!(agg.cpu_ns > 0, "the aggregate read as unmeasured");
 }

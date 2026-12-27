@@ -8,9 +8,8 @@ recovery smaller than a whole node's share of the input.
 
 Split from `scaling`, which measures the *cluster*: how many nodes there are, how many cores
 they have, and how much of that a query may use. The partition counts are a different
-question — they are about the shuffle's own shape, and are answered from the operator's
-measured history rather than from the topology. Keeping the two apart is also what keeps
-`scaling` inside the module size limit.
+question — they are about the shuffle's own shape rather than the topology. Keeping the two
+apart is also what keeps `scaling` inside the module size limit.
 
 The public import path is unchanged; `batcher.dist.executors.ray_runtime` re-exports this as
 it always did.
@@ -104,9 +103,10 @@ def shuffle_partitions(workers: int) -> int:
     """The number of shuffle partitions (reducers / hash buckets) for an all-to-all
     exchange over `workers` mappers.
 
-    One bucket per worker, raised toward `workers x
-    distributed.shuffle_partition_multiplier` when the shuffle's measured volume needs more,
-    and capped by `distributed.max_shuffle_partitions`.
+    One bucket per worker, capped by `distributed.max_shuffle_partitions`. This is the
+    starting count: a caller that knows its plan passes it to
+    `adaptive_sizing.aggregate_reducer_count` or `row_shuffle_reducer_count`, which size the
+    exchange from this query's own measured or estimated rows.
 
     **The worker count is a floor, not a target.** Reducers are not only how the reduce
     bounds its per-bucket memory, they *are* its parallelism: a bucket is reduced by exactly
@@ -116,7 +116,7 @@ def shuffle_partitions(workers: int) -> int:
     to stay inside the memory target, so on an 8-worker cluster **six workers sat out the
     reduce**. Measured on a 9-node cluster: the reduce took 4.63 s of a 6.05 s query, and it
     got *slower* as workers were added (0.65 s at 2 workers, 1.05 s at 4, 4.47 s at 8) while
-    the map barrier scaled normally. The learned volume may therefore only raise the count.
+    the map barrier scaled normally.
 
     Above the floor, more buckets lower each reducer's memory and make the work units finer.
     They do **not** fix skew, which is the usual reason given for the Spark-style
@@ -124,34 +124,29 @@ def shuffle_partitions(workers: int) -> int:
     below, so a single dominant key stays on one reducer however fine the hash. Measured on
     12.5M rows with 40% on one key, max/mean bucket load goes from 3.8 at 8 buckets to 51.8
     at 128 — the hot bucket is the same size, only the mean shrinks. Splitting one key
-    across reducers is `dist/skew.py`'s salting, not this. The multiplier bounds how far the
-    count goes, because an exchange opens `mappers x reducers` streams — already O(nodes^2)
+    across reducers is `dist/skew.py`'s salting, not this. The cap bounds how far the count
+    goes, because an exchange opens `mappers x reducers` streams — already O(nodes^2)
     at one reducer per worker, which is what the cap exists to bound at 10k+ nodes — and
     past a few thousand buckets the extra Flight fetches buy no parallelism at all.
 
-    A cold store (no measured history) stays at one bucket per worker: full parallelism at
-    the smallest stream count, and no guess. Any reducer count is result-correct under the
-    mergeable algebra, so this only affects scaling. Always at least 1; the cap is disabled
-    when the config value is 0.
+    The count used to be raised here from the row counts of every shuffle the process had
+    recorded. Those were other queries' rows, and each worker's share of them: one 320M-row
+    history asked for 80 reducers when one node recorded it and 10 when eight did. Any reducer
+    count is result-correct under the mergeable algebra, so this only affects scaling. Always
+    at least 1; the cap is disabled when the config value is 0.
     """
     cfg = active_config().distributed
     workers = max(1, workers)
-    ceiling = max(workers, workers * max(1, cfg.shuffle_partition_multiplier))
-    # `_learned_shuffle_fanout` answers "how many buckets does the measured volume need",
-    # clamped to `[1, ceiling]`, or None with nothing measured. Take it only where it asks
-    # for MORE than one bucket per worker; below that the floor wins.
-    learned = _learned_shuffle_fanout(ceiling)
-    n = min(ceiling, max(workers, learned if learned is not None else workers))
     cap = cfg.max_shuffle_partitions
-    return n if cap <= 0 else max(1, min(n, cap))
+    return workers if cap <= 0 else min(workers, cap)
 
 
 def buckets_for_envelope(hint: int, source) -> int:
     """Raise `hint` until one *ordered* bucket is expected to fit the memory envelope.
 
-    `shuffle_partitions` sizes the reduce for parallelism -- one bucket per worker, raised
-    only by a **learned** shuffle volume -- which is right for a hash exchange, where a
-    reducer that finds its bucket too big still has grace re-partitioning underneath it. The
+    `shuffle_partitions` sizes the reduce for parallelism -- one bucket per worker -- which is
+    right for a hash exchange, where a reducer that finds its bucket too big still has grace
+    re-partitioning underneath it. The
     ordered global window has none: there is one partition, the kernel refuses an oversized
     bucket outright (`MemoryBudgetExceededError: window without PARTITION BY cannot spill`),
     and on a cold store the count was exactly `workers` whatever the input weighed. The
@@ -387,21 +382,3 @@ def _fleet_is_uniform(workers: int) -> bool:
         return False
     caps = env.worker_cpus
     return not caps or (len(caps) == workers and max(caps) == min(caps))
-
-
-def _learned_shuffle_fanout(ceiling: int) -> int | None:
-    """The learned reducer count for a shuffle, in `[1, ceiling]`, or `None` if unmeasured.
-
-    Best-effort read of the process-wide MetadataHub's measured shuffle-family input volume;
-    any failure (no hub, cold store) returns `None`, which the caller reads as "no evidence"
-    rather than as a count. Returning `ceiling` instead — the previous shape — made a cold
-    store indistinguishable from one that had measured a shuffle needing the full ceiling,
-    so the caller could not tell a guess from a measurement."""
-    try:
-        from batcher.core import default_hub
-        from batcher.dist.adaptive_sizing import learned_shuffle_fanout
-
-        return learned_shuffle_fanout(default_hub(), None, ceiling)
-    except Exception as exc:  # pragma: no cover - learning is best-effort
-        note_suppressed("dist", "read learned shuffle fan-out", exc)
-        return None

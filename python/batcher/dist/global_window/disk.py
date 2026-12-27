@@ -22,6 +22,7 @@ import json
 
 import pyarrow as pa
 
+from batcher.dist.adaptive_sizing import row_shuffle_reducer_count
 from batcher.dist.executors import sort as _sort
 from batcher.dist.executors.partition_io import (
     _apply_above,
@@ -77,7 +78,10 @@ def execute_global_window_disk(
     win_ir = unary_task_ir(window)
     helpers = inject_window_helpers(window, win_ir)
     win_json = json.dumps(win_ir)
-    n_buckets = buckets_for_envelope(shuffle_partitions(workers), sources[sid])
+    n_buckets = buckets_for_envelope(
+        row_shuffle_reducer_count(map_plan, shuffle_partitions(workers), sources, sid),
+        sources[sid],
+    )
 
     work_dir = distributed_work_dir("batcher_dglobalwin_")
     try:

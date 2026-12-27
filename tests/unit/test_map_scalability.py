@@ -16,6 +16,8 @@ and scheduling never changes a result:
 
 from __future__ import annotations
 
+import contextlib
+import math
 import threading
 from unittest.mock import patch
 
@@ -75,7 +77,7 @@ def _partitions(source, plan) -> int:
         return mapmod._adaptive_partition_count(source, plan, fallback=8)
 
 
-def _shares(partitions, plan, learned: float) -> list[float]:
+def _shares(partitions, plan) -> list[float]:
     """Per-task CPU shares against a *pinned* fleet.
 
     `_adaptive_task_cpus` reads the live cluster twice (its fleet fill and its per-node
@@ -88,7 +90,6 @@ def _shares(partitions, plan, learned: float) -> list[float]:
     with (
         patch.object(mapmod, "_cluster_cores", lambda: _CORES),
         patch.object(mapmod, "_placeable_node_cores", lambda: _NODE_CORES),
-        patch.object(mapmod, "_learned_weight_factor", lambda *a, **k: learned),
     ):
         return mapmod._adaptive_task_cpus(partitions, plan)
 
@@ -152,41 +153,84 @@ def test_a_udf_does_widen_the_cpu_it_reserves() -> None:
     """The other half: the weight has to land somewhere, and this is where."""
     partitions = [{"splits": [_Split(2_000_000)], "projection": None, "predicate": None}]
 
-    assert _shares(partitions, _map_plan(), 1.0)[0] > _shares(partitions, _scan(), 1.0)[0]
+    assert _shares(partitions, _map_plan())[0] > _shares(partitions, _scan())[0]
 
 
-def test_the_learned_packing_factor_does_not_shrink_cluster_parallelism() -> None:
-    """`learned_cpu_weight_factor` reserves fewer *cores per task*; it must not run fewer
-    tasks.
+class _Submitted:
+    """`_map_udf_task`, recording what each submission reserved and how wide it runs."""
 
-    Its own contract is "purely a packing decision — the rows a task processes are
-    unchanged", and folding it into the partition count made that false. At its floor (0.25)
-    it cancelled `_MAP_COMPUTE_WEIGHT` outright, so a map that had measured IO-bound ran a
-    quarter of the tasks next time — which idles most of the cluster and makes the tasks
-    *more* IO-bound, lowering the factor again.
+    def __init__(self) -> None:
+        self.reserved: list[float] = []
+        self.threads: list[int] = []
+
+    def options(self, *, num_cpus, **_options):
+        self.reserved.append(num_cpus)
+        return self
+
+    def remote(self, _plan, _partition, workers, *_args):
+        self.threads.append(workers)
+
+
+def _submit(learned: float, cap: float = math.inf) -> _Submitted:
+    """Launch eight 2M-row UDF tasks, planned at four cores each, on a 32-core fleet.
+
+    `cap` is the largest reservation that fits beside a shuffle fleet.
     """
+    partitions = [{"splits": [_Split(2_000_000)], "projection": None, "predicate": None}] * 8
+    plan, tasks = _map_plan(), _Submitted()
+    with (
+        patch.object(mapmod, "_cluster_cores", lambda: 32.0),
+        patch.object(mapmod, "_placeable_node_cores", lambda: _NODE_CORES),
+        patch.object(mapmod, "_learned_weight_factor", lambda *a: learned),
+        patch.object(mapmod, "_placeable_scheduling", lambda _cpus: contextlib.nullcontext({})),
+        patch.object(
+            mapmod, "_shared_beside_a_fleet", lambda shares: [min(s, cap) for s in shares]
+        ),
+        patch.object(mapmod, "_map_scheduling_options", lambda *a: {}),
+        patch.object(mapmod, "_shared_arg", lambda plan: plan),
+        patch.object(mapmod, "_map_udf_task", tasks),
+        mapmod._map_launcher(plan, plan, partitions, {}, None) as (launch, smallest),
+    ):
+        for idx in range(len(partitions)):
+            launch(idx)
+    assert smallest == min(tasks.reserved)
+    return tasks
+
+
+def test_an_idle_udf_reserves_fewer_cores_and_keeps_its_threads() -> None:
+    """The learned factor is about packing, so it may move nothing but the reservation.
+
+    A stage waiting on a network needs its threads and not their cores. When the factor cut
+    the threads too, a UDF busy a quarter of the time ran on a quarter of them, measured a
+    quarter of that, and walked itself down to the floor; one that only ever used a single
+    core read as fully busy once it had been shrunk, and went back up.
+    """
+    cold, learned = _submit(1.0), _submit(0.25)
+
+    assert cold.reserved == [4.0] * 8
+    assert learned.reserved == [1.0] * 8
+    assert learned.threads == cold.threads == [4] * 8
+
+
+def test_beside_a_fleet_it_is_the_reserved_cores_that_must_fit() -> None:
+    """An idle UDF's reservation already fits, so its threads are not cut to make room."""
+    busy, idle = _submit(1.0, cap=2.0), _submit(0.25, cap=2.0)
+
+    assert (busy.reserved, busy.threads) == ([2.0] * 8, [2] * 8)
+    assert (idle.reserved, idle.threads) == ([1.0] * 8, [4] * 8)
+
+
+def test_a_udf_s_measured_cpu_use_does_not_change_how_many_tasks_run() -> None:
+    """Fewer tasks for a UDF that waits would idle the cluster, and make it look idler still."""
     src = _Source(rows=64_000_000, byte_size=1_400_000_000, n_splits=256)
     plan = _map_plan()
 
     with patch.object(mapmod, "_learned_weight_factor", lambda *a, **k: 1.0):
         unmeasured = _partitions(src, plan)
     with patch.object(mapmod, "_learned_weight_factor", lambda *a, **k: 0.25):
-        measured_io_bound = _partitions(src, plan)
+        measured_idle = _partitions(src, plan)
 
-    assert measured_io_bound == unmeasured
-
-
-def test_the_learned_packing_factor_still_shrinks_the_per_task_cpu_reservation() -> None:
-    """The other half of the same contract: packing is exactly where it *should* apply."""
-    # Each partition is big enough that both reservations clear the `_MIN_TASK_CPU` floor,
-    # and there are enough of them that the stage's ask stays under the fleet. A *single*
-    # partition does not discriminate: `_filled_to_the_fleet` scales one task's want by
-    # `node_cores * 1 / want`, so on any fleet wider than a node both factors saturate at
-    # the node cap and the assertion compares a number with itself.
-    partitions = [{"splits": [_Split(2_000_000)], "projection": None, "predicate": None}] * 8
-    plan = _map_plan()
-
-    assert _shares(partitions, plan, 0.25)[0] < _shares(partitions, plan, 1.0)[0]
+    assert measured_idle == unmeasured
 
 
 def test_the_engine_config_is_built_once_per_distinct_cpu_share() -> None:
@@ -458,3 +502,78 @@ def test_tasks_run_together_on_the_cores_a_fleet_leaves(monkeypatch, fleet, free
         lambda: {str(i): {"CPU": cores} for i, cores in enumerate(free)},
     )
     assert mapmod._shared_beside_a_fleet(shares) == expected
+
+
+@pytest.mark.parametrize("cores", [1.0, 2.0, 3.0, 5.0, 7.0, 16.0])
+def test_a_learned_factor_never_costs_a_task_a_thread(monkeypatch, cores) -> None:
+    """Three cores became 2.9999999999999996, and two engine threads."""
+    monkeypatch.setattr("batcher.dist.fleet.held_placement_group", lambda: None)
+    for thousandth in range(250, 1001):
+        assert mapmod._planned_beside_a_fleet([cores], thousandth / 1000) == [cores]
+
+
+@pytest.mark.parametrize(
+    ("free", "actors", "fits"),
+    [([1.0], 1, True), ([1.0], 2, False), ([1.0, 1.0], 2, True), ([0.0, 8.0], 2, True)],
+)
+def test_a_pool_fits_beside_a_fleet_only_if_all_its_actors_do(monkeypatch, free, actors, fits):
+    """One free core read as room for a pool of two, which waited out two 30 s timeouts."""
+    from batcher.dist import fleet
+
+    monkeypatch.setattr(
+        "ray._private.state.available_resources_per_node",
+        lambda: {str(i): {"CPU": cores} for i, cores in enumerate(free)},
+    )
+    monkeypatch.setattr(fleet, "held_placement_group", lambda: object())
+    monkeypatch.setattr(fleet, "yield_session_fleet", lambda _cpus: False)
+    assert mapmod._fleet_in_the_way(mapmod._cores_to_find(1.0, actors)) is not fits
+
+
+class _AggTasks:
+    """`_map_agg_task` over a `_Submitted`, whose workers come after the aggregate's JSON."""
+
+    def __init__(self, tasks: _Submitted) -> None:
+        self._tasks = tasks
+
+    def options(self, **options):
+        self._tasks.options(**options)
+        return self
+
+    def remote(self, plan, partition, _keys, _aggs, workers, *args):
+        self._tasks.remote(plan, partition, workers, *args)
+
+
+def test_a_udf_under_an_aggregate_reserves_what_it_was_measured_to_use(monkeypatch) -> None:
+    """Only a plain collect did, so the same UDF held every core it left idle under a sum."""
+    from batcher.dist import adaptive_sizing
+
+    ds = bt.from_pydict({"a": [1.0]}).map_batches(lambda b: b, output_columns=["a"])
+    agg = ds.agg(s=bt.col("a").sum())._plan
+    while not hasattr(agg, "aggregates"):
+        agg = agg.input
+    tasks, recorded = _Submitted(), []
+    for name, stand_in in {
+        "_ensure_ray": lambda workers: None,
+        "_agg_actor_pool": lambda plan0, workers: None,
+        "_fleet_in_the_way": lambda cpus: False,
+        "release_foreign_agg_pools": lambda *a: None,
+        "partition_descriptors": lambda *a, **k: [{}] * 2,
+        "_adaptive_task_cpus": lambda parts, plan: [4.0] * len(parts),
+        "_learned_weight_factor": lambda *a: 0.25,
+        "_placeable_scheduling": lambda cpus: contextlib.nullcontext({}),
+        "_shared_beside_a_fleet": lambda shares: shares,
+        "_map_scheduling_options": lambda *a: {},
+        "_shared_arg": lambda plan: plan,
+        "_map_agg_task": _AggTasks(tasks),
+        "_finish_map_aggregate": lambda *a: "result",
+        "_gather_with_pool_recovery": lambda _gather, _actor, task, *_: [task(0), task(1)],
+        "_udf_key": lambda plan: "udf",
+    }.items():
+        monkeypatch.setattr(mapmod, name, stand_in)
+    monkeypatch.setattr(
+        adaptive_sizing, "record_task_load", lambda hub, key, costs: recorded.append(key)
+    )
+    assert mapmod._distributed_map_aggregate(None, agg, ds._sources, 2) == "result"
+    assert tasks.reserved == [1.0, 1.0]
+    assert tasks.threads == [4, 4]
+    assert recorded == ["udf"]

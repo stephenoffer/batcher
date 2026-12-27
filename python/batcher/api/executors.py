@@ -26,6 +26,7 @@ from batcher._internal.logging import note_suppressed
 from batcher._internal.registry import Registry
 from batcher.api._join_helpers import _empty_result_schema
 from batcher.api.orchestration import run_relational
+from batcher.api.orchestration.sizing import run_scope
 from batcher.api.terminal._metadata import collect_source_metadata
 from batcher.core import ExecutionContext, Executor
 from batcher.io.source import Source
@@ -51,40 +52,8 @@ class DistributedExecutor:
         from batcher.core.udf import has_map_batches
 
         if has_map_batches(plan):
-            from batcher import dist
-            from batcher.api.dataset._udf.cluster import (
-                require_placeable_accelerators,
-                unpicklable_udf_error,
-            )
-
-            # A device request no node can meet would wait forever; refuse it up front.
-            require_placeable_accelerators(plan)
-            # map/inference pipeline: Kyber doesn't size it relationally, so build a
-            # GPU-aware envelope straight from the plan's `map_batches` resource tags,
-            # adapted by any GPU utilization measured on a previous run.
-            envelope = _map_scheduling_envelope(plan, ctx.num_workers, ctx.hub)
-            documents: list[dict] | None = None if ctx.profile is None else []
-            try:
-                table = dist.execute_distributed(
-                    plan,
-                    sources,
-                    ctx.num_workers,
-                    transport=ctx.transport,
-                    envelope=envelope,
-                    hub=ctx.hub,
-                    metrics_out=documents,
-                )
-            except TypeError as exc:
-                clearer = unpicklable_udf_error(plan, exc)
-                if clearer is None:
-                    raise
-                raise clearer from None
-            if ctx.profile is not None:
-                for document in documents or ():
-                    ctx.profile.record_usage(document.get("query"))
-            collect_source_metadata(ctx.hub, sources, plan)
-            record_udf_cardinality(ctx.hub, plan, table.num_rows)
-            return table
+            with run_scope(True, ctx.num_workers):
+                return _run_udf(plan, sources, ctx)
 
         # Relational distributed result — deterministic and identical to single-node,
         # so it shares the same result cache (`Dataset.cache()`). A repeated subplan is run
@@ -96,7 +65,46 @@ class DistributedExecutor:
             run_plan, run_sources = reuse_common_subplans(plan, sources, ctx, distributed=True)
             return run_relational(run_plan, run_sources, ctx, distributed=True)[0]
 
-        return _cached_or_run(plan, sources, ctx, run)
+        with run_scope(True, ctx.num_workers):
+            return _cached_or_run(plan, sources, ctx, run)
+
+
+def _run_udf(plan: LogicalPlan, sources: list[Source], ctx: ExecutionContext) -> pa.Table:
+    """Run a `map_batches` pipeline across the cluster and record what it measured."""
+    from batcher import dist
+    from batcher.api.dataset._udf.cluster import (
+        require_placeable_accelerators,
+        unpicklable_udf_error,
+    )
+
+    # A device request no node can meet would wait forever; refuse it up front.
+    require_placeable_accelerators(plan)
+    # map/inference pipeline: Kyber doesn't size it relationally, so build a
+    # GPU-aware envelope straight from the plan's `map_batches` resource tags,
+    # adapted by any GPU utilization measured on a previous run.
+    envelope = _map_scheduling_envelope(plan, ctx.num_workers, ctx.hub)
+    documents: list[dict] | None = None if ctx.profile is None else []
+    try:
+        table = dist.execute_distributed(
+            plan,
+            sources,
+            ctx.num_workers,
+            transport=ctx.transport,
+            envelope=envelope,
+            hub=ctx.hub,
+            metrics_out=documents,
+        )
+    except TypeError as exc:
+        clearer = unpicklable_udf_error(plan, exc)
+        if clearer is None:
+            raise
+        raise clearer from None
+    if ctx.profile is not None:
+        for document in documents or ():
+            ctx.profile.record_usage(document.get("query"))
+    collect_source_metadata(ctx.hub, sources, plan)
+    record_udf_cardinality(ctx.hub, plan, table.num_rows)
+    return table
 
 
 class UdfExecutor:

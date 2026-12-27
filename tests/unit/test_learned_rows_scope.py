@@ -128,14 +128,12 @@ def test_a_real_cardinality_shift_still_invalidates():
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "KNOWN DEFECT, deliberately not fixed here — see BENCHMARK_RESULTS.md, 'the "
-        "cardinality loop is still writing to a key nothing reads, and the reason it cannot "
-        "be fixed is not the one on record'. Peeling the row-preserving wrappers so the count "
-        "lands on the aggregate is a one-line change and it REGRESSES TPC-DS: 0.956 -> 0.983 "
-        "geomean and 42.7 -> 40.3 wins, over three paired runs that agree in sign. The "
-        "per-query numbers the earlier note gave (q98 0.81 -> 3.09) do NOT reproduce; what "
-        "does is a consistent ~2.7% suite loss. Strict, so this fails loudly the moment "
-        "someone lands the peel."
+        "KNOWN DEFECT, deliberately not fixed here. Peeling the row-preserving wrappers so the "
+        "count lands on the aggregate is a small change, and it makes TPC-DS 10% slower when its "
+        "queries take turns. Two counts then share one entry in q47, which never settles, and "
+        "each move of it makes every query in the session reload what was learned. See "
+        "BENCHMARK_RESULTS.md, 'the cardinality loop is still writing to a key nothing reads'. "
+        "Strict, so this fails loudly the moment someone lands the peel."
     ),
 )
 def test_a_projections_measurement_is_filed_against_the_aggregate_beneath_it():

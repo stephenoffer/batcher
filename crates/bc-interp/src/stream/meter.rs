@@ -21,15 +21,20 @@
 //! `elapsed_ns` is the time spent *inside* an operator's own transform, summed over every morsel
 //! and every worker that ran it — which is the honest reading of "this operator's own work" in a
 //! pipelined model, where operators interleave and no wall-clock interval belongs to one alone.
+//! A breaker's `elapsed_ns` is the driving thread's wall clock instead, and covers whatever it
+//! pulled its input through. `cpu_ns` is the figure to compare operators by: see [`Clock`].
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::time::Instant;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use arrow::array::RecordBatch;
 use bc_ir::RelOp;
 
-use crate::metrics::{ExecMetrics, OpMetric};
+use super::parallel::MIN_ROWS_TO_SHARD;
+use crate::metrics::{execution_cpu_ns, ExecMetrics, OpMetric};
 
 /// One operator's running counters. Atomics because every rayon worker running a shard of the
 /// pipeline increments the *same* operator's counters.
@@ -39,7 +44,16 @@ struct Counters {
     rows_in: AtomicU64,
     rows_build: AtomicU64,
     rows_out: AtomicU64,
-    elapsed_ns: AtomicU64,
+    /// Time inside a pipeline operator's own transforms, summed over workers, and a join's
+    /// builds. Each ran on the thread that timed it, so it is both elapsed time and CPU; keeping
+    /// one counter for the two matters because every worker adds to it on every morsel.
+    busy_ns: AtomicU64,
+    /// A breaker's wall clock, and its CPU ([`Clock`]). A lazy scan's wait on storage is wall
+    /// too ([`Meter::waited`]).
+    wall_ns: AtomicU64,
+    cpu_ns: AtomicU64,
+    /// Bytes of a join's resident build side: the relation and the table over it.
+    build_bytes: AtomicU64,
     /// A high-water mark, not a sum: peak is the most this operator ever held at once.
     peak_bytes: AtomicU64,
     result_bytes: AtomicU64,
@@ -74,7 +88,10 @@ impl Default for Counters {
             rows_in: AtomicU64::new(0),
             rows_build: AtomicU64::new(0),
             rows_out: AtomicU64::new(0),
-            elapsed_ns: AtomicU64::new(0),
+            busy_ns: AtomicU64::new(0),
+            wall_ns: AtomicU64::new(0),
+            cpu_ns: AtomicU64::new(0),
+            build_bytes: AtomicU64::new(0),
             peak_bytes: AtomicU64::new(0),
             result_bytes: AtomicU64::new(0),
             // The identity for `fetch_min`: any real timestamp replaces it. `0` would make every
@@ -88,6 +105,82 @@ impl Default for Counters {
     }
 }
 
+thread_local! {
+    /// Time this thread has spent in operators, for a [`Clock`] around work on one thread. A
+    /// scan's wait on storage is part of it: that wall was not the breaker's own either.
+    static CREDITED_HERE: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Under this wall time, and under [`MIN_ROWS_TO_SHARD`] rows, a breaker ran on one thread.
+const ONE_THREAD: Duration = Duration::from_millis(1);
+
+/// Times one breaker, or one join's build: its wall clock, and the CPU that was its own.
+///
+/// A breaker drives the pipeline that feeds it, so its own CPU leaves out what the meter
+/// credited to other operators meanwhile. Timing breakers by one thread's clock and pipelines by
+/// the sum over workers made a filter look 9x dearer on 64 cores than the same filter on the
+/// materializing executor.
+///
+/// Work that stayed on this thread is timed by its clock: always inside a shard (`workers` 1),
+/// and for a breaker too small for a kernel to have spread. Any other is timed by the
+/// execution's CPU ([`Meter::unclaimed_cpu`]), because the driving thread's clock says nothing
+/// about what the pool did. That is a system call the kernel answers by adding up every thread;
+/// two for each breaker, however small, cost TPC-DS at scale 1 about 5% on 64 cores.
+pub(crate) struct Clock {
+    wall: Instant,
+    /// Wall time already spent on this breaker before `wall`.
+    before: Duration,
+    /// CPU credited by this thread, and by every thread, when the clock started.
+    credited_here: u64,
+    credited_ns: u64,
+    workers: u64,
+}
+
+impl Clock {
+    pub(crate) fn start(meter: Option<&Meter>, workers: usize) -> Self {
+        Self {
+            wall: Instant::now(),
+            before: Duration::ZERO,
+            credited_here: CREDITED_HERE.get(),
+            credited_ns: meter.filter(|_| workers > 1).map_or(0, Meter::credited_ns),
+            workers: workers.max(1) as u64,
+        }
+    }
+
+    /// This clock, with `spent` more wall time: the breaker's earlier phases, whose CPU its
+    /// shards have credited themselves ([`Meter::shard`]).
+    pub(crate) fn after(mut self, spent: Duration) -> Self {
+        self.before = spent;
+        self
+    }
+
+    /// The wall time since the start.
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.before + self.wall.elapsed()
+    }
+
+    /// The nanoseconds of CPU since the start that belong to no operator yet, for a breaker that
+    /// handled `rows`.
+    fn own_cpu(&self, meter: &Meter, rows: u64) -> u64 {
+        let wall = self.wall.elapsed();
+        let wall_ns = wall.as_nanos() as u64;
+        let here = CREDITED_HERE.get().saturating_sub(self.credited_here);
+        let small = wall < ONE_THREAD && rows < MIN_ROWS_TO_SHARD as u64;
+        // A pipeline that ran on other threads was waited for here, so the wall is not its cost.
+        let stayed_here = || meter.credited_ns().saturating_sub(self.credited_ns) <= here;
+        if self.workers == 1 || (small && stayed_here()) {
+            return wall_ns.saturating_sub(here);
+        }
+        meter.unclaimed_cpu(wall_ns.saturating_mul(self.workers))
+    }
+}
+
+/// The execution's CPU at the last reading, and how much of it operators had been credited.
+struct Reading {
+    cpu_ns: u64,
+    credited_ns: u64,
+}
+
 /// Per-operator counters for one plan, indexed by the pre-order `op_id` the control plane uses.
 pub(crate) struct Meter {
     kinds: Vec<&'static str>,
@@ -96,6 +189,8 @@ pub(crate) struct Meter {
     /// so its nodes' addresses are stable identities.
     ids: HashMap<usize, u32>,
     threads: u32,
+    /// Where the next [`Self::unclaimed_cpu`] counts from.
+    last: Mutex<Reading>,
     /// The instant the meter was created — the origin every operator's span is measured from.
     /// Spans need a *shared* origin to be comparable across workers, and an `Instant` per
     /// operator would give each its own.
@@ -117,8 +212,42 @@ impl Meter {
             counters,
             ids,
             threads,
+            last: Mutex::new(Reading {
+                cpu_ns: if threads > 1 { execution_cpu_ns() } else { 0 },
+                credited_ns: 0,
+            }),
             epoch: Instant::now(),
         }
+    }
+
+    /// CPU credited to operators so far.
+    ///
+    /// Added up when a breaker asks, rather than kept as a running total: every worker would
+    /// write that one counter on every morsel.
+    fn credited_ns(&self) -> u64 {
+        let of =
+            |c: &Counters| c.busy_ns.load(Ordering::Relaxed) + c.cpu_ns.load(Ordering::Relaxed);
+        self.counters.iter().map(of).sum()
+    }
+
+    /// The execution's CPU since the last reading that no operator has been credited, up to
+    /// `most`. The caller credits it.
+    ///
+    /// Counting from the last reading rather than from the breaker's start saves a second system
+    /// call, and gives each nanosecond to one breaker when two run side by side.
+    fn unclaimed_cpu(&self, most: u64) -> u64 {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let cpu_ns = execution_cpu_ns();
+        let credited_ns = self.credited_ns();
+        let used = cpu_ns.saturating_sub(last.cpu_ns);
+        let own = used
+            .saturating_sub(credited_ns.saturating_sub(last.credited_ns))
+            .min(most);
+        *last = Reading {
+            cpu_ns,
+            credited_ns: credited_ns + own,
+        };
+        own
     }
 
     /// Widen an operator's wall span to cover a unit of work that just finished after
@@ -151,6 +280,11 @@ impl Meter {
                 .runtime_filtered
                 .store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Whether `plan` is a node this meter numbers.
+    pub(crate) fn numbers(&self, plan: &RelOp) -> bool {
+        self.ids.contains_key(&(plan as *const RelOp as usize))
     }
 
     pub(crate) fn id(&self, plan: &RelOp) -> u32 {
@@ -192,7 +326,8 @@ impl Meter {
         let c = &self.counters[op as usize];
         c.rows_in.fetch_add(rows_in, Ordering::Relaxed);
         c.rows_out.fetch_add(rows_out, Ordering::Relaxed);
-        c.elapsed_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
+        c.busy_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
+        CREDITED_HERE.set(CREDITED_HERE.get() + elapsed_ns);
         c.result_bytes.fetch_add(bytes, Ordering::Relaxed);
         // A pipeline operator holds one morsel at a time, so its peak *is* the largest morsel it
         // ever produced — not the sum of them, which is the whole point of streaming.
@@ -200,15 +335,45 @@ impl Meter {
         self.mark_span(op, elapsed_ns);
     }
 
-    /// A streamed join's build side is hashed **once**, no matter how many morsels probe it, so
-    /// its `rows_build` must be recorded once too. Adding it per morsel would multiply the build
-    /// cardinality by the morsel count — and Kyber calibrates the join's asymmetric build and
-    /// probe coefficients from exactly these two numbers.
-    pub(crate) fn record_build_rows_once(&self, op: u32, rows: u64) {
+    /// Take `wait_ns` of the time [`Self::morsel`] credited to `op` back out of its CPU: the
+    /// thread was waiting for storage. Counted as CPU, it was credit no core had earned, and the
+    /// breakers of the same query then found none left for themselves ([`Self::unclaimed_cpu`])
+    /// and read as unmeasured.
+    pub(crate) fn waited(&self, op: u32, wait_ns: u64) {
         let c = &self.counters[op as usize];
-        // `fetch_max`, not `fetch_add`: idempotent under any number of morsels and any number of
-        // workers racing on the same join.
-        c.rows_build.fetch_max(rows, Ordering::Relaxed);
+        c.wall_ns.fetch_add(wait_ns, Ordering::Relaxed);
+        c.busy_ns.fetch_sub(wait_ns, Ordering::Relaxed);
+    }
+
+    /// Credit `op`, a breaker, with the CPU its [`Clock`] read.
+    fn credit(&self, op: u32, cpu_ns: u64) {
+        self.counters[op as usize]
+            .cpu_ns
+            .fetch_add(cpu_ns, Ordering::Relaxed);
+        CREDITED_HERE.set(CREDITED_HERE.get() + cpu_ns);
+    }
+
+    /// Credit `op` with one shard's part of a breaker, timed by a one-worker `clock`.
+    pub(crate) fn shard(&self, op: u32, clock: &Clock) {
+        self.credit(op, clock.own_cpu(self, 0));
+    }
+
+    /// Record a join's build side, once, however many morsels and workers then probe it.
+    ///
+    /// The table stays resident for the whole probe, so its bytes are on top of the largest
+    /// morsel, and hashing it is the join's own work. `join` is the node's address
+    /// (`builds::node_key`).
+    pub(crate) fn built(&self, join: usize, rows: u64, bytes: u64, clock: &Clock) {
+        let Some(&op) = self.ids.get(&join) else {
+            return;
+        };
+        let cpu = clock.own_cpu(self, rows);
+        let c = &self.counters[op as usize];
+        c.rows_build.store(rows, Ordering::Relaxed);
+        c.build_bytes.store(bytes, Ordering::Relaxed);
+        c.busy_ns.fetch_add(cpu, Ordering::Relaxed);
+        CREDITED_HERE.set(CREDITED_HERE.get() + cpu);
+        self.mark_span(op, clock.elapsed().as_nanos() as u64);
     }
 
     /// Record which expression backend ran an operator.
@@ -236,14 +401,16 @@ impl Meter {
         rows_build: u64,
         peak_bytes: u64,
         out: &[RecordBatch],
-        elapsed_ns: u64,
+        clock: &Clock,
     ) {
+        let rows_out = crate::count_rows(out);
+        self.credit(op, clock.own_cpu(self, rows_in.max(rows_out)));
+        let elapsed_ns = clock.elapsed().as_nanos() as u64;
         let c = &self.counters[op as usize];
         c.rows_in.fetch_add(rows_in, Ordering::Relaxed);
         c.rows_build.fetch_add(rows_build, Ordering::Relaxed);
-        c.rows_out
-            .fetch_add(crate::count_rows(out), Ordering::Relaxed);
-        c.elapsed_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
+        c.rows_out.fetch_add(rows_out, Ordering::Relaxed);
+        c.wall_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
         let bytes = crate::batch_bytes(out);
         c.result_bytes.fetch_add(bytes, Ordering::Relaxed);
         c.peak_bytes
@@ -311,7 +478,8 @@ impl Meter {
         c.rows_in.fetch_add(op.rows_in, Ordering::Relaxed);
         c.rows_build.fetch_add(op.rows_build, Ordering::Relaxed);
         c.rows_out.fetch_add(op.rows_out, Ordering::Relaxed);
-        c.elapsed_ns.fetch_add(op.elapsed_ns, Ordering::Relaxed);
+        c.wall_ns.fetch_add(op.elapsed_ns, Ordering::Relaxed);
+        self.credit(id as u32, op.cpu_ns);
         c.peak_bytes.fetch_max(op.peak_bytes, Ordering::Relaxed);
         c.result_bytes.fetch_max(op.result_bytes, Ordering::Relaxed);
         c.spill_bytes.fetch_add(op.spill_bytes, Ordering::Relaxed);
@@ -345,10 +513,14 @@ impl Meter {
     pub(crate) fn finish(self) -> ExecMetrics {
         let mut m = ExecMetrics::default();
         for (id, c) in self.counters.iter().enumerate() {
-            let elapsed_ns = c.elapsed_ns.load(Ordering::Relaxed);
+            let busy_ns = c.busy_ns.load(Ordering::Relaxed);
+            let elapsed_ns = busy_ns + c.wall_ns.load(Ordering::Relaxed);
             let rows_out = c.rows_out.load(Ordering::Relaxed);
             let rows_in = c.rows_in.load(Ordering::Relaxed);
-            if elapsed_ns == 0 && rows_in == 0 && rows_out == 0 {
+            // A join whose build was hashed and never probed (a `LIMIT` was met first) did not run
+            // either: reporting it would teach a cardinality of zero.
+            let built = c.build_bytes.load(Ordering::Relaxed) > 0;
+            if rows_in == 0 && rows_out == 0 && (built || elapsed_ns == 0) {
                 continue;
             }
             if c.runtime_filtered.load(Ordering::Relaxed) {
@@ -372,27 +544,14 @@ impl Meter {
                 rows_out,
                 elapsed_ns,
                 wall_span_ns,
-                // The numerator of this tier's utilization: transform time summed over every
-                // morsel and every worker that ran the operator. It is *busy* time rather than
-                // CPU time from `getrusage` — a worker inside a transform is running, but for an
-                // I/O-bound transform some of that wall time is spent waiting rather than
-                // computing, so this reads slightly high on a scan and is exact on a compute
-                // kernel. That is an approximation with a known direction, which is a different
-                // thing from the constant it replaces.
-                //
-                // What it replaces: this field was `0`, and before that it was `elapsed_ns`.
-                // Reporting `elapsed_ns` was not a conservative approximation but a fabricated
-                // constant — the consumer divides `cpu_ns` by `elapsed_ns * threads`
-                // (`plan.feedback.cpu_utilization`), so handing it the same number twice yields
-                // exactly `1 / threads` for *every* operator of *every* query: a hardcoded 6.25%
-                // on a 16-core box. `explain(analyze=True)` printed that as "CPU idle, not
-                // CPU-limited" on queries measured at 8-10x parallelism, confidently backwards,
-                // and the learned CPU-share model was fed the same constant. Zeroing it stopped
-                // the corruption; `wall_span_ns` is what makes a real figure possible, by giving
-                // the division an interval to divide by instead of the work itself.
-                cpu_ns: if wall_span_ns > 0 { elapsed_ns } else { 0 },
+                // Transform time for a pipeline operator (a worker inside a transform is
+                // running), the [`Clock`]'s reading for a breaker. It was once `elapsed_ns` for
+                // both, which made a breaker's utilization `1 / threads` however many cores its
+                // kernel used, and once `0`.
+                cpu_ns: busy_ns + c.cpu_ns.load(Ordering::Relaxed),
                 threads: self.threads,
-                peak_bytes: c.peak_bytes.load(Ordering::Relaxed),
+                peak_bytes: c.peak_bytes.load(Ordering::Relaxed)
+                    + c.build_bytes.load(Ordering::Relaxed),
                 result_bytes: c.result_bytes.load(Ordering::Relaxed),
                 spilled: c.spilled.load(Ordering::Relaxed),
                 spill_bytes: c.spill_bytes.load(Ordering::Relaxed),
@@ -547,5 +706,17 @@ mod tests {
         let ops = meter.finish().ops;
         assert!(ops.iter().all(|o| o.kind == "scan"));
         assert!(ops.iter().all(|o| o.rows_out != 10));
+    }
+
+    /// A `LIMIT` met before a join was ever probed leaves its build hashed. That is not a join
+    /// that returned nothing, and reporting it would teach the optimizer one that did.
+    #[test]
+    fn a_join_that_was_hashed_but_never_probed_is_not_reported() {
+        let plan = filtered();
+        let meter = Meter::new(&plan, 1);
+        let clock = super::Clock::start(Some(&meter), 1);
+        std::hint::black_box(batch());
+        meter.built(&plan as *const RelOp as usize, 100, 800, &clock);
+        assert!(meter.finish().ops.is_empty());
     }
 }

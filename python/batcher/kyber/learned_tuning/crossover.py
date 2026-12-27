@@ -25,7 +25,7 @@ from batcher._internal.logging import note_suppressed
 from batcher.config import active_config
 from batcher.kyber import plan_cache
 from batcher.kyber.ols import fit_ols, ols_update
-from batcher.metadata.hardware_scope import scoped
+from batcher.metadata.hardware_scope import run_scoped
 from batcher.metadata.outcome_context import OutcomeContext, outcome_keys
 
 if TYPE_CHECKING:
@@ -90,7 +90,7 @@ def _fold_ols(
             return _crossover_step(hub, namespace, _k, candidate, _b, _a)
 
         plan_cache.record_write(
-            hub, scoped(namespace), key, lambda s: ols_update(s or {}, x, y), decides=decides
+            hub, run_scoped(namespace), key, lambda s: ols_update(s or {}, x, y), decides=decides
         )
 
 
@@ -120,7 +120,7 @@ def _crossover_step(
     try:
         fits = {
             name: fit_ols(
-                (candidate if name == bucket else hub.get_keyed_param(scoped(namespace), name))
+                (candidate if name == bucket else hub.get_keyed_param(run_scoped(namespace), name))
                 or {}
             )
             for name in (below, above)
@@ -161,8 +161,8 @@ def _solve_crossover(
         return None
     try:
         for below_key, above_key in _levels(cheap_below, cheap_above, context):
-            below = fit_ols(hub.get_keyed_param(scoped(namespace), below_key) or {})
-            above = fit_ols(hub.get_keyed_param(scoped(namespace), above_key) or {})
+            below = fit_ols(hub.get_keyed_param(run_scoped(namespace), below_key) or {})
+            above = fit_ols(hub.get_keyed_param(run_scoped(namespace), above_key) or {})
             if below is not None and above is not None:
                 return _crossover_of(below, above, default)
     except Exception as exc:  # pragma: no cover - a learned threshold must never break a query

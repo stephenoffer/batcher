@@ -60,10 +60,9 @@ def test_a_poisoned_store_is_not_read_back(bad: float) -> None:
     consumers coerce to `int`, and `int(inf)` raises rather than estimating badly.
     """
     from batcher.dist.adaptive_sizing.sizing import _MIN_SAMPLES, _read_ema
-    from batcher.metadata.hardware_scope import scoped
 
     hub = _hub()
-    hub.put_keyed_param(scoped("ns"), "sig", {"ema": bad, "n": _MIN_SAMPLES + 1})
+    hub.put_keyed_param("ns", "sig", {"ema": bad, "n": _MIN_SAMPLES + 1})
     assert _read_ema(hub, "ns", "sig") is None
     with pytest.raises(OverflowError):
         int(float("inf"))  # what the unguarded read would have handed its caller

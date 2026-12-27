@@ -165,6 +165,7 @@ class Prepared:
             return table
 
         from batcher.api.orchestration.run import close_plan_learning_loops
+        from batcher.api.orchestration.stages import selected_rows
         from batcher.api.terminal._metadata import learn_column_stats
 
         # The same per-source "was this scan whole" flag `stages.resolve_sources` computes,
@@ -173,15 +174,20 @@ class Prepared:
         # source teaches the optimizer a wrong row count on every later run. Belt-and-braces
         # in the same way the original is -- `scanned == declared` would catch a capped read
         # on its own, but the cost of the two mistakes is lopsided.
-        complete = [
-            predicates.get(i) is None
-            and limits.get(i) is None
-            and (declared := declared_row_count(src)) is not None
-            and sum(b.num_rows for b in batches[i]) == declared
+        counts = [
+            (sum(b.num_rows for b in batches[i]), declared_row_count(src))
             for i, src in enumerate(sources)
         ]
+        complete = [
+            predicates.get(i) is None and limits.get(i) is None and scanned == declared
+            for i, (scanned, declared) in enumerate(counts)
+        ]
+        selected = [
+            selected_rows(predicates.get(i), limits.get(i), scanned, declared)
+            for i, (scanned, declared) in enumerate(counts)
+        ]
         ctx = core.ExecutionContext(columns=list(table.column_names), hub=hub, profile=None)
-        learn_column_stats(hub, batches, sources, self.plan, complete)
+        learn_column_stats(hub, batches, sources, self.plan, complete, selected)
         close_plan_learning_loops(
             self.plan, self.logical, ctx, sources, table.num_rows, self.decisions, started=started
         )

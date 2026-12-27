@@ -14,10 +14,10 @@ import pytest
 
 from batcher.config import active_config
 from batcher.core import record_exec_metrics
-from batcher.dist.adaptive_sizing import learned_cpu_weight_factor
 from batcher.kyber.cpu_shares import load_cpu_utilization
 from batcher.metadata import MetadataHub
 from batcher.metadata.backends import InProcessBackend
+from batcher.plan.feedback import oversubscribed
 
 pytestmark = pytest.mark.unit
 
@@ -92,20 +92,30 @@ def test_an_overlapped_execution_teaches_only_what_is_its_own():
     assert {name: alone[name] for name in _HW} == _HW
 
 
-def test_both_loops_tell_a_busy_sort_from_an_idle_one():
-    """The point of all this: they learned 1/8 for either."""
+def test_the_loop_tells_a_busy_sort_from_an_idle_one():
+    """The point of all this: it learned 1/8 for either."""
 
-    def learned(cores: float) -> tuple[float, float]:
+    def learned(cores: float) -> float:
         hub = MetadataHub(InProcessBackend())
         for _ in range(active_config().optimizer.cost_calibration_min_samples):
             _record(_op(span_ms=100), _query(cores=cores), hub)
-        factor = learned_cpu_weight_factor(hub, "sort")
-        assert factor is not None
-        return load_cpu_utilization(hub)["sort"], factor
+        return load_cpu_utilization(hub)["sort"]
 
-    busy_share, busy_factor = learned(7.6)
-    idle_share, idle_factor = learned(0.8)
-    assert busy_share == pytest.approx(0.95)
-    assert busy_factor == 1.0
-    assert idle_share == pytest.approx(0.1)
-    assert idle_factor < 0.5
+    assert learned(7.6) == pytest.approx(0.95)
+    assert learned(0.8) == pytest.approx(0.1)
+
+
+def test_a_streaming_operator_s_contention_is_the_execution_s():
+    """Its own counters are zero by design, so a preempted run read as a quiet machine.
+
+    The CPU-share loop shrinks a reservation on low utilization unless the machine was
+    contended, and on the default executor nothing could say that it was.
+    """
+    hub = MetadataHub(InProcessBackend())
+    query = {**_query(cores=0.8), **_HW}
+    for _ in range(active_config().optimizer.cost_calibration_min_samples):
+        row = _record(_op(span_ms=100, elapsed_ms=5), query, hub)
+    assert (row["invol_ctx_switches"], row["major_faults"]) == (90_000, 900)
+    assert row["hw_window_ms"] == pytest.approx(100.0)  # what the counts were taken over
+    assert oversubscribed(hub.op_stats_by_kind()["sort"])
+    assert "sort" not in load_cpu_utilization(hub)

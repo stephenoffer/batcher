@@ -38,8 +38,8 @@ __all__ = ["JIT_SPEEDUP", "jit_compilable"]
 
 # How much cheaper a JIT-compiled expression is per row than the same expression run
 # through Arrow kernels. Cranelift removes the per-kernel dispatch and the intermediate
-# materialization of every sub-expression, and vectorizes the result. A prior only:
-# `calibration` fits the real value from the tier each operator reported running on.
+# materialization of every sub-expression, and vectorizes the result.
+# A judgement, not a measurement: `calibration` says why no operator record can show it.
 JIT_SPEEDUP = 4.0
 
 # `analyze` accepts these on numeric operands. `concat` (string), the bitwise family,

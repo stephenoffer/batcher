@@ -44,14 +44,14 @@ use bc_runtime::agg;
 use super::chunked::units::LazyScan;
 use super::{
     build_with, combine_and_finalize, fold_partials, limit_stream, node_key, strip_empties,
-    BuildCache, Ctx, MatCache, Meter, UnitSource,
+    BuildCache, Clock, Ctx, MatCache, Meter, UnitSource,
 };
 use crate::ops;
 use crate::{ExecMetrics, InterpError};
 
 /// Below this, sharding costs more than it saves — the shared build sides still have to be
 /// executed, and a handful of morsels does not need four threads.
-const MIN_ROWS_TO_SHARD: usize = 4 * bc_arrow::DEFAULT_MORSEL_ROWS;
+pub(super) const MIN_ROWS_TO_SHARD: usize = 4 * bc_arrow::DEFAULT_MORSEL_ROWS;
 
 /// Execute `plan` by streaming, with one pipeline per worker over a shard of the driving scan.
 ///
@@ -378,7 +378,7 @@ fn run_with_cache(
                 reason: "the streaming sort does not spill",
             });
         }
-        let t = std::time::Instant::now();
+        let t = Clock::start(meter, workers);
         // Top-N: the mergeable `parallel_top_n` reduces each morsel to its local top-k and merges
         // the survivors — no concatenation of the whole input, no `LIMIT`-ed `lexsort` over every
         // row (result-identical to a full sort-then-slice; see `parallel_top_n_matches_eager`).
@@ -398,14 +398,7 @@ fn run_with_cache(
             },
         };
         if let Some(m) = meter {
-            m.breaker(
-                m.id(plan),
-                rows_in,
-                0,
-                held,
-                &out,
-                t.elapsed().as_nanos() as u64,
-            );
+            m.breaker(m.id(plan), rows_in, 0, held, &out, &t);
         }
         return Ok(out);
     }
@@ -561,7 +554,7 @@ fn run_with_cache(
                 reason: "the streaming window does not spill",
             });
         }
-        let t = std::time::Instant::now();
+        let t = Clock::start(meter, workers);
         let defaults = crate::par::ExecOptions::default();
         let opts_or = opts.unwrap_or(&defaults);
         let out = match ops::materialize_opt(&rows)? {
@@ -579,14 +572,7 @@ fn run_with_cache(
             None => Vec::new(),
         };
         if let Some(m) = meter {
-            m.breaker(
-                m.id(plan),
-                rows_in,
-                0,
-                held,
-                &out,
-                t.elapsed().as_nanos() as u64,
-            );
+            m.breaker(m.id(plan), rows_in, 0, held, &out, &t);
         }
         return Ok(out);
     }
@@ -752,6 +738,7 @@ fn run_with_cache(
                 .map(|sh| {
                     let scan = sh.scan();
                     let ctx = sh.ctx(sources, cache, meter, budget, mats, scan.as_ref());
+                    let own = Clock::start(meter, 1);
                     // Bound before it is returned: the stream borrows `scan`, which must outlive it.
                     let folded = fold_partials(
                         with_cancellation(
@@ -763,9 +750,13 @@ fn run_with_cache(
                         aggregates,
                         &jit,
                     );
+                    if let Some(m) = meter {
+                        m.shard(m.id(plan), &own);
+                    }
                     folded
                 })
                 .collect::<Result<Vec<_>, InterpError>>()?;
+            let t = Clock::start(meter, workers).after(t.elapsed());
 
             let rows_in: u64 = folded.iter().map(|(_, n)| *n).sum();
             let partials: Vec<agg::Partial> = folded.into_iter().flat_map(|(p, _)| p).collect();
@@ -799,14 +790,7 @@ fn run_with_cache(
                 if let Some(compiled) = jit.get() {
                     m.note_backend(m.id(plan), compiled.backend_tag());
                 }
-                m.breaker(
-                    m.id(plan),
-                    rows_in,
-                    0,
-                    state,
-                    &out,
-                    t.elapsed().as_nanos() as u64,
-                );
+                m.breaker(m.id(plan), rows_in, 0, state, &out, &t);
             }
             // Freed across the pool: a key that does not reduce leaves a partial per morsel
             // (2,732 of them at TPC-H sf10 q15), and freeing those on this thread took 2.1 ms
@@ -835,7 +819,7 @@ fn run_with_cache(
             order,
             limit,
         } => {
-            let t = std::time::Instant::now();
+            let t = Clock::start(meter, workers);
 
             // A fused `LIMIT k` makes each shard keep only its own first `k` distinct rows and
             // stop pulling, then combines those in shard order. The mergeable argument is on
@@ -895,14 +879,7 @@ fn run_with_cache(
                         .into_iter()
                         .collect();
                     if let Some(m) = meter {
-                        m.breaker(
-                            m.id(plan),
-                            rows_in,
-                            0,
-                            0,
-                            &out,
-                            t.elapsed().as_nanos() as u64,
-                        );
+                        m.breaker(m.id(plan), rows_in, 0, 0, &out, &t);
                     }
                     return Ok(out);
                 }
@@ -927,14 +904,7 @@ fn run_with_cache(
                         .collect()
                 };
                 if let Some(m) = meter {
-                    m.breaker(
-                        m.id(plan),
-                        rows_in,
-                        0,
-                        held,
-                        &out,
-                        t.elapsed().as_nanos() as u64,
-                    );
+                    m.breaker(m.id(plan), rows_in, 0, held, &out, &t);
                 }
                 return Ok(out);
             }
@@ -970,14 +940,7 @@ fn run_with_cache(
                 ops::parallel_distinct_on(&batches, keys, order)?
             };
             if let Some(m) = meter {
-                m.breaker(
-                    m.id(plan),
-                    rows_in,
-                    0,
-                    held,
-                    &out,
-                    t.elapsed().as_nanos() as u64,
-                );
+                m.breaker(m.id(plan), rows_in, 0, held, &out, &t);
             }
             Ok(out)
         }
@@ -1287,6 +1250,10 @@ impl UnitSource for Pieces {
     }
 
     fn drops_refuted_rows(&self) -> bool {
+        false
+    }
+
+    fn may_wait(&self) -> bool {
         false
     }
 }

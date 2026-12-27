@@ -440,6 +440,10 @@ pub(crate) fn to_pyerr<E: std::fmt::Display>(e: E) -> PyErr {
 /// `finalize` mirrors the caller's contract: `true` when the group keys are a superset of
 /// the join key (every group is whole in this bucket, so it can be finalized here),
 /// `false` to emit partial state for a cross-bucket `combine_finalize` on the driver.
+///
+/// Returns `(batch, metrics_json)`, the document [`execute_plan_metered`] gives, for the plan.
+/// Its `query` figures cover the fold too. The fold is not one of its operators: it is part of
+/// an aggregate whose rows and groups no single call sees.
 #[pyfunction]
 #[pyo3(signature = (plan_json, sources, group_keys_json, aggregates_json, engine_config="", finalize=false, query_id=None))]
 fn execute_plan_aggregated(
@@ -451,7 +455,8 @@ fn execute_plan_aggregated(
     engine_config: &str,
     finalize: bool,
     query_id: Option<&str>,
-) -> PyResult<PyArrowType<RecordBatch>> {
+) -> PyResult<(PyArrowType<RecordBatch>, String)> {
+    let setup_started = std::time::Instant::now();
     let ExecSetup {
         plan,
         sources,
@@ -461,20 +466,25 @@ fn execute_plan_aggregated(
     } = prepare_exec(plan_json, sources, engine_config, query_id)?;
     let group_keys = parse_group_keys(group_keys_json)?;
     let aggregates = parse_aggregates(aggregates_json)?;
-    let _active = bc_interp::ActiveExecution::enter();
+    let setup_ns = elapsed_ns(setup_started);
+    let query_watch = bc_interp::QueryStopwatch::start();
     let out = py.detach(|| {
-        let rows = bc_interp::execute_parallel_with(&plan, &sources, &opts)?;
+        let (rows, metrics) = bc_interp::execute_parallel_with_metrics(&plan, &sources, &opts)?;
         // Narrow exactly where `execute_plan` would have, so the aggregate sees the same
         // dtypes it saw when this ran as two calls (a no-op unless `shrink_output_dtypes`).
         let rows = narrow_output(rows, &narrow);
         let partial = bc_interp::dist::partial_aggregate(&group_keys, &aggregates, &rows)?;
-        if finalize {
-            bc_interp::dist::combine_finalize(&group_keys, &aggregates, &[partial])
+        let out = if finalize {
+            bc_interp::dist::combine_finalize(&group_keys, &aggregates, &[partial])?
         } else {
-            Ok(partial)
-        }
+            partial
+        };
+        Ok::<_, bc_interp::InterpError>((out, metrics))
     });
-    Ok(PyArrowType(rebase_batch(out.map_err(to_pyerr)?)))
+    let (out, metrics) = out.map_err(to_pyerr)?;
+    let mut metrics = metrics.with_query(query_watch);
+    metrics.query.setup_ns = setup_ns;
+    Ok((PyArrowType(rebase_batch(out)), metrics.to_json()))
 }
 
 /// Native Parquet read of one object's selected row-groups into pyarrow batches.

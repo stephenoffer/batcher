@@ -48,7 +48,7 @@ def test_the_first_one_shot_query_reads_the_cluster_after_ray_is_up(monkeypatch)
     asked = []
     up = []
 
-    def scoped(_plan, _sources, _ctx, hardware, *_args, **_kwargs):
+    def planned(_plan, _sources, _ctx, hardware, *_args, **_kwargs):
         asked.append(hardware)
         raise _Stop
 
@@ -56,11 +56,11 @@ def test_the_first_one_shot_query_reads_the_cluster_after_ray_is_up(monkeypatch)
     monkeypatch.setattr(
         "batcher.api.orchestration.sizing.distributed_hardware", lambda: workers if up else None
     )
-    monkeypatch.setattr("batcher.api.orchestration.run.relational._run_relational_scoped", scoped)
+    monkeypatch.setattr("batcher.api.orchestration.run.relational._run_relational_planned", planned)
     ds = bt.from_pydict({"k": [1, 2]}).filter(bt.col("k") > 1)
     with pytest.raises(_Stop):
         ds.collect(distributed=True, num_workers=3)
-    assert (asked, up) == ([workers], [3])
+    assert (asked, set(up)) == ([workers], {3})  # every scope the run enters attaches
 
 
 def test_plans_for_different_machines_are_cached_apart():

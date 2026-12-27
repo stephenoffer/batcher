@@ -852,12 +852,8 @@ class CostCoefficients:
     map_row: float = 5.0  # opaque UDF: assume expensive
     bytes_per_row: float = 64.0  # rough row width for io/net axes
     # The divisor `expr_cost` applies to an expression the Cranelift tier compiles — the
-    # single parameter separating compiled from interpreted pricing. A prior until
-    # `calibration` fits it: the engine tags each operator with the tier that ran it
-    # (`op_stats.backend`), and the ratio of the two tiers' expression-normalized per-row
-    # times says how much the model misprices one against the other. It is a fitted model
-    # parameter, not a hardware benchmark — it also absorbs systematic error in the
-    # hand-written interpreted-expression cost table.
+    # single parameter separating compiled from interpreted pricing. Not fitted
+    # from operator records, which cannot show it (`kyber.calibration`).
     jit_speedup: float = 4.0
 
 
@@ -1373,9 +1369,6 @@ class DistributedConfig:
     # from firing spuriously — a task must exceed `speculation_straggler_factor` × the
     # median finished time, AND `speculation_min_finished_frac` of tasks must already be
     # done, so nothing is backed up before there is a meaningful median to compare to.
-    # The factor is additionally *learned* per operator family from measured task-time
-    # variance (`_learned_straggler_factor`), so a stage that finishes uniformly raises
-    # its own bar and effectively opts out.
     speculation_max_backups: int = 1
     # Back up a still-running task whose elapsed time exceeds this multiple of the
     # median finished task's time, once `speculation_min_finished_frac` have finished.
@@ -2005,32 +1998,18 @@ class DistributedConfig:
     # keyed group-by would open ~100M mapper→reducer streams and collapse. The reducer count
     # only needs to be enough to balance keys and keep each reducer's state in memory — past a
     # few thousand it adds shuffle overhead, not parallelism (Spark's 200-default lineage). So
-    # `n_reducers = min(workers x shuffle_partition_multiplier, this)`, so very large
+    # this caps the count each exchange sizes from its own rows, so very large
     # clusters stay bounded. Mergeable algebra makes any reducer count correct
     # (result-identical), so this is purely a scaling knob. 0 disables the cap.
     max_shuffle_partitions: int = 2048
-    # CEILING on shuffle buckets per worker, as a multiple of the worker count — not a
-    # target. One bucket per worker is the floor and the cold-start shape; this bounds how
-    # far a *measured* shuffle volume may raise it above that. What buckets above the floor
-    # buy is lower per-reducer memory and finer work units.
-    #
-    # They do **not** buy skew tolerance, and it is worth being precise about that because
-    # the Spark-style "many partitions per executor" argument is usually stated as though
-    # they do. A hash bucket is the unit a key cannot be split below, so a single dominant
-    # key is indivisible however many buckets there are: measured on 12.5M rows with 40% of
-    # them on one key, max/mean bucket load is 3.8 at 8 buckets and **51.8 at 128** — the
-    # hot bucket does not shrink, only the mean does. Splitting one key's work needs salting
-    # (`dist/skew.py`), not a finer hash. Buckets do flatten a *wide* hot band, but hashing
-    # already flattens that: the same measurement over 50k moderately hot keys is 1.01.
-    #
-    # They are not free either: the exchange opens `mappers x reducers` streams, so every
-    # extra multiple is another round of Flight fetches per mapper. 1 pins the count at one
-    # bucket per worker.
+    # Has no effect, and is kept so an existing configuration still loads. It bounded how far
+    # the row counts of *earlier, unrelated* shuffles could raise the bucket count; each
+    # exchange is now sized from its own rows (`target_rows_per_task`), under the cap above.
     shuffle_partition_multiplier: int = 4
     # CEILING on map partitions per worker — the shuffle's **task granularity**, as a
-    # multiple of the worker count. The reduce-side multiplier above sizes hash buckets;
-    # this sizes the units the *input* is cut into, which is what decides how much work a
-    # straggler holds and how much a preemption loses.
+    # multiple of the worker count. `target_rows_per_task` sizes hash buckets; this sizes the
+    # units the *input* is cut into, which is what decides how much work a straggler holds and
+    # how much a preemption loses.
     #
     # At 1 the task unit is a node's share of the input, and both costs are charged whole: a
     # worker running at half speed still holds a full partition and the map barrier waits on
@@ -2039,7 +2018,8 @@ class DistributedConfig:
     # takes fewer of them and a dead worker's remaining partitions spread across every
     # survivor. This is the Spark "many tasks per executor" argument, and it is the half of
     # it that actually holds — the other half, that fine partitions dilute skew, does not:
-    # skew lives in the hash buckets, not in the input split (see `shuffle_partition_multiplier`).
+    # skew lives in the hash buckets, not in the input split, and one key's work is split only
+    # by salting (`dist/skew.py`).
     #
     # A ceiling rather than a target. A source that cannot yield this many splits produces
     # fewer partitions instead of empty tasks, so a small input is unaffected, and an

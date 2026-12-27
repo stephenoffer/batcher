@@ -11,18 +11,22 @@ that runs a machine out of memory.
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
+from batcher._internal.errors import MissingDependencyError
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.logging import note_suppressed
 from batcher._internal.registry import MISSING, IdentityMemo, KeyedMemo
+from batcher.metadata.hardware_scope import planning_for
 from batcher.plan.types import empty_table
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterator
 
+    from batcher._internal.hardware import HardwareProfile
     from batcher.io.source import Source
     from batcher.plan.logical import LogicalPlan
     from batcher.plan.physical import PhysicalPlan
@@ -38,6 +42,7 @@ __all__ = [
     "projected_input_bytes",
     "proven_empty_table",
     "resident_input_bytes",
+    "run_scope",
 ]
 
 # When the user leaves a knob unset, fill it from the same analyses Kyber and Carbonite
@@ -52,15 +57,38 @@ def _clamp_partitions(n: int) -> int:
     return max(_MIN_PARTITIONS, min(_MAX_PARTITIONS, n))
 
 
+@contextlib.contextmanager
+def run_scope(
+    distributed: bool, num_workers: int | None = None
+) -> Iterator[HardwareProfile | None]:
+    """The machine a run plans for, with everything it learns or reads keyed to that machine.
+
+    Wrap every span that plans a run, routes it or records its outcome. A distributed run is
+    the workers' from its first query on, so this attaches to Ray before it looks at them.
+
+    Args:
+        distributed: Whether the cluster runs it. A single-node run is this process's own, and
+            this does nothing.
+        num_workers: The run's fan-out, or `None` for the default.
+
+    Yields:
+        The binding worker's profile, or `None` for this machine.
+    """
+    if not distributed:
+        yield None
+        return
+    hardware = connected_hardware(num_workers)
+    with planning_for(getattr(hardware, "fingerprint", "") or ""):
+        yield hardware
+
+
 def distributed_hardware():
-    """The cluster's `HardwareProfile` for planning, or `None` if the topology is unreadable.
+    """The cluster's `HardwareProfile` as Ray stands, or `None` if the topology is unreadable.
 
     Isolated so the `dist` import stays lazy — a single-node run never touches Ray — and so
     a topology read that fails (Ray down, no worker nodes) degrades to `None`, leaving the
-    optimizer to plan against the local machine rather than a fabricated cluster.
-
-    Returns:
-        The cluster profile, or `None`.
+    optimizer to plan against the local machine rather than a fabricated cluster. It never
+    starts Ray, so a report on the cluster can use it; a run uses `connected_hardware`.
     """
     try:
         from batcher.dist.executors.ray_runtime.scaling import cluster_hardware_profile
@@ -74,8 +102,10 @@ def connected_hardware(num_workers: int | None):
     """The hardware to plan a distributed query for, bringing Ray up first if it is not.
 
     A session's first query used to be planned before anything had started Ray, so it was
-    sized for the driver and given a fan-out from no topology at all. The run starts Ray in
-    any case, so starting it here costs nothing, and a failure to is the query's own error.
+    sized for the driver, read the driver's history, and was given a fan-out from no topology
+    at all. The run starts Ray in any case, so starting it here costs nothing, and a failure
+    to is the query's own error: going on tried the connection again at every later step,
+    each waiting out its own timeout.
 
     Args:
         num_workers: The caller's explicit fan-out, or None.
@@ -85,7 +115,10 @@ def connected_hardware(num_workers: int | None):
     """
     from batcher import dist
 
-    dist.connect_cluster(num_workers)
+    try:
+        dist.connect_cluster(num_workers)
+    except MissingDependencyError:  # no Ray: the step that needs it says so
+        return None
     return distributed_hardware()
 
 

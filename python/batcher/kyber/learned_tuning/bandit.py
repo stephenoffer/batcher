@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from batcher._internal.logging import note_suppressed
 from batcher.kyber import plan_cache
-from batcher.metadata.hardware_scope import scoped
+from batcher.metadata.hardware_scope import run_scoped
 from batcher.metadata.outcome_context import OutcomeContext, outcome_keys
 from batcher.plan.execution import reported_query_id
 
@@ -178,9 +178,9 @@ def record_arm(
     try:
         if invalidates_plans:
             decides = None if arms is None else (lambda s, a=arms: _chosen_arm(s, a))
-            plan_cache.record_write(hub, scoped(namespace), key, fold, decides=decides)
+            plan_cache.record_write(hub, run_scoped(namespace), key, fold, decides=decides)
         else:
-            hub.update_keyed_param(scoped(namespace), key, fold)
+            hub.update_keyed_param(run_scoped(namespace), key, fold)
     except Exception as exc:  # pragma: no cover - learning must never break a query
         note_suppressed("kyber", "record a bandit arm observation", exc)
         return
@@ -387,7 +387,7 @@ def learned_arm(
     if hub is None:
         return None
     try:
-        stats = hub.get_keyed_param(scoped(namespace), key) or {}
+        stats = hub.get_keyed_param(run_scoped(namespace), key) or {}
         return _chosen_arm(stats, arms, min_total=min_total)
     except Exception as exc:  # a learned read must never break planning
         # `None` here means "the bandit has no opinion", which is indistinguishable from a
@@ -552,7 +552,7 @@ def record_adaptive_route(
         # Marked in one atomic fold, and judged by the marker the fold read, so of two first
         # runs at once exactly one is the cold sample and neither route's marker is lost.
         spent, _ = hub.update_keyed_param(
-            scoped(_NS_ROUTE_COLD), signature, lambda stored: {**(stored or {}), route: 1}
+            run_scoped(_NS_ROUTE_COLD), signature, lambda stored: {**(stored or {}), route: 1}
         )
         if not (spent or {}).get(route) and not _decisively_slower(hub, signature, route, wall_ms):
             return
@@ -564,7 +564,7 @@ def record_adaptive_route(
 
 def _decisively_slower(hub: MetadataHub, signature: str, route: str, wall_ms: float) -> bool:
     """Whether a cold `route` sample loses to another measured route by more than any cold cost."""
-    stats = hub.get_keyed_param(scoped(_NS_ROUTE), signature) or {}
+    stats = hub.get_keyed_param(run_scoped(_NS_ROUTE), signature) or {}
     return any(
         isinstance(s, dict)
         and float(s.get("n", 0.0)) > 0.0

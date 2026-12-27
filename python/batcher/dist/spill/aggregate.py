@@ -465,7 +465,7 @@ def execute_spilling_aggregate(
             spill_chunk_bytes(),
         ):
             check_cancelled("aggregating spilled input")  # one engine call per chunk
-            partial = nat.execute_plan_aggregated(
+            partial, _metrics = nat.execute_plan_aggregated(
                 map_ir, [chunk], group_keys_json, aggregates_json, cfg_json, False
             )
             if not bucketing:

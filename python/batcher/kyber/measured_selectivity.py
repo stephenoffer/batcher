@@ -27,9 +27,9 @@ their signatures carrying a `selectivity` entry.
 
 ## What this does not fix
 
-A signature is structural, so this learns "how selective is *this predicate shape* here", not
-a correlation model. It also cannot help a shape's first execution, by construction: one run
-must be measured before there is anything to consume.
+A filter's signature carries its constants, so this learns "how selective is *this predicate*
+here", not a correlation model. It also cannot help a predicate's first execution, by
+construction: one run must be measured before there is anything to consume.
 """
 
 from __future__ import annotations

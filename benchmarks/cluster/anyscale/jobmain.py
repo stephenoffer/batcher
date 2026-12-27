@@ -185,6 +185,14 @@ def install_python_deps() -> None:
     run([sys.executable, "-m", "pip", "install", "-q", *PIP_DEPS, *extra])
 
 
+def make_repository() -> None:
+    """Commit the uploaded copy, for the tests that create worktrees of the checkout they run in."""
+    git = ["git", "-c", "user.name=bench", "-c", "user.email=bench@localhost"]
+    run(["git", "init", "-q", "-b", "main"])
+    run(["git", "add", "-A"])
+    run([*git, "commit", "-q", "-m", "the submitted tree"])
+
+
 def run_plan(run_name: str) -> int:
     """Run every plan line; return the number of lines that exited non-zero."""
     lines = [ln.strip() for ln in os.environ.get("BT_PLAN", "").splitlines() if ln.strip()]
@@ -254,6 +262,8 @@ def main() -> int:
     if not fetch_engine(key):
         build_engine(key)
     install_python_deps()
+    if os.environ.get("BT_GIT"):
+        make_repository()
     failures = run_plan(run_name)
     log(f"done: {failures} failing step(s)")
     return 1 if failures else 0

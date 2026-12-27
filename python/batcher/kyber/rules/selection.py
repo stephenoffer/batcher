@@ -448,8 +448,8 @@ def _rewrite(
             #
             # It is still not taken, and the reason on record — "the scattered probe lookups
             # cost more than the larger but cache-friendlier build", blamed on an uncalibrated
-            # build:probe ratio — is not the reason. That ratio is calibrated now
-            # (`kyber.calibration._fit_join_terms`) and the small build is faster either way.
+            # build:probe ratio — is not the reason. The small build is faster at the shipped
+            # ratio too, which this engine's own timings support (`kyber.calibration`).
             # What the rename actually costs is the **order of the join's output**: the runtime
             # probes its left input and emits in probe order, so the join as written comes out
             # clustered by `c_custkey`, and q13's next operator is `GROUP BY c_custkey`, which

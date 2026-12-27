@@ -27,8 +27,8 @@ def raw_expr_cost(expr: Expr) -> float:
 
     Memoized on the (immutable) expression node: it is a pure function of the node's
     structure, and the cost model and the join-order search price the same expressions
-    repeatedly. `expr_cost` is *not* memoized, because it also depends on the measured
-    JIT speedup, which changes as calibration learns.
+    repeatedly. `expr_cost` is *not* memoized, because it also depends on the JIT speedup,
+    which is configuration rather than structure.
 
     Args:
         expr: The scalar expression to price.
@@ -84,10 +84,7 @@ def expr_cost(expr: Expr, jit_speedup: float = JIT_SPEEDUP) -> float:
     A JIT-compilable expression is priced at `raw_expr_cost / jit_speedup`, because the
     Cranelift tier compiles it once per operator and reuses it across every morsel.
 
-    `jit_speedup` defaults to the built-in prior but is supplied by `CostModel` from the
-    *measured* speedup once `calibration` has seen the engine run both tiers — so the
-    gap between compiled and interpreted expressions is a fact about this build on this
-    hardware, not a constant.
+    `jit_speedup` defaults to the built-in value; `CostModel` supplies the configured one.
 
     Args:
         expr: The scalar expression to price.
@@ -120,7 +117,7 @@ def expr_cost_factor(expr: Expr, jit_speedup: float = JIT_SPEEDUP) -> float:
     can dominate the row-count term that drives join ordering.
 
     The baseline is measured on the same tier, so the archetypal compiled comparison is
-    always exactly 1.0 whatever `jit_speedup` is; raising the measured speedup makes
+    always exactly 1.0 whatever `jit_speedup` is; raising it makes
     *interpreted* expressions relatively more expensive, which is what makes the
     optimizer work harder to keep them off the hot rows.
 

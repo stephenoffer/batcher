@@ -136,9 +136,10 @@ pub struct OpMetric {
     /// Consumers should divide by this when it is non-zero and by `elapsed_ns` otherwise.
     pub wall_span_ns: u64,
     /// CPU-time nanoseconds (user + system, summed across *all* worker threads)
-    /// consumed during this operator's own work. Divided by `elapsed_ns x threads`
-    /// it gives the per-core utilization the control plane learns from to size each
-    /// task's `num_cpus`. `0` when the platform can't report process CPU time.
+    /// consumed during this operator's own work. It is the one figure that means the same
+    /// thing on both executors, so cost calibration compares operators by it. Divided by the
+    /// operator's wall interval (`elapsed_ns`, or `wall_span_ns` where set) x `threads` it
+    /// gives per-core utilization. `0` when the platform can't report process CPU time.
     pub cpu_ns: u64,
     /// Worker threads this operator's pool actually ran across (rayon's live count;
     /// `1` for the sequential oracle). The control plane uses this as the exact
@@ -283,6 +284,32 @@ impl CpuLedger {
         ledger.advance(rusage::cpu_ns());
         ledger
     }
+
+    /// What the running execution has used, as [`execution_cpu_ns`] returns it.
+    fn execution_ns(&self) -> u64 {
+        if self.running == 0 {
+            // Nothing opened an execution: a caller that drives an executor directly.
+            self.seen_ns
+        } else {
+            self.share_ns
+        }
+    }
+}
+
+/// CPU the running execution has used so far, as a point to take differences from.
+///
+/// While one execution runs this moves with the process's CPU. While several overlap each is
+/// credited its even share, as [`QueryMetrics::cpu_ns`] is, so an operator is not charged for
+/// the CPU of a query that happened to run beside it.
+pub(crate) fn execution_cpu_ns() -> u64 {
+    CpuLedger::now().execution_ns()
+}
+
+/// [`execution_cpu_ns`] from a process reading already taken, sparing a second system call.
+fn execution_cpu_at(process_ns: u64) -> u64 {
+    let mut ledger = CPU_LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    ledger.advance(process_ns);
+    ledger.execution_ns()
 }
 
 /// The process's CPU so far that no [`QueryMetrics`] reports or will report, in nanoseconds.
@@ -485,14 +512,18 @@ impl IdGen {
 pub(crate) struct Stopwatch {
     wall: Instant,
     start: ResourceSample,
+    cpu_ns: u64,
 }
 
 impl Stopwatch {
     /// Capture the wall clock and every OS counter now (an operator's start).
     pub(crate) fn start() -> Self {
+        let wall = Instant::now();
+        let start = rusage::sample();
         Self {
-            wall: Instant::now(),
-            start: rusage::sample(),
+            wall,
+            start,
+            cpu_ns: execution_cpu_at(start.cpu_ns),
         }
     }
 
@@ -512,9 +543,10 @@ impl Stopwatch {
     /// off-pool buffers. Any component is `0` when this op stayed under a prior high-water (or
     /// the platform can't report it): the control plane treats `0` as "unmeasured".
     pub(crate) fn measure(&self) -> (u64, u64, HwCounters) {
-        let delta = rusage::sample().since(&self.start);
+        let now = rusage::sample();
+        let delta = now.since(&self.start);
         (
-            delta.cpu_ns,
+            execution_cpu_at(now.cpu_ns).saturating_sub(self.cpu_ns),
             delta.peak_rss_bytes,
             HwCounters::from_delta(&delta),
         )

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 import types
 
@@ -13,6 +15,7 @@ from batcher.dist.executors.ray_runtime import execute_metered, record_worker_me
 from batcher.dist.executors.ray_runtime.task_cost import (
     MeasuredTask,
     ProcessCost,
+    TaskCosts,
     _measured,
     billed,
     collect_actor_costs,
@@ -101,6 +104,34 @@ def test_nothing_is_kept_outside_a_query_and_a_nested_stage_reports_to_its_own(r
         with task_costs(None):  # a stage called without a list still belongs to the query
             task.remote()
     assert (len(outer), len(inner)) == (2, 1)
+
+
+def test_a_stage_keeps_its_own_tasks_costs_with_the_cores_it_planned(ready):
+    """Whether or not the query is profiled, and without taking them from it."""
+    task = MeasuredTask(_burn, _Ray(), {})
+    costs = TaskCosts()
+    query: list[dict] = []
+    assert costs.submit(task.remote, 2.0)() == _burn()
+    with task_costs(query):
+        task.remote()
+        costs.submit(task.remote, 4.0)
+    assert [cores for _, cores in costs.finished()] == [2.0, 4.0]
+    assert all(document["query"]["cpu_ns"] > 1_000_000 for document, _ in costs.finished())
+    assert len(query) == 2
+
+
+def test_a_task_says_what_could_make_its_cpu_misleading(ready):
+    costs = TaskCosts()
+    costs.submit(MeasuredTask(_burn, _Ray(), {}).remote, 1.0)
+    [(document, _)] = costs.finished()
+    assert set(document["task"]) == {
+        "invol_ctx_switches",
+        "major_faults",
+        "cpu_throttled_ratio",
+        "cpu_thermal_events",
+        "child_processes",
+    }
+    assert document["task"]["child_processes"] is False
 
 
 def _aggregate_subplan() -> str:
@@ -220,3 +251,92 @@ def test_an_actor_does_not_bill_its_next_query_for_the_time_it_sat_idle():
     spent = json.loads(cost.take())["query"]["cpu_ns"] / 1e9
     assert 0.07 <= spent < 0.15
     assert json.loads(cost.take())["query"] == {"cpu_ns": 0, "wall_ns": 0}
+
+
+def test_the_module_imports_and_measures_without_the_unix_resource_module():
+    """Windows has no `resource`, and every distributed query imports this module."""
+    code = (
+        "import sys; sys.modules['resource'] = None\n"
+        "from batcher.dist.executors.ray_runtime import task_cost as t\n"
+        "_, cost = t._measured(lambda: 1)()\n"
+        "import json; assert json.loads(cost)['task']['major_faults'] == 0\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+_SPIN = "import time; e = time.process_time() + 0.3\nwhile time.process_time() < e: pass"
+
+#: Spins for a line of input, then answers, and then waits for the next one.
+_SPIN_WHEN_ASKED = """
+import sys, time
+for _ in sys.stdin:
+    end = time.process_time() + 0.3
+    while time.process_time() < end:
+        pass
+    print(flush=True)
+"""
+
+
+def test_a_program_the_task_runs_is_part_of_what_it_cost():
+    """A UDF that shells out to ffmpeg read as idle, and was reserved a quarter of its cores."""
+
+    def shells_out():
+        subprocess.run([sys.executable, "-c", _SPIN], check=True)
+
+    _, cost = _measured(shells_out)()
+    document = json.loads(cost)
+    assert document["query"]["cpu_ns"] >= 0.3e9
+    assert document["task"]["child_processes"] is False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux lists a process's children")
+def test_a_child_still_running_counts_and_one_that_sits_idle_does_not():
+    """The pool a process-pool UDF leaves behind stopped every later UDF from teaching."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", _SPIN_WHEN_ASKED],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+    def asks_the_child():
+        child.stdin.write("go\n")
+        child.stdin.flush()
+        child.stdout.readline()
+
+    try:
+        _, busy = _measured(asks_the_child)()
+        _, idle = _measured(lambda: time.sleep(0.05))()
+    finally:
+        child.communicate()
+    assert json.loads(busy)["query"]["cpu_ns"] >= 0.25e9
+    assert json.loads(idle)["query"]["cpu_ns"] < 0.1e9
+
+
+def test_a_child_that_ends_in_the_task_costs_only_what_it_used_there(monkeypatch):
+    """It moves from the running children to the ended ones, bringing its whole past along."""
+    from batcher.dist.executors.ray_runtime import task_cost
+
+    ended = types.SimpleNamespace(children_user=0.0, children_system=0.0)
+    running = [5_000_000_000]
+    monkeypatch.setattr(task_cost.os, "times", lambda: ended)
+    monkeypatch.setattr(task_cost.time, "process_time_ns", lambda: 0)
+    monkeypatch.setattr(task_cost, "_running_children_cpu_ns", lambda: list(running))
+
+    def finishes():
+        running.clear()
+        ended.children_user = 6.0
+
+    _, cost = _measured(finishes)()
+    assert json.loads(cost)["query"]["cpu_ns"] == 1_000_000_000
+
+
+@pytest.mark.parametrize(("listed", "misleading"), [(None, True), ([], False)])
+def test_a_running_child_misleads_only_where_it_cannot_be_read(monkeypatch, listed, misleading):
+    from batcher.dist.executors.ray_runtime import task_cost
+
+    monkeypatch.setattr(task_cost, "_running_children_cpu_ns", lambda: listed)
+    monkeypatch.setattr(task_cost.multiprocessing, "active_children", lambda: ["a pool's child"])
+    _, cost = _measured(_burn)()
+    assert json.loads(cost)["task"]["child_processes"] is misleading

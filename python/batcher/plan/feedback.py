@@ -131,6 +131,11 @@ class OperatorFeedback:
     # 1.0, an IO-bound one stays low. 0.0 means unmeasured (an older engine that
     # reports no `cpu_ns`), which the adaptive CPU-share loop treats as "no signal".
     cpu_utilization: float = 0.0
+    # CPU time this operator's own work took, in milliseconds. The one cost that means the same
+    # thing for every operator on both executors: `t_op_ms` is a wall clock for a breaker and
+    # work summed over workers for a streamed pipeline operator, so on 64 cores the two differ
+    # by the core count. Cost calibration fits from this. 0.0 means unmeasured.
+    cpu_ms: float = 0.0
     # Worker threads the operator actually ran across (rayon's live count; 1 for the
     # sequential oracle). `cpu_utilization` folds this into a per-core fraction, but the raw
     # count is what a per-task `num_cpus` sizing loop needs to tell a fully-busy 8-core
@@ -183,9 +188,8 @@ class OperatorFeedback:
     runtime_filtered: bool = False
     # Per-row cost of the expressions this operator evaluated, relative to a plain
     # comparison (1.0 when it evaluates none). Cost calibration divides it out of
-    # `t_op_ms`, so the fitted per-row coefficients describe the *engine* rather than
-    # whichever expressions the workload happened to contain. Paired with `backend`
-    # (the tier that ran it), it is also what makes the JIT speedup measurable.
+    # `cpu_ms`, so the fitted per-row coefficients describe the *engine* rather than
+    # whichever expressions the workload happened to contain.
     expr_factor: float = 1.0
     # --- Measured hardware consumption. Every field is 0 when unmeasured, never "none". ---
     # Page faults served without disk I/O: the operator committing new memory. Times the page
@@ -203,6 +207,9 @@ class OperatorFeedback:
     # Times the scheduler evicted the operator from a CPU. The direct measurement of core
     # contention — see `preemption_rate` for the normalized form the sizing loops read.
     invol_ctx_switches: int = 0
+    # The wall clock the fault and switch counts above were read over, when it is not `t_op_ms`:
+    # a streaming operator has no counters of its own and carries the whole execution's.
+    hw_window_ms: float = 0.0
     # Bytes actually fetched from a block device, page-cache hits excluded. A warm and a cold
     # scan of the same file differ by two orders of magnitude and are otherwise identical in
     # every field here, so an I/O cost coefficient calibrated without this is fitted across two
@@ -316,7 +323,7 @@ def oversubscribed(rows: Iterable[Mapping[str, Any]]) -> bool:
     faulting_core_seconds = 0.0
     faults = 0.0
     for row in rows:
-        elapsed_ms = float(row.get("t_op_ms", 0.0) or 0.0)
+        elapsed_ms = float(row.get("hw_window_ms") or row.get("t_op_ms") or 0.0)
         threads = int(row.get("threads", 0) or 0)
         core_seconds = (elapsed_ms / 1000.0) * max(0, threads)
         # Collected before the thread-count gate below: a throttled cgroup is a fact about the
@@ -331,8 +338,11 @@ def oversubscribed(rows: Iterable[Mapping[str, Any]]) -> bool:
         # answer this should give.
         throttled.append(float(row.get("cpu_throttled_ratio", 0.0) or 0.0))
         thermal.append(float(row.get("cpu_thermal_events", 0) or 0))
-        if core_seconds <= 0.0:
-            continue  # an older engine that reported no thread count: no evidence either way
+        # No thread count (an older engine), or no process reading at all (an execution another
+        # one overlapped): no evidence either way. Its zeros are not a quiet box, and counting
+        # them as one would carry the median under a contended history.
+        if core_seconds <= 0.0 or row.get("cpu_utilization") == 0.0:
+            continue
         rates.append(
             preemption_rate(int(row.get("invol_ctx_switches", 0) or 0), elapsed_ms, threads)
         )

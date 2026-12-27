@@ -204,7 +204,7 @@ class CostModel:
         (ten regexes cost ten regexes). Every other operator's per-row work is structural,
         not expression-driven, so it carries no multiplier.
 
-        Priced at the *measured* JIT speedup, so an expression the Cranelift tier compiles
+        Priced at the model's JIT speedup, so an expression the Cranelift tier compiles
         is charged what that tier actually costs. Public because Core stamps this factor
         onto each operator's feedback: `calibration` divides it back out, which is what
         keeps the fitted `filter_row` / `project_row` coefficients a property of the
@@ -224,7 +224,7 @@ class CostModel:
         return 1.0
 
     def expr_cost(self, expr) -> float:
-        """Per-row cost of a scalar expression, at the measured JIT speedup.
+        """Per-row cost of a scalar expression, at the model's JIT speedup.
 
         The seam cost-based rules use so they price expressions exactly as the cost model
         does, instead of importing the module-level default speedup.

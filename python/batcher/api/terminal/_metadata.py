@@ -13,7 +13,7 @@ within the size budget; the conductor calls these on its single-node and UDF pat
 
 from __future__ import annotations
 
-import random
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
@@ -22,11 +22,15 @@ from batcher._internal.registry import IdentityMemo
 from batcher.config import active_config
 from batcher.io.base._bad_rows import measuring
 from batcher.io.source import Source, iter_source
+from batcher.io.source.sampling import sample_batches, sampler, spread_splits, thinned
 from batcher.plan.expr_ir import Binary, Col, Expr, InList, Not
 from batcher.plan.logical import Aggregate, Filter, Join, LogicalPlan
 from batcher.plan.source_stats import source_stats_key
 from batcher.plan.types import logical_bytes
 from batcher.plan.visitor import NO_BASE, walk_with_base_names
+
+if TYPE_CHECKING:
+    from batcher import kyber
 
 __all__ = [
     "collect_source_metadata",
@@ -37,11 +41,6 @@ __all__ = [
 ]
 
 _log = get_logger("metadata")
-
-# Picks each sampled batch's window offset (`_sketch_sample`). Seeded, so a run's learned
-# statistics — and therefore the plans they steer — are reproducible.
-_rng = random.Random(0x5EED)
-
 
 # Row cap for the driver-side column-stat sample (≈ a couple of Parquet row-groups).
 # Enough for usable ndv/quantile sketches; small enough that learning never re-scans a
@@ -64,7 +63,7 @@ _STATS_SAMPLE_ROWS = 1 << 18
 # 7,500 MiB against 145 MiB with this sampling ablated — so the sample was 52x the rest of
 # the driver's footprint, and it is the whole of that OOM.
 #
-# 128 MiB is chosen to be far above what the sketches need (`_sketch_sample` subsamples this
+# 128 MiB is chosen to be far above what the sketches need (`sample_batches` subsamples this
 # again, and `_learn_row_bytes` wants `nbytes / rows`, which one batch answers) and far below
 # what a driver can be asked to hold beside a running query.
 _STATS_SAMPLE_BYTES = 128 << 20
@@ -120,38 +119,34 @@ def _fast_sample(src: Source, projection: list[str] | None = None) -> list[pa.Re
     """The bounded sample read through the coalesced Parquet row-group scanner, or `None`.
 
     Reuses the distributed scan reader (pre-buffered, 32-IO-thread pyarrow dataset scan)
-    over just the leading row-group splits needed to cover the row cap — the same fast
-    path a worker uses — instead of the naive single-stream driver read. Returns `None`
+    over row groups spread across the source — the same fast path a worker uses — instead of
+    the naive single-stream driver read, and keeps an even share of each decoded batch. The
+    leading row groups alone describe a source written in date order by its first days, and an
+    `avg_bytes` entry marks the column as measured, so nothing corrected it. Returns `None`
     for a non-row-group source (in-memory, CSV, one whole-file split) or any failure, so
     the caller falls back to `iter_source`."""
     try:
+        from batcher.dist.executors.scan_read import _read_split_batches, planned_version
         from batcher.io.splits import RowGroupSplit
 
         splits = src.splits()
         if not splits or not all(isinstance(s, RowGroupSplit) for s in splits):
             return None
-        # Take leading row-groups until their combined rows cover the cap (at least one).
-        chosen: list = []
-        rows = 0
-        for s in splits:
-            chosen.append(s)
-            rows += s.row_count() or 0
-            if rows >= _STATS_SAMPLE_ROWS:
-                break
-        # Deliberately rows-only: a `RowGroupSplit` carries a footer row count and no byte
-        # size, so a byte bound here could only be guessed. It is not needed — `chosen` is a
-        # list of descriptors, nothing is read until the loop below, and that loop stops on
-        # the byte cap. What this selection costs when it over-selects is bounded by the
-        # reader's own look-ahead window, not by the size of `chosen`.
-        from batcher.dist.executors.scan_read import _read_split_batches, planned_version
-
+        chosen = spread_splits(
+            splits, projection, rows=_STATS_SAMPLE_ROWS, nbytes=_STATS_SAMPLE_BYTES
+        )
+        # `0` rows is a footer that did not say, and then every row read is kept.
+        rows = sum(s.row_count() or 0 for s in chosen)
+        share = min(1.0, _STATS_SAMPLE_ROWS / rows) if rows else 1.0
+        rng = sampler()
         out: list[pa.RecordBatch] = []
-        n = nbytes = 0
+        n = read = 0
         for b in _read_split_batches(chosen, projection, None, version=planned_version(chosen)):
-            out.append(b)
-            n += b.num_rows
-            nbytes += b.nbytes
-            if n >= _STATS_SAMPLE_ROWS or nbytes >= _STATS_SAMPLE_BYTES:
+            kept = b if share == 1.0 else thinned(b, share, rng)
+            out.append(kept)
+            n += kept.num_rows
+            read += b.nbytes
+            if n >= _STATS_SAMPLE_ROWS or read >= _STATS_SAMPLE_BYTES:
                 break
         return out or None
     except Exception:  # any read/scan failure → caller falls back to iter_source
@@ -407,7 +402,7 @@ def seed_column_ndv(hub, sources: list[Source], plan: LogicalPlan | None = None)
             # frequency is a fraction of rows and a uniform sample preserves it, which is
             # what makes the bound sound rather than merely cheap.
             mcv: dict[str, dict[str, float]] = {}
-            sample = _sketch_sample(batches)
+            sample = sample_batches(batches, cols)
             sampled_rows = sum(b.num_rows for b in sample)
             if sampled_rows > 0:
                 min_frac = active_config().optimizer.cardinality.mcv_min_fraction
@@ -549,60 +544,13 @@ def learnable_columns(plan: LogicalPlan) -> set[str]:
     return ndv_columns(plan) | column_bounds_needed(plan)
 
 
-# How many rows the *expensive* sketches (KLL quantiles, Misra-Gries most-common-values)
-# read, however large the input is. See `_sketch_sample`.
-#
-# 262,144 rows keeps a quantile grid well inside the KLL's own ~1% rank error and resolves a
-# most-common-value down to a fraction of a percent — far finer than the 5% floor that
-# decides whether a key is hot. Doubling it would buy accuracy neither consumer can use.
-_SKETCH_SAMPLE_ROWS = 262_144
-
-
-def _sketch_sample(batches: list[pa.RecordBatch]) -> list[pa.RecordBatch]:
-    """A bounded, order-stratified sample of `batches` — for the sketches too costly to run
-    over everything.
-
-    The three learned statistics do not cost the same. HyperLogLog reads a cell in ~4 ns, so
-    distinct counts are measured over every row. The KLL quantile sketch and the Misra-Gries
-    most-common-value summary cost ~56 ns a cell between them, and running *those* over the
-    whole input is what made the first run of a 3 ms query take 140 ms — the engine paying
-    forty times a query's cost to learn statistics for the next one. They are estimators
-    fitted to a distribution, and a sample identifies that distribution as well as a census
-    does: at 262,144 rows the sampling error sits below the sketches' own approximation
-    error, so this loses nothing they could have told us. It is what `ANALYZE` does in every
-    database that has one.
-
-    The sample is **stratified by batch and taken as a random window within each**: every
-    batch contributes in proportion to its size, so a column sorted across the input (a date,
-    a key) is still covered end to end, and the window's random offset keeps a sorted batch
-    from always donating its own low values. Both are zero-copy `slice`s — no row is read in
-    Python, and the cost does not grow with the input.
-
-    Args:
-        batches: The scanned batches to sample.
-
-    Returns:
-        Zero-copy slices totalling at most `_SKETCH_SAMPLE_ROWS` rows — `batches` itself when
-        it is already that small.
-    """
-    total = sum(b.num_rows for b in batches)
-    if total <= _SKETCH_SAMPLE_ROWS:
-        return batches
-    fraction = _SKETCH_SAMPLE_ROWS / total
-    out: list[pa.RecordBatch] = []
-    for batch in batches:
-        take = max(1, int(batch.num_rows * fraction))
-        offset = _rng.randrange(batch.num_rows - take + 1) if batch.num_rows > take else 0
-        out.append(batch.slice(offset, take))
-    return out
-
-
 def learn_column_stats(
     hub,
     resolved: list[list[pa.RecordBatch]],
     sources: list[Source] | None = None,
     plan: LogicalPlan | None = None,
     complete_scan: list[bool] | None = None,
+    selected: list[bool] | None = None,
 ) -> None:
     """Measure per-column ndv/quantiles from the just-scanned input and record them.
 
@@ -634,7 +582,7 @@ def learn_column_stats(
     * `ndv_sketch_max_cells` caps the total work, so one enormous column cannot turn a
       cheap query into an expensive one. The pre-pass has always honored this cap; this one
       did not, which is why it had no ceiling at all.
-    * **The costly sketches read a sample, not the whole input** (`_sketch_sample`). Bounding
+    * **The costly sketches read a sample, not the whole input** (`sample_batches`). Bounding
       the *columns* still left the pass reading every *row* of them: the KLL and Misra-Gries
       sketches cost ~56 ns a cell against HyperLogLog's ~4, so a cold 3 ms `filter`+`group_by`
       over 1M rows spent **114 ms** in this function — 38x the query, to inform the next one.
@@ -655,14 +603,11 @@ def learn_column_stats(
     """
     if hub is None:
         return
-    from batcher import core, kyber
+    from batcher import kyber
 
     try:
         learned = kyber.load_column_tables(hub)
-        min_frac = active_config().optimizer.cardinality.mcv_min_fraction
-        max_cells = active_config().optimizer.ndv_sketch_max_cells
         wanted = learnable_columns(plan) if plan is not None else None
-        measured: list[kyber.MeasuredColumns] = []
         # Byte widths first, for **every** column, and before the `wanted` gate returns. They
         # are not a sketch: Arrow already knows each array's buffer size, so this is
         # `nbytes / rows` per column and costs nothing worth measuring. It has to be outside
@@ -672,61 +617,17 @@ def learn_column_stats(
         _learn_row_bytes(hub, resolved, sources)
         if wanted is not None and not wanted:
             return  # nothing in this plan consults a column statistic
+        measured: list[kyber.MeasuredColumns] = []
         for i, batches in enumerate(resolved):
-            if not batches:
-                continue
             source = sources[i] if sources is not None and i < len(sources) else None
-            source_key = source_stats_key(source) if source is not None else None
-            if source_key is None:
-                continue  # unkeyable: cannot be told apart from another source's columns
-            # An adaptive stage boundary's intermediate is keyed by object identity and does
-            # not survive the execution, so everything sketched from it is written under a
-            # key no later query can name. See `seed_column_ndv` for the three costs that
-            # carries; this pass is the expensive one (KLL + Misra-Gries, ~56 ns a cell).
-            if getattr(source, "ephemeral", False):
-                continue
-            known = set(kyber.columns_for(learned, kyber.AVG_BYTES_KEY, source_key))
-            cols = [
-                c
-                for c in batches[0].schema.names
-                if c not in known and (wanted is None or c in wanted)
-            ]
-            if not cols:
-                continue
-            rows = sum(b.num_rows for b in batches)
-            if rows * len(cols) > max_cells:
-                continue  # too big to sketch cheaply; a worse plan beats a 20x slower query
-            # A distinct count is the one measured statistic a *partial* scan gets **wrong**,
-            # not merely approximate. A quantile grid or an MCV from a sample is still a valid
-            # description of the whole column's distribution — sampling preserves shape. But an
-            # ndv from a subset of the rows counts only the distinct values in that subset: a
-            # `filter(id < 100).collect()` that scanned 100 of a table's 2,000,000 rows would
-            # record `ndv=100` under the *source's* key, and `approx_n_unique("id")` — which
-            # reads exactly that record — would then answer 100 for the whole table. So the ndv
-            # is recorded only when this query scanned the source *whole* (no predicate pushed,
-            # every row read); a filtered or limited scan still contributes quantiles and MCVs.
-            saw_whole = complete_scan is None or (i < len(complete_scan) and complete_scan[i])
-            # Distinct counts read every row; the quantile/MCV sketches read a bounded
-            # sample. See `_sketch_sample` — one is ~4 ns a cell, the others ~56.
-            ndv = core.column_ndv(batches, cols) if saw_whole else {}
-            sample = _sketch_sample(batches)
-            total = sum(b.num_rows for b in sample)
-            _sample_ndv, quants, avg_bytes = core.column_statistics(sample, cols)
-            mcv: dict[str, dict[str, float]] = {}
-            # Heavy hitters are measured on every column being sketched, whatever its
-            # cardinality. "A high-ndv column holds no frequent value" is true only under
-            # uniformity, the one assumption an MCV exists to correct: a million distinct keys
-            # can still include a sentinel or one whale customer at 30% of rows, which is the
-            # join-key skew `kyber.hot_join_values` reads. Misra-Gries finds it in the same
-            # pass. Frequencies are over the sample and its row count, since an MCV is a
-            # fraction of rows and a uniform sample preserves one.
-            for col_name, hits in core.heavy_hitters(sample, cols, min_frac).items():
-                if total > 0 and hits:
-                    mcv[col_name] = {str(v): n / total for v, n in hits}
-            if ndv or quants or avg_bytes or mcv:
-                # One write per table for the whole batch — see `record_column_stats_batch`.
-                measured.append(kyber.MeasuredColumns(source_key, ndv, quants, avg_bytes, mcv))
-        kyber.record_column_stats_batch(hub, measured)
+            if not batches or source is None or (selected is not None and selected[i]):
+                continue  # the rows `x > 0.8` kept would say the column starts at 0.8, for good
+            cols = _unmeasured_columns(learned, source, batches, wanted)
+            if cols:
+                whole = complete_scan is None or (i < len(complete_scan) and complete_scan[i])
+                measured.append(_measure_columns(source_stats_key(source), batches, cols, whole))
+        # One write per table for the whole batch — see `record_column_stats_batch`.
+        kyber.record_column_stats_batch(hub, [m for m in measured if any(m[1:])])
     except Exception:  # learning must never break execution — but it must not vanish either
         # This `except` is load-bearing (a measurement failure must never fail a query), but
         # a bare `pass` also swallows a *bug*: an `AttributeError` on this function's first
@@ -734,3 +635,61 @@ def learn_column_stats(
         # and byte widths were never recorded at all. A swallowed exception that is never
         # logged is indistinguishable from a code path that works.
         _log.debug("column-statistics learning failed; plans fall back to priors", exc_info=True)
+
+
+def _unmeasured_columns(
+    learned: dict, source: Source, batches: list[pa.RecordBatch], wanted: set[str] | None
+) -> list[str]:
+    """The columns of `source` worth sketching now, empty when there is nothing to gain."""
+    from batcher import kyber
+
+    source_key = source_stats_key(source)
+    # No key: cannot be told apart from another source's columns. An adaptive stage boundary's
+    # intermediate is keyed by object identity and does not survive the execution, so
+    # everything sketched from it is written under a key no later query can name. See
+    # `seed_column_ndv` for the three costs that carries; this pass is the expensive one
+    # (KLL + Misra-Gries, ~56 ns a cell).
+    if source_key is None or getattr(source, "ephemeral", False):
+        return []
+    known = set(kyber.columns_for(learned, kyber.AVG_BYTES_KEY, source_key))
+    cols = [
+        c for c in batches[0].schema.names if c not in known and (wanted is None or c in wanted)
+    ]
+    # Too big to sketch cheaply is left alone: a worse plan beats a 20x slower query.
+    cells = sum(b.num_rows for b in batches) * len(cols)
+    return cols if cells <= active_config().optimizer.ndv_sketch_max_cells else []
+
+
+def _measure_columns(
+    source_key: str, batches: list[pa.RecordBatch], cols: list[str], saw_whole: bool
+) -> kyber.MeasuredColumns:
+    """`cols`' statistics: distinct counts over every row, the costlier sketches over a sample.
+
+    A distinct count is the one measured statistic a *partial* scan gets **wrong**, not merely
+    approximate. A quantile grid or an MCV from a sample is still a valid description of the
+    whole column's distribution — sampling preserves shape. But an ndv from a subset of the
+    rows counts only the distinct values in that subset: a `filter(id < 100).collect()` that
+    scanned 100 of a table's 2,000,000 rows would record `ndv=100` under the *source's* key,
+    and `approx_n_unique("id")` — which reads exactly that record — would then answer 100 for
+    the whole table. So the ndv is recorded only when `saw_whole` (no predicate pushed, every
+    row read); a sample still contributes quantiles and MCVs.
+    """
+    from batcher import core, kyber
+
+    ndv = core.column_ndv(batches, cols) if saw_whole else {}
+    sample = sample_batches(batches, cols)
+    total = sum(b.num_rows for b in sample)
+    _sample_ndv, quants, avg_bytes = core.column_statistics(sample, cols)
+    # Heavy hitters are measured on every column being sketched, whatever its cardinality. "A
+    # high-ndv column holds no frequent value" is true only under uniformity, the one assumption
+    # an MCV exists to correct: a million distinct keys can still include a sentinel or one
+    # whale customer at 30% of rows, which is the join-key skew `kyber.hot_join_values` reads.
+    # Misra-Gries finds it in the same pass. Frequencies are over the sample and its row count,
+    # since an MCV is a fraction of rows and a uniform sample preserves one.
+    min_frac = active_config().optimizer.cardinality.mcv_min_fraction
+    mcv = {
+        name: {str(v): n / total for v, n in hits}
+        for name, hits in core.heavy_hitters(sample, cols, min_frac).items()
+        if total > 0 and hits
+    }
+    return kyber.MeasuredColumns(source_key, ndv, quants, avg_bytes, mcv)

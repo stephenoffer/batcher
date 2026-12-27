@@ -4,7 +4,8 @@ Most of a disk-shuffle stage is not a metered sub-plan: it reads the input, fold
 aggregates, writes buckets and reads them back. A distributed group-by over the disk shuffle
 reported 0.01 of the 20 CPU-seconds its tasks used (`benchmarks/cluster/cpu_attribution.py`).
 
-A Ray worker runs one task at a time, so the CPU its process uses during a task is the task's.
+A Ray worker runs one task at a time, so the CPU its process uses during a task is the task's,
+and so is what the programs it starts use.
 Every task function is wrapped where it becomes a Ray task (`lifecycle._wrap_tasks`), and the
 wrapped task hands that figure back as a second return value, so no task or stage has to pass it
 along. An `ExecMetrics` document produced inside a task is part of the same figure; it is marked,
@@ -20,15 +21,19 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import multiprocessing
+import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 
 __all__ = [
     "MeasuredTask",
     "ProcessCost",
+    "TaskCosts",
     "as_remote",
     "billed",
     "collect_actor_costs",
@@ -66,16 +71,84 @@ def _measured(fn: Callable) -> Callable:
         # Ray ships this function by value, so the flag has to be reached through the module.
         from batcher.dist.executors.ray_runtime import task_cost
 
-        cpu, wall = time.process_time_ns(), time.monotonic_ns()
+        cpu, wall = task_cost._cpu_ns(), time.monotonic_ns()
+        before = task_cost._process_usage()
         task_cost._RUNNING.active = True
         try:
             result = fn(*args, **kwargs)
         finally:
             task_cost._RUNNING.active = False
-        query = {"cpu_ns": time.process_time_ns() - cpu, "wall_ns": time.monotonic_ns() - wall}
-        return result, json.dumps({"ops": [], "query": query})
+        spent = max(0, task_cost._cpu_ns() - cpu)
+        query = {"cpu_ns": spent, "wall_ns": time.monotonic_ns() - wall}
+        load = task_cost._machine_load(before)
+        return result, json.dumps({"ops": [], "query": query, "task": load})
 
     return run
+
+
+def _cpu_ns() -> int:
+    """CPU this process and its children have used, to take differences from.
+
+    A UDF that runs ffmpeg, or a pool of its own, spends its CPU in children. One that has ended
+    and been waited for is in `os.times`; one still running is read from `/proc`. A child that
+    ends between two readings only moves from the second to the first, with all it ever used, so
+    a difference counts it once.
+    """
+    ended = os.times()
+    reaped = int((ended.children_user + ended.children_system) * 1e9)
+    return time.process_time_ns() + reaped + sum(_running_children_cpu_ns() or ())
+
+
+def _running_children_cpu_ns() -> list[int] | None:
+    """What each child still running has used, or `None` where the kernel does not list them.
+
+    Its own ended children count with it. One of its that is still running does not.
+    """
+    tasks = Path("/proc/self/task")
+    if not (tasks / str(os.getpid()) / "children").exists():
+        return None
+    lists: list[str] = []
+    for task in tasks.iterdir():
+        with contextlib.suppress(OSError):  # the thread has just ended
+            lists.append((task / "children").read_text())
+    found: list[int] = []
+    tick_ns = 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+    for pid in " ".join(lists).split():
+        with contextlib.suppress(OSError, ValueError, IndexError):  # it has just ended
+            # After the name, which may hold spaces: utime, stime, cutime and cstime are the
+            # 14th to 17th fields of `proc_pid_stat(5)`, and the name is the second.
+            fields = Path("/proc", pid, "stat").read_text().rpartition(")")[2].split()
+            found.append(sum(map(int, fields[11:15])) * tick_ns)
+    return found
+
+
+def _process_usage() -> list[Any]:
+    """`getrusage` for this process and its ended children; empty on Windows, which has none."""
+    try:
+        import resource
+    except ImportError:
+        return []
+    return [resource.getrusage(w) for w in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
+
+
+def _machine_load(before: list[Any]) -> dict[str, Any]:
+    """What tells a task that wanted little CPU from one that was not given any.
+
+    Named as `plan.feedback.oversubscribed` reads them. `child_processes` says a child is still
+    running whose CPU could not be read, so a UDF run in a process pool looks idle from here.
+    """
+    from batcher._internal.hardware.cgroup import cgroup_throttled_ratio
+    from batcher._internal.hardware.cpu import cpu_thermal_events
+
+    used = list(zip(before, _process_usage(), strict=True))
+    unread = _running_children_cpu_ns() is None
+    return {
+        "invol_ctx_switches": sum(after.ru_nivcsw - was.ru_nivcsw for was, after in used),
+        "major_faults": sum(after.ru_majflt - was.ru_majflt for was, after in used),
+        "cpu_throttled_ratio": cgroup_throttled_ratio() or 0.0,
+        "cpu_thermal_events": cpu_thermal_events(),
+        "child_processes": unread and bool(multiprocessing.active_children()),
+    }
 
 
 class MeasuredTask:
@@ -146,6 +219,54 @@ def task_costs(metrics_out: list[dict[str, Any]] | None) -> Iterator[None]:
                         metrics_out.append(json.loads(ray.get(cost)))
 
 
+class TaskCosts:
+    """The costs of one stage's own tasks, kept beside the query's total.
+
+    `task_costs` collects for a whole query, and only when something measures it. A stage that
+    learns from its tasks needs just its own, whether or not the query is profiled.
+    """
+
+    def __init__(self) -> None:
+        self._refs: list[tuple[Any, float]] = []
+
+    def submit(self, submit: Callable[[], Any], cores: float) -> Any:
+        """Call `submit`, keeping the cost of the task it submits under `cores`.
+
+        Args:
+            submit: Submits one measured task and returns its ref.
+            cores: What the caller planned the task on, handed back by `finished`.
+
+        Returns:
+            What `submit` returned.
+        """
+        enclosing, mine = _COSTS.get(), []
+        token = _COSTS.set(mine)
+        try:
+            return submit()
+        finally:
+            _COSTS.reset(token)
+            self._refs.extend((ref, cores) for ref in mine)
+            if enclosing is not None:
+                enclosing.extend(mine)
+
+    def finished(self) -> list[tuple[dict[str, Any], float]]:
+        """Each finished task's cost document and planned cores. Waits for none of them."""
+        if not self._refs:
+            return []
+        import ray
+
+        out = []
+        done, _running = ray.wait(
+            [ref for ref, _ in self._refs], num_returns=len(self._refs), timeout=0
+        )
+        ready = set(done)
+        for ref, cores in self._refs:
+            if ref in ready:
+                with contextlib.suppress(Exception):  # the task failed
+                    out.append((json.loads(ray.get(ref)), cores))
+        return out
+
+
 class ProcessCost:
     """What this actor's process has spent since it was last asked.
 
@@ -166,7 +287,7 @@ class ProcessCost:
         """Count the enclosed work's wall clock; calls that overlap count it once."""
         with self._lock:
             if self._opened is None:
-                self._opened = time.process_time_ns()
+                self._opened = _cpu_ns()
             if self._calls == 0:
                 self._since = time.monotonic_ns()
             self._calls += 1
@@ -181,11 +302,11 @@ class ProcessCost:
     def take(self) -> str:
         """The spending so far as an `ExecMetrics` document, and settle it."""
         with self._lock:
-            cpu, now = time.process_time_ns(), time.monotonic_ns()
+            cpu, now = _cpu_ns(), time.monotonic_ns()
             if self._calls:
                 self._busy += now - self._since
                 self._since = now
-            spent = 0 if self._opened is None else cpu - self._opened
+            spent = 0 if self._opened is None else max(0, cpu - self._opened)
             query = {"cpu_ns": spent, "wall_ns": self._busy}
             self._opened, self._busy = cpu if self._calls else None, 0
         return json.dumps({"ops": [], "query": query})

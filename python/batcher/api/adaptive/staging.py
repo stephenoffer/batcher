@@ -307,10 +307,10 @@ def _staged_loop(
         seed_column_ndv(hub, srcs, plan)
         # Against the workers this will run on, as the one-shot path plans: this call settles the
         # join order, and the driver is often a small head node unlike any of them.
-        from batcher.api.orchestration.sizing import connected_hardware
+        from batcher.api.orchestration.sizing import run_scope
 
-        hardware = connected_hardware(num_workers) if distributed else None
-        plan = kyber.optimize_logical(plan, sources=srcs, hub=hub, hardware=hardware)
+        with run_scope(distributed, num_workers) as hardware:
+            plan = kyber.optimize_logical(plan, sources=srcs, hub=hub, hardware=hardware)
     decisions: list = []
     stages = 0
     intermediates: list = []  # partitioned-on-disk/Flight sources, cleaned up at the end

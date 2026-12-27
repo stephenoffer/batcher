@@ -47,6 +47,7 @@ from batcher._internal.logging import note_suppressed
 from batcher.config import Config, active_config
 from batcher.kyber.calibration import shrink
 from batcher.metadata import MetadataHub
+from batcher.metadata.hardware_scope import local_or_planned_fingerprint
 
 __all__ = ["learned_spill_factor", "measured_spill_mbps"]
 
@@ -156,7 +157,7 @@ def learned_spill_factor(
         # Already at the floor: there is nothing a "the device is faster than you thought"
         # measurement could correct, so do not pay for the history scan.
         return None
-    machine = hw_fingerprint or ""
+    machine = hw_fingerprint or local_or_planned_fingerprint()
     version_bucket = hub.version // _REFRESH_AFTER if hub is not None else 0
     key = (version_bucket, storage_class, machine)
     cached = _CACHE.get(hub) if hub is not None else None

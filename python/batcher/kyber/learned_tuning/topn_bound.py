@@ -126,9 +126,9 @@ def _bound_key(sort: Sort, column: str, descending: bool, k: int) -> str:
     """
     import hashlib
 
-    from batcher.kyber.signature import plan_signature
+    from batcher.kyber.signature import input_signature
 
-    payload = f"{plan_signature(sort.input)}|{column}|{int(descending)}|{k}"
+    payload = f"{input_signature(sort.input)}|{column}|{int(descending)}|{k}"
     return hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()[:16]
 
 

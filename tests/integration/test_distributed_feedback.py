@@ -121,6 +121,24 @@ def test_distributed_shuffle_join_records_feedback_and_matches_single_node():
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("broadcast_bytes", [1, 1 << 30], ids=["shuffle", "broadcast"])
+def test_a_distributed_join_under_an_aggregate_records_feedback(broadcast_bytes):
+    """The worker runs the join and folds its rows in one call, which measured neither."""
+    cfg = Config()
+    cfg = dataclasses.replace(
+        cfg, optimizer=dataclasses.replace(cfg.optimizer, broadcast_max_bytes=broadcast_bytes)
+    )
+    dim = bt.from_arrow(pa.table({"k": list(range(32)), "w": list(range(32))}))
+    with config_context(cfg):
+        joined = bt.from_arrow(_source()).join(dim, on="k")
+        got = joined.group_by("g").agg(s=bt.col("w").sum())
+        assert got.collect(distributed=True, num_workers=_WORKERS).num_rows == 7
+    joins = _rows("hash_join")
+    assert sum(r["n_input"] for r in joins) >= 4096, f"the hub saw {_kinds()}"
+    assert all(r["m_peak_bytes"] > 0 for r in joins)
+
+
+@pytest.mark.integration
 def test_distributed_window_records_operator_feedback():
     ds = bt.from_arrow(_source()).with_columns(s=bt.col("v").sum().over("g"))
     got = ds.collect(distributed=True, num_workers=_WORKERS)
@@ -150,6 +168,7 @@ def test_distributed_adaptive_records_its_route():
     what this asserts is that the distributed run reaches it at all.
     """
     from batcher import core
+    from batcher.api.orchestration.sizing import run_scope
     from batcher.kyber.learned_tuning import learned_adaptive_route
     from batcher.kyber.signature import plan_signature
 
@@ -164,9 +183,10 @@ def test_distributed_adaptive_records_its_route():
         got = query.collect(distributed=True, num_workers=_WORKERS, adaptive=True)
         assert got.num_rows == 32
 
-    assert learned_adaptive_route(hub, sig) is not None, (
-        "the distributed adaptive run never reached the route bandit"
-    )
+    # A fleet's timings are kept apart from this process's, so look where a fleet run looks.
+    with run_scope(True, _WORKERS):
+        route = learned_adaptive_route(hub, sig)
+    assert route is not None, "the distributed adaptive run never reached the route bandit"
 
 
 @pytest.mark.integration
