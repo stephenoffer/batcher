@@ -15,8 +15,11 @@ profile is idempotent.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import importlib
 import os
+import sys
 
 from batcher.config.config import (
     AUTOSCALE_WAIT_AUTO,
@@ -35,6 +38,7 @@ __all__ = [
     "detect_leased_allocation",
     "detect_managed_cluster",
     "detect_spot_environment",
+    "preload_learned_store",
     "resolve_autoscale_wait",
     "resolve_learned_store",
 ]
@@ -209,6 +213,27 @@ def resolve_learned_store(cfg: Config) -> Config:
         the default.
     """
     return _durable_metadata(cfg) if detect_managed_cluster() else cfg
+
+
+#: Whether `preload_learned_store` loads anything here: the library conflict it avoids is Linux's.
+_PRELOAD_SQLITE = sys.platform.startswith("linux")
+
+
+def preload_learned_store() -> None:
+    """Load `sqlite3` now, on Linux, where the environment will give this process a SQLite store.
+
+    `resolve_learned_store` on a managed cluster and the spot profile on a preemptible node
+    both upgrade the learned-stats store to SQLite, and on a conda Python (the stock Ray image)
+    that store opens only if `sqlite3` loads before pyarrow: `_sqlite3` links an ICU that needs
+    `CXXABI_1.3.15`, pyarrow loads the system libstdc++, which lacks it, and once that is in the
+    process `import sqlite3` fails for good, so the store fell back to in-process on every node
+    and learned nothing across runs. `batcher.__getattr__` calls this before the first public
+    name loads anything. Off those clusters nothing is loaded, so a query on the default
+    in-process store never needs `sqlite3`.
+    """
+    if _PRELOAD_SQLITE and (detect_managed_cluster() or detect_spot_environment()):
+        with contextlib.suppress(ImportError):
+            importlib.import_module("sqlite3")
 
 
 # The set of valid `DistributedConfig.resilience` values (validated in

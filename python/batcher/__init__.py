@@ -28,18 +28,7 @@ against the eager surface by `tests/unit/test_lazy_exports.py`.
 
 from __future__ import annotations
 
-import contextlib as _contextlib
-import sys as _sys
-from importlib import import_module as _import_module
 from typing import TYPE_CHECKING
-
-# `sqlite3` before anything loads pyarrow, on Linux. On a conda Python (the stock Ray image)
-# `_sqlite3` links an ICU that needs `CXXABI_1.3.15`; pyarrow loads the system libstdc++,
-# which lacks it, and once that is in the process `import sqlite3` fails for good -- so the
-# learned-stats store fell back to in-process on every node, learning nothing across runs.
-if _sys.platform.startswith("linux"):
-    with _contextlib.suppress(ImportError):
-        _import_module("sqlite3")
 
 from batcher._exports import EXPORTS as _EXPORTS
 from batcher._exports import ROOT_SHADOWED as _ROOT_SHADOWED
@@ -108,6 +97,10 @@ def _migration_hint(name: str, surface: list[str]) -> Exception:
     return top_level_attribute_error(name, surface or __all__)
 
 
+#: Whether a public name has been looked up yet, which is when `__getattr__` runs
+#: `preload_learned_store` (once, before anything loads pyarrow).
+_store_preloaded = False
+
 _lazy_getattr, __dir__ = _install(
     __name__,
     _EXPORTS,
@@ -147,4 +140,11 @@ def __getattr__(name: str) -> object:
         module = engine()
         globals()["_native"] = module
         return module
+    global _store_preloaded
+    if not _store_preloaded and not name.startswith("_"):
+        # Before the first public name imports pyarrow: see `preload_learned_store`.
+        _store_preloaded = True
+        from batcher.config.profiles import preload_learned_store
+
+        preload_learned_store()
     return _lazy_getattr(name)

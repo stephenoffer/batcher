@@ -13,16 +13,31 @@ process and any earlier test in this one may already have imported it.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
 import pytest
 
+from batcher.config import profiles
+
 pytestmark = pytest.mark.unit
 
+#: Every variable that makes the environment choose a SQLite store: the managed-cluster markers
+#: (`resolve_learned_store`) and the spot ones (the spot profile). Anyscale sets two of them on
+#: every node, so a suite run there must clear them to test the default store.
+_STORE_SIGNALS = (
+    *profiles._MANAGED_AUTOSCALE_VARS,
+    *profiles._SPOT_FLAG_VARS,
+    *profiles._SPOT_LIFECYCLE_VARS,
+)
 
-def _run(code: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+
+def _run(code: str, **signals: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k not in _STORE_SIGNALS} | signals
+    return subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=env
+    )
 
 
 def test_a_default_query_never_imports_sqlite3() -> None:
@@ -36,6 +51,32 @@ def test_a_default_query_never_imports_sqlite3() -> None:
         "a query on the default in_process backend imported sqlite3, so it fails wherever "
         "sqlite3 cannot load"
     )
+
+
+@pytest.mark.parametrize(
+    "signal", [{"BATCHER_RAY_CLUSTER": "1"}, {"ANYSCALE_CLUSTER_ID": "c"}, {"BATCHER_SPOT": "1"}]
+)
+def test_where_the_store_will_be_sqlite_sqlite3_loads_before_pyarrow(signal) -> None:
+    """On a managed or spot cluster the store is SQLite, and on a conda Python it opens only then.
+
+    Once pyarrow has loaded the system libstdc++, a conda `_sqlite3` cannot load its ICU
+    (`CXXABI_1.3.15`), so the first public name must load `sqlite3` before it imports
+    pyarrow. The conflict is Linux's, so the platform gate is lifted to test this anywhere.
+    """
+    result = _run(
+        "import sys, batcher as bt\n"
+        "import batcher.config.profiles as profiles\n"
+        "profiles._PRELOAD_SQLITE = True\n"
+        "bt.from_pydict({'a': [1]})\n"
+        "names = list(sys.modules)\n"
+        "print(repr(('sqlite3' in names, 'pyarrow' in names)))\n"
+        "print('sqlite3' in names and names.index('sqlite3') < names.index('pyarrow'))\n",
+        **signal,
+    )
+    assert result.returncode == 0, result.stderr
+    loaded, ordered = result.stdout.strip().splitlines()
+    assert loaded == "(True, True)", f"sqlite3 and pyarrow loaded: {loaded}"
+    assert ordered == "True", "pyarrow loaded before sqlite3, so a conda node cannot open SQLite"
 
 
 def test_the_facade_still_exports_the_sqlite_backend() -> None:
