@@ -213,7 +213,9 @@ class Registry(Generic[T]):
 def _same_definition(old: object, new: object) -> bool:
     """Whether `new` is `old`'s own `class` or `def` statement, run a second time."""
     where = [(getattr(o, "__module__", None), getattr(o, "__qualname__", None)) for o in (old, new)]
-    return where[0] == where[1] and None not in where[0]
+    # Every `lambda` of a module has one name, and only its code tells it from another.
+    same_code = getattr(old, "__code__", None) == getattr(new, "__code__", None)
+    return where[0] == where[1] and None not in where[0] and same_code
 
 
 class _Missing(enum.Enum):
