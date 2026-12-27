@@ -17,7 +17,7 @@ use pyo3::exceptions::PyStopIteration;
 use pyo3::prelude::*;
 
 use crate::normalize::{narrow_output, normalize_batch, rebase_nested_offsets};
-use dictionary::normalize_batch_keeping;
+use dictionary::{kept_group_keys, normalize_batch_keeping};
 
 mod dictionary;
 mod late;
@@ -261,18 +261,7 @@ impl<'a> ParquetUnits<'a> {
     ) -> Self {
         let plan_stages = late::plan_stages(plan, driving, carrier);
         let read_columns = late::read_columns(carrier, columns);
-        let strings: Vec<String> = carrier.first().map_or_else(Vec::new, |b| {
-            b.schema()
-                .fields()
-                .iter()
-                .filter(|f| f.data_type() == &arrow::datatypes::DataType::Utf8)
-                .map(|f| f.name().clone())
-                .collect()
-        });
-        let keep = bc_interp::dictionary_group_keys(plan, driving)
-            .into_iter()
-            .filter(|c| strings.contains(c) && read_columns.contains(c))
-            .collect();
+        let keep = kept_group_keys(plan, driving, carrier, &read_columns, uris, &units);
         Self {
             uris,
             columns,

@@ -41,7 +41,7 @@ pub use avro::read_avro_bytes;
 pub use footer_stats::{
     parquet_file_manifest, parquet_footer_stats, ColumnFooterStats, FooterStats,
 };
-pub use late::{LateFilter, MaskFn, RowPredicate};
+pub use late::{small_dictionary_columns, LateFilter, MaskFn, RowPredicate};
 pub use row_groups::{
     parquet_column_bytes, parquet_row_groups, parquet_row_groups_surviving, prefetch_row_group,
     read_parquet_row_group, read_parquet_row_group_late, read_parquet_rows, ROW_NUMBER,
