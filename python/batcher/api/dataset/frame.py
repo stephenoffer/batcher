@@ -46,6 +46,7 @@ from batcher.api.dataset._build import (
     build_explode,
     build_pivot,
     build_sample,
+    build_shuffle,
     build_unnest,
     build_unpivot,
     build_window,
@@ -4906,6 +4907,12 @@ class Dataset:
         grouping. This sorts on a seeded random key, so the permutation is identical
         across runs and across single-node, parallel, and distributed execution.
 
+        Over a scan, with or without row-wise steps, the key comes from a row's position in
+        the source. After a join, a group-by or anything else that leaves rows in no defined
+        order, it comes from the row's values, which costs an extra pass over the rows to
+        count the equal ones. A map column, or a list of structs, cannot be hashed: a
+        shuffle of such rows after a join or a group-by follows the order they arrive in.
+
         Args:
             seed: Seed selecting the permutation.
 
@@ -4919,8 +4926,7 @@ class Dataset:
                 >>> bt.from_pydict({"x": [1, 2, 3, 4, 5]}).shuffle(seed=7).to_pydict()
                 {'x': [1, 2, 5, 3, 4]}
         """
-        key = "__bc_shuffle_key"
-        return self.with_random(key, seed=seed).sort(key).drop(key)
+        return build_shuffle(self, seed)
 
     def sample_per_group(
         self, by: str | list[str], n: int, *, order_by: str | None = None

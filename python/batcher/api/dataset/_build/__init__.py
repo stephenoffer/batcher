@@ -34,6 +34,7 @@ from batcher.api.dataset._build.sessions import (
     mark_sessions,
     sessionize,
 )
+from batcher.api.dataset._build.shuffle import build_shuffle
 
 __all__ = [
     "RepartitionSpec",
@@ -50,6 +51,7 @@ __all__ = [
     "build_unpivot",
     "build_upsample",
     "build_window",
+    "build_shuffle",
     "build_with_random",
     "expand_selector_expr",
     "mark_sessions",

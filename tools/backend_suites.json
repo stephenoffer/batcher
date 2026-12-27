@@ -121,6 +121,7 @@
     "tests/integration/test_runtime_bloom_join.py",
     "tests/integration/test_sample.py",
     "tests/integration/test_schema_and_csv_distributed.py",
+    "tests/integration/test_seeded_shuffle_order.py",
     "tests/integration/test_session_fleet_lease.py",
     "tests/integration/test_shared_provider_limit.py",
     "tests/integration/test_shuffle_replication.py",

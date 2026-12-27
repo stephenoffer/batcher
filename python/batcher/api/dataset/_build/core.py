@@ -137,6 +137,16 @@ _DISTINCT_KEEPS = ("first", "last", "any")
 _RANDOM_MODULUS = 2147483647  # 2^31 - 1 (prime): the uniform denominator.
 
 
+def position_draw(row_index: str, seed: int, salt: str = "u") -> Expr:
+    """An integer in ``[0, _RANDOM_MODULUS)`` per row, from `seed` and its `row_index` column."""
+    from batcher.plan.expr_ir import Col, lit
+    from batcher.plan.functions.string import concat_ws
+
+    keyed = concat_ws(":", lit(f"{seed}:{salt}"), Col(row_index).cast("string"))
+    h = keyed.str.xxhash64()  # well-distributed Int64
+    return ((h % _RANDOM_MODULUS) + _RANDOM_MODULUS) % _RANDOM_MODULUS
+
+
 def build_with_random(
     ds: Dataset, name: str, *, seed: int, normal: bool, key: list[str] | None = None
 ) -> Dataset:
@@ -153,17 +163,14 @@ def build_with_random(
     """
     from batcher.plan.expr_ir import Col, lit
     from batcher.plan.expr_ir.constructors import hash_rows
-    from batcher.plan.functions.string import concat_ws
 
     rid = f"__bc_random_idx_{name}"
 
     def uniform_int(salt: str) -> Expr:
         if key is not None:
             h = hash_rows(lit(salt), *(Col(c) for c in key), seed=seed)
-        else:
-            keyed = concat_ws(":", lit(f"{seed}:{salt}"), Col(rid).cast("string"))
-            h = keyed.str.xxhash64()  # well-distributed Int64
-        return ((h % _RANDOM_MODULUS) + _RANDOM_MODULUS) % _RANDOM_MODULUS  # [0, M)
+            return ((h % _RANDOM_MODULUS) + _RANDOM_MODULUS) % _RANDOM_MODULUS  # [0, M)
+        return position_draw(rid, seed, salt)
 
     if normal:
         import math

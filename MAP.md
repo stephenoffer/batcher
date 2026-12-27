@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1718 Python modules across 243 packages and 372 Rust files across 14 crates.
+Covering 1719 Python modules across 243 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -221,7 +221,7 @@ The `Dataset` builder package.
 | `_options.py` | 61 | Check a forwarded bag of `map_batches` options before it is forwarded. |
 | `_window.py` | 237 | Lowering of window expressions into the relational `Window` operator. |
 | `callbacks.py` | 619 | Callback adapters and the ``@udf`` decorator for the callback transforms. |
-| `frame.py` | 7791 | `Dataset` — the lazy, immutable, fluent entry point. |
+| `frame.py` | 7797 | `Dataset` — the lazy, immutable, fluent entry point. |
 | `ml.py` | 2997 | The `Dataset.ml` namespace — batch inference / embedding / model UDFs. |
 | `scd.py` | 422 | The `Dataset.scd` namespace — dimension maintenance from snapshots and change feeds. |
 
@@ -233,12 +233,13 @@ Plan-construction helpers behind the thinner `Dataset` methods.
 |---|---|---|
 | `combine.py` | 347 | Bodies of the `Dataset` verbs that combine two or more relations over existing operators. |
 | `conform.py` | 159 | Bodies of the `Dataset` verbs that hold a relation to a shape: `match_to_schema`, `drop_nans`. |
-| `core.py` | 459 | Plan-construction helpers behind the thinner `Dataset` methods. |
+| `core.py` | 466 | Plan-construction helpers behind the thinner `Dataset` methods. |
 | `join.py` | 361 | The body of `Dataset.join`: key resolution, the opt-in keywords, and the `Join` node. |
 | `pivot.py` | 251 | Bodies of the `Dataset` verbs that turn long data wide and back: `pivot`, `unpivot`, `unnest`. |
 | `resample.py` | 244 | Bodies of `Dataset.sample` and `Dataset.upsample`: choosing rows, and adding the missing ones. |
 | `reshape.py` | 226 | Bodies of the `Dataset` verbs that cut or turn a relation: `transpose`, `partition_by`, `split`. |
 | `sessions.py` | 136 | Session windows: grouping a partition's events into runs separated by an idle gap. |
+| `shuffle.py` | 70 | `Dataset.shuffle`: a seeded permutation that is the same however the plan was run. |
 
 ### `batcher/api/dataset/_udf/` — 5 · conductor
 
