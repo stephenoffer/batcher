@@ -118,20 +118,42 @@ class FileSink(ABC):
     suffix: ClassVar[str] = ""
     format_name: ClassVar[str] = ""
 
-    __slots__ = ("_filesystem", "_storage_options")
+    __slots__ = ("_file_token", "_filesystem", "_storage_options")
 
     def __init__(
         self,
         *,
         filesystem: object = None,
         storage_options: dict[str, str] | None = None,
+        file_token: str | None = None,
     ) -> None:
+        self._file_token = file_token
         # Bring-your-own filesystem / credentials, mirroring `FileSource`. Every sink is
         # reconstructed on a worker from `sink_kwargs`, so a subclass with its own
         # `__init__` MUST accept these and forward via `super().__init__(...)`, or a
         # distributed write resolves against the worker's env vars instead of the caller's.
         self._filesystem = filesystem
         self._storage_options = storage_options
+
+    @property
+    def part_suffix(self) -> str:
+        """What follows a part file's index: the extension, after this write's token if any.
+
+        Part names are deterministic, so that a retried shard overwrites itself. A write that
+        reads the directory it replaces cannot reuse them, or a file goes before it is read;
+        ``file_token=`` gives such a write names that no existing file has.
+
+        Returns:
+            The end of every part file's name.
+
+        Examples:
+            .. doctest::
+
+                >>> from batcher.io import CSVSink
+                >>> CSVSink().part_suffix, CSVSink(file_token="a1").part_suffix
+                ('.csv', '-a1.csv')
+        """
+        return f"-{self._file_token}{self.suffix}" if self._file_token else self.suffix
 
     def _resolve(self, path: str) -> FileSystem:
         """Resolve `path`'s filesystem, honoring the caller's `filesystem`/`storage_options`."""
@@ -346,7 +368,7 @@ class FileSink(ABC):
         """
         directory = self._dest(directory)
         self._resolve(directory).mkdirs(directory, exist_ok=True)
-        name = f"{directory.rstrip('/')}/part-{file_index:05d}{self.suffix}"
+        name = f"{directory.rstrip('/')}/part-{file_index:05d}{self.part_suffix}"
         return self.write_stream(batches, name, schema=schema, resume=resume)
 
     def write_stream_parts(
@@ -425,7 +447,7 @@ class FileSink(ABC):
             # stream that produced nothing and the loop appends an empty file per turn.
             while (first := stream.peek()) is not None or not (written or pending):
                 index = len(written) + len(pending)
-                name = f"{directory}/part-{file_index:05d}-{index:05d}{self.suffix}"
+                name = f"{directory}/part-{file_index:05d}-{index:05d}{self.part_suffix}"
                 if resume and fs.exists(name):
                     # Drain this file's rows rather than letting `write_stream` skip the file
                     # without consuming them: leaving them in the stream would slide every
@@ -452,10 +474,10 @@ class FileSink(ABC):
             _drain(pending, written)
         finally:
             if pool is not None:
-                # Cancel rather than wait on a failure: an exception above leaves parts
-                # queued whose output nobody will read, and a `with` block would make the
-                # caller wait for every one of them before seeing the error.
-                pool.shutdown(wait=False, cancel_futures=True)
+                # On a failure, cancel the parts still queued, whose output nobody will read,
+                # and wait for the few being encoded: one that finished after the error was
+                # raised would put a file back behind the caller's cleanup.
+                pool.shutdown(wait=True, cancel_futures=True)
         return written
 
     def _stream_part_concurrency(self, part: list[pa.RecordBatch], directory: str) -> int:
@@ -609,7 +631,7 @@ class FileSink(ABC):
         `max_rows_per_file` rows. Chunk file names carry both the shard `file_index`
         and the chunk index so parts never collide across distributed shards."""
         if max_rows_per_file is None or table.num_rows <= max_rows_per_file:
-            name = f"{directory}/part-{file_index:05d}{self.suffix}"
+            name = f"{directory}/part-{file_index:05d}{self.part_suffix}"
             return [self.write(table, name, resume=resume)]
 
         # Write the parts concurrently: the columnar encode + compression (Parquet/
@@ -624,7 +646,7 @@ class FileSink(ABC):
 
         def _write_chunk(item: tuple[int, pa.Table]) -> WrittenFile:
             chunk_idx, chunk = item
-            name = f"{directory}/part-{file_index:05d}-{chunk_idx:05d}{self.suffix}"
+            name = f"{directory}/part-{file_index:05d}-{chunk_idx:05d}{self.part_suffix}"
             return self.write(chunk, name, resume=resume)
 
         if len(chunks) == 1:

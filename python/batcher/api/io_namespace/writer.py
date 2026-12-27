@@ -8,6 +8,7 @@ merge helpers; sink implementations live in `io/formats/` and register into the
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, overload
 
@@ -31,6 +32,7 @@ from batcher.api.io_namespace._write_opts import (
     normalize_save_mode,
     one_or_many,
     reject_row_index,
+    writes_over_its_input,
 )
 from batcher.api.security._write import authorize_write, required_privileges
 from batcher.api.session import read as _read
@@ -75,10 +77,8 @@ def _prune_stale_after_overwrite(
     manifest's own files are not all found in the listing (a path-normalization mismatch),
     nothing is deleted rather than risk removing a live file.
     """
-    import contextlib
     import os.path
 
-    from batcher._internal.errors import IOError as _IOError
     from batcher.io.base.sink import FileSink
     from batcher.io.filesystem import resolve_filesystem
     from batcher.io.sink import SINKS
@@ -101,15 +101,6 @@ def _prune_stale_after_overwrite(
         return
     fs = resolve_filesystem(path)
 
-    def _walk(directory: str) -> list[str]:
-        found: list[str] = []
-        # A directory with no matching data files (e.g. a partition root) raises.
-        with contextlib.suppress(OSError, ValueError, _IOError):
-            found.extend(fs.expand(directory, suffix=suffixes))
-        for sub in fs.list_dirs(directory):
-            found.extend(_walk(sub))
-        return found
-
     # Dynamic partition overwrite: only look inside the directories this write wrote to,
     # so a partition the new data never mentioned is neither listed nor touched.
     roots = (
@@ -117,7 +108,7 @@ def _prune_stale_after_overwrite(
         if only_written_partitions
         else [path]
     )
-    existing = {f for root in roots for f in _walk(root)}
+    existing = {f for root in roots for f in _files_under(fs, root, suffixes)}
     if not keep.issubset(existing):
         return  # listing did not surface our own files — do not risk a wrong deletion
     for stale in existing - keep:
@@ -128,6 +119,47 @@ def _prune_stale_after_overwrite(
     from batcher.io.filesystem import prune_empty_dirs
 
     prune_empty_dirs(fs, path)
+
+
+def _files_under(fs: Any, directory: str, suffix: str | tuple[str, ...]) -> list[str]:
+    """Every file below `directory` whose name ends in `suffix`, at any depth."""
+    import contextlib
+
+    from batcher._internal.errors import IOError as _IOError
+
+    found: list[str] = []
+    # A directory with no matching data files (e.g. a partition root) raises.
+    with contextlib.suppress(OSError, ValueError, _IOError):
+        found.extend(fs.expand(directory, suffix=suffix))
+    for sub in fs.list_dirs(directory):
+        found.extend(_files_under(fs, sub, suffix))
+    return found
+
+
+def _discard_failed_overwrite(path: str, file_token: str) -> None:
+    """Delete the part files a failed overwrite of its own input left beside that input.
+
+    They sit in the directory the job reads, so a later read, a retry's included, would
+    return their rows on top of the originals. Only names carrying this write's own token are
+    deleted. Best effort: what storage refuses here is logged, never raised over the failure
+    that brought us here.
+    """
+    from batcher._internal.logging import get_logger
+    from batcher.io.filesystem import resolve_filesystem
+
+    try:
+        fs = resolve_filesystem(path)
+        for file in _files_under(fs, path, ""):
+            if f"-{file_token}." in file.rsplit("/", 1)[-1]:
+                fs.remove(file)
+    except Exception as exc:
+        get_logger(__name__).warning(
+            "could not remove every file of the failed overwrite of %s; delete the files "
+            "named *-%s.* before reading it: %s",
+            path,
+            file_token,
+            exc,
+        )
 
 
 def _check_overwrite_partitions(fmt: str, partition_by: list[str] | None) -> None:
@@ -785,6 +817,16 @@ class Writer:
         elif fmt in _MODE_AWARE_SINKS:
             sink_kwargs["mode"] = mode if mode in ("append", "overwrite") else "overwrite"
 
+        # A transactional sink already names its files apart, and its log may hold them by the
+        # time an error reaches us, so neither the names nor the cleanup below apply to it.
+        own_input = (
+            not resume
+            and fmt not in _MODE_AWARE_SINKS
+            and writes_over_its_input(self._ds._sources, path, fmt)
+        )
+        if own_input:
+            sink_kwargs["file_token"] = uuid.uuid4().hex[:12]
+
         # A `repartition(...)` layout (set via ds.repartition) supplies write defaults:
         # `by` Hive-partitions, `num_files`/`target_size_mb` set the per-file row cap
         # (resolved post-materialization in `_write`).
@@ -800,24 +842,29 @@ class Writer:
             if spec.target_size_mb is not None:
                 target_bytes = int(spec.target_size_mb * 1024 * 1024)
 
-        manifest = _write(
-            self._ds._plan,
-            self._ds._sources,
-            self._ds.columns,
-            path,
-            fmt,
-            auto_compact=auto_compact,
-            partition_by=partition_by,
-            distributed=distributed,
-            num_workers=num_workers,
-            resume=resume,
-            max_rows_per_file=max_rows_per_file,
-            num_files=num_files,
-            target_bytes_per_file=target_bytes,
-            directory=_writes_into_a_partition_directory(path, single_file),
-            sink_kwargs=sink_kwargs,
-            privileges=required_privileges(mode),
-        )
+        try:
+            manifest = _write(
+                self._ds._plan,
+                self._ds._sources,
+                self._ds.columns,
+                path,
+                fmt,
+                auto_compact=auto_compact,
+                partition_by=partition_by,
+                distributed=distributed,
+                num_workers=num_workers,
+                resume=resume,
+                max_rows_per_file=max_rows_per_file,
+                num_files=num_files,
+                target_bytes_per_file=target_bytes,
+                directory=_writes_into_a_partition_directory(path, single_file),
+                sink_kwargs=sink_kwargs,
+                privileges=required_privileges(mode),
+            )
+        except BaseException:
+            if own_input:
+                _discard_failed_overwrite(path, sink_kwargs["file_token"])
+            raise
         # Overwrite must REPLACE the output: drop any stale files a prior, differently
         # shaped write left under `path` that this write did not rewrite (else the next
         # read unions them back in). `resume` is exempt — it intentionally keeps and skips
