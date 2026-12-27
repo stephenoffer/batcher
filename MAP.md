@@ -357,7 +357,7 @@ The shared Kyber → Carbonite → Core contract loop for relational plans.
 | `logical_profile.py` | 145 | `OpProfile`s built from the un-lowered LOGICAL plan tree. |
 | `phases.py` | 112 | The control plane's phase vocabulary: what a query is doing, while it is doing it. |
 | `prepared.py` | 279 | The prepared-execution cache: derive a small query's execution once, then dispatch it. |
-| `sizing.py` | 451 | What the conductor needs to know about a plan's size before it runs it. |
+| `sizing.py` | 455 | What the conductor needs to know about a plan's size before it runs it. |
 | `stages.py` | 623 | The three ways the conductor can execute an admitted plan, plus the source read. |
 | `topn_seeding.py` | 148 | Run a top-N from a bound: remembered from the last run, or proved by the source's footers. |
 
@@ -999,7 +999,7 @@ Window-function translation for the SQL front-end.
 
 | module | lines | what it is |
 |---|---|---|
-| `executor.py` | 3504 | The distributed executor — the dispatcher. |
+| `executor.py` | 3515 | The distributed executor — the dispatcher. |
 | `flight_aggregate.py` | 968 | Distributed aggregation over an Arrow Flight shuffle (object store bypassed). |
 | `flight_broadcast.py` | 722 | Broadcast (replicated build side) join on the Flight transport — no exchange. |
 | `flight_join.py` | 552 | Distributed hash join over an Arrow Flight shuffle (object store bypassed). |

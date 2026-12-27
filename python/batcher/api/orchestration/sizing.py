@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
-from batcher._internal.errors import BackendError, MissingDependencyError
+from batcher._internal.errors import MissingDependencyError
 from batcher._internal.hardware import available_cpu_count
 from batcher._internal.logging import note_suppressed
 from batcher._internal.registry import MISSING, IdentityMemo, KeyedMemo
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DEFAULT_PARTITIONS",
     "carried_columns",
+    "connected_hardware",
     "declared_row_count",
     "distributed_hardware",
     "empty_result_table",
@@ -76,46 +77,49 @@ def run_scope(
     if not distributed:
         yield None
         return
-    hardware = distributed_hardware(attach_with=num_workers or available_cpu_count())
+    hardware = connected_hardware(num_workers)
     with planning_for(getattr(hardware, "fingerprint", "") or ""):
         yield hardware
 
 
-def distributed_hardware(*, attach_with: int | None = None):
-    """The cluster's `HardwareProfile` for planning, or `None` if the topology is unreadable.
+def distributed_hardware():
+    """The cluster's `HardwareProfile` as Ray stands, or `None` if the topology is unreadable.
 
     Isolated so the `dist` import stays lazy — a single-node run never touches Ray — and so
     a topology read that fails (Ray down, no worker nodes) degrades to `None`, leaving the
-    optimizer to plan against the local machine rather than a fabricated cluster.
-
-    Args:
-        attach_with: The fan-out of a run about to execute on the cluster, which attaches to
-            Ray first. The topology is unreadable until then, so without it the first
-            distributed query of every process was planned for the driver's machine, and read
-            the driver's history. `None` reports on Ray as it stands and never starts it.
-
-    Returns:
-        The cluster profile, or `None`.
-
-    Raises:
-        BackendError: When the cluster the user named cannot be reached, or cannot run this
-            build. The run cannot go on without it, and going on tried the connection again at
-            every later step, each waiting out its own timeout.
+    optimizer to plan against the local machine rather than a fabricated cluster. It never
+    starts Ray, so a report on the cluster can use it; a run uses `connected_hardware`.
     """
     try:
         from batcher.dist.executors.ray_runtime.scaling import cluster_hardware_profile
 
-        if attach_with is not None:
-            from batcher.dist.executors.ray_runtime import _ensure_ray
-
-            _ensure_ray(attach_with)
         return cluster_hardware_profile()
-    except MissingDependencyError:  # no Ray: the step that needs it says so
-        return None
-    except BackendError:
-        raise
     except Exception:  # pragma: no cover - Ray optional / topology unreadable
         return None
+
+
+def connected_hardware(num_workers: int | None):
+    """The hardware to plan a distributed query for, bringing Ray up first if it is not.
+
+    A session's first query used to be planned before anything had started Ray, so it was
+    sized for the driver, read the driver's history, and was given a fan-out from no topology
+    at all. The run starts Ray in any case, so starting it here costs nothing, and a failure
+    to is the query's own error: going on tried the connection again at every later step,
+    each waiting out its own timeout.
+
+    Args:
+        num_workers: The caller's explicit fan-out, or None.
+
+    Returns:
+        The cluster profile, or `None` when it cannot be read.
+    """
+    from batcher import dist
+
+    try:
+        dist.connect_cluster(num_workers)
+    except MissingDependencyError:  # no Ray: the step that needs it says so
+        return None
+    return distributed_hardware()
 
 
 def partitions_from_physical(opt: PhysicalPlan) -> int | None:

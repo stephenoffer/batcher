@@ -67,16 +67,16 @@ print(json.dumps(out))
 
 
 def _child_env(seed: str) -> dict[str, str]:
-    """A deliberately minimal environment, plus whatever the dynamic loader needs.
+    """A deliberately minimal environment, plus whatever importing `batcher` needs.
 
     The point of building the environment by hand is `PYTHONHASHSEED`: the child must be a
     genuinely different interpreter, not this one's inherited settings. It is not about the
     loader, and dropping `LD_LIBRARY_PATH` on a box that needs one only makes the child fail
     to `import` at all -- which reports as "seed 0 failed", three tests down, and says nothing
-    about identity stability.
+    about identity stability. `PYTHONPATH` is the same: a checkout that is not installed needs it.
     """
     env = {"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin", "HOME": str(Path.home())}
-    for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
+    for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONPATH"):
         if name in os.environ:
             env[name] = os.environ[name]
     return env

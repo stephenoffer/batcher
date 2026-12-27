@@ -20,6 +20,7 @@ import batcher as bt
 from batcher import core
 from batcher.api import executors
 from batcher.api.orchestration import sizing
+from batcher.dist import executor as dist_executor
 from batcher.dist.executors import ray_runtime
 from batcher.dist.executors.ray_runtime import scaling
 from batcher.metadata import MetadataHub
@@ -36,7 +37,7 @@ def cluster(monkeypatch):
     """A cluster whose topology can be read only once something has attached to it."""
     state = types.SimpleNamespace(attached_with=[])
 
-    monkeypatch.setattr(ray_runtime, "_ensure_ray", state.attached_with.append)
+    monkeypatch.setattr(dist_executor, "_ensure_ray", state.attached_with.append)
     monkeypatch.setattr(
         scaling, "cluster_hardware_profile", lambda: _WORKERS if state.attached_with else None
     )
@@ -44,7 +45,7 @@ def cluster(monkeypatch):
 
 
 def test_planning_a_distributed_run_attaches_before_it_looks(cluster):
-    assert sizing.distributed_hardware(attach_with=4) is _WORKERS
+    assert sizing.connected_hardware(4) is _WORKERS
     assert cluster.attached_with == [4]
 
 
@@ -136,6 +137,7 @@ def test_a_cluster_that_cannot_be_reached_is_tried_once(monkeypatch):
         raise BackendError("could not connect to the Ray cluster")
 
     monkeypatch.setattr(ray_runtime, "_ensure_ray", unreachable)
+    monkeypatch.setattr(dist_executor, "_ensure_ray", unreachable)
     ds = bt.from_pydict({"k": [1, 1, 2], "x": [1, 2, 3]}).group_by("k").agg(s=bt.col("x").sum())
     with pytest.raises(BackendError, match="could not connect"):
         ds.collect(distributed=True, num_workers=2)
@@ -148,8 +150,8 @@ def test_planning_without_ray_installed_is_not_an_error(monkeypatch):
     def missing(_workers):
         raise MissingDependencyError("ray is not installed")
 
-    monkeypatch.setattr(ray_runtime, "_ensure_ray", missing)
-    assert sizing.distributed_hardware(attach_with=2) is None
+    monkeypatch.setattr(dist_executor, "_ensure_ray", missing)
+    assert sizing.connected_hardware(2) is None
 
 
 def test_a_distributed_write_of_a_udf_is_the_workers(cluster, monkeypatch, tmp_path):
