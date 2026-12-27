@@ -571,10 +571,52 @@ fn dictionary_chunk<'m>(
         .columns()
         .iter()
         .find(|c| c.column_path().parts() == std::slice::from_ref(name))?;
+    dictionary_encoded(chunk).then_some(chunk)
+}
+
+/// Whether `chunk` stores a dictionary page and encodes every data page against it.
+fn dictionary_encoded(chunk: &parquet::file::metadata::ColumnChunkMetaData) -> bool {
     let all_dictionary = chunk.page_encoding_stats_mask().is_none_or(|m| {
         m.is_only(Encoding::RLE_DICTIONARY) || m.is_only(Encoding::PLAIN_DICTIONARY)
     });
-    (chunk.dictionary_page_offset().is_some() && all_dictionary).then_some(chunk)
+    chunk.dictionary_page_offset().is_some() && all_dictionary
+}
+
+/// The `columns` whose chunk in row group `row_group` of `uri` is dictionary-encoded throughout
+/// and at most [`DICTIONARY_MAX_BYTES_PER_ROW`] uncompressed bytes a row: the string group keys a
+/// scan gains by handing on as a `Dictionary` rather than as plain strings.
+///
+/// Grouping on a key's codes spares expanding every row out of its dictionary, and it costs
+/// something per row group. A chunk stored plain is encoded to a dictionary, hashing every value,
+/// and each row group's codes are its own, so the groups are reconciled by value. On a key of a
+/// few distinct values that cost is small and the saving real (TPC-H q1's two flags). On one like
+/// ClickBench's `URL`, millions of distinct values over 100M rows, the cost is most of what
+/// grouping on plain strings costs and the saving is none.
+///
+/// One row group stands for the scan: a scan's row groups share their writer's settings, and
+/// every batch of the scan must carry one schema, so the choice cannot be made per row group.
+/// An unreadable footer keeps nothing, which is the plain read the engine falls back to anyway.
+pub fn small_dictionary_columns(uri: &str, row_group: usize, columns: &[String]) -> Vec<String> {
+    let Ok(metas) = crate::load_metadata_many(&[uri.to_string()]) else {
+        return Vec::new();
+    };
+    let Some(Some(meta)) = metas.into_iter().next() else {
+        return Vec::new();
+    };
+    let Some(rg) = meta.metadata().row_groups().get(row_group) else {
+        return Vec::new();
+    };
+    let budget = DICTIONARY_MAX_BYTES_PER_ROW * rg.num_rows().max(1);
+    columns
+        .iter()
+        .filter(|name| {
+            rg.columns()
+                .iter()
+                .find(|c| c.column_path().parts() == std::slice::from_ref(*name))
+                .is_some_and(|c| dictionary_encoded(c) && c.uncompressed_size() <= budget)
+        })
+        .cloned()
+        .collect()
 }
 
 /// `field` retyped `Dictionary<Int32, _>` over its own type.
@@ -1007,6 +1049,53 @@ mod tests {
             100,
             "the dear stage ran first"
         );
+    }
+
+    /// Only a dictionary-encoded string column with a small dictionary is worth keeping as a
+    /// group key: one of a few values qualifies; one of thousands of long distinct values, and
+    /// one written without a dictionary, do not; a column the file lacks is dropped.
+    #[test]
+    fn only_a_small_dictionary_is_kept() {
+        use parquet::schema::types::ColumnPath;
+        let dir = std::env::temp_dir().join(format!("bcio_small_dict_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keys.parquet");
+        let rows = 4_000usize;
+        let strings = |f: &dyn Fn(usize) -> String| -> ArrayRef {
+            Arc::new(StringArray::from((0..rows).map(f).collect::<Vec<_>>()))
+        };
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("flag", DataType::Utf8, false),
+            Field::new("url", DataType::Utf8, false),
+            Field::new("plain", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                strings(&|i| ["A", "N", "R"][i % 3].to_string()),
+                strings(&|i| format!("https://example.com/page/{i}/{}", "x".repeat(i % 50))),
+                strings(&|i| ["F", "O"][i % 2].to_string()),
+            ],
+        )
+        .unwrap();
+        let props = WriterProperties::builder()
+            .set_column_dictionary_enabled(ColumnPath::from("plain"), false)
+            .build();
+        let file = std::fs::File::create(&path).unwrap();
+        let mut w = ArrowWriter::try_new(file, schema, Some(props)).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+
+        let uri = path.to_str().unwrap();
+        let ask: Vec<String> = ["flag", "url", "plain", "missing"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(small_dictionary_columns(uri, 0, &ask), ["flag".to_string()]);
+        assert!(
+            small_dictionary_columns(uri, 9, &ask).is_empty(),
+            "no such row group"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Off, with no small dictionary-encoded string to spare, a row group comes back whole — a

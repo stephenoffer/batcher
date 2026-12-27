@@ -14,6 +14,42 @@ use pyo3::PyResult;
 use crate::normalize::normalize_batch;
 use crate::to_pyerr;
 
+/// The string columns of source `driving` the scan hands on as `Dictionary`: those the plan reads
+/// only as group keys (`bc_interp::dictionary_group_keys`) among `read_columns`, whose chunk in the
+/// scan's first unit is a small dictionary (`bc_io::small_dictionary_columns`).
+///
+/// Only a small dictionary pays for being kept encoded. A key of millions of values, ClickBench's
+/// `URL`, is read plain, as before keys were kept at all: kept, it made ClickBench's q33 and q34
+/// more than a quarter slower.
+pub(super) fn kept_group_keys(
+    plan: &bc_ir::RelOp,
+    driving: usize,
+    carrier: &[RecordBatch],
+    read_columns: &[String],
+    uris: &[String],
+    units: &[(usize, usize)],
+) -> Vec<String> {
+    let strings: Vec<String> = carrier.first().map_or_else(Vec::new, |b| {
+        b.schema()
+            .fields()
+            .iter()
+            .filter(|f| f.data_type() == &DataType::Utf8)
+            .map(|f| f.name().clone())
+            .collect()
+    });
+    let keys: Vec<String> = bc_interp::dictionary_group_keys(plan, driving)
+        .into_iter()
+        .filter(|c| strings.contains(c) && read_columns.contains(c))
+        .collect();
+    match (units.first(), keys.is_empty()) {
+        (Some(&(file, row_group)), false) => uris
+            .get(file)
+            .map(|uri| bc_io::small_dictionary_columns(uri, row_group, &keys))
+            .unwrap_or_default(),
+        _ => keys,
+    }
+}
+
 /// [`normalize_batch`], with the `keep` string columns handed on as `Dictionary<Int32, Utf8>`.
 ///
 /// For a scan whose plan reads those columns only as group keys
