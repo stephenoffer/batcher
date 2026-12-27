@@ -1463,7 +1463,7 @@ Extended Kyber rule families.
 | `arith_extra.py` | 546 | NORMALIZE-phase arithmetic the other families leave on the table — math-function |
 | `boolean_algebra.py` | 427 | NORMALIZE-phase boolean / CASE / COALESCE / NULL simplifications. |
 | `casts.py` | 456 | NORMALIZE-phase rules for `CAST` — the shapes a SQL front end and the type-coercion |
-| `cse.py` | 191 | Common-subexpression elimination — compute a repeated expression once, not N times. |
+| `cse.py` | 204 | Common-subexpression elimination — compute a repeated expression once, not N times. |
 | `disjunction_infer.py` | 237 | NORMALIZE-phase implied-predicate inference from a multi-column disjunction. |
 | `empty_relation.py` | 134 | Empty-relation folding — turn a provably-empty subtree into the canonical marker. |
 | `filter_split.py` | 139 | Cost-based filter splitting — pay an expensive predicate only on surviving rows. |

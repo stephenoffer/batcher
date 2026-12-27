@@ -60,6 +60,17 @@ def test_cheap_repeated_subexpression_is_left_alone():
     assert _bound_columns(_optimized(ds)) == set()
 
 
+def test_a_cast_literal_is_left_for_the_engine_to_broadcast():
+    """TPC-DS q5 writes `CAST(0 AS DECIMAL(7,2))` twice per `UNION ALL` branch.
+
+    The engine casts a literal once per batch and broadcasts it. Bound to a column, the cast
+    the union adds above it reads a column instead, and converts it on every row.
+    """
+    zero = bt.lit(0).cast("decimal(7, 2)")
+    ds = _ds().select(a=zero, b=zero, c=zero.cast("float64"), d=zero.cast("float64"))
+    assert _bound_columns(_optimized(ds)) == set()
+
+
 def test_a_subexpression_used_once_is_not_bound():
     e = col("url").str.regexp_replace("-", "+")
     ds = _ds().select(a=e, b=col("n") + 1)

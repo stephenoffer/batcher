@@ -1,6 +1,14 @@
 # Batcher CPU benchmark results
 
-## DECIMAL to DOUBLE decides its fast path once per array: TPC-DS q5 in memory from 272 ms to 201 (2026-12-27, latest)
+## The common-subexpression rule leaves a cast literal to the engine: TPC-DS q5 in memory from 197 ms to 165 (2026-12-27, latest)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1. Every answer was checked against DuckDB.
+
+The in-memory TPC-DS tables hold their money columns as `DOUBLE` (`benchmarks/sources/tables.py::load_tables`), so q5's `UNION ALL` branches, which write `CAST(0 AS DECIMAL(7,2))` for the measures a channel lacks, are cast to `DOUBLE` to match. The engine casts a literal once per batch and broadcasts it. But `kyber/rules/extra/cse.py` saw `CAST(0 AS DECIMAL(7,2))` twice in each branch and bound it to one column, `__bt_cse_0`, so the union's cast read a column instead of a literal and converted it on every row of every branch: twelve such casts in the plan of q5's shared ROLLUP base. A literal under casts is now as exempt from binding as a bare literal. Optimizing the 22 TPC-H queries at sf0.1 and the 99 TPC-DS queries at sf1 with and without the change alters q5's plan alone. Over Parquet the money columns are decimals, the branches need no cast, and the binding cost nothing there.
+
+Job `ab-cse` (`prodjob_lp7wecfehnz7yw62phkghiekxj`) ran the change, the base, the change and the base over TPC-DS sf10 in memory, isolated, on one engine build that carries the DECIMAL change below; the arms differ in this Python change alone, switched by `git apply`. q5 ran 165.4 and 167.6 ms against 196.7 and 207.9, still behind DuckDB's 52 to 57. The other 24 queries the selection matched moved within noise (0.994 over all 25).
+
+## DECIMAL to DOUBLE decides its fast path once per array: TPC-DS q5 in memory from 272 ms to 201 (2026-12-27)
 
 One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `b8772e1f`. Every answer was checked against DuckDB.
 
