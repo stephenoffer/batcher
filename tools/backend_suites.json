@@ -9,6 +9,7 @@
     "tests/differential/test_diff_common_subplan.py",
     "tests/differential/test_diff_dist2_aggregate.py",
     "tests/differential/test_diff_distributed_binary_sort.py",
+    "tests/differential/test_diff_distributed_empty_filter.py",
     "tests/differential/test_diff_distributed_join.py",
     "tests/differential/test_diff_distributed_map_stage.py",
     "tests/differential/test_diff_distributed_operator_matrix.py",
