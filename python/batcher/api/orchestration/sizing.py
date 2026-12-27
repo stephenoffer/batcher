@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DEFAULT_PARTITIONS",
     "carried_columns",
+    "connected_hardware",
     "declared_row_count",
     "distributed_hardware",
     "empty_result_table",
@@ -67,6 +68,25 @@ def distributed_hardware():
         return cluster_hardware_profile()
     except Exception:  # pragma: no cover - Ray optional / topology unreadable
         return None
+
+
+def connected_hardware(num_workers: int | None):
+    """The hardware to plan a distributed query for, bringing Ray up first if it is not.
+
+    A session's first query used to be planned before anything had started Ray, so it was
+    sized for the driver and given a fan-out from no topology at all. The run starts Ray in
+    any case, so starting it here costs nothing, and a failure to is the query's own error.
+
+    Args:
+        num_workers: The caller's explicit fan-out, or None.
+
+    Returns:
+        The cluster profile, or `None` when it cannot be read.
+    """
+    from batcher import dist
+
+    dist.connect_cluster(num_workers)
+    return distributed_hardware()
 
 
 def partitions_from_physical(opt: PhysicalPlan) -> int | None:

@@ -28,7 +28,7 @@ from batcher.api.orchestration.run.planning import _admit, _optimize
 from batcher.api.orchestration.sizing import (
     DEFAULT_PARTITIONS,
     carried_columns,
-    distributed_hardware,
+    connected_hardware,
     partitions_from_physical,
     projected_input_bytes,
     proven_empty_table,
@@ -219,7 +219,7 @@ def _run_relational(
     # done on those workers. Keyed by the driver they name the wrong machine; keyed by two
     # independent lookups they can disagree across an autoscale, which files a value under a
     # key nothing ever reads. One resolution, one ambient scope, both halves inside it.
-    hardware = distributed_hardware() if distributed else None
+    hardware = connected_hardware(ctx.num_workers) if distributed else None
     planned: list[tuple[LogicalPlan, list[BuildSideDecision]]] = []
     with planning_for(getattr(hardware, "fingerprint", "") or ""):
         try:

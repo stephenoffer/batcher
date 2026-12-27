@@ -1,6 +1,27 @@
 # Batcher CPU benchmark results
 
-## File discovery takes sizes from the listing: 1,000 files on S3 from 12 s to 0.2 s (2026-12-26, latest)
+## A session's first distributed query is planned for the cluster: q13 at SF100 35 s to 33 s (2026-12-26, latest)
+
+Base is `daf54ccf`; the change is `connected_hardware` in `api/orchestration/sizing.py`. A session's first distributed query was planned before anything had started Ray, so it was sized for the driver and its fan-out ignored the topology. Ray now comes up before planning.
+
+TPC-H SF100 with `distributed=True` and no `num_workers`. Each session is a new process with no learned statistics that runs one query three times. The sides alternated, two sessions each: old, new, old, new. Seconds.
+
+| Query | Cluster | Base, first run | Changed, first run | Base, repeats | Changed, repeats |
+|---|---|---|---|---|---|
+| q13 | one `m6id.4xlarge` | 35.4, 35.5 | 33.2, 31.9 | 25.2-26.0 | 23.8-25.1 |
+| q3 | one `m6id.4xlarge` | 19.8, 18.4 | 21.1, 19.4 | 12.6-16.4 | 13.5-15.5 |
+| q9 | four `m6id.4xlarge` workers | 30.7, 14.9 | 16.2, 13.6 | 7.0-7.7 | 6.8-9.3 |
+| q5 | four `m6id.4xlarge` workers | 15.7, 12.4 | 13.9, 12.6 | 5.7-6.1 | 5.9-8.4 |
+
+Only q13 gains, by about 3 s, and its repeats were about 1 s faster on that side too. The other differences are within the spread between sessions, and the 30.7 s was the first query on a new cluster. Jobs `prodjob_qpp2vil2mzathi46rzb6wudebn` and `prodjob_2hl3vajz5vieud9153er38dbb4`.
+
+First runs stay slower than repeats. In a traced session (`prodjob_tmw25xgtpk89krsqjw2kz53hu8`) q13's first run had the same plan and four workers as its repeat. About 2 s passed between attaching to Ray and the plan being admitted, and its first stage took 23.5 s against 17.5 s. Keeping the learned statistics from an earlier process did not close the gap (34.5 s).
+
+Digests matched for q13, q9 and q5. q3's revenue sums differ in the last bits between a session's first run and its repeats, on both sides, because the learned statistics change the join's build side and so the order of summation.
+
+45 distributed test files on one `m6id.4xlarge`: 743 passed, 72 skipped (`prodjob_76ijh8eb9h8jsb1g9mylxjgwdy`).
+
+## File discovery takes sizes from the listing: 1,000 files on S3 from 12 s to 0.2 s (2026-12-26)
 
 Base is `3be21387`; the changes are `streaming/autoloader.py`, the streaming runners and `delta/stream.py`. `IncrementalFileSource` asked S3 for each new file's size, one request at a time, and twice when `max_bytes_per_trigger` was set. It also listed the directory again for every capped trigger. It now uses the sizes the listing already returned, and keeps up to 10,000 listed files for the triggers that follow. A file that waited is asked for its size again, in parallel, because it may have been rewritten.
 

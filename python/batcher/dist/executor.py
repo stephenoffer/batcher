@@ -101,7 +101,7 @@ from batcher.plan.resource import (
 )
 from batcher.plan.visitor import scanned_source_ids
 
-__all__ = ["execute_distributed", "resolve_worker_fanout"]
+__all__ = ["connect_cluster", "execute_distributed", "resolve_worker_fanout"]
 
 #: Cores the automatic fan-out aims to give each worker (see `_numa_sliced` for the
 #: measurement). It is a *pipeline* figure, not a hardware one: a worker gathers one shuffle
@@ -130,6 +130,17 @@ _MIN_WORKER_CORES = 8
 _NODE_RESERVE_CORES = 1.0
 
 
+def connect_cluster(num_workers: int | None) -> None:
+    """Attach to Ray, or start it, so that what follows can read the cluster it will run on.
+
+    `execute_distributed` does this itself, but only after the query has been planned.
+
+    Args:
+        num_workers: The caller's explicit fan-out, which sizes a local Ray, or None.
+    """
+    _ensure_ray(num_workers or available_cpu_count())
+
+
 def resolve_worker_fanout(num_workers: int | None) -> int:
     """The worker fan-out for a distributed stage the caller did not size explicitly.
 
@@ -141,7 +152,7 @@ def resolve_worker_fanout(num_workers: int | None) -> int:
     """
     if num_workers is not None:
         return max(1, num_workers)
-    _ensure_ray(available_cpu_count())
+    connect_cluster(None)
     fill = _cluster_fill_workers()
     return fill[0] if fill is not None else available_cpu_count()
 
