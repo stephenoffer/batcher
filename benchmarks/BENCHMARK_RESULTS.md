@@ -1,6 +1,14 @@
 # Batcher CPU benchmark results
 
-## A date range pushed into a worker's Parquet read: lost, TPC-H at SF1000 4% slower on eight nodes (2026-12-26, latest)
+## DECIMAL to DOUBLE decides its fast path once per array: TPC-DS q5 in memory from 272 ms to 201 (2026-12-27, latest)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `b8772e1f`. Every answer was checked against DuckDB.
+
+TPC-DS q5 in memory took 266 to 289 ms a run against DuckDB's 52 to 57, all of it one engine call that builds its ROLLUP base (`diag-memprof`, `prodjob_usbh4km7ycyny4liiiuq8z4fum`). A `perf` profile of it put 29% of the CPU in `__floattidf`, the software `i128` to `f64` conversion, and 39.5% inclusive in `bc_expr`'s `decimal128_to_f64`. That function already converted a value that fits an `i64` with one instruction (`52b67cfd`), choosing per value. The emitted LLVM IR showed why the profile still found the software routine: both conversions give the same double wherever the value fits, so LLVM turned the per-value branch into a `select` that computes both for every value. Whether every value fits is now decided for the whole array in a pass of its own, and the conversion loop holds only the one conversion; the IR confirms the `i64` loop carries no `i128` conversion and no `select`. The result is the same double either way, and the bit-identity test against Arrow's kernel now also covers an array whose every value fits.
+
+Job `ab-dec` (`prodjob_sclrjtdbmdkxeab59kz1i4x55h`) ran the change, the base, the change and the base over TPC-DS sf10 in memory and over Parquet and TPC-H sf10 Parquet, rebuilding the engine between arms. q5 in memory ran 200.8 and 193.6 ms against 272.2 and 283.9. Change time over base was 0.983 for TPC-DS in memory, its geomean against DuckDB 0.913 to 0.897, 1.005 for TPC-DS over Parquet (13,598 against 13,591 ms summed) and 0.990 for TPC-H sf10 Parquet. q44 diverged from DuckDB in both of the change's in-memory runs; repeated in isolation (`diag-q44`, `prodjob_d1bjt2b2q1zhur9ufa8y5gjqu5`) it diverged in two of six runs with the change and one of three without, the tie its `rank()` breaks on a float average. q17 was DEGENERATE and q78 DIVERGENT in every run, as on the base.
+
+## A date range pushed into a worker's Parquet read: lost, TPC-H at SF1000 4% slower on eight nodes (2026-12-26)
 
 Not shipped. A distributed worker reads Parquet natively whatever the predicate, and a date had no native translation, so TPC-H q14 at SF1000 handed the engine all 5,999,989,709 `lineitem` rows to keep the 74,818,904 in its one-month range (`explain(analyze=True)`, `prodjob_g2k6vrb2zgsu4vv5yhwi5qtsgf`). The change sent the date to that read as a tagged day count, resolved only against a Parquet `DATE` column, and only for distributed reads: item 27g of `docs/architecture/internals/competitor_technique_review.md` records why single-node reads lose with it.
 

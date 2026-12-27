@@ -389,19 +389,26 @@ fn trim_string_array(arr: &ArrayRef) -> Option<ArrayRef> {
 /// `DECIMAL → DOUBLE`, bit-identical to Arrow's kernel and without its software `i128 → f64`.
 ///
 /// Arrow computes `(x as f64) / 10^scale` per value, and `i128 as f64` is a software routine
-/// (`__floattidf`, 8.4% of TPC-DS q5's CPU). A value that fits an `i64` -- every value of a
-/// `DECIMAL(p ≤ 18)`, and any value a wider type happens to hold -- converts in one instruction,
-/// and to the same double: both conversions round the same integer to the nearest double once.
-/// A value outside `i64` keeps Arrow's conversion, so the result never depends on the declared
-/// precision being honoured.
+/// (`__floattidf`). A value that fits an `i64` -- every value of a `DECIMAL(p ≤ 18)`, and any
+/// value a wider type happens to hold -- converts in one instruction, and to the same double:
+/// both conversions round the same integer to the nearest double once.
+///
+/// Whether every value fits is settled for the whole array first, in a pass of its own, and the
+/// conversion loop then holds only the one conversion. Deciding it per value does not work: the
+/// two conversions agree wherever the value fits, so LLVM turns the branch into a `select` that
+/// computes both for every value, software routine included. With that branch in place
+/// `__floattidf` was still 29% of TPC-DS q5's CPU in memory. An array holding any value outside
+/// `i64`, its null slots included, keeps Arrow's conversion throughout, so the result never
+/// depends on the declared precision being honoured.
 fn decimal128_to_f64(arr: &ArrayRef, scale: i8) -> ArrayRef {
     let divisor = 10_f64.powi(i32::from(scale));
-    let to_f64 = |x: i128| match i64::try_from(x) {
-        Ok(v) => v as f64,
-        Err(_) => x as f64,
-    };
     let values = arr.as_primitive::<arrow::datatypes::Decimal128Type>();
-    let out: Float64Array = arrow::compute::kernels::arity::unary(values, |x| to_f64(x) / divisor);
+    let fits = values.values().iter().all(|&x| i64::try_from(x).is_ok());
+    let out: Float64Array = if fits {
+        arrow::compute::kernels::arity::unary(values, |x| x as i64 as f64 / divisor)
+    } else {
+        arrow::compute::kernels::arity::unary(values, |x| x as f64 / divisor)
+    };
     Arc::new(out)
 }
 
@@ -1311,7 +1318,19 @@ mod decimal_to_f64_tests {
             values.push(Some(x % 10i128.pow(18)));
             values.push(Some(x >> 20));
         }
-        for (precision, scale) in [(18, 0), (18, 2), (18, 7), (38, 2), (38, 10), (38, 0)] {
+        // The conversion takes its one-instruction loop only when every value of the array fits
+        // an `i64`, so the values are checked twice: all of them, which holds some that do not
+        // fit, and the ones that fit alone, which is the array the fast loop converts.
+        let narrow: Vec<Option<i128>> = values
+            .iter()
+            .copied()
+            .filter(|v| v.is_none_or(|x| i64::try_from(x).is_ok()))
+            .collect();
+        let cases = [(18, 0), (18, 2), (18, 7), (38, 2), (38, 10), (38, 0)];
+        for (values, (precision, scale)) in [&values, &narrow]
+            .into_iter()
+            .flat_map(|v| cases.into_iter().map(move |c| (v, c)))
+        {
             let arr: ArrayRef = Arc::new(
                 Decimal128Array::from(values.clone())
                     .with_precision_and_scale(precision, scale)
