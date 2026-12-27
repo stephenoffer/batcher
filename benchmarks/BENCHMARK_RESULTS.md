@@ -1,5 +1,15 @@
 # Batcher CPU benchmark results
 
+## An aggregate over a cross join to one row groups first: TPC-DS q23 over Parquet from 1,879 ms to 542 (2026-12-26, latest)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `923ee147`. Every answer was checked against DuckDB.
+
+q23 was the largest TPC-DS loser over Parquet, 1,843 ms against DuckDB's 421 in the tip's sweep, and steady in every run since 12-24. Timing each piece of its non-adaptive runs (`diag-q23reuse`, `prodjob_g6ue9kz4s6hfw6aiv9h251qlke`) put 1,430 to 1,670 ms of a 1,780 ms run in one engine call: the materialization of the shared `best_ss_customer` CTE. `frequent_ss_items` took 210 to 220 ms and the query over both 97 to 155. Run alone (`diag-q23pieces2`, `prodjob_him9sf4bx32lv7u4kp8x6xf5py`), that CTE took 1,438 ms against DuckDB's 178, 1,064 of them in its aggregate, while `max_store_sales`, which it cross-joins, took 96 ms and the CTE with that maximum written as a literal 92. The CTE groups `store_sales JOIN customer` by customer and compares each total with half of `max(tpcds_cmax)`, so the plan joined every row to the one-row maximum before grouping, and no pushdown could move the aggregate below the joins, because it reads a column of the one-row side.
+
+Joined on an always-true key to exactly one row, every row of the other input appears once, carrying the same values. So the Kyber rule `aggregate_before_single_row_cross_join` (`kyber/rules/agg_pushdown/single_row.py`, in `FUSION`) groups the other input first and joins the one row to its groups, and a `min` or `max` of a one-row column becomes the column. It fires only for a grouped aggregate whose keys and other aggregates read the other input, on an inner join whose keys are constants and whose other side has an EXACT count of one. Optimizing the 22 TPC-H queries at sf0.1 and the 99 TPC-DS queries at sf1 with and without it changes q23's plan alone.
+
+Job `ab-aggrule` (`prodjob_wsq4s9qwaqu113dh4r8hpytg55`) ran the rule, the base, the rule and the base over TPC-DS sf10 Parquet and then in memory. The change is Python only, so the arms shared one engine build and switched by `git apply`. Over Parquet q23 ran 541.5 and 546.4 ms against 1,973.6 and 1,879.1, with DuckDB at 418.7 to 429.2, and is still 1.27x behind it. Rule time over base was 0.981 over the suite, and the geomean against DuckDB went from 0.877 to 0.860. In memory q23 ran 394.6 and 387.7 ms against 408.6 and 402.8. The in-memory suite read 1.006, all of it q64, which ran in two modes independent of the rule: 137.2 and 541.4 ms in the base runs, 538.9 and 530.5 in the rule's.
+
 ## Learning from every distributed route: Join Order and TPC-H level, TPC-DS sf1 1% slower per query in memory (2026-12-26)
 
 A correctness change, timed to see what it costs. Base is `8dad0cae`; the changed build is `obs/remaining-issues` at `0e19ef28`. One `single64` a job, DuckDB 1.5.4, each job alternating the two builds. A UDF's CPU cost is now learned on every route and counts the programs it starts, a distributed join fused with its aggregate is measured, a run's history is filed under its workers' machine from its first query, and a Parquet source's column statistics come from row groups spread over it.
@@ -22,7 +32,7 @@ A learned filter count filed on the aggregate it was fused with was tried and ta
 
 `dist4` at `9fa57f41`, the merge with `460b4851`: 136 distributed, Flight, spill, write and feedback tests passed, then 652 distributed differential tests passed and 4 were skipped (`prodjob_n2hh5iq6r3awe7d5b78j5lz3qj`).
 
-## A session's first distributed query is planned for the cluster: q13 at SF100 35 s to 33 s (2026-12-26, latest)
+## A session's first distributed query is planned for the cluster: q13 at SF100 35 s to 33 s (2026-12-26)
 
 Base is `daf54ccf`; the change is `connected_hardware` in `api/orchestration/sizing.py`. A session's first distributed query was planned before anything had started Ray, so it was sized for the driver and its fan-out ignored the topology. Ray now comes up before planning.
 

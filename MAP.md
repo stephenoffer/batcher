@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1697 Python modules across 241 packages and 372 Rust files across 14 crates.
+Covering 1698 Python modules across 241 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -1384,6 +1384,7 @@ Aggregate-through-join pushdown: pre-aggregate a join side to shrink its input.
 | `gates.py` | 342 | The cost gates the aggregate-through-join pushdown rules consult. |
 | `reassociate.py` | 560 | Re-associate a star join so its measures can be pre-aggregated by the dimension key. |
 | `rules.py` | 597 | Aggregate-through-join pushdown — pre-aggregate a join side to shrink its input. |
+| `single_row.py` | 147 | An aggregate over a cross join to a one-row relation, computed before the join. |
 
 ### `batcher/kyber/rules/aggregate_algebra/` — 3 · subsystem
 
