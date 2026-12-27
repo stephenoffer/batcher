@@ -41,15 +41,26 @@ from collections import deque
 from collections.abc import Iterator, Sequence
 from itertools import count
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.concurrency.serial import SerialWorker
 from batcher._internal.logging import note_suppressed
 from batcher._internal.paths import private_dir, write_private
+from batcher.api.terminal.reports.facts import (
+    failure_document,
+    result_preview,
+    run_facts,
+    source_names,
+)
 from batcher.api.terminal.reports.scope import enclosing_report, in_report_scope
 from batcher.api.terminal.reports.stages import publish_stages
 from batcher.plan.profile import ProfileCollector
 from batcher.plan.types import logical_bytes
+
+if TYPE_CHECKING:
+    import pyarrow as pa
+
+    from batcher.config import ObservabilityConfig
 
 __all__ = [
     "event_log_collector",
@@ -179,6 +190,9 @@ def write_event_log(
     query_id: str | None = None,
     plan: object = None,
     sources: list | None = None,
+    result: pa.Table | None = None,
+    schema: pa.Schema | None = None,
+    output: dict[str, Any] | None = None,
 ) -> None:
     """Report `collector`'s profile: the JSON event log and/or OpenTelemetry spans.
 
@@ -189,6 +203,10 @@ def write_event_log(
     for a query that finished. The profile is assembled once and fed to both sinks.
     Best-effort: a filesystem or exporter error is swallowed so observability never fails a
     query.
+
+    `result` (or `schema`, from a write) puts the output's column names and types on the
+    document, and `output` says where a write landed. Rows are never written: the dashboard gets
+    a preview over the bus only when `observability.ui_result_rows` asks for one.
 
     `plan` and `sources` are what let a **`map_batches`/ML pipeline** report at all. That
     shape has no engine IR — `to_ir()` deliberately raises on an opaque UDF — so
@@ -240,12 +258,21 @@ def write_event_log(
     file_only = cfg.event_log and not (
         events.listening() or otel_enabled() or openlineage_enabled()
     )
-    label = user_query_label()
+    # Taken on this thread: the label's scope is only active here, and the clock and the result
+    # belong to the query rather than to whenever the writer reaches it.
+    facts = run_facts(
+        plan,
+        total_ms=total_ms,
+        columns=result.schema if result is not None else schema,
+        output=output,
+        query_label=user_query_label(),
+    )
+    preview = None if file_only else result_preview(result, cfg.ui_result_rows)
     if file_only and _WRITER.submit(
-        _emit, collector, plan, sources, total_ms, rows, query_id, label
+        _emit, collector, plan, sources, total_ms, rows, query_id, facts, preview
     ):
         return
-    _emit(collector, plan, sources, total_ms, rows, query_id, label)
+    _emit(collector, plan, sources, total_ms, rows, query_id, facts, preview)
 
 
 def flush_event_log(timeout_s: float | None = None) -> bool:
@@ -277,10 +304,10 @@ def _emit(
     total_ms: float,
     rows: int,
     query_id: str | None,
-    query_label: str = "",
+    facts: dict[str, Any],
+    preview: list[list[Any]] | None = None,
 ) -> None:
     """Assemble one query's profile and send it to every enabled sink (`write_event_log`)."""
-    from batcher._internal.logging import get_logger
     from batcher.api.terminal.lineage import emit_run_complete
     from batcher.api.terminal.otel import emit_query_spans
     from batcher.config import active_config
@@ -294,8 +321,8 @@ def _emit(
     # One render, both sinks: `to_dict` walks the whole operator tree, and the bus payload
     # and the on-disk document are the same document.
     document = profile.to_dict()
-    if query_label:
-        document["query_label"] = query_label  # the `query_label` column of `query_history()`
+    document.update(facts)
+    document["sources"] = source_names(sources)
     publish_stages(profile, query_id)
     _publish_end(
         query_id,
@@ -303,19 +330,27 @@ def _emit(
         rows=rows,
         profile=document,
         usage=document.get("usage"),
+        # On the bus only, for the dashboard. Rows never go into the file.
+        **({"preview": preview} if preview is not None else {}),
     )
     if cfg.event_log:
-        try:
-            log_dir = _resolve_dir(cfg.event_log_dir)
-            name = f"{query_id}.json"
-            write_private(os.path.join(log_dir, name), _encode(document, collector).encode("utf-8"))
-            # Retention runs on every write because it is now O(1) there — see `_prune`.
-            _prune(log_dir, cfg.event_log_max_files, wrote=name, seq=seq)
-        except Exception:  # pragma: no cover - event logging must never break a query
-            get_logger("api").debug("event-log write failed", exc_info=True)
+        _save(f"{query_id}.json", _encode(document, collector), cfg, seq)
     # The emitter is itself a no-op unless OTel is enabled and a provider is configured.
     emit_query_spans(profile)
     emit_run_complete(profile, plan, sources)
+
+
+def _save(name: str, text: str, cfg: ObservabilityConfig, seq: int) -> None:
+    """Write one document into the log directory and apply retention. Never raises."""
+    from batcher._internal.logging import get_logger
+
+    try:
+        log_dir = _resolve_dir(cfg.event_log_dir)
+        write_private(os.path.join(log_dir, name), text.encode("utf-8"))
+        # Retention runs on every write because it is now O(1) there — see `_prune`.
+        _prune(log_dir, cfg.event_log_max_files, wrote=name, seq=seq)
+    except Exception:  # pragma: no cover - event logging must never break a query
+        get_logger("api").debug("event-log write failed", exc_info=True)
 
 
 def _encode(document: dict[str, Any], collector: ProfileCollector) -> str:
@@ -413,23 +448,43 @@ def query_label(plan: object) -> str:
     return type(plan).__name__.lower()
 
 
-def report_failure(query_id: str | None, *, total_ms: float, exc: BaseException) -> None:
+def report_failure(
+    query_id: str | None,
+    *,
+    total_ms: float,
+    exc: BaseException,
+    plan: object = None,
+    sources: list | None = None,
+) -> None:
     """Close a failed query out on the event bus and in the trace, recording the exception.
+
+    A failure given its `plan` is also written to the event log, so it can still be found once
+    the process that hit it is gone. `query_history()` leaves those documents out: it lists
+    completed queries.
 
     Args:
         query_id: The id `start_query_report` returned, or None if none was announced.
         total_ms: Wall time from execution start to the failure.
         exc: The exception that ended the query.
+        plan: The plan that failed, which names the pipeline the failure belongs to.
+        sources: The plan's bound sources.
     """
     if in_report_scope():  # the enclosing operation may recover, and reports it if it does not
         return
     from batcher._internal import events
     from batcher.api.terminal.lineage import emit_run_failure
     from batcher.api.terminal.otel import emit_failure_span
+    from batcher.config import active_config
 
     label = user_query_label()
     if label:
         exc.add_note(f"query_label: {label}")
+    error = f"{type(exc).__name__}: {exc}"
+    report = None if plan is None else failure_document(plan, sources, total_ms, exc, label)
+    if report is not None and (cfg := active_config().observability).event_log:
+        seq = next(_counter)
+        report["query_id"] = query_id or _query_id(seq)
+        _save(f"{report['query_id']}.json", json.dumps(report), cfg, seq)
     if not query_id:
         return
     events.publish(
@@ -438,8 +493,9 @@ def report_failure(query_id: str | None, *, total_ms: float, exc: BaseException)
         ok=False,
         total_ms=total_ms,
         rows=0,
-        error=f"{type(exc).__name__}: {exc}",
+        error=error,
         profile=None,
+        report=report,
     )
     # A failed query used to reach the bus and nothing else: `emit_query_spans` runs off a
     # profile, and a query that raised has none. So the one class of run an operator most

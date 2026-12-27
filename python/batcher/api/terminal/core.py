@@ -461,7 +461,13 @@ def _collect(
         # A failed query must close out on the bus too, or its progress bar spins forever
         # and the dashboard shows it as still running. Re-raised unchanged — reporting the
         # failure must not alter it.
-        report_failure(query_id, total_ms=(time.perf_counter() - t0) * 1000.0, exc=exc)
+        report_failure(
+            query_id,
+            total_ms=(time.perf_counter() - t0) * 1000.0,
+            exc=exc,
+            plan=plan,
+            sources=sources,
+        )
         raise
     total_ms = (time.perf_counter() - t0) * 1000.0
     # `plan`/`sources` are what let a `map_batches`/ML pipeline report at all: it has no
@@ -473,6 +479,7 @@ def _collect(
         query_id=query_id,
         plan=plan,
         sources=sources,
+        result=table,
     )
     if spilled:  # the caller chose this route, so it is no sample of the ones below
         return table

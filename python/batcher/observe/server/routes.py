@@ -8,10 +8,14 @@ which is what makes it safe to serve a dashboard beside a running query.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from typing import Any
 
+from batcher.observe.catalog import pages
+from batcher.observe.catalog.filters import PIPELINE_FIELDS, RUN_FIELDS, describe_fields
 from batcher.observe.metrics import metrics_snapshot
+from batcher.observe.server.params import ask, flag, number, text
 from batcher.observe.store import ActivityStore
 from batcher.observe.system import system_snapshot
 
@@ -21,26 +25,67 @@ __all__ = ["ROUTES", "Route", "resolve"]
 Route = Callable[[ActivityStore, dict[str, list[str]]], Any]
 
 
-def _str_param(query: dict[str, list[str]], name: str) -> str:
-    """Read one string query parameter, or `""` when absent."""
-    values = query.get(name)
-    return values[0] if values else ""
+def _pulse(store: ActivityStore) -> dict[str, Any]:
+    """The few numbers the page polls, cheap enough to ask for every second."""
+    catalog = store.catalog
+    runs = catalog.runs()
+    return {
+        "pid": os.getpid(),
+        "revision": f"{catalog.revision}.{catalog.registry.revision}",
+        "loading": store.loading,
+        "running": sum(r.status == "running" for r in runs),
+        "runs": len(runs),
+        "pipelines": len(catalog.pipelines()),
+        "open": pages.open_problems(catalog),
+        "log": store.log_cursor,
+    }
 
 
-def _int_param(query: dict[str, list[str]], name: str, default: int = 0) -> int:
-    """Read one integer query parameter, falling back to `default` on absent/garbage."""
-    values = query.get(name)
-    if not values:
-        return default
-    try:
-        return int(values[0])
-    except ValueError:
-        return default
+def _pipeline(store: ActivityStore, key: str) -> dict[str, Any]:
+    """One pipeline: what the lists show of it, and the analysis across its newest runs."""
+    found = store.catalog.pipeline(key)
+    return {
+        **store.pipeline(key),
+        "pipeline": found.to_dict() if found else None,
+        "repeated": pages.repeated_problems(store.catalog, key),
+    }
 
 
 #: Every JSON route, with the one-line description the `/api` index publishes. Keep the
 #: description honest: it is the only documentation a person poking at the API will find.
 ROUTES: dict[str, tuple[Route, str]] = {
+    "/api/pulse": (
+        lambda store, _q: _pulse(store),
+        "Counts and a revision that moves when anything changes. What the page polls.",
+    ),
+    "/api/home": (
+        lambda store, _q: pages.home(store.catalog),
+        "What needs attention, what is running, starred pipelines and recent runs.",
+    ),
+    "/api/catalog": (
+        lambda store, q: pages.pipelines_page(store.catalog, ask(q)),
+        "Pipelines, one page at a time. Takes ?q=, ?sort=, ?offset=, ?limit=, ?last=.",
+    ),
+    "/api/runs": (
+        lambda store, q: pages.runs_page(store.catalog, ask(q)),
+        "Runs, one page at a time. Takes the same as /api/catalog, and ?pipeline=, ?since=, "
+        "?until=.",
+    ),
+    "/api/warnings": (
+        lambda store, q: pages.problems_page(store.catalog, every_run=flag(q, "every")),
+        "Warnings by kind and the pipelines they affect now. ?every=1 counts every kept run.",
+    ),
+    "/api/search": (
+        lambda store, q: pages.search(store.catalog, text(q, "q")),
+        "Pipelines, runs, tables, columns and tags that mention ?q=.",
+    ),
+    "/api/fields": (
+        lambda _store, _q: {
+            "runs": describe_fields(RUN_FIELDS),
+            "pipelines": describe_fields(PIPELINE_FIELDS),
+        },
+        "What ?q= can filter runs and pipelines by.",
+    ),
     "/api/summary": (
         lambda store, _q: store.summary(),
         "Engine-level counters: runs, pipelines, throughput, failures.",
@@ -54,7 +99,7 @@ ROUTES: dict[str, tuple[Route, str]] = {
         "Runs grouped by plan shape, busiest first.",
     ),
     "/api/system": (
-        lambda _store, _q: system_snapshot(),
+        lambda store, _q: system_snapshot(store.config),
         "The machine, the engine build, and the sizing config every timing is relative to.",
     ),
     "/api/timeseries": (
@@ -70,23 +115,33 @@ ROUTES: dict[str, tuple[Route, str]] = {
         "Failed runs grouped by error message.",
     ),
     "/api/pipeline": (
-        lambda store, q: store.pipeline(_str_param(q, "signature")),
+        lambda store, q: _pipeline(store, text(q, "signature")),
         "Cross-run analysis for one pipeline. Takes ?signature=.",
     ),
     "/api/health": (
-        lambda store, _q: store.health(system_snapshot()),
+        lambda store, _q: store.health(system_snapshot(store.config)),
         "The engine's current verdict and the checks behind it.",
     ),
     "/api/compare": (
-        lambda store, q: store.compare(_str_param(q, "a"), _str_param(q, "b")),
+        lambda store, q: store.compare(text(q, "a"), text(q, "b")),
         "A step-by-step diff of two runs. Takes ?a= and ?b=.",
     ),
     "/api/logs": (
-        lambda store, q: store.logs(since=_int_param(q, "since")),
+        lambda store, q: store.logs(since=int(number(q, "since"))),
         "Log lines from a cursor. Takes ?since=.",
     ),
+    "/api/logs/search": (
+        lambda store, q: store.find_logs(
+            text(q, "q"),
+            level=text(q, "level"),
+            query_id=text(q, "run"),
+            pipeline=text(q, "pipeline"),
+            limit=int(number(q, "limit", 500)),
+        ),
+        "The newest log lines matching ?q=, ?level=, ?run= or ?pipeline=.",
+    ),
     "/api/live": (
-        lambda store, q: store.live(_str_param(q, "id") or None) or {},
+        lambda store, q: store.live(text(q, "id") or None) or {},
         "Distributed and accelerator telemetry: partitions, GPU load, actor pool, drops.",
     ),
     "/api/metrics": (
@@ -124,8 +179,9 @@ def index() -> dict[str, Any]:
             {
                 "path": "/api/pipeline/meta",
                 "method": "POST",
-                "description": "Name or annotate a pipeline. Body: "
-                "{pipeline_id, name?, note?}. The only write; touches names, not the engine.",
+                "description": "Name, annotate, tag, star or mute a pipeline. Body: {pipeline_id, "
+                "name?, note?, tags?, starred?, muted?}. The only write; it never touches the "
+                "engine.",
             },
         ],
     }

@@ -2434,6 +2434,10 @@ class ObservabilityConfig:
     # logs, so exposing it on a routable address must be a deliberate act.
     ui_host: str = "127.0.0.1"
     ui_port: int = 4040
+    # How many rows of each collected result the dashboard may show. 0 (the default) shows
+    # none: the dashboard has no sign-in, and rows are the data itself rather than facts about
+    # it. Rows are held in memory for the dashboard and never written to the event log.
+    ui_result_rows: int = 0
     # A caller-chosen name for the queries run under this config, such as
     # ``"nightly-orders-etl"``. Empty (the default) is no label. Set it in a scope with
     # `option_context("observability.query_label", ...)` and every query inside carries it:

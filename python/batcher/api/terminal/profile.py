@@ -459,7 +459,13 @@ def run_profiled_with_result(
         # A profiled run that raises must close out too, or it leaves a row reading
         # "running" in the dashboard for a query that has already failed.
         if announced:
-            report_failure(announced, total_ms=(time.perf_counter() - t0) * 1000.0, exc=exc)
+            report_failure(
+                announced,
+                total_ms=(time.perf_counter() - t0) * 1000.0,
+                exc=exc,
+                plan=plan,
+                sources=sources,
+            )
         raise
     total_ms = (time.perf_counter() - t0) * 1000.0
     if announced:
@@ -474,6 +480,7 @@ def run_profiled_with_result(
             query_id=announced,
             plan=plan,
             sources=sources,
+            result=table,
         )
     # The soft memory envelope the run was admitted against, so the profile can report peak
     # memory as a fraction of budget (the >80% memory-utilization target). Best-effort.

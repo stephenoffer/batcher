@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 import platform
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from batcher._internal.hardware import (
     available_cpu_count,
@@ -38,10 +38,13 @@ from batcher._internal.hardware import (
 )
 from batcher._internal.native import engine_or_none
 
+if TYPE_CHECKING:
+    from batcher.config import Config
+
 __all__ = ["system_snapshot"]
 
 
-def system_snapshot() -> dict[str, Any]:
+def system_snapshot(config: Config | None = None) -> dict[str, Any]:
     """Host, runtime, engine, and configuration facts, as one JSON-encodable dict.
 
     The ``hardware`` section is the full measured profile — NUMA nodes, SMT siblings, the
@@ -57,6 +60,10 @@ def system_snapshot() -> dict[str, Any]:
     priced a shuffle the way it did — and they are omitted entirely on a machine that has none
     of them, so a laptop's snapshot is the size it always was.
 
+    Args:
+        config: The config to report. The active config belongs to a thread, so a server thread
+            passes the one the queries ran under. None reports the calling thread's.
+
     Returns:
         A dict with ``host``, ``hardware``, ``runtime``, ``engine``, ``config``, and
         ``cluster`` sections, plus ``site`` on a machine that reports one.
@@ -66,7 +73,7 @@ def system_snapshot() -> dict[str, Any]:
         "hardware": hardware_profile().to_dict(),
         "runtime": _runtime(),
         "engine": _engine(),
-        "config": _config(),
+        "config": _config(config),
         "cluster": _cluster(),
     }
     site = _site()
@@ -173,7 +180,7 @@ def _engine() -> dict[str, Any]:
     return info
 
 
-def _config() -> dict[str, Any]:
+def _config(config: Config | None) -> dict[str, Any]:
     """The tunables that explain the numbers elsewhere in the dashboard.
 
     A deliberately small selection. The full `Config` is large and mostly irrelevant to
@@ -182,8 +189,9 @@ def _config() -> dict[str, Any]:
     """
     try:
         from batcher.config import active_config
+        from batcher.observe.catalog import event_log_dir
 
-        cfg = active_config()
+        cfg = config or active_config()
     except Exception:  # pragma: no cover
         return {}
     return {
@@ -198,6 +206,9 @@ def _config() -> dict[str, Any]:
         "spill_compression": cfg.memory.spill_compression,
         "verbosity": cfg.observability.verbosity,
         "log_level": cfg.observability.resolved_log_level,
+        "event_log_dir": str(event_log_dir(cfg)),
+        "event_log_max_files": cfg.observability.event_log_max_files,
+        "ui_result_rows": cfg.observability.ui_result_rows,
         "adaptive_morsel_sizing": cfg.execution.adaptive_morsel_sizing,
     }
 

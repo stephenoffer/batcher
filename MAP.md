@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1696 Python modules across 241 packages and 372 Rust files across 14 crates.
+Covering 1708 Python modules across 242 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -174,7 +174,7 @@ The public, fluent, lazy, expression-first API surface.
 | `functions.py` | 821 | Top-level expression constructors re-exported for the public API. |
 | `group_apply.py` | 287 | Per-group Python callbacks: the machinery behind `GroupBy.map_groups`. |
 | `groupby.py` | 1204 | `GroupBy` — an in-progress grouped aggregation produced by `Dataset.group_by`. |
-| `history.py` | 262 | `query_history()` — the queries this deployment has run, as a `Dataset`. |
+| `history.py` | 263 | `query_history()` — the queries this deployment has run, as a `Dataset`. |
 | `multi_group.py` | 508 | Multi-level grouped aggregation — `ROLLUP`, `CUBE` and `GROUPING SETS`. |
 | `source_stats.py` | 752 | Per-source statistics collection for the conductor. |
 | `stats.py` | 543 | `RunStats` — measured per-operator execution metrics for a `Dataset` run. |
@@ -446,14 +446,14 @@ Terminal/materialization operations for `Dataset` — package façade.
 |---|---|---|
 | `_metadata.py` | 736 | Post-execution column-statistics learning (Core measures, Kyber persists). |
 | `blob_offload.py` | 121 | Automatic blob offload placement around pipeline breakers. |
-| `core.py` | 1709 | Terminal/materialization operations for `Dataset`. |
+| `core.py` | 1716 | Terminal/materialization operations for `Dataset`. |
 | `distributed_stream.py` | 169 | Distributed streaming terminals — pull a distributed result back in bounded memory. |
-| `event_log.py` | 739 | Per-query event log — one JSON document per query (Spark's event-log analog). |
+| `event_log.py` | 795 | Per-query event log — one JSON document per query (Spark's event-log analog). |
 | `lineage.py` | 505 | Emit a query's column-level lineage as an OpenLineage run event. |
 | `map_stream.py` | 70 | Folding and typing an already-mapped `map_batches` stream (control plane, `api`). |
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
 | `preview.py` | 198 | Render a small result as a readable table for `Dataset.show`. |
-| `profile.py` | 572 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
+| `profile.py` | 579 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
 | `routing.py` | 456 | The `distributed="auto"` routing decision for terminal operations. |
 
 ### `batcher/api/terminal/gpu_backend/` — 5 · conductor
@@ -487,9 +487,10 @@ What a terminal operation reports about itself, beside the event log that carrie
 
 | module | lines | what it is |
 |---|---|---|
+| `facts.py` | 213 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
 | `scope.py` | 41 | The report an operation has open, so the queries it runs join it instead of reporting too. |
 | `stages.py` | 110 | A measured profile's operators as bus events, one start and one end each. |
-| `writes.py` | 114 | One report per write: what running the plan and storing its result cost. |
+| `writes.py` | 124 | One report per write: what running the plan and storing its result cost. |
 
 ### `batcher/api/terminal/requirements/` — 5 · conductor
 
@@ -2446,13 +2447,14 @@ Observability sinks — the terminal reporter, the activity store, and the web d
 | module | lines | what it is |
 |---|---|---|
 | `collector.py` | 372 | The counter store behind ``observe.metrics`` — one process-wide event-bus subscriber. |
-| `control.py` | 253 | Turning the sinks on and off — the one place that owns observability's global state. |
+| `control.py` | 257 | Turning the sinks on and off — the one place that owns observability's global state. |
 | `energy.py` | 289 | Reporting what a run cost in watts — the terminal view and the metrics rows. |
 | `fabric.py` | 49 | The node's wires as flat metric rows, for a dashboard that watches a fleet rather than a run. |
 | `metrics.py` | 359 | Process-wide counters and timings, as a plain dict. |
 | `node_metrics.py` | 219 | What the *hardware* is doing, as gauges a fleet alerts on. |
-| `store.py` | 498 | The bounded in-memory record of recent engine activity — the UI's data model. |
-| `system.py` | 260 | The host and engine the queries are running on — the dashboard's hardware panel. |
+| `records.py` | 153 | One run as it is folded from bus events, and the full document the run page is drawn from. |
+| `store.py` | 529 | The bounded in-memory record of recent engine activity — the UI's data model. |
+| `system.py` | 271 | The host and engine the queries are running on — the dashboard's hardware panel. |
 | `theme.py` | 211 | Terminal capability detection, the color ramp, and the glyph set — the console's look. |
 
 ### `batcher/observe/accelerators/` — 2 · neutral sinks
@@ -2476,6 +2478,21 @@ Cross-run analysis — percentiles, trends, rollups, comparisons, and a health v
 | `pipeline.py` | 206 | The per-pipeline report — its runs, its steps, its plan graph, and its run grid. |
 | `rollups.py` | 102 | Grouping across runs — cost by operator kind, and failures by cause. |
 | `series.py` | 92 | Distributions and time series over many runs — percentiles and session throughput. |
+
+### `batcher/observe/catalog/` — 2 · neutral sinks
+
+The searchable catalog of runs and pipelines behind the dashboard.
+
+| module | lines | what it is |
+|---|---|---|
+| `feed.py` | 135 | Keeps the catalog current: runs of this process as they happen, saved ones as they appear. |
+| `filters.py` | 188 | The dashboard's search language: free text plus `field:value`, with `-` in front for "not". |
+| `findings.py` | 283 | What is worth telling somebody about a run, stated only from what was measured. |
+| `index.py` | 254 | The runs the dashboard knows about, and the pipelines they belong to. |
+| `names.py` | 190 | What to call a run nobody has named: the plan as its author wrote it, in their column names. |
+| `pages.py` | 341 | What each dashboard page asks the catalog for: filtered, sorted, counted and cut to a page. |
+| `saved.py` | 104 | Runs left in the event log, by this process earlier or by any other. |
+| `summary.py` | 141 | One run reduced to what a list, a filter or a search needs. |
 
 ### `batcher/observe/console/` — 2 · neutral sinks
 
@@ -2541,7 +2558,7 @@ Pipeline identity — the durable name and note attached to a plan shape.
 | module | lines | what it is |
 |---|---|---|
 | `grouping.py` | 103 | Folding the flat run list into pipelines — the shape the pipelines page is built from. |
-| `registry.py` | 174 | Durable per-pipeline notes — the one thing about a pipeline that outlives the process. |
+| `registry.py` | 312 | Durable per-pipeline notes — the one thing about a pipeline that outlives the process. |
 
 ### `batcher/observe/server/` — 2 · neutral sinks
 
@@ -2550,8 +2567,9 @@ The Batcher UI — a local web dashboard for queries, plans, metrics, and logs.
 | module | lines | what it is |
 |---|---|---|
 | `core.py` | 91 | The dashboard's lifecycle: bind a port, serve in a daemon thread, detach cleanly. |
-| `handler.py` | 324 | The HTTP layer: dispatch, compression, caching, and the headers a browser needs. |
-| `routes.py` | 131 | The read-only JSON API — one table mapping a path to the store call behind it. |
+| `handler.py` | 334 | The HTTP layer: dispatch, compression, caching, and the headers a browser needs. |
+| `params.py` | 50 | Reading the query string of an API request, forgiving anything that does not parse. |
+| `routes.py` | 187 | The read-only JSON API — one table mapping a path to the store call behind it. |
 
 ### `batcher/plan/` — 1 · contract
 
@@ -2945,7 +2963,7 @@ Configuration: one frozen, typed `Config` object.
 | module | lines | what it is |
 |---|---|---|
 | `accelerator.py` | 345 | Accelerator and energy tunables — the facts about a GPU fleet only its operator knows. |
-| `config.py` | 3459 | The single frozen `Config` and its typed sections. |
+| `config.py` | 3463 | The single frozen `Config` and its typed sections. |
 | `deadline.py` | 257 | The wall-clock deadline this process will be killed at, so it drains before that. |
 | `env.py` | 286 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
 | `fault_tolerance.py` | 133 | Tunables for surviving an unstable fleet — quarantine and retry budgets. |

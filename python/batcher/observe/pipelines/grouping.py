@@ -41,13 +41,13 @@ def group_pipelines(records: list[Any], registry: PipelineRegistry) -> list[dict
         groups.setdefault(record.signature or f"~{record.query_id}", []).append(record)
 
     names = registry.all()
+    firsts = {k: min(r.started_wall for r in runs) for k, runs in groups.items()}
+    # Stamp first-seen now, so a pipeline someone later names already has a creation time. A
+    # no-op after the first sighting of each id.
+    registry.seen_all(firsts)
     out: list[dict[str, Any]] = []
     for pipeline_id, runs in groups.items():
-        first_wall = min((r.started_wall for r in runs), default=0.0)
-        # Stamp first-seen now, so a pipeline someone later names already has a creation
-        # time. A no-op after the first sighting of each id.
-        registry.seen(pipeline_id, first_wall)
-        out.append(_summary(pipeline_id, runs, names.get(pipeline_id), first_wall))
+        out.append(_summary(pipeline_id, runs, names.get(pipeline_id), firsts[pipeline_id]))
     out.sort(key=lambda p: p["total_ms"], reverse=True)
     return out
 

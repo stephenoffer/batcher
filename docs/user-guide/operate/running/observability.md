@@ -9,7 +9,7 @@ bus:
 | --- | --- | --- |
 | {doc}`Terminal progress bar <terminal>` | watching a query run, interactively | on in a real terminal |
 | Structured logs | what the engine decided, and why | `WARNING` and above |
-| Web dashboard | plans, per-operator timings, throughput, live logs | off ({py:func}`bt.start_ui() <batcher.start_ui>`) |
+| Web dashboard | pipelines, runs, plans, warnings and logs, searchable | off ({py:func}`bt.start_ui() <batcher.start_ui>`) |
 | JSON event log | the durable per-query artifact, on disk | on |
 
 Because they share one source, they don't measure differently. The timeline in the dashboard and the
@@ -199,71 +199,65 @@ bt.start_ui()  # returns 'http://127.0.0.1:4040'
 bt.start_ui(port=8080, open_browser=True)
 ```
 
-The dashboard is a drill-down: every pipeline, then one pipeline, then one run.
+It opens on **Home**, which answers whether anything needs attention: pipelines whose last run failed or raised a warning, what is running, the ones you starred, and the most recent runs. The rest of the menu is for finding something specific:
 
-- **Pipelines**: every distinct query shape, one lane each. A lane is led by a thumbnail
-  of the pipeline's plan, so you recognize a pipeline by its *shape* before you read its
-  name. Re-running a query builds a baseline rather than a pile of unrelated entries, so
-  "was this run slow?" has an answer.
-- **One pipeline**: how it behaves over time, its step history as a matrix of runs
-  against steps, and what holds true across all of its runs rather than in one.
-- **One run**: five renderings of the same per-step data, plus the plan as a document.
+| Page | What it is for |
+| --- | --- |
+| **Pipelines** | Every pipeline, with its last run, how often it fails, and its usual time |
+| **Runs** | Every run, with a chart of when each one ran and how long it took |
+| **Warnings** | What Batcher noticed, grouped by kind, with the pipelines each one affects |
+| **Logs** | The engine's log lines, searchable and filtered by level |
+| **System** | The machine, the engine version, and the settings your queries run with |
+
+Press `Ctrl+K`, or `Cmd+K` on a Mac, on any page to search everything at once: pipeline names, tables, columns, tags, run ids, and error text. Press `?` for the other keys and for a definition of each term.
 
 ### What a pipeline is
 
-A *pipeline* is every run of one plan shape. Its identity is the *plan signature*, the
-same fingerprint Kyber keys learned statistics on, so "the dashboard's pipeline" and "the
-thing the optimizer learned about" are the same thing. Two runs over different data share a
-pipeline; a structurally different query starts a new one.
+A *pipeline* is every run of one plan shape. Its identity is the *plan signature*, the fingerprint Kyber keys learned statistics on, so the pipeline you see and the thing the optimizer learned about are the same. Two runs over different data share a pipeline. A structurally different query starts another.
 
-Each pipeline has an **id** (that signature, shown as `#` and the first characters, copyable
-in full) and a **name**. Until you name it, the name is generated from the plan shape, as in
-`Read → Filter → Join → Group`, which is more telling than the raw operator tag. Click the
-pencil on a lane, or on the pipeline page heading, to give it a real name such as `nightly
-rollup`, and a note beside it.
+A pipeline is named after what it reads and does until you give it a name. You can also star it, tag it, write a note on it, and mute a warning you've already looked into. All of that is written to `$BATCHER_HOME/pipelines.json`, which defaults to `~/.batcher/pipelines.json`, so it survives a restart, and a pipeline stays listed after its runs have been cleared away.
 
-A name is the one thing about a pipeline that outlives the process. It is written to
-`$BATCHER_HOME/pipelines.json`, which defaults to `~/.batcher/pipelines.json`, so a pipeline
-you named is still named after a restart. Everything else on the dashboard is a measurement
-that ages out of memory. The name does not.
+### Find a run or a pipeline
 
-Within a run, **Steps** offers the plan graph, the pipeline stages, a flame view, a
-ranked list, and a sortable table. Each is annotated with rows out, elapsed time, spill
-volume, and the estimate Kyber planned for. Actual against estimate is the single most
-useful number when a query is slow for a reason the plan did not predict.
+The search box above each list takes plain words, `field:value` filters, or both. Put `-` in front of a filter to leave those rows out. The box suggests the fields and their values as you type.
 
-**Query** shows the plan as a document, in three forms:
+| Search | What it finds |
+| --- | --- |
+| `orders status:failed` | Failed runs that mention orders |
+| `duration:>10s spill:>0` | Runs over ten seconds that spilled to disk |
+| `warning:slower` | Runs well above their pipeline's usual time |
+| `column:revenue -tag:finance` | Pipelines that return a revenue column and aren't tagged finance |
 
-- **Explain**: the plan as a text tree, annotated with what each step measured. Toggle
-  "Show the plan as written" to see the plan before the optimizer touched it.
-- **What the optimizer changed**: the two plans compared. A pushdown is reported as one
-  rewrite, with the steps it dragged past it listed separately rather than as four equal
-  findings.
-- **Plan document**: the exact JSON IR that crossed into the Rust engine, for when the
-  rendering is the thing under suspicion.
+Every column sorts, and you can choose which columns appear. The address of the page holds the search, the sort order, and the time range, so a link shows somebody else the same list. Save a search you use often as a view, or export the rows as CSV.
 
-**Findings** carries what the engine concluded: the per-run insights, the optimizer and
-resource-manager decisions, and any adaptive re-optimization, meaning the points where the
-engine had counted the rows rather than estimated them and re-planned what was left.
+The lists are filtered and sorted in the process that serves the dashboard, and the browser receives one page of rows at a time. The dashboard keeps a summary of the newest 20,000 runs.
 
-**Live** is the forward-looking page, for work measured in minutes rather than
-milliseconds: partition progress with a real denominator where the engine reports one,
-per-device GPU utilization and VRAM against their target bands, inference throughput and
-blocked time, actor-pool size, and any rows dropped under `on_read_error="skip"`.
+### Inspect one run
 
-**Logs** is the live stream, with a volume histogram you can drag a time window out of,
-level and regex filtering, structured-field filters, and per-line permalinks.
+A run opens on a summary: how long it took against the runs before it, what needs attention, and what the optimizer, the resource manager, and the scheduler decided. The other tabs hold the detail:
 
-```{note}
-Nothing on the dashboard is inferred. A run with no measured step timings shows no
-timings rather than zeroes, a partition count with no reported total shows no percentage,
-and there is no Gantt chart of operator start times because the engine records how long
-each operator took, not when it began.
+- **Plan** draws the steps as a graph, or lists them in a table. Select a step to see what it does, its rows, its CPU time, and how far off the row estimate was. Switch from **As run** to **As written** to see the plan before the optimizer changed it.
+- **Result** lists the columns the run returned, and where a write landed.
+- **Log** holds the lines logged while the run was going.
+- **Details** has the run's id, its inputs, the time each phase took, what it used of the machine, and a link to the full record as JSON.
+
+A run that failed shows its error first, with the place in your code that raised it. Any two runs can be compared step by step.
+
+Rows of the result are left out by default, because the dashboard has no sign-in and rows are the data itself. To keep the first few rows of each collected result while the process runs, set `ui_result_rows`. They're never written to disk:
+
+```python
+from batcher.config import set_option
+
+set_option("observability.ui_result_rows", 20)
 ```
 
-The **Learn** page is for anyone arriving from another engine. It maps the panel you
-already know, such as a Spark UI tab, an Airflow view, or a DuckDB `EXPLAIN`, to its
-equivalent here.
+### Runs from before the dashboard started
+
+The dashboard also reads the [event log](#the-json-event-log), so it lists runs that finished before it started and runs of other processes that write to the same directory. Those have their plan, timings, and error. They don't have log lines or result rows, which are only held in memory. How far back it goes depends on `event_log_max_files`, which keeps the newest 200 runs unless you raise it.
+
+```{note}
+The dashboard shows what was measured. A step the engine didn't time shows no time rather than zero, and there is no chart of when each step started because the engine records how long a step took, not when it began.
+```
 
 {py:func}`start_ui <batcher.start_ui>` is idempotent. Calling it again returns the URL of the dashboard already
 running rather than binding a second port. Ask for that URL at any time with {py:func}`bt.ui_url() <batcher.ui_url>`,
@@ -296,7 +290,7 @@ set_config(active_config().replace(observability=ObservabilityConfig(ui=True, ui
 ```{admonition} The dashboard binds to loopback on purpose
 :class: warning
 
-It exposes query text, plans, and log lines, which are effectively facts about your data.
+It exposes plans, table and column names, error messages, and log lines, which are effectively facts about your data.
 The default `ui_host="127.0.0.1"` is reachable only from the machine running the engine.
 Setting it to `0.0.0.0` publishes all of that to your network. Do it deliberately, behind
 whatever authentication your environment provides. Batcher ships no authentication of its
@@ -308,8 +302,8 @@ own.
 Independently of the live surfaces, every query writes one structured JSON document to
 `$BATCHER_HOME/logs`, which defaults to `~/.batcher/logs`. The document holds the logical
 and optimized plan, the decisions, and the measured per-operator profile. This is the
-durable artifact: the dashboard's ring buffer is a debugging window that forgets, and this
-does not.
+durable artifact, and it is where the dashboard finds runs from before it started. A run that
+raised is recorded too, with its plan, its error message, and the file and line it came from.
 
 ```python
 set_config(
@@ -353,7 +347,7 @@ print(history.select("rows_produced", "spilled").to_pydict())
 slow = history.filter(bt.col("total_elapsed_ms") > 1000.0)
 ```
 
-With no argument it reads the directory `event_log_dir` names, the same one the engine writes. Only completed queries are recorded. A query that raised writes no document, so failures are found on the event bus, in the trace, or as an OpenLineage `FAIL` event instead.
+With no argument it reads the directory `event_log_dir` names, the same one the engine writes. Only completed queries are included, so that a duration or a row count always describes a whole run. Find a query that raised in the dashboard, in its own document in the event log, in the trace, or as an OpenLineage `FAIL` event.
 
 ## Metrics
 

@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
+from batcher.api.terminal.reports.facts import public_name
 from batcher.api.terminal.reports.scope import in_report_scope, report_scope
 from batcher.api.terminal.routing import resolve_distributed
 from batcher.plan.profile.usage import UsageStopwatch
@@ -69,7 +70,9 @@ def reported_write(write: Callable[..., WriteManifest]) -> Callable[..., WriteMa
                 manifest = write(plan, sources, *args, **kwargs)
         except BaseException as exc:
             total_ms = (time.perf_counter() - started) * 1000.0
-            event_log.report_failure(query_id, total_ms=total_ms, exc=exc)
+            event_log.report_failure(
+                query_id, total_ms=total_ms, exc=exc, plan=plan, sources=sources
+            )
             raise
         event_log.write_event_log(
             collector,
@@ -78,6 +81,13 @@ def reported_write(write: Callable[..., WriteManifest]) -> Callable[..., WriteMa
             query_id=query_id,
             plan=plan,
             sources=sources,
+            schema=manifest.schema,
+            output={
+                "destination": public_name(manifest.destination or ""),
+                "files": manifest.num_files,
+                "rows": manifest.total_rows,
+                "bytes": manifest.total_bytes,
+            },
         )
         return manifest
 

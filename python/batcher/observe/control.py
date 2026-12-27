@@ -116,10 +116,12 @@ def _sync_console(mode: str) -> None:
 def start_ui(*, port: int = 4040, host: str = "127.0.0.1", open_browser: bool = False) -> str:
     """Start the Batcher web dashboard and return its URL.
 
-    Serves the query list, plan DAG, per-operator timings, and live log stream on its own
-    port, so it never interferes with the process it observes. Idempotent — calling it while
-    a dashboard is already running returns the existing URL rather than binding a second
-    port. The server thread is a daemon, and is stopped at interpreter exit.
+    Serves every pipeline and run, with plans, timings, results, warnings and logs, on its own
+    port, so it never interferes with the process it observes. Runs already saved in the event
+    log are listed too, including those of other processes that share it.
+
+    Idempotent: calling it while a dashboard is already running returns the existing URL rather
+    than binding a second port. The server thread is a daemon, and is stopped at interpreter exit.
 
     Binds to loopback by default. The dashboard shows query text, plans, and logs; serving
     those on a routable address should be a deliberate choice, so `host` must be set
@@ -181,12 +183,14 @@ def _bind(host: str, port: int) -> tuple[UIServer, str, bool]:
     # dashboard is actually started, not when `batcher` is. Nothing else in the package
     # touches them, and they were a third of what importing `observe` cost — paid by every
     # process, to be ready for a UI almost none of them open.
+    from batcher.observe.catalog import event_log_dir
     from batcher.observe.server import UIServer
 
     last: OSError | None = None
     tries = 1 if port == 0 else _PORT_FALLBACK_TRIES
     for offset in range(tries):
-        server = UIServer(ActivityStore(), host=host, port=port + offset)
+        store = ActivityStore(history=event_log_dir())
+        server = UIServer(store, host=host, port=port + offset)
         try:
             return server, server.start(), offset > 0
         except OSError as exc:

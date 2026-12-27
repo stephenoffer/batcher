@@ -5,10 +5,10 @@ list of queries, each with its operators, its live progress, its decisions, and 
 lines emitted while it ran. The web UI serves this; nothing else in the engine reads it.
 
 Bounded on purpose. A long-lived process (a notebook, a service) would otherwise grow a
-list forever, so queries and logs live in `deque(maxlen=...)` ring buffers and the oldest
-simply fall off. This is a *debugging* window, not an archive — the durable artifact is
-the per-query JSON event log on disk (`api/terminal/event_log.py`), which this store
-deliberately does not duplicate.
+list forever, so full run documents and logs live in `deque(maxlen=...)` ring buffers and the
+oldest simply fall off. What outlasts them is the `catalog`: a small summary of each run, for
+far more runs, which also covers the ones other processes left in the per-query JSON event log
+(`api/terminal/event_log.py`). Opening an older run reads its document back from there.
 
 Thread-safe because the bus is: morsel progress arrives from engine threads while an HTTP
 handler thread is serializing a snapshot. Every mutation and every read takes `_lock`, and
@@ -17,14 +17,17 @@ reads return deep-enough copies that a caller can never observe a half-updated q
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from pathlib import Path
 from statistics import median
 from typing import Any
 
 from batcher._internal import events
+from batcher._internal.logging import get_logger
+from batcher.config import active_config
 from batcher.observe.analytics import (
     compare_runs,
     failure_groups,
@@ -34,16 +37,20 @@ from batcher.observe.analytics import (
     pipeline_report,
     throughput_series,
 )
-from batcher.observe.dag import build_dag, explain_rows, plan_diff
+from batcher.observe.catalog import Catalog, Feed, RunSummary, SavedRuns
 from batcher.observe.inference import InferenceProgress
-from batcher.observe.insights import derive_insights
 from batcher.observe.pipelines import PipelineRegistry, group_pipelines
+from batcher.observe.records import QueryRecord, StageRecord
 
 __all__ = ["ActivityStore", "QueryRecord", "StageRecord"]
 
-#: How many finished queries and log lines the ring buffers retain.
+#: How many full run documents and log lines the ring buffers retain.
 DEFAULT_MAX_QUERIES = 100
-DEFAULT_MAX_LOGS = 2000
+DEFAULT_MAX_LOGS = 10_000
+#: How many of a pipeline's runs a run page lists, and a pipeline page analyzes.
+_MAX_SIBLINGS = 100
+_MAX_ANALYZED = 40
+_LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 
 #: Event kinds that describe *how the work is being executed* rather than what the query
 #: did — partition completion, GPU load, inference throughput, dropped rows, actor pool
@@ -61,131 +68,6 @@ _LIVE_KINDS = frozenset(
 )
 
 
-@dataclass(slots=True)
-class StageRecord:
-    """One operator's live state — the planned estimate plus what has happened so far."""
-
-    op_id: int
-    kind: str
-    est_rows: float | None = None
-    rows_out: int = 0
-    elapsed_ms: float = 0.0
-    spilled: bool = False
-    done: bool = False
-    started_ts: float = 0.0
-    #: CPU milliseconds summed across this operator's worker threads. `0` on an executor
-    #: that cannot attribute OS counters to one operator — see `plan.profile.QueryUsage`.
-    cpu_ms: float = 0.0
-    #: Logical bytes the operator routed to disk. The magnitude behind `spilled`, which
-    #: cannot tell a 1 GB spill from a 100 GB one.
-    spill_bytes: int = 0
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "op_id": self.op_id,
-            "kind": self.kind,
-            "est_rows": self.est_rows,
-            "rows_out": self.rows_out,
-            "elapsed_ms": self.elapsed_ms,
-            "cpu_ms": self.cpu_ms,
-            "spilled": self.spilled,
-            "spill_bytes": self.spill_bytes,
-            "done": self.done,
-        }
-
-
-@dataclass(slots=True)
-class QueryRecord:
-    """One query's whole story: what it planned, what it did, and what it said.
-
-    `status` is ``"running"`` until a `QUERY_END` event arrives, then ``"ok"`` or
-    ``"error"``. `profile` is the full `QueryProfile` dict once finished — the same
-    document the on-disk event log holds, so the UI's detail view and the archived
-    artifact can never disagree.
-    """
-
-    query_id: str
-    label: str = ""
-    #: The plan-shape signature grouping repeated runs into one pipeline; "" if unsigned.
-    signature: str = ""
-    status: str = "running"
-    started_wall: float = 0.0
-    started_ts: float = 0.0
-    total_ms: float = 0.0
-    rows: int = 0
-    rows_seen: int = 0
-    bytes_seen: int = 0
-    error: str = ""
-    stages: dict[int, StageRecord] = field(default_factory=dict)
-    decisions: list[dict[str, Any]] = field(default_factory=list)
-    profile: dict[str, Any] | None = None
-
-    def to_dict(
-        self,
-        *,
-        detail: bool = False,
-        baseline: dict[str, Any] | None = None,
-        siblings: list[dict[str, Any]] | None = None,
-        live: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """The query as JSON. `detail` adds the per-stage, decision, and profile payload.
-
-        The list view fetches every query on a poll interval, so it takes only the summary
-        fields; the detail view fetches one query and can afford the full document.
-
-        `baseline` carries how this run compares to the rest of its pipeline. A duration
-        means little alone — 40 ms is fine or alarming depending entirely on what this same
-        query usually takes — so the comparison travels with the run rather than leaving the
-        reader to find the pipeline and do the arithmetic.
-        """
-        summary = {
-            "query_id": self.query_id,
-            "label": self.label,
-            "signature": self.signature,
-            "status": self.status,
-            "started_wall": self.started_wall,
-            "total_ms": self.total_ms,
-            "rows": self.rows,
-            "rows_seen": self.rows_seen,
-            "bytes_seen": self.bytes_seen,
-            "n_stages": len(self.stages),
-            "n_done": sum(1 for s in self.stages.values() if s.done),
-            "error": self.error,
-        }
-        if not detail:
-            return summary
-        profile = self.profile or {}
-        ops = profile.get("ops", [])
-        logical_ir, optimized_ir = profile.get("logical_ir"), profile.get("optimized_ir")
-        return {
-            **summary,
-            "stages": [s.to_dict() for s in sorted(self.stages.values(), key=lambda s: s.op_id)],
-            "decisions": list(self.decisions),
-            "profile": self.profile,
-            # Derived on read, not on ingest: all of these are pure functions of the profile,
-            # and computing them while the query was still running would spend engine time on
-            # a view nobody may open.
-            "dag": build_dag(optimized_ir, ops),
-            # The plan *as written*, alongside the plan that ran. Both documents are already
-            # on the profile; showing only the second one hides the optimizer's whole
-            # contribution, which is the thing this engine is built around.
-            "logical_dag": build_dag(logical_ir, []),
-            "plan_diff": plan_diff(logical_ir, optimized_ir),
-            "explain": explain_rows(optimized_ir, ops),
-            "logical_explain": explain_rows(logical_ir, []),
-            "insights": derive_insights(self.profile),
-            "baseline": baseline,
-            # The pipeline's other runs, so the run page can offer prev/next and a compare
-            # picker without a second request — and without the caller having to know that
-            # "the same pipeline" means "the same signature".
-            "siblings": siblings or [],
-            # Distributed / batch-inference telemetry for this run: partitions done, GPU
-            # load, actor pool, rows dropped. `None` for an ordinary single-node query,
-            # which is the common case and must not render an empty accelerator panel.
-            "live": live,
-        }
-
-
 class ActivityStore:
     """A bus sink holding the last N queries and log lines, and serving them as JSON.
 
@@ -199,6 +81,7 @@ class ActivityStore:
         max_queries: int = DEFAULT_MAX_QUERIES,
         max_logs: int = DEFAULT_MAX_LOGS,
         registry: PipelineRegistry | None = None,
+        history: Path | None = None,
     ) -> None:
         self._lock = threading.Lock()
         self._queries: deque[QueryRecord] = deque(maxlen=max_queries)
@@ -208,6 +91,12 @@ class ActivityStore:
         # pipeline, keyed by the same signature Kyber keys learned stats on. Injectable so a
         # test can point it at a tmp file instead of `$BATCHER_HOME`.
         self._registry = registry if registry is not None else PipelineRegistry()
+        # `history` is the event-log directory. Without one only this process's runs are known.
+        self._saved = SavedRuns(history) if history is not None else None
+        #: What the newest query ran under. Config belongs to a thread, and a request is served on
+        #: another one, which would otherwise report the defaults.
+        self.config = active_config()
+        self._feed = Feed(Catalog(self._registry), self._saved)
         # Composed, not reimplemented: `InferenceProgress` already folds the distributed
         # and accelerator event kinds into a bounded per-job view, and a second fold of the
         # same events is exactly the copy-paste that lets two panels disagree about how many
@@ -222,7 +111,14 @@ class ActivityStore:
 
     def attach(self) -> Callable[[], None]:
         """Subscribe this store to the event bus; returns the detach callable."""
-        return events.subscribe(self.handle)
+        unsubscribe = events.subscribe(self.handle)
+        self._feed.start()
+
+        def detach() -> None:
+            unsubscribe()
+            self._feed.stop()
+
+        return detach
 
     # --- ingest -------------------------------------------------------------
 
@@ -257,6 +153,11 @@ class ActivityStore:
             signature=str(event.fields.get("signature") or ""),
             started_wall=event.wall,
             started_ts=event.ts,
+            query_label=str(event.fields.get("query_label") or ""),
+        )
+        self.config = active_config()  # a query announces itself on its own thread
+        self._feed.begin(
+            record.query_id, record.signature, event.wall, record.query_label, record.label
         )
         if len(self._queries) == self._queries.maxlen:
             # `deque` is about to evict the oldest; drop its index entry too or `_by_id`
@@ -309,6 +210,29 @@ class ActivityStore:
             profile = fields.get("profile")
             if isinstance(profile, dict):
                 record.profile = profile
+            record.shortcut = str(fields.get("note") or "")
+            record.preview = fields.get("preview")
+            self._feed.finish(self._ended(record, fields.get("report")))
+
+    def _ended(self, record: QueryRecord, report: dict[str, Any] | None) -> dict[str, Any]:
+        """A finished run as the catalog takes it. A failure has a `report` and no profile."""
+        if record.profile is None and report:
+            record.profile = {"ops": [], **report}
+        return {
+            "id": record.query_id,
+            "signature": record.signature,
+            "status": "done" if record.status == "ok" else "failed",
+            "started": record.started_wall,
+            "duration": record.total_ms,
+            "rows": record.rows,
+            "error": record.error,
+            "label": record.label,
+            "query_label": record.query_label,
+            "profile": record.profile,
+            "live": self._live.snapshot(record.query_id),
+            "decisions": list(record.decisions),
+            "shortcut": record.shortcut,
+        }
 
     def _add_log(self, event: events.Event) -> None:
         with self._lock:
@@ -331,43 +255,59 @@ class ActivityStore:
         with self._lock:
             return [q.to_dict() for q in reversed(self._queries)]
 
+    @property
+    def catalog(self) -> Catalog:
+        """Every known run and pipeline, including runs that have just finished."""
+        self._feed.sync()
+        return self._feed.catalog
+
+    @property
+    def loading(self) -> bool:
+        """Whether the runs saved on disk are still being read."""
+        return self._feed.loading
+
     def query(self, query_id: str) -> dict[str, Any] | None:
-        """The full detail document for one query, or `None` if it has aged out."""
+        """The full detail document for one query, or `None` when nothing has it any more.
+
+        A run that has left the ring buffer, or that another process made, is read back from
+        the event log.
+        """
+        catalog = self.catalog
         with self._lock:
             record = self._by_id.get(query_id)
-            if record is None:
-                return None
-            peers = [
-                q.total_ms
-                for q in self._queries
-                if q.signature
-                and q.signature == record.signature
-                and q.status == "ok"
-                and q.query_id != query_id
-            ]
-            baseline = None
-            if peers:
-                typical = median(peers)
-                baseline = {
-                    "runs": len(peers),
-                    "median_ms": typical,
-                    "ratio": (record.total_ms / typical) if typical > 0 else None,
-                    "fastest_ms": min(peers),
-                    "slowest_ms": max(peers),
-                }
-            siblings = [
-                {
-                    "query_id": q.query_id,
-                    "started_wall": q.started_wall,
-                    "total_ms": q.total_ms,
-                    "status": q.status,
-                    "rows": q.rows,
-                }
-                for q in self._queries
-                if q.signature and q.signature == record.signature
-            ]
-            live = self._live.snapshot(query_id)
-            return record.to_dict(detail=True, baseline=baseline, siblings=siblings, live=live)
+        if record is None:
+            record = self._from_saved(query_id)
+        if record is None:
+            return None
+        summary = catalog.get(query_id)
+        key = summary.pipeline if summary else record.signature
+        others = catalog.runs(key) if key else []
+        with self._lock:
+            document = record.to_dict(
+                detail=True,
+                baseline=_baseline(record, others),
+                siblings=[_sibling(r) for r in reversed(others[:_MAX_SIBLINGS])],
+                live=self._live.snapshot(query_id),
+            )
+        document["summary"] = summary.to_dict() if summary else None
+        return document
+
+    def _from_saved(self, query_id: str) -> QueryRecord | None:
+        run = self._saved.run(query_id) if self._saved is not None else None
+        if run is None:
+            return None
+        return QueryRecord(
+            query_id=query_id,
+            label=run["label"],
+            signature=run["signature"],
+            status="error" if run["error"] else "ok",
+            started_wall=run["started"],
+            total_ms=run["duration"],
+            rows=run["rows"],
+            error=run["error"],
+            decisions=list(run["profile"].get("decisions") or []),
+            profile={"ops": [], **run["profile"]},
+        )
 
     def live(self, query_id: str | None = None) -> dict[str, Any] | None:
         """Distributed and accelerator telemetry for a job, or the most recently active one.
@@ -396,6 +336,53 @@ class ActivityStore:
             cursor = oldest + start + len(lines)
         return {"lines": lines, "cursor": cursor}
 
+    @property
+    def log_cursor(self) -> int:
+        """How many log lines have ever arrived."""
+        return self._log_seq
+
+    def find_logs(
+        self,
+        text: str = "",
+        *,
+        level: str = "",
+        query_id: str = "",
+        pipeline: str = "",
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        """The newest log lines that match, newest first.
+
+        Args:
+            text: Words that must all appear in the message, the logger or the fields.
+            level: The lowest level to include.
+            query_id: Only lines from this run.
+            pipeline: Only lines from this pipeline's runs.
+            limit: The most lines to return; `matched` still counts them all.
+
+        Returns:
+            ``{"lines": [...], "matched": int, "total": int, "recording": str}``, the last being
+            the lowest level the engine logs at now. Anything below it was never recorded.
+        """
+        with self._lock:
+            held = list(self._logs)
+        words = text.lower().split()
+        lowest = _LEVELS.get(level.upper(), 0)
+        runs = {r.id for r in self.catalog.runs(pipeline)} if pipeline else None
+        found = [
+            line
+            for line in reversed(held)
+            if _LEVELS.get(line["level"], 0) >= lowest
+            and (not query_id or line["query_id"] == query_id)
+            and (runs is None or line["query_id"] in runs)
+            and (not words or _mentions(line, words))
+        ]
+        return {
+            "lines": found[: max(limit, 1)],
+            "matched": len(found),
+            "total": len(held),
+            "recording": logging.getLevelName(get_logger("observe").getEffectiveLevel()),
+        }
+
     def pipelines(self) -> list[dict[str, Any]]:
         """Retained queries grouped into pipelines by plan shape, busiest first.
 
@@ -419,23 +406,35 @@ class ActivityStore:
         return group_pipelines(queries, self._registry)
 
     def set_pipeline_meta(
-        self, pipeline_id: str, *, name: str | None = None, note: str | None = None
+        self,
+        pipeline_id: str,
+        *,
+        name: str | None = None,
+        note: str | None = None,
+        tags: list[str] | None = None,
+        starred: bool | None = None,
+        muted: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Name or annotate a pipeline, persisting it across restarts.
+        """Name, annotate, tag, star or mute a pipeline, persisting it across restarts.
 
         This is the dashboard's one write. It touches only the pipeline registry — a small
-        JSON file of names and notes — never the engine or a run, so it cannot affect a
+        JSON file of what people said — never the engine or a run, so it cannot affect a
         result or a measurement.
 
         Args:
             pipeline_id: The pipeline's stable id (its plan signature).
             name: A new human name, or None to leave it unchanged.
             note: A new free-text note, or None to leave it unchanged.
+            tags: New tags in place of the old ones, or None to leave them unchanged.
+            starred: Whether it is starred, or None to leave that unchanged.
+            muted: Rules whose warnings are muted for it, or None to leave them unchanged.
 
         Returns:
             The updated metadata as a dict.
         """
-        return self._registry.set_meta(pipeline_id, name=name, note=note).to_dict()
+        return self._registry.set_meta(
+            pipeline_id, name=name, note=note, tags=tags, starred=starred, muted=muted
+        ).to_dict()
 
     def details(self) -> list[dict[str, Any]]:
         """Full documents for every retained run, for the cross-run analyses.
@@ -466,7 +465,8 @@ class ActivityStore:
 
     def pipeline(self, signature: str) -> dict[str, Any]:
         """Cross-run analysis for one pipeline: its steady bottleneck and recurring findings."""
-        return pipeline_report(signature, self.details())
+        newest = [r.id for r in self.catalog.runs(signature)[:_MAX_ANALYZED]]
+        return pipeline_report(signature, list(filter(None, map(self.query, newest))))
 
     def health(self, system: dict[str, Any]) -> dict[str, Any]:
         """The engine's current verdict and the checks behind it."""
@@ -496,3 +496,34 @@ class ActivityStore:
             "rows_per_sec": (total_rows / (total_ms / 1000.0)) if total_ms > 0 else 0.0,
             "median_ms": median([q.total_ms for q in done]) if done else 0.0,
         }
+
+
+def _mentions(line: dict[str, Any], words: list[str]) -> bool:
+    fields = " ".join(f"{k}={v}" for k, v in line["fields"].items())
+    haystack = f"{line['logger']} {line['message']} {fields} {line['query_id']}".lower()
+    return all(word in haystack for word in words)
+
+
+def _baseline(record: QueryRecord, others: list[RunSummary]) -> dict[str, Any] | None:
+    """How a run compares with the rest of its pipeline, or None when it has no peer."""
+    peers = [r.duration for r in others if r.status == "done" and r.id != record.query_id]
+    if not peers:
+        return None
+    typical = median(peers)
+    return {
+        "runs": len(peers),
+        "median_ms": typical,
+        "ratio": (record.total_ms / typical) if typical > 0 else None,
+        "fastest_ms": min(peers),
+        "slowest_ms": max(peers),
+    }
+
+
+def _sibling(run: RunSummary) -> dict[str, Any]:
+    return {
+        "query_id": run.id,
+        "started_wall": run.started,
+        "total_ms": run.duration,
+        "status": {"done": "ok", "failed": "error"}.get(run.status, run.status),
+        "rows": run.returned or 0,
+    }

@@ -219,11 +219,21 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict) or not payload.get("pipeline_id"):
             self._respond(400, b'{"error":"pipeline_id is required"}', "application/json")
             return
-        # `name`/`note` are passed through only when present, so setting one leaves the other
+        # Each field is passed through only when present, so setting one leaves the others
         # untouched; a non-string is coerced rather than rejected, since the registry clamps.
-        name = str(payload["name"]) if "name" in payload else None
-        note = str(payload["note"]) if "note" in payload else None
-        result = self._store.set_pipeline_meta(str(payload["pipeline_id"]), name=name, note=note)
+        fields: dict[str, Any] = {k: str(payload[k]) for k in ("name", "note") if k in payload}
+        for key in ("tags", "muted"):
+            if key in payload:
+                if not isinstance(payload[key], list):
+                    self._respond(400, b'{"error":"tags and muted are lists"}', "application/json")
+                    return
+                fields[key] = payload[key]
+        if "starred" in payload:
+            if not isinstance(payload["starred"], bool):
+                self._respond(400, b'{"error":"starred is true or false"}', "application/json")
+                return
+            fields["starred"] = payload["starred"]
+        result = self._store.set_pipeline_meta(str(payload["pipeline_id"]), **fields)
         self._respond(200, json.dumps(result).encode(), "application/json")
 
     def _serve_json(self, route: str, query: dict[str, list[str]], *, body: bool) -> None:

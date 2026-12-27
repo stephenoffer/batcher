@@ -404,6 +404,7 @@ What the engine tells you about what it did: the `batcher.*` logger hierarchy an
 | `ui` | `False` | Start the web dashboard automatically on the first query. It's off by default, because binding a port should be asked for. {py:func}`bt.start_ui() <batcher.start_ui>` is the explicit spelling. Use this field for a long-running service that always wants the dashboard. |
 | `ui_host` | `"127.0.0.1"` | Interface the dashboard binds. Loopback by default: it exposes query text, plans, and logs, and Batcher ships no authentication. Set it to a routable address only deliberately. |
 | `ui_port` | `4040` | Dashboard port. `0` asks the OS for any free port. |
+| `ui_result_rows` | `0` | How many rows of each collected result the dashboard may show. They're held in memory while the process runs and never written to the event log. `0` shows none, because the dashboard has no sign-in. |
 | `openlineage` | `False` | Emit an OpenLineage START and COMPLETE or FAIL event per query, carrying the column-level lineage. Events post from a bounded background queue, so a slow receiver drops events rather than adding latency. |
 | `openlineage_url` | `""` | Receiver base URL. Empty reads `OPENLINEAGE_URL`. |
 | `openlineage_api_key` | `""` | Bearer token. Empty reads `OPENLINEAGE_API_KEY`. Accepts an `env:`, `file:`, or `cmd:` secret reference. |

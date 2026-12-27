@@ -26,9 +26,10 @@ The module is named `history` rather than `query_history` on purpose: a module u
 package, so the lazy export table would route the name to the module instead of to the
 callable (`tests/unit/test_lazy_exports.py` catches it).
 
-**It records completed queries.** A query that raised closes out on the event bus and in
-the trace, and writes no document, so it is not here. An operator watching for failures
-wants the bus (`bt.subscribe`) or the trace backend, not this.
+**It records completed queries.** A query that raised does leave a document, which the
+dashboard reads, but it is not listed here: every column below is a measurement of a run that
+finished. An operator watching for failures wants the dashboard, the bus (`bt.subscribe`) or
+the trace backend.
 """
 
 from __future__ import annotations
@@ -213,7 +214,7 @@ def _read(directory: str, limit: int | None) -> dict[str, list[Any]]:
     for name in _document_names(directory, limit):
         full = os.path.join(directory, name)
         document = _load(full)
-        if document is None:
+        if document is None or "error" in document:  # unreadable, or a run that failed
             continue
         for column, _, key in _COLUMNS:
             columns[column].append(document.get(key))
