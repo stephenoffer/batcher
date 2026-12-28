@@ -97,6 +97,10 @@ def _migration_hint(name: str, surface: list[str]) -> Exception:
     return top_level_attribute_error(name, surface or __all__)
 
 
+#: Whether a public name has been looked up yet, which is when `__getattr__` runs
+#: `preload_learned_store` (once, before anything loads pyarrow).
+_store_preloaded = False
+
 _lazy_getattr, __dir__ = _install(
     __name__,
     _EXPORTS,
@@ -136,4 +140,11 @@ def __getattr__(name: str) -> object:
         module = engine()
         globals()["_native"] = module
         return module
+    global _store_preloaded
+    if not _store_preloaded and not name.startswith("_"):
+        # Before the first public name imports pyarrow: see `preload_learned_store`.
+        _store_preloaded = True
+        from batcher.config.profiles import preload_learned_store
+
+        preload_learned_store()
     return _lazy_getattr(name)

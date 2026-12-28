@@ -66,13 +66,15 @@ def test_spot_profile_enables_autoscale_wait():
     assert apply_resilience_profile(Config()).distributed.autoscale_wait_s == AUTOSCALE_WAIT_AUTO
 
 
-def test_spot_profile_upgrades_metadata_to_object_storage(monkeypatch):
-    # A discoverable shared location upgrades the still-default in-process store to
-    # durable object storage, so learning survives a driver moving between spot nodes.
+def test_spot_profile_keeps_learned_stats_in_sqlite_synced_to_the_shared_location(monkeypatch):
+    # A discoverable shared location upgrades the still-default in-process store to SQLite
+    # on the driver's node, kept in step with one snapshot object there, so learning survives
+    # the process and a driver moving between spot nodes. It was one object per key, which a
+    # stock Ray image could not open (no s3fs) and which put a round trip on every write.
     monkeypatch.setenv("BATCHER_METADATA_URI", "s3://bkt/prefix")
     cfg = apply_resilience_profile(_with_resilience(resilience="spot"))
-    assert cfg.metadata.backend == "object_storage"
-    assert cfg.metadata.uri == "s3://bkt/prefix"
+    assert cfg.metadata.backend == "sqlite"
+    assert cfg.metadata.uri == "s3://bkt/prefix/metadata.db"
 
 
 def test_spot_profile_uses_managed_artifact_storage(monkeypatch):
@@ -81,18 +83,52 @@ def test_spot_profile_uses_managed_artifact_storage(monkeypatch):
     monkeypatch.delenv("BATCHER_METADATA_URI", raising=False)
     monkeypatch.setenv("ANYSCALE_ARTIFACT_STORAGE", "s3://org/artifacts/")
     cfg = apply_resilience_profile(_with_resilience(resilience="spot"))
-    assert cfg.metadata.backend == "object_storage"
-    assert cfg.metadata.uri == "s3://org/artifacts/batcher-metadata"
+    assert cfg.metadata.backend == "sqlite"
+    assert cfg.metadata.uri == "s3://org/artifacts/batcher-metadata/metadata.db"
 
 
-def test_spot_metadata_no_location_stays_in_process(monkeypatch):
-    # With no shared location, the store stays in-process rather than pretend a
-    # driver-local file is durable on a cluster where the driver can move.
+def test_spot_metadata_with_no_shared_location_keeps_a_file_on_the_drivers_node(monkeypatch):
+    # With no shared location the store is SQLite's per-user file on the driver's node: it
+    # outlives the process, which in-process did not, and a driver that moves starts afresh,
+    # which is what in-process did anyway.
     monkeypatch.delenv("BATCHER_METADATA_URI", raising=False)
     monkeypatch.delenv("ANYSCALE_ARTIFACT_STORAGE", raising=False)
     cfg = apply_resilience_profile(_with_resilience(resilience="spot"))
-    assert cfg.metadata.backend == "in_process"
+    assert cfg.metadata.backend == "sqlite"
     assert cfg.metadata.uri is None
+
+
+def test_a_uri_beside_the_default_backend_is_the_shared_location(monkeypatch):
+    # `BATCHER_METADATA_URI` also sets `metadata.uri`, so the location arrives as a uri on a
+    # still-default backend. Requiring the uri unset made that variable turn the upgrade off:
+    # on Anyscale the store stayed in-process with the location sitting in its `uri`.
+    import dataclasses as _dc
+
+    monkeypatch.delenv("BATCHER_METADATA_URI", raising=False)
+    monkeypatch.delenv("ANYSCALE_ARTIFACT_STORAGE", raising=False)
+    base = _with_resilience(resilience="spot")
+    located = base.replace(metadata=_dc.replace(base.metadata, uri="s3://bkt/prefix/"))
+    cfg = apply_resilience_profile(located)
+    assert cfg.metadata.backend == "sqlite"
+    assert cfg.metadata.uri == "s3://bkt/prefix/metadata.db"
+
+
+def test_a_managed_cluster_keeps_learned_stats_past_the_process_on_any_profile(monkeypatch):
+    # An on-demand Anyscale cluster keeps the "default" profile, and its store stayed
+    # in-process: measured on single16 (prodjob_pfpngf3yew4ib2ld3vq958vqib), a second process
+    # found nothing the first one learned.
+    from batcher.config.profiles import resolve_learned_store
+
+    for var in _autoscale_env_vars():
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("BATCHER_METADATA_URI", raising=False)
+    monkeypatch.delenv("ANYSCALE_ARTIFACT_STORAGE", raising=False)
+    assert resolve_learned_store(Config()).metadata.backend == "in_process"  # the control
+    monkeypatch.setenv("ANYSCALE_SESSION_ID", "ses_123")
+    assert resolve_learned_store(Config()).metadata.backend == "sqlite"
+    monkeypatch.setenv("ANYSCALE_ARTIFACT_STORAGE", "s3://org/artifacts")
+    cfg = resolve_learned_store(Config())
+    assert cfg.metadata.uri == "s3://org/artifacts/batcher-metadata/metadata.db"
 
 
 def test_spot_metadata_respects_explicit_backend(monkeypatch):

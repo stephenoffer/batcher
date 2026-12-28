@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1710 Python modules across 242 packages and 372 Rust files across 14 crates.
+Covering 1711 Python modules across 242 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -2956,7 +2956,8 @@ MetadataHub persistence backends.
 | `object_storage.py` | 166 | Object-storage backend — durable, cluster-shared learned statistics. |
 | `redis.py` | 125 | Redis backend — low-latency, cluster-shared learned statistics. |
 | `rocksdb.py` | 198 | RocksDB backend — an embedded durable store for a write-heavy learned-stats loop. |
-| `sqlite.py` | 220 | SQLite backend — the local durable default. |
+| `snapshot.py` | 201 | Keep a node-local SQLite learned-stats file in step with one snapshot object. |
+| `sqlite.py` | 257 | SQLite backend — the local durable default. |
 
 ### `batcher/config/` — 0 · utility
 
@@ -2965,14 +2966,14 @@ Configuration: one frozen, typed `Config` object.
 | module | lines | what it is |
 |---|---|---|
 | `accelerator.py` | 345 | Accelerator and energy tunables — the facts about a GPU fleet only its operator knows. |
-| `config.py` | 3443 | The single frozen `Config` and its typed sections. |
+| `config.py` | 3446 | The single frozen `Config` and its typed sections. |
 | `deadline.py` | 257 | The wall-clock deadline this process will be killed at, so it drains before that. |
 | `env.py` | 286 | Every `BATCHER_*` environment variable the engine reads, declared in one place. |
 | `fault_tolerance.py` | 133 | Tunables for surviving an unstable fleet — quarantine and retry budgets. |
 | `logs.py` | 258 | One-line switches for logging, verbosity, and the progress bar. |
 | `option_types.py` | 110 | `Literal` aliases for the closed option vocabularies on the public signatures. |
 | `options.py` | 357 | Dotted-string option access over the frozen `Config` tree. |
-| `profiles.py` | 299 | Named fault-tolerance profiles for the distributed engine. |
+| `profiles.py` | 361 | Named fault-tolerance profiles for the distributed engine. |
 | `serde.py` | 282 | Converting a `Config` to and from dicts, files, and environment-variable names. |
 
 ### `batcher/config/validation/` — 0 · utility

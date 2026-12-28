@@ -1202,11 +1202,13 @@ class MetadataConfig:
     (plans improve within a session) but discards them on exit. To carry learning
     across restarts, set `backend="sqlite"` — with no `uri` it persists to a per-user
     file (``$BATCHER_HOME`` or ``~/.batcher/metadata.db``), so cross-run learning is a
-    single line with no path to manage. On a spot/autoscaling cluster the ``"spot"``
-    resilience profile auto-upgrades a still-default in-process store to shared object
-    storage when a location is discoverable (``BATCHER_METADATA_URI``, any fsspec URL, or a
-    managed cluster's ``ANYSCALE_ARTIFACT_STORAGE``), so learning survives a preempted driver
-    moving nodes (see `batcher.config.profiles`).
+    single line with no path to manage; a remote ``uri`` (``s3://…/metadata.db``) makes that
+    file a local copy of one object, pulled by a new node and pushed back as it changes. On a
+    managed or preemptible cluster the ``"spot"`` resilience profile upgrades a still-default
+    in-process store to that SQLite store, synced to ``BATCHER_METADATA_URI`` or the managed
+    cluster's ``ANYSCALE_ARTIFACT_STORAGE`` when one is set, so learning survives the process
+    and a preempted driver moving nodes; any managed cluster does the same whatever its profile
+    (`batcher.config.profiles.resolve_learned_store`).
 
     Examples:
         .. doctest::
@@ -3248,6 +3250,7 @@ def _resolved(cfg: Config) -> Config:
         apply_resilience_profile,
         detect_spot_environment,
         resolve_autoscale_wait,
+        resolve_learned_store,
     )
 
     memo = _RESOLUTION_MEMO.get(id(cfg))
@@ -3256,7 +3259,7 @@ def _resolved(cfg: Config) -> Config:
     original = cfg
     if cfg.distributed.resilience == "default" and detect_spot_environment():
         cfg = cfg.replace(distributed=replace(cfg.distributed, resilience="spot"))
-    cfg = resolve_autoscale_wait(apply_resilience_profile(cfg))
+    cfg = resolve_learned_store(resolve_autoscale_wait(apply_resilience_profile(cfg)))
     out = cfg.validate()
     if len(_RESOLUTION_MEMO) >= _RESOLUTION_MEMO_MAX:
         _RESOLUTION_MEMO.clear()
