@@ -347,6 +347,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", _CSP)
+        # A refusal is sent without reading the request's body. On a connection that stays open
+        # those bytes would be read as the next request, whose `Host` and `Origin` the page that
+        # sent them had written itself. So a request that has a body is always the last one.
+        if self.command not in ("GET", "HEAD") or _has_body(self.headers):
+            self.send_header("Connection", "close")
 
     def log_message(self, format: str, *args: Any) -> None:
         """Silence the stdlib per-request stderr line; route it to our DEBUG logger.
@@ -355,6 +360,11 @@ class Handler(BaseHTTPRequestHandler):
         dashboard that spams the terminal it exists to keep clean.
         """
         get_logger("observe").debug("ui %s", format % args)
+
+
+def _has_body(headers: Any) -> bool:
+    """Whether a request came with a body, however it is framed."""
+    return "Transfer-Encoding" in headers or headers.get("Content-Length", "0").strip() != "0"
 
 
 def _host_name(header: str) -> str:

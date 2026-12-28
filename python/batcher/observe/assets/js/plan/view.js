@@ -61,7 +61,7 @@ export class PlanView {
     $('#pn', el).textContent = search ? hits ? plural(hits, 'match', 'matches') : 'No match' : '';
     const gone = (diff?.changes || []).filter(c => c.change === 'removed');
     put($('#pd', el), !ops.length && written ? 'The run failed, so this is the plan as you wrote it, without measurements.' : view === 'graph' && !asGraph ? 'This kind of run records its steps but not how they connect, so there is no graph.' : diff?.available ? esc(diff.summary) + (written && gone.length ? ` Removed: ${esc(gone.map(c => `${kind(c.kind).toLowerCase()} ${clean(c.detail)}`).join('; '))}.` : '') : '');
-    $('#pg', el).hidden = !asGraph; const asText = view === 'text' && this.rows().length > 0; $('#pt', el).hidden = asGraph || asText; $('#px', el).hidden = !asText;
+    $('#pg', el).hidden = !asGraph; const asText = view === 'text' && this.rows().length > 0; $('#pt', el).hidden = asGraph || asText; $('#px', el).hidden = !asText; $('#ps', el).hidden = asText;
     const metric = pref.get('metric', 'cpu'), across = pref.get('across', null), selected = this.step;
     if (asGraph) {
       this.graph ||= new PlanGraph($('#pg', el), id => this.pick(id));

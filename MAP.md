@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1716 Python modules across 243 packages and 372 Rust files across 14 crates.
+Covering 1717 Python modules across 243 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -489,7 +489,7 @@ What a terminal operation reports about itself, beside the event log that carrie
 |---|---|---|
 | `facts.py` | 217 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
 | `scope.py` | 41 | The report an operation has open, so the queries it runs join it instead of reporting too. |
-| `sql_text.py` | 47 | Remembers the SQL a plan was written as, so a run can show it. |
+| `sql_text.py` | 76 | Remembers the SQL a plan was written as, so a run can show it. |
 | `stages.py` | 110 | A measured profile's operators as bus events, one start and one end each. |
 | `writes.py` | 124 | One report per write: what running the plan and storing its result cost. |
 
@@ -2457,7 +2457,7 @@ Observability sinks — the terminal reporter, the activity store, and the web d
 | `node_metrics.py` | 219 | What the *hardware* is doing, as gauges a fleet alerts on. |
 | `records.py` | 169 | One run as it is folded from bus events, and the full document the run page is drawn from. |
 | `store.py` | 561 | The bounded in-memory record of recent engine activity — the UI's data model. |
-| `system.py` | 313 | The host and engine the queries are running on — the dashboard's hardware panel. |
+| `system.py` | 321 | The host and engine the queries are running on — the dashboard's hardware panel. |
 | `theme.py` | 211 | Terminal capability detection, the color ramp, and the glyph set — the console's look. |
 
 ### `batcher/observe/accelerators/` — 2 · neutral sinks
@@ -2580,7 +2580,7 @@ The Batcher UI — a local web dashboard for queries, plans, metrics, and logs.
 | module | lines | what it is |
 |---|---|---|
 | `core.py` | 91 | The dashboard's lifecycle: bind a port, serve in a daemon thread, detach cleanly. |
-| `handler.py` | 365 | The HTTP layer: dispatch, compression, caching, and the headers a browser needs. |
+| `handler.py` | 375 | The HTTP layer: dispatch, compression, caching, and the headers a browser needs. |
 | `params.py` | 50 | Reading the query string of an API request, forgiving anything that does not parse. |
 | `routes.py` | 211 | The read-only JSON API — one table mapping a path to the store call behind it. |
 
@@ -3145,6 +3145,7 @@ The engine's one rendering vocabulary — units and display-width-correct text.
 
 | module | lines | what it is |
 |---|---|---|
+| `redaction.py` | 61 | Takes credentials out of text that is about to be recorded or shown. |
 | `text.py` | 254 | Display-width-correct text measurement, truncation, and padding. |
 | `units.py` | 344 | The engine's one set of unit formatters — durations, byte sizes, counts, shares. |
 

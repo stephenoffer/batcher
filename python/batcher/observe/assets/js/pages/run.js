@@ -62,7 +62,7 @@ export function draw({ run, log }) {
 }
 
 function lead(d, s) {
-  if (d.status === 'running') return `${status('running')} since ${at(d.started_wall)}.${d.n_stages ? ` ${d.n_done} of ${plural(d.n_stages, 'step')} finished.` : ''}`;
+  if (d.status === 'running') return `${status('running')} since ${at(d.started_wall)}.${d.n_stages ? ` ${full(d.n_done)} of ${plural(d.n_stages, 'step')} finished.` : ''}`;
   if (d.status === 'error') return `${status(s.status === 'cancelled' ? 'cancelled' : 'failed')} after ${ms(d.total_ms)}, ${ago(d.started_wall)}.`;
   const hot = (d.profile?.ops || []).filter(o => o.measured).sort((a, b) => b.elapsed_ms - a.elapsed_ms)[0], thin = (s.problems || []).some(w => w.rule === 'untimed');
   return `Finished in <b>${ms(d.total_ms)}</b>, ${ago(d.started_wall)}.${s.read == null ? '' : ` Read ${count(s.read)} rows and`}${s.read == null ? ' Returned' : ' returned'} ${plural(d.rows, 'row')}.${d.shortcut ? ` Answered without running the plan: ${esc(d.shortcut)}.` : ''}${hot && s.cpu && !thin ? ` ${esc(`${kind(hot.kind)} ${detail(hot, d.sources).split(', ')[0]}`)} used the most CPU, ${pct(hot.elapsed_ms / s.cpu)} of it.` : ''}`;

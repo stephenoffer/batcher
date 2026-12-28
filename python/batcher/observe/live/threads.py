@@ -30,7 +30,7 @@ def thread_stacks() -> list[dict[str, Any]]:
             {
                 "name": thread.name,
                 "main": thread is threading.main_thread(),
-                "dashboard": thread.name.startswith("batcher-ui"),
+                "dashboard": "batcher-ui" in thread.name or "process_request" in thread.name,
                 "stack": [f"{f.filename}:{f.lineno}, in {f.name}" for f in stack],
             }
         )

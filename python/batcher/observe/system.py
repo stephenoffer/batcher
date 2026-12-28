@@ -36,6 +36,7 @@ from batcher._internal.hardware import (
     machine_memory_bytes,
     physical_core_count,
 )
+from batcher._internal.humanize.redaction import without_secrets
 from batcher._internal.native import engine_or_none
 
 if TYPE_CHECKING:
@@ -227,9 +228,16 @@ def settings_list(config: Config | None = None) -> list[dict[str, Any]]:
     now = _flat((config or active_config()).to_dict())
     usual = _flat(Config().to_dict())
     return [
-        {"name": k, "value": v, "default": usual.get(k), "changed": v != usual.get(k)}
+        {"name": k, "value": _shown(v), "default": usual.get(k), "changed": v != usual.get(k)}
         for k, v in now.items()
     ]
+
+
+def _shown(value: Any) -> Any:
+    """A setting's value without the credentials a URI in it can carry."""
+    if isinstance(value, str):
+        return without_secrets(value)
+    return [_shown(v) for v in value] if isinstance(value, (list, tuple)) else value
 
 
 def _flat(section: dict[str, Any], prefix: str = "") -> dict[str, Any]:

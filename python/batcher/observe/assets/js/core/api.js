@@ -5,6 +5,8 @@ let wanted = () => ({}), draw = () => {}, timer = 0, wait = 0, turn = 0;
 
 /** Records opened from a file, by run ID. They are read here instead of asked for. */
 export const opened = new Map();
+/** Take a record from a file, in place of any opened before it for the same run. */
+export function accept(doc) { opened.set(doc.query_id, doc); held.clear(); }
 export async function get(url) {
   const file = /^\/api\/query\/([^?]+)$/.exec(url);
   if (file && opened.has(decodeURIComponent(file[1]))) return opened.get(decodeURIComponent(file[1]));
@@ -67,7 +69,9 @@ function schedule() {
 /** The address changed: show what is held at once, then fetch the rest. */
 export function visit() { draw(); return load(); }
 export function start(wants, onDraw) {
-  wanted = wants; draw = onDraw;
+  wanted = wants;
+  // One page that cannot be drawn must not end the updates of every other.
+  draw = () => { try { onDraw(); } catch (e) { console.error(e); } };
   poll().then(schedule);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && !live.paused) { wait = 0; poll().then(schedule); } });
 }

@@ -244,7 +244,7 @@ A run opens on a summary: how long it took against the runs before it, a timelin
 
 A run that failed shows its error first, with the place in your code that raised it. Any two runs can be compared step by step.
 
-**Save to file** writes a run's full record as JSON, and **Open a saved run** on the Runs page shows one that somebody sent you. A file you open stays in your browser and isn't added to the history. The record holds the plan, including the literal values in it, and the SQL.
+**Save to file** writes a run's full record as JSON, and **Open a saved run** on the Runs page shows one that somebody sent you. A file you open stays in your browser and isn't added to the history. The record holds the plan, including the literal values in it, and the SQL. Batcher takes out URL credentials and values named like a password or a token before it records SQL, but check a file before you send it.
 
 ### Watch and cancel a running query
 
@@ -252,7 +252,7 @@ While a run is going, its page shows the phase it's in and how long it has taken
 
 Select **Cancel run** twice to stop it, which does what {py:func}`bt.cancel_query <batcher.cancel_query>` does. The query stops at its next batch of rows and raises `QueryCancelledError` where it was called. A cancelled run is listed as cancelled and isn't counted as a failure.
 
-Cancelling works only on a dashboard bound to loopback, and only for queries of the process that serves it. The dashboard has no sign-in, so one bound to a wider address refuses.
+Cancelling works only on a dashboard bound to loopback, and only for queries of the process that serves it. The dashboard has no sign-in, so one bound to a wider address refuses. A query read with `iter_batches` has no button, because it ends when you stop reading it.
 
 Rows of the result are left out by default, because the dashboard has no sign-in and rows are the data itself. To keep the first few rows of each collected result while the process runs, set `ui_result_rows`. They're never written to disk:
 

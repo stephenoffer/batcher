@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -17,9 +18,11 @@ from dashboard_js import Modules
 import batcher as bt
 from batcher._internal import events
 from batcher._internal.errors import QueryCancelledError
+from batcher._internal.humanize.redaction import without_secrets
 from batcher.api.orchestration.phases import PHASE_LABELS
-from batcher.api.terminal.reports.sql_text import sql_of
-from batcher.config import Config, DistributedConfig
+from batcher.api.terminal.reports import sql_text
+from batcher.api.terminal.reports.sql_text import note_sql, sql_of
+from batcher.config import Config, DistributedConfig, MetadataConfig
 from batcher.observe.catalog.summary import ended_as
 from batcher.observe.live import ResourceHistory, StreamHistory, thread_stacks
 from batcher.observe.pipelines import PipelineRegistry
@@ -122,6 +125,62 @@ def test_a_malformed_cancel_is_refused(ui, body):
     assert _refusal(f"{ui[0]}/api/run/cancel", body) == 400
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "https://evil.example"},
+        {"Content-Type": "text/plain"},
+        {"Host": "evil.example"},
+    ],
+)
+def test_another_site_cannot_cancel(ui, monkeypatch, headers):
+    url, store = ui
+    asked = []
+    monkeypatch.setattr(store, "cancel", asked.append)
+    sent = {"Content-Type": "application/json", **headers}
+    request = urllib.request.Request(f"{url}/api/run/cancel", b'{"run_id": "r"}', sent)
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        urllib.request.urlopen(request, timeout=5)
+    assert caught.value.code == 403
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    "outer",
+    [
+        "POST /api/run/cancel HTTP/1.1\r\nContent-Type: text/plain\r\n",
+        "POST /nowhere HTTP/1.1\r\nContent-Type: text/plain\r\n",
+        "PUT /api/run/cancel HTTP/1.1\r\n",
+        "GET /api/pulse HTTP/1.1\r\n",
+        "OPTIONS /api/run/cancel HTTP/1.1\r\n",
+    ],
+)
+def test_a_refused_requests_body_is_never_read_as_another_request(ui, monkeypatch, outer):
+    """A page can send any body. Read as a request, its headers would say what the page likes."""
+    url, store = ui
+    asked = []
+    monkeypatch.setattr(store, "cancel", asked.append)
+    host = url.removeprefix("http://")
+    payload = '{"run_id": "victim"}'
+    inner = (
+        f"POST /api/run/cancel HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(payload)}\r\n\r\n{payload}"
+    )
+
+    def send(text: str) -> bytes:
+        name, port = host.split(":")
+        with socket.create_connection((name, int(port)), timeout=5) as connection:
+            connection.sendall(text.encode())
+            connection.shutdown(socket.SHUT_WR)
+            return b"".join(iter(lambda: connection.recv(65536), b""))
+
+    head = f"Host: {host}\r\nOrigin: https://evil.example\r\nContent-Length: {len(inner)}\r\n\r\n"
+    assert send(outer + head + inner).count(b"HTTP/1.1 ") == 1
+    assert asked == []
+    send(inner)  # the same bytes sent as a request of their own do reach the store
+    assert asked == ["victim"]
+
+
 def test_cancelling_an_unknown_run_does_nothing(ui):
     assert _call(f"{ui[0]}/api/run/cancel", {"run_id": "nope"}) == {"cancelled": False}
 
@@ -168,12 +227,72 @@ def test_a_shared_table_is_never_labelled_with_one_querys_sql(table):
     assert sql_of(table._plan) == ("", False)
 
 
-def test_credentials_in_a_url_are_left_out_of_the_recorded_sql(table):
-    query = "SELECT a FROM t WHERE 'https://user:pw@host/x?sig=SECRET' <> CAST(a AS VARCHAR)"
-    text, _ = sql_of(bt.sql(query, t=table)._plan)
-    assert "https://host/x?..." in text
-    assert "pw" not in text
-    assert "SECRET" not in text
+def test_a_table_made_from_a_query_does_not_carry_that_querys_sql():
+    session = bt.Session()
+    session.sql("-- totals\nCREATE TABLE z AS SELECT 1 AS a UNION ALL SELECT 2 AS a")
+    assert sql_of(session.table("z")._plan) == ("", False)
+    # A comment in front does not hide a real query.
+    assert sql_of(session.sql("/* x */ SELECT a + 1 AS b FROM z")._plan)[1] is True
+
+
+def test_the_sql_of_a_plan_that_shares_its_parts_is_found_quickly(monkeypatch):
+    class Node:
+        def __init__(self, *inputs: Node) -> None:
+            self.inputs = inputs
+
+    monkeypatch.setattr(sql_text, "children", lambda node: list(node.inputs))
+    bottom = top = Node()
+    for _ in range(60):  # 2 ** 60 paths from the top to the bottom
+        top = Node(top, top)
+    assert sql_of(top) == ("", False)
+    note_sql(bottom, "SELECT 1")
+    assert sql_of(top) == ("SELECT 1", False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "'https://user:hunter2@host/x'",
+        "'https://user:p@hunter2@host/x'",
+        "'https://user:p/hunter2@host/x'",
+        "'https://host/x?sig=hunter2&a=b'",
+        "'https://host/x#token=hunter2'",
+        "'postgresql:host=h password=hunter2 user=u'",
+        "SECRET 'hunter2'",
+        "api_key => 'hunter2'",
+        'PASSWORD: "hunter2"',
+    ],
+)
+def test_credentials_are_left_out_of_recorded_text(text):
+    clean = without_secrets(f"SELECT a, {text}, b FROM t")
+    assert "hunter2" not in clean
+    assert clean.startswith("SELECT a, ")
+    assert clean.endswith(", b FROM t")
+
+
+def test_ordinary_sql_is_recorded_as_it_was_written():
+    text = "SELECT password, 'a@b.c' AS mail FROM t WHERE k = 'https://host/path' AND x ? 1 : 2"
+    assert without_secrets(text) == text
+
+
+@pytest.mark.parametrize("part", ["ab-", "a.a.", "://", "password ", "a_", "token='", "x@"])
+def test_removing_credentials_takes_time_in_proportion_to_the_text(part):
+    started = time.perf_counter()
+    without_secrets(part * 60_000)
+    assert time.perf_counter() - started < 5
+
+
+def test_a_run_is_recorded_without_the_credentials_in_its_sql(ui, table):
+    url, _ = ui
+    bt.sql(
+        "SELECT a FROM t WHERE 'https://u:p@hunter2@h/x' <> CAST(b AS VARCHAR)", t=table
+    ).collect()
+    long = "SELECT a FROM t -- " + "x " * 9_980 + "https://u:hunter2@h/x\n WHERE a > 1"
+    bt.sql(long, t=table).collect()
+    for row in _call(f"{url}/api/runs")["rows"]:
+        sql = _call(f"{url}/api/query/{row['id']}")["sql"]["text"]
+        assert "SELECT a FROM t" in sql
+        assert "hunter2" not in sql
 
 
 # --- the timeline ---------------------------------------------------------------------------------
@@ -259,9 +378,13 @@ def test_resource_readings_are_plausible():
 
 
 def test_settings_say_what_was_changed_and_hide_secrets():
-    config = Config().replace(distributed=DistributedConfig(shuffle_token="s3cret"))
+    config = Config().replace(
+        distributed=DistributedConfig(shuffle_token="s3cret"),
+        metadata=MetadataConfig(uri="postgresql://user:s3cret@db/meta"),
+    )
     rows = {r["name"]: r for r in settings_list(config)}
     assert rows["distributed.shuffle_token"]["changed"] is True
+    assert rows["metadata.uri"]["value"].endswith("@db/meta")
     assert "s3cret" not in json.dumps(list(rows.values()), default=str)
     assert rows["observability.ui_port"] == {
         "name": "observability.ui_port",
@@ -327,20 +450,48 @@ def test_progress_prefers_partitions_and_never_claims_to_be_finished():
     assert js("progress.fraction({}, null, 50).at") is None
 
 
-def test_a_file_that_is_not_a_run_or_could_inject_markup_is_refused():
-    js = Modules("run/share.js")
-    run = {
+def _saved_run() -> dict:
+    lists = ("siblings", "sources", "columns", "decisions", "raised_at", "timeline", "explain")
+    return {
         "query_id": "r",
         "status": "ok",
-        "summary": {"title": "x"},
-        **{k: [] for k in ("siblings", "sources", "columns", "decisions", "raised_at")},
+        "total_ms": 1.0,
+        "n_done": 1,
+        "summary": {"title": "x", "problems": []},
+        **{name: [] for name in lists},
+        "profile": {"ops": [{"op_id": 1, "rows_out": 2}]},
         "dag": {"nodes": [{"op_id": 1}], "edges": []},
     }
-    assert js(f"share.readable({json.dumps(run)})") is True
-    run["dag"]["nodes"][0]["op_id"] = '1"><img src=x>'
-    assert js(f"share.readable({json.dumps(run)})") is False
-    for other in ("null", "[]", "{}", '{"query_id": "r"}'):
-        assert js(f"share.readable({other})") is False
+
+
+def test_a_saved_run_can_be_opened():
+    assert Modules("run/share.js")(f"share.readable({json.dumps(_saved_run())})") is True
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"n_done": "<a href=x>"},
+        {"dag": {"nodes": [{"op_id": '1"><img src=x>'}], "edges": []}},
+        {"profile": {"ops": [{"op_id": 1, "rows_out": "<b>"}]}},
+        {"status": "running"},
+        {"decisions": [None]},
+        {"columns": ["a"]},
+        {"sources": [{}]},
+        {"summary": []},
+        {"total_ms": None},
+        {"timeline": [None]},
+        {"explain": [{"depth": 1}]},
+    ],
+)
+def test_a_file_that_could_inject_markup_or_break_the_page_is_refused(change):
+    js = Modules("run/share.js")
+    assert js(f"share.readable({json.dumps(_saved_run() | change)})") is False
+
+
+@pytest.mark.parametrize("other", ["null", "[]", "{}", "7", '{"query_id": "r"}'])
+def test_a_file_that_is_not_a_run_is_refused(other):
+    assert Modules("run/share.js")(f"share.readable({other})") is False
 
 
 def test_a_stream_is_behind_quiet_or_keeping_up():
