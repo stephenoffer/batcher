@@ -43,7 +43,7 @@ from collections import Counter
 from batcher.kyber.pass_base import OptimizerContext
 from batcher.kyber.registry import rule
 from batcher.kyber.rule import Phase
-from batcher.plan.expr_ir import AggExpr, Col, Expr, Lit, WindowExpr, referenced_columns
+from batcher.plan.expr_ir import AggExpr, Cast, Col, Expr, Lit, WindowExpr, referenced_columns
 from batcher.plan.expr_rewrite import expr_key, replace_subtrees, subexpressions
 from batcher.plan.logical import LogicalPlan, Project, Projection
 
@@ -65,15 +65,28 @@ _NON_SCALAR = (AggExpr, WindowExpr)
 def _is_hoistable(expr: Expr) -> bool:
     """Whether `expr` may be bound to a column without changing what it computes.
 
-    A leaf is pointless to bind: a `Col` is already a column, and a `Lit` is free. Anything
-    containing a window or aggregate is refused — binding one would move it out of the frame
-    or grouping that defines it. Everything else in the scalar `Expr` algebra is a pure,
-    deterministic function of the row, which is exactly the property that makes evaluating
-    it once and reusing the result indistinguishable from evaluating it N times.
+    A leaf is pointless to bind: a `Col` is already a column, and a `Lit` is free. So is a
+    literal under casts, which the engine casts once per batch and broadcasts
+    (`bc_expr::eval::dispatch::is_constant_chain`). Binding one does harm, not just nothing:
+    whatever reads the bound column is no longer a cast of a literal, so the engine evaluates
+    it on every row. TPC-DS q5's `UNION ALL` branches write `CAST(0 AS DECIMAL(7,2))` twice
+    each; bound to one column, the union's cast to `DOUBLE` converted it on every row of every
+    branch. Anything containing a window or aggregate is refused — binding one would move it
+    out of the frame or grouping that defines it. Everything else in the scalar `Expr`
+    algebra is a pure, deterministic function of the row, which is exactly the property that
+    makes evaluating it once and reusing the result indistinguishable from evaluating it N
+    times.
     """
-    if isinstance(expr, Col | Lit):
+    if isinstance(expr, Col | Lit) or _is_constant_chain(expr):
         return False
     return not any(isinstance(sub, _NON_SCALAR) for sub in subexpressions(expr))
+
+
+def _is_constant_chain(expr: Expr) -> bool:
+    """Whether `expr` is a literal under one or more casts."""
+    while isinstance(expr, Cast):
+        expr = expr.input
+    return isinstance(expr, Lit)
 
 
 def _size(expr: Expr) -> int:

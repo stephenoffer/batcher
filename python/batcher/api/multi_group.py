@@ -493,10 +493,26 @@ def _roll_up(
             expr = coalesce(Col(out), lit(0)) if agg.func in ("count", "count_star") else Col(out)
         finals.append(Projection(spec.alias, expr))
     keys = tuple(Projection(k.alias, Col(k.alias)) for k in level.group_keys)
-    rolled: LogicalPlan = Project(
-        Aggregate(finest, level.group_keys, tuple(merged)), (*keys, *finals)
-    )
+    grouped: LogicalPlan
+    if _groups_as_finest(level, finest):
+        # Each row of `finest` is one group of this level, so merging a group's partials is
+        # reading its one row: the level is a projection of `finest`, not a second aggregate.
+        # TPC-DS q67's finest level re-grouped 4.84M rows into the same 4.84M groups.
+        grouped = Project(
+            finest,
+            (*level.group_keys, *(Projection(m.alias, m.agg.input) for m in merged)),
+        )
+    else:
+        grouped = Aggregate(finest, level.group_keys, tuple(merged))
+    rolled: LogicalPlan = Project(grouped, (*keys, *finals))
     return _rewrap(branch, level, rolled)
+
+
+def _groups_as_finest(level: Aggregate, finest: Aggregate) -> bool:
+    """Whether `level` groups by every key of `finest`, each one active, and by nothing else."""
+    active = [k.expr.name for k in level.group_keys if isinstance(k.expr, Col)]
+    finest_keys = {k.alias for k in finest.group_keys}
+    return len(active) == len(level.group_keys) == len(finest_keys) and set(active) == finest_keys
 
 
 def _rewrap(branch: LogicalPlan, level: Aggregate, rolled: LogicalPlan) -> LogicalPlan:

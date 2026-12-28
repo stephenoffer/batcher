@@ -1,6 +1,54 @@
 # Batcher CPU benchmark results
 
-## A date range pushed into a worker's Parquet read: lost, TPC-H at SF1000 4% slower on eight nodes (2026-12-26, latest)
+## Measured, not landed: a native NDJSON parse would take `op-read-ndjson` from 254 ms to about 160, behind DuckDB's 127 (2026-12-27, latest)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1. `op-read-ndjson` parses a 624 MB, 6,001,215-row NDJSON file of five `lineitem` columns and groups it by ship mode. Job `ndjson-probe` (`prodjob_49n3kk1hx7azd5xh7rn2snyd7j`) timed Batcher's read in parts:
+
+| Part | ms |
+|---|---|
+| whole query, Batcher | 254.1 |
+| whole query, DuckDB `read_json` | 127.0 |
+| `JSONSource._read_by_path`, 45 ranges parsed by pyarrow in parallel | 228.8 |
+| one 13.9 MB range, pyarrow, one thread | 90.0 (154 MB/s) |
+| finding the line starts | 4.2 |
+| the engine's aggregate | 11.8 |
+
+The parse is the query, and pyarrow's parser is the limit: with every range on its own thread, perfect scaling would still take about 90 ms. Arrow's Rust JSON decoder, which the `arrow` crate already compiles in, parsed the same file against the same schema in a throwaway example (`ndjson-rs-mimalloc2`, `prodjob_zc5ulf9rj6n995b1xh54ncp4wc`):
+
+| Threads | glibc ms | mimalloc ms |
+|---|---|---|
+| 1 | 1,886.5 (331 MB/s) | 1,882.4 (331 MB/s) |
+| 16 | 199.5 | 182.9 |
+| 32 | 168.9 | 131.6 (4.7 GB/s) |
+| 45 | 163.2 | 138.7 |
+
+With mimalloc, the engine's allocator, the parse would fall from 229 to about 135 ms and the query to about 160, a real gain that still loses to DuckDB. It is not landed for that reason and one other: `arrow-json`'s primitive decoder parses a quoted number such as `"17"` into a numeric column, which pyarrow rejects, so using it as it stands would change which files read. Keeping today's results needs strict per-type decoders through `ReaderBuilder::with_decoder_factory` and a fall back to the pyarrow path on any error. Beating DuckDB's parse would take a SIMD-class JSON parser.
+
+## A ROLLUP level grouped by every shared key reads the shared aggregate: TPC-DS q67 8% faster (2026-12-27)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1. Every answer was checked against DuckDB.
+
+`api.multi_group` computes every level of a `ROLLUP`, `CUBE` or `GROUPING SETS` from one aggregate at the finest grouping, which holds each aggregate's partial state; each level is a second, smaller aggregate merging those partials. The level that groups by every key of the finest aggregate has nothing to merge, one partial row per group, and it still ran as an aggregate: q67's finest level re-grouped 4,844,524 rows into the same 4,844,524 groups, 126.7 ms of operator time and 5.1 s of CPU (`diag-dsprof3`, `prodjob_873lqv9ql8wg76ymh1m2pn47ee`). That level is now a projection of the finest aggregate. Optimizing the 22 TPC-H queries at sf0.1 and the 99 TPC-DS queries at sf1 with and without the change alters eight plans, every `ROLLUP` among them: q5, q14, q22, q67, q70, q77, q80 and q86.
+
+Job `ab-mg` (`prodjob_rykay5jhhh6y3tjs8qnre8yb1e`) ran the change, the base, the change and the base over those eight in TPC-DS sf10, in memory and over Parquet, isolated, switching this Python change by `git apply`. q67 ran 1,171.3 ms in memory against 1,274.0, and 1,111.1 over Parquet against 1,209.6; DuckDB, at 461 to 487 ms in memory and 581 to 596 over Parquet, stays 2.4 and 1.9 times faster on it, because the other eight levels each still re-group the 4.84M partial rows. q80 ran 66.2 ms in memory against 71.6, q77 26.7 against 28.6, q22 125.5 against 132.1, and q86 38.4 over Parquet against 41.7. Over everything the selection matched, change time over base was 0.988 in memory and 0.986 over Parquet; the two queries that read slower, q54 and q55, are not among the eight whose plans changed.
+
+## The common-subexpression rule leaves a cast literal to the engine: TPC-DS q5 in memory from 197 ms to 165 (2026-12-27)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1. Every answer was checked against DuckDB.
+
+The in-memory TPC-DS tables hold their money columns as `DOUBLE` (`benchmarks/sources/tables.py::load_tables`), so q5's `UNION ALL` branches, which write `CAST(0 AS DECIMAL(7,2))` for the measures a channel lacks, are cast to `DOUBLE` to match. The engine casts a literal once per batch and broadcasts it. But `kyber/rules/extra/cse.py` saw `CAST(0 AS DECIMAL(7,2))` twice in each branch and bound it to one column, `__bt_cse_0`, so the union's cast read a column instead of a literal and converted it on every row of every branch: twelve such casts in the plan of q5's shared ROLLUP base. A literal under casts is now as exempt from binding as a bare literal. Optimizing the 22 TPC-H queries at sf0.1 and the 99 TPC-DS queries at sf1 with and without the change alters q5's plan alone. Over Parquet the money columns are decimals, the branches need no cast, and the binding cost nothing there.
+
+Job `ab-cse` (`prodjob_lp7wecfehnz7yw62phkghiekxj`) ran the change, the base, the change and the base over TPC-DS sf10 in memory, isolated, on one engine build that carries the DECIMAL change below; the arms differ in this Python change alone, switched by `git apply`. q5 ran 165.4 and 167.6 ms against 196.7 and 207.9, still behind DuckDB's 52 to 57. The other 24 queries the selection matched moved within noise (0.994 over all 25).
+
+## DECIMAL to DOUBLE decides its fast path once per array: TPC-DS q5 in memory from 272 ms to 201 (2026-12-27)
+
+One m6id.16xlarge (64 vCPU; both engines ran 45 threads), DuckDB 2.0.1, base `b8772e1f`. Every answer was checked against DuckDB.
+
+TPC-DS q5 in memory took 266 to 289 ms a run against DuckDB's 52 to 57, all of it one engine call that builds its ROLLUP base (`diag-memprof`, `prodjob_usbh4km7ycyny4liiiuq8z4fum`). A `perf` profile of it put 29% of the CPU in `__floattidf`, the software `i128` to `f64` conversion, and 39.5% inclusive in `bc_expr`'s `decimal128_to_f64`. That function already converted a value that fits an `i64` with one instruction (`52b67cfd`), choosing per value. The emitted LLVM IR showed why the profile still found the software routine: both conversions give the same double wherever the value fits, so LLVM turned the per-value branch into a `select` that computes both for every value. Whether every value fits is now decided for the whole array in a pass of its own, and the conversion loop holds only the one conversion; the IR confirms the `i64` loop carries no `i128` conversion and no `select`. The result is the same double either way, and the bit-identity test against Arrow's kernel now also covers an array whose every value fits.
+
+Job `ab-dec` (`prodjob_sclrjtdbmdkxeab59kz1i4x55h`) ran the change, the base, the change and the base over TPC-DS sf10 in memory and over Parquet and TPC-H sf10 Parquet, rebuilding the engine between arms. q5 in memory ran 200.8 and 193.6 ms against 272.2 and 283.9. Change time over base was 0.983 for TPC-DS in memory, its geomean against DuckDB 0.913 to 0.897, 1.005 for TPC-DS over Parquet (13,598 against 13,591 ms summed) and 0.990 for TPC-H sf10 Parquet. q44 diverged from DuckDB in both of the change's in-memory runs; repeated in isolation (`diag-q44`, `prodjob_d1bjt2b2q1zhur9ufa8y5gjqu5`) it diverged in two of six runs with the change and one of three without, the tie its `rank()` breaks on a float average. q17 was DEGENERATE and q78 DIVERGENT in every run, as on the base.
+
+## A date range pushed into a worker's Parquet read: lost, TPC-H at SF1000 4% slower on eight nodes (2026-12-26)
 
 Not shipped. A distributed worker reads Parquet natively whatever the predicate, and a date had no native translation, so TPC-H q14 at SF1000 handed the engine all 5,999,989,709 `lineitem` rows to keep the 74,818,904 in its one-month range (`explain(analyze=True)`, `prodjob_g2k6vrb2zgsu4vv5yhwi5qtsgf`). The change sent the date to that read as a tagged day count, resolved only against a Parquet `DATE` column, and only for distributed reads: item 27g of `docs/architecture/internals/competitor_technique_review.md` records why single-node reads lose with it.
 

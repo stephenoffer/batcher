@@ -175,7 +175,7 @@ The public, fluent, lazy, expression-first API surface.
 | `group_apply.py` | 287 | Per-group Python callbacks: the machinery behind `GroupBy.map_groups`. |
 | `groupby.py` | 1204 | `GroupBy` — an in-progress grouped aggregation produced by `Dataset.group_by`. |
 | `history.py` | 263 | `query_history()` — the queries this deployment has run, as a `Dataset`. |
-| `multi_group.py` | 508 | Multi-level grouped aggregation — `ROLLUP`, `CUBE` and `GROUPING SETS`. |
+| `multi_group.py` | 524 | Multi-level grouped aggregation — `ROLLUP`, `CUBE` and `GROUPING SETS`. |
 | `source_stats.py` | 752 | Per-source statistics collection for the conductor. |
 | `stats.py` | 543 | `RunStats` — measured per-operator execution metrics for a `Dataset` run. |
 | `subplan_reuse.py` | 676 | Compute a repeated subplan once and read it back (control plane, `api`). |
@@ -1465,7 +1465,7 @@ Extended Kyber rule families.
 | `arith_extra.py` | 546 | NORMALIZE-phase arithmetic the other families leave on the table — math-function |
 | `boolean_algebra.py` | 427 | NORMALIZE-phase boolean / CASE / COALESCE / NULL simplifications. |
 | `casts.py` | 456 | NORMALIZE-phase rules for `CAST` — the shapes a SQL front end and the type-coercion |
-| `cse.py` | 191 | Common-subexpression elimination — compute a repeated expression once, not N times. |
+| `cse.py` | 204 | Common-subexpression elimination — compute a repeated expression once, not N times. |
 | `disjunction_infer.py` | 237 | NORMALIZE-phase implied-predicate inference from a multi-column disjunction. |
 | `empty_relation.py` | 134 | Empty-relation folding — turn a provably-empty subtree into the canonical marker. |
 | `filter_split.py` | 139 | Cost-based filter splitting — pay an expensive predicate only on surviving rows. |
@@ -3558,7 +3558,7 @@ Crates in dependency order (dependents first). The `depends on` line is read fro
 | `eval/branch/literal_case.rs` | 181 | A `CASE` whose arms are all literals, built in one pass instead of one array per arm. |
 | `eval/branch/mod.rs` | 148 | Short-circuiting evaluation of the branch-selecting forms: `CASE` and `COALESCE`. |
 | `eval/branch/nullif.rs` | 54 | `NULLIF(left, right)`: `left`, except null wherever `left = right`. |
-| `eval/cast.rs` | 729 | `cast` evaluation with DuckDB float→int rounding semantics. |
+| `eval/cast.rs` | 736 | `cast` evaluation with DuckDB float→int rounding semantics. |
 | `eval/cmp/mod.rs` | 21 | Comparison kernels beside the generic one: typed fast paths, and the nested path. |
 | `eval/cmp/nested.rs` | 97 | `=`, `<>`, `<`, `<=`, `>`, `>=` over lists, structs and maps. |
 | `eval/cmp/prim.rs` | 522 | `<integer or temporal column> <cmp> <literal>`, and a two-sided range over one column, a word of mask bits at a time. |
