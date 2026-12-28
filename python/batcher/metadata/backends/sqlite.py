@@ -164,13 +164,14 @@ class SQLiteBackend:
         return row[0] if row else None
 
     def put(self, table: str, key: Key, value: bytes) -> None:
+        encoded = encode_key(key)
         with self._lock:
             self._conn.execute(
                 "INSERT OR REPLACE INTO kv (tbl, key, value) VALUES (?, ?, ?)",
-                (table, encode_key(key), value),
+                (table, encoded, value),
             )
             self._conn.commit()
-        self._changed()
+            self._changed(table, [encoded])
 
     def scan(self, table: str, prefix: Key = ()) -> Iterator[tuple[Key, bytes]]:
         """Every `(key, value)` under `prefix`, newest-agnostic, ordered by encoded key.
@@ -210,13 +211,13 @@ class SQLiteBackend:
                 yield key, value
 
     def batch_put(self, table: str, items: list[tuple[Key, bytes]]) -> None:
+        rows = [(table, encode_key(k), v) for k, v in items]
         with self._lock:
             self._conn.executemany(
-                "INSERT OR REPLACE INTO kv (tbl, key, value) VALUES (?, ?, ?)",
-                [(table, encode_key(k), v) for k, v in items],
+                "INSERT OR REPLACE INTO kv (tbl, key, value) VALUES (?, ?, ?)", rows
             )
             self._conn.commit()
-        self._changed()
+            self._changed(table, [encoded for _, encoded, _ in rows])
 
     def push(self) -> bool:
         """Push this store to its snapshot now if it changed; False for a local-only store."""
@@ -229,9 +230,10 @@ class SQLiteBackend:
         with self._lock:
             self._conn.close()
 
-    def _changed(self) -> None:
+    def _changed(self, table: str, keys: list[str]) -> None:
+        """Tell the pusher which encoded keys changed; called under `_lock`, as it reads them."""
         if self._pusher is not None:
-            self._pusher.mark()
+            self._pusher.mark((table, key) for key in keys)
 
     def delete(self, table: str, keys: list[Key]) -> None:
         """Drop `keys` from `table`; absent keys are ignored.
@@ -246,10 +248,10 @@ class SQLiteBackend:
         """
         if not keys:
             return
+        encoded = [encode_key(k) for k in keys]
         with self._lock:
             self._conn.executemany(
-                "DELETE FROM kv WHERE tbl = ? AND key = ?",
-                [(table, encode_key(k)) for k in keys],
+                "DELETE FROM kv WHERE tbl = ? AND key = ?", [(table, k) for k in encoded]
             )
             self._conn.commit()
-        self._changed()
+            self._changed(table, encoded)
