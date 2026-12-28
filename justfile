@@ -273,7 +273,7 @@ lint-docstrings:
 # contract broken six ways because the hook existed and was never installed.
 install-hooks:
     ln -sf ../../tools/git-hooks/pre-commit .git/hooks/pre-commit
-    @echo "pre-commit hook installed (lint-structure, lint-duplication, lint-guardrails, ruff, lint-layers)"
+    @echo "pre-commit hook installed (lint-structure, lint-duplication, lint-guardrails, lint-suppressions, backend suites, ruff, lint-layers)"
 
 # Regenerate the example-library tables in docs/examples/ from the scripts themselves.
 # The prose on those pages is hand-written; the 500-row tables are not, and a list of 500

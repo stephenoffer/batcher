@@ -23,6 +23,15 @@ echo "pre-commit: lint-guardrails (the agent docs must stay true)…"
 echo "pre-commit: MAP.md is current (the file-level index must match the tree)…"
 "$py" tools/gen_map.py --check
 
+echo "pre-commit: lint-suppressions (the recorded budget must match the tree)…"
+"$py" tools/lint_suppressions.py
+
+# Parses every test file, so it runs only when the commit touches one or the inventory.
+if ! git diff --cached --quiet -- tests tools/backend_suites.py tools/backend_suites.json; then
+  echo "pre-commit: backend suites (one unlisted Ray suite stops every distributed CI job)…"
+  "$py" tools/backend_suites.py
+fi
+
 echo "pre-commit: ruff (lint + commented-out code)…"
 ruff check python tests benchmarks examples tools
 
