@@ -14,8 +14,10 @@ next reader assuming a containment property the engine does not have.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
+import signal
 import sys
 from collections.abc import Iterator
 
@@ -45,11 +47,19 @@ def _restart_forkserver() -> None:
     started it before `engine_credentials` set anything, so no child ever held the
     credential: the isolation test passed with nothing to scrub, and the opt-out test failed.
     `_stop` is the hook CPython's own tests use; the server restarts on its next use.
+
+    `_stop` closes a pipe and waits for the server to see it closed, which it never does while
+    a process forked by an earlier test still holds a copy. That wait ran into the timeout on
+    CI, so the server is told to exit first.
     """
     import multiprocessing.forkserver
 
     shutdown_pool()
-    multiprocessing.forkserver._forkserver._stop()
+    server = multiprocessing.forkserver._forkserver
+    if server._forkserver_pid is not None:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(server._forkserver_pid, signal.SIGTERM)
+    server._stop()
 
 
 @pytest.fixture
