@@ -9,6 +9,7 @@ at its own directory, and a `file://` URL stands in for the shared root.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -79,11 +80,14 @@ def test_a_plain_path_keeps_no_snapshot(node, tmp_path):
     assert not store.push()
 
 
-def test_importing_batcher_loads_sqlite3_first_on_linux():
-    # pyarrow must not be in the process before sqlite3 on a conda Python, where pyarrow's
-    # libstdc++ lacks the symbol version sqlite3's ICU needs. Elsewhere nothing is loaded.
+def test_importing_batcher_alone_loads_neither_sqlite3_nor_pyarrow():
+    # On a conda Python pyarrow must not be in the process before sqlite3, because pyarrow's
+    # libstdc++ lacks the symbol version sqlite3's ICU needs. The pre-load that orders them
+    # (`config.profiles.preload_learned_store`) runs at the first public name, so a bare import
+    # stays the three-module facade even on a managed cluster, where the store will be SQLite.
     code = "import sys, batcher; print('sqlite3' in sys.modules, 'pyarrow' in sys.modules)"
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    loaded_sqlite, loaded_pyarrow = (word == "True" for word in out.stdout.split())
-    assert loaded_sqlite == sys.platform.startswith("linux")
-    assert not loaded_pyarrow
+    env = {**os.environ, "BATCHER_RAY_CLUSTER": "1"}
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env
+    )
+    assert out.stdout.split() == ["False", "False"]
