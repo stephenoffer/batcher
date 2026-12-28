@@ -258,28 +258,26 @@ def record_run_feedback(
     decisions: list[BuildSideDecision],
     *,
     out_rows: int,
-    input_rows: int | None,
     wall_ms: float,
 ) -> None:
     """Fold one relational run's measured outcomes into the learned-decision stores.
 
-    Closes three loops the read side already consumes: the breaker's shuffled volume
-    (``learned_shuffle_rows`` → spill/shuffle fan-out), a group-by's cardinality reduction
-    (``learned_partial_agg``), and — for an unambiguous single-join plan — the join-strategy bandit
-    and the hash-vs-sort-merge crossover (``learned_join_strategy`` /
-    ``learned_sort_merge_min_rows``). Every write is
+    Closes the loops the read side already consumes: the breaker's shuffled volume
+    (``learned_shuffle_rows`` → spill/shuffle fan-out), and — for an unambiguous single-join
+    plan — the join-strategy bandit and the hash-vs-sort-merge crossover
+    (``learned_join_strategy`` / ``learned_sort_merge_min_rows``). A group-by's reduction needs
+    no write here: the pre-aggregation rules read it from the per-operator feedback Core already
+    records (`kyber.measured_selectivity.measured_group_reductions`). Every write is
     best-effort; each recorded signal only steers a later *performance* choice, never a result.
     """
     if hub is None:
         return
     try:
-        from batcher.kyber.learned_tuning import record_group_reduction, record_partition_rows
+        from batcher.kyber.learned_tuning import record_partition_rows
         from batcher.kyber.signature import plan_signature
 
         if isinstance(plan, _BREAKERS):
             record_partition_rows(hub, plan_signature(plan), float(out_rows))
-        if isinstance(plan, Aggregate) and plan.group_keys and input_rows:
-            record_group_reduction(hub, plan_signature(plan), float(out_rows), float(input_rows))
         record_join_outcomes(hub, logical_opt, decisions, wall_ms)
     except Exception as exc:  # pragma: no cover - recording must never break a query
         note_suppressed("api", "record run feedback", exc)

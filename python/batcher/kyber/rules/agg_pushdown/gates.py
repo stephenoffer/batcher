@@ -268,35 +268,40 @@ def _global_aggregate_gains_nothing(
     return join_rows <= source_rows
 
 
-def _measured_as_non_reducing(ctx: OptimizerContext, node: Aggregate) -> bool:
-    """Whether a *past run* measured this group-by as collapsing almost nothing.
+def _measured_as_non_reducing(ctx: OptimizerContext, pushed: Aggregate) -> bool:
+    """Whether past runs measured the partial aggregate `pushed` as collapsing almost nothing.
 
-    `record_group_reduction` records every group-by's real `groups / input_rows` against the
-    aggregate's own signature, and `learned_partial_agg` reads it back — but nothing called the
-    reader, so the measurement was written on every query and consumed by none. This closes
-    that loop at the one decision the ratio exists to inform: pre-aggregation pays exactly when
-    a group-by collapses many rows into few groups, and is wasted work when nearly every row is
-    its own group.
+    Pre-aggregation pays exactly when a group-by collapses many rows into few groups, and is
+    wasted work when nearly every row is its own group. Core records every aggregate it runs,
+    with its measured `rows_out / rows_in`, under the signature `annotate_ops` stamps on it,
+    and `measured_group_reductions` folds those per signature. So this asks about the partial
+    aggregate the rule is about to build, under the same signature, and finds it whenever a
+    past run built it: a measurement from the run in which the push fired.
 
-    Deliberately a **veto, not a license**. `_reduces_enough` above still has to approve the
-    push from the estimator's `ndv`; a measurement can only *withdraw* that approval, never
-    grant it. So a stale or unlucky measurement can at worst skip a beneficial rewrite — it can
-    never introduce one the cost model rejected. Absent a measurement (`None`, the cold case)
-    nothing changes, so a first run is byte-for-byte the previous behavior.
+    It used to read a ratio recorded only for a plan whose root was the group-by, keyed by the
+    root's signature, under the signature of the aggregate *above* the join: on TPC-H the ratio
+    was read on every query and written on none.
 
-    Result-invariant either way: engaging or skipping the partial pre-aggregate is an algebraic
-    identity, so this moves only how much work the join's left side does.
+    Deliberately a **veto, not a license**. `_reduces_enough` must approve the push first, so
+    a stale or unlucky measurement can at worst skip a beneficial rewrite, never introduce one
+    the cost model rejected. With no measurement (a cold store, a distributed run, whose
+    workers' feedback carries no signatures) nothing changes. Result-invariant either way:
+    engaging or skipping the partial aggregate is an algebraic identity.
     """
     if ctx.hub is None:
         return False
     try:
-        from batcher.kyber.learned_tuning import learned_partial_agg
-        from batcher.kyber.signature import plan_signature
+        from batcher.kyber.measured_selectivity import measured_group_reductions
 
-        return learned_partial_agg(ctx.hub, plan_signature(node)) is False
+        ratio = measured_group_reductions(ctx.hub).get(ctx.estimator.signature_of(pushed))
     except Exception as exc:  # pragma: no cover - a learned read must never break planning
         note_suppressed("kyber", "read measured non-reducing evidence", exc)
         return False
+    return ratio is not None and ratio > _NON_REDUCING
+
+
+#: Groups per input row above which a measured partial aggregate counts as not reducing.
+_NON_REDUCING = 0.5
 
 
 def _outer_aggregate_collapses(

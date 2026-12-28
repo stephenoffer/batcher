@@ -53,10 +53,8 @@ from batcher.kyber.learned_tuning.crossover import (
     record_sort_merge_timing,
 )
 from batcher.kyber.learned_tuning.priors import (
-    learned_partial_agg,
     learned_shuffle_rows,
     learned_signature_rows,
-    record_group_reduction,
     record_partition_rows,
 )
 
@@ -67,14 +65,12 @@ __all__ = [
     "learned_arm",
     "learned_broadcast_max_bytes",
     "learned_join_strategy",
-    "learned_partial_agg",
     "learned_shuffle_rows",
     "learned_signature_rows",
     "learned_sort_merge_min_rows",
     "record_adaptive_route",
     "record_arm",
     "record_broadcast_timing",
-    "record_group_reduction",
     "record_join_strategy",
     "record_partition_rows",
     "record_sort_merge_timing",
