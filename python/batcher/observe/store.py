@@ -26,7 +26,7 @@ from statistics import median
 from typing import Any
 
 from batcher._internal import events
-from batcher._internal.concurrency.cancel import request_cancel
+from batcher._internal.concurrency.providers import ask
 from batcher._internal.logging import get_logger
 from batcher.config import active_config
 from batcher.observe.analytics import (
@@ -459,7 +459,45 @@ class ActivityStore:
             record = self._by_id.get(query_id)
         if record is None or record.status != "running":
             return False
-        return request_cancel(record.cancel_id)
+        return bool(record.cancel_id) and ask("cancel", record.cancel_id, default=False)
+
+    def learning(self) -> dict[str, Any] | None:
+        """What the optimizer has learned, with the runs and pipelines it is about named.
+
+        Values taken from the data are left out unless `ui_result_rows` already shows rows.
+
+        Returns:
+            The report, or None before this process has run a query.
+        """
+        report = ask("learning", self.config, self.config.observability.ui_result_rows > 0)
+        if report is None:
+            return None
+        catalog = self.catalog
+        titles = {p.id: p.name or p.title for p in catalog.pipelines()}
+        with self._lock:
+            # Measurements carry the executor's id for a query, as `cancel` does.
+            ids = {q.cancel_id: q.query_id for q in self._queries if q.cancel_id}
+            chosen = {
+                (decision.get("detail") or {}).get("signature"): (q.query_id, q.signature)
+                for q in self._queries
+                for decision in q.decisions or (q.profile or {}).get("decisions") or []
+            }
+        for join in report["joins"]:
+            join["run"], pipeline = chosen.get(join["signature"], ("", ""))
+            join["title"] = titles.get(pipeline, "")
+        for shape in (*report["estimates"]["shapes"], *report["shapes"]):
+            run = catalog.get(ids.get(shape["run"], shape["run"]))
+            # Every plan's own signature is its pipeline's id. Any other is a part of some plan.
+            shape["pipeline"] = shape["signature"] if shape["signature"] in titles else ""
+            of = shape["pipeline"] or (run.pipeline if run else "")
+            shape["title"] = titles.get(of, "")
+            shape["run"] = run.id if run else ""
+        return report
+
+    def learned_entries(self, family: str) -> dict[str, Any]:
+        """The raw stored entries of one family of learned values."""
+        shown = self.config.observability.ui_result_rows > 0
+        return ask("learned_entries", self.config, family, shown, default={"entries": []})
 
     def details(self) -> list[dict[str, Any]]:
         """Full documents for every retained run, for the cross-run analyses.

@@ -5,7 +5,7 @@ import { $, href, put } from '../core/ui.js';
 import { STEPS } from '../core/steps.js';
 import { TERMS } from '../core/words.js';
 
-const KEYS = [['Ctrl K or ⌘ K', 'Search everything'], ['/', 'Go to the search box on this page'], ['g then h, p, r, w, l, t, s', 'Go to Home, Pipelines, Runs, Warnings, Logs, Streams, System'], ['j and k', 'On a run, the later and the earlier run'], ['v', 'On a plan, go from graph to steps to text'], ['Arrow keys', 'In a plan graph, move between steps'], ['+  -  0', 'In a plan graph, zoom in, out, and fit'], ['?', 'Open this page']];
+const KEYS = [['Ctrl K or ⌘ K', 'Search everything'], ['/', 'Go to the search box on this page'], ['g then h, p, r, w, l, t, o, s', 'Go to Home, Pipelines, Runs, Warnings, Logs, Streams, Learning, System'], ['j and k', 'On a run, the later and the earlier run'], ['v', 'On a plan, go from graph to steps to text'], ['Arrow keys', 'In a plan graph, move between steps'], ['+  -  0', 'In a plan graph, zoom in, out, and fit'], ['?', 'Open this page']];
 const EXAMPLES = [['runs', 'status:failed'], ['runs', 'duration:>10s warning:slower'], ['runs', 'orders -status:failed'], ['pipelines', 'source:orders median:>1s'], ['pipelines', 'column:revenue tag:finance'], ['pipelines', 'failed:>0 -warning:none']];
 
 export const wants = () => ({ fields: '/api/fields' });

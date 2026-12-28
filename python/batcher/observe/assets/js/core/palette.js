@@ -5,7 +5,7 @@ import { token } from './search.js';
 import { $, go, href, pref, put } from './ui.js';
 import { nameOf, status } from './words.js';
 
-const PAGES = [['Home', 'home', 'start overview attention'], ['Pipelines', 'pipelines', 'queries jobs list'], ['Runs', 'runs', 'history executions list'], ['Warnings', 'warnings', 'alerts problems failures'], ['Logs', 'logs', 'messages'], ['Streams', 'streams', 'continuous streaming batches lag'], ['System', 'system', 'machine settings memory cores version'], ['Settings', 'system', 'options config defaults', 'settings'], ['CPU and memory', 'system', 'resources usage', 'usage'], ['Threads', 'system', 'stack stuck hang', 'threads'], ['Help', 'help', 'shortcuts terms search syntax']];
+const PAGES = [['Home', 'home', 'start overview attention'], ['Pipelines', 'pipelines', 'queries jobs list'], ['Runs', 'runs', 'history executions list'], ['Warnings', 'warnings', 'alerts problems failures'], ['Logs', 'logs', 'messages'], ['Streams', 'streams', 'continuous streaming batches lag'], ['Learning', 'learning', 'optimizer kyber estimates statistics metadata cardinality cost'], ['System', 'system', 'machine settings memory cores version'], ['Settings', 'system', 'options config defaults', 'settings'], ['CPU and memory', 'system', 'resources usage', 'usage'], ['Threads', 'system', 'stack stuck hang', 'threads'], ['Help', 'help', 'shortcuts terms search syntax']];
 const KIND = { source: 'Table', column: 'Column', tag: 'Tag', label: 'Label' };
 let turn = 0, delay = 0, pick = 0;
 

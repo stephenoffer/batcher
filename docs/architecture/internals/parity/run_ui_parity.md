@@ -25,6 +25,7 @@ The question is what a person can find out about a query from the product's own 
 | Save or share a run | Event log | JSON, both ways | CSV of rows | JSON | Not stated | Trace | HTML | Not stated | Link | JSON, HTML | JSON, both ways |
 | Compare two runs | Not stated | Not stated | Not stated | Not stated | Not stated | Not stated | Memory only | Not stated | Not stated | Not stated | Yes |
 | Findings with advice | Not stated | Yes | Yes | Not stated | Back-pressure | Limited | Guidance | Slow steps | Yes | Not stated | Yes |
+| What the optimizer learned from past runs | Not stated | Not stated | Not stated | Not stated | Not stated | Not stated | No | Not stated | Not stated | Not stated | Yes |
 | Streaming queries | Yes | Not stated | Not stated | Not stated | Yes, with checkpoints | Not stated | No | Not stated | Not stated | Not stated | Throughput, lag, state |
 | CPU and memory over time | Not stated | Not stated | Not stated | Not stated | Not stated | With Grafana | Yes | Planned | Not stated | Not stated | Yes, driver process |
 | Workers | Yes | Not stated | Not stated | Not stated | Not stated | Yes | Yes | Tasks | Yes | None | List and sizes |

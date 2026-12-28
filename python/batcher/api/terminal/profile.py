@@ -95,6 +95,8 @@ def build_side_decisions(decisions: list) -> list[Decision]:
                     "broadcast": d.broadcast,
                     "provenance": d.provenance,
                     "cost_delta": d.cost_delta,
+                    # What the join's learned timings are kept under.
+                    "signature": d.signature,
                 },
             )
         )

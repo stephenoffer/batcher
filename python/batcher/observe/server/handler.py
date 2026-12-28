@@ -364,7 +364,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def _has_body(headers: Any) -> bool:
     """Whether a request came with a body, however it is framed."""
-    return "Transfer-Encoding" in headers or headers.get("Content-Length", "0").strip() != "0"
+    lengths = headers.get_all("Content-Length") or []
+    return "Transfer-Encoding" in headers or any(n.strip() != "0" for n in lengths)
 
 
 def _host_name(header: str) -> str:

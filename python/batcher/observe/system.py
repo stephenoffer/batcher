@@ -36,7 +36,7 @@ from batcher._internal.hardware import (
     machine_memory_bytes,
     physical_core_count,
 )
-from batcher._internal.humanize.redaction import without_secrets
+from batcher._internal.humanize.redaction import setting_without_secrets
 from batcher._internal.native import engine_or_none
 
 if TYPE_CHECKING:
@@ -223,27 +223,29 @@ def settings_list(config: Config | None = None) -> list[dict[str, Any]]:
     Returns:
         One ``{"name", "value", "default", "changed"}`` per setting, named as `set_option` takes it.
     """
-    from batcher.config import Config, active_config
+    from batcher.config import Config, active_config, option_names
 
-    now = _flat((config or active_config()).to_dict())
-    usual = _flat(Config().to_dict())
+    names = frozenset(option_names())
+    now = _flat((config or active_config()).to_dict(), names)
+    usual = _flat(Config().to_dict(), names)
     return [
-        {"name": k, "value": _shown(v), "default": usual.get(k), "changed": v != usual.get(k)}
+        {
+            "name": k,
+            "value": setting_without_secrets(k, v),
+            "default": usual.get(k),
+            "changed": v != usual.get(k),
+        }
         for k, v in now.items()
     ]
 
 
-def _shown(value: Any) -> Any:
-    """A setting's value without the credentials a URI in it can carry."""
-    if isinstance(value, str):
-        return without_secrets(value)
-    return [_shown(v) for v in value] if isinstance(value, (list, tuple)) else value
-
-
-def _flat(section: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+def _flat(section: dict[str, Any], names: frozenset[str], prefix: str = "") -> dict[str, Any]:
+    """The settings in a nested section. One whose value is itself a dict stays whole."""
     out: dict[str, Any] = {}
     for key, value in section.items():
-        out |= _flat(value, f"{prefix}{key}.") if isinstance(value, dict) else {prefix + key: value}
+        name = prefix + key
+        nested = isinstance(value, dict) and name not in names
+        out |= _flat(value, names, f"{name}.") if nested else {name: value}
     return out
 
 

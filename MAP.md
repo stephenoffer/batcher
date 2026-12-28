@@ -7,7 +7,7 @@
 
 **The index of what every file is for.** Grep this file before you search the tree: it answers *where does X live* and *where does new X go* without opening 690 modules. `CLAUDE.md` holds the invariants (the law); this holds the territory.
 
-Covering 1717 Python modules across 243 packages and 372 Rust files across 14 crates.
+Covering 1718 Python modules across 243 packages and 372 Rust files across 14 crates.
 
 ## How to use this map
 
@@ -453,7 +453,7 @@ Terminal/materialization operations for `Dataset` — package façade.
 | `map_stream.py` | 70 | Folding and typing an already-mapped `map_batches` stream (control plane, `api`). |
 | `otel.py` | 215 | Emit a query's execution profile as OpenTelemetry spans. |
 | `preview.py` | 198 | Render a small result as a readable table for `Dataset.show`. |
-| `profile.py` | 579 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
+| `profile.py` | 581 | Profiled terminal execution — the `explain(analyze=True)` / `stats()` engine. |
 | `routing.py` | 456 | The `distributed="auto"` routing decision for terminal operations. |
 
 ### `batcher/api/terminal/gpu_backend/` — 5 · conductor
@@ -489,7 +489,7 @@ What a terminal operation reports about itself, beside the event log that carrie
 |---|---|---|
 | `facts.py` | 217 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
 | `scope.py` | 41 | The report an operation has open, so the queries it runs join it instead of reporting too. |
-| `sql_text.py` | 76 | Remembers the SQL a plan was written as, so a run can show it. |
+| `sql_text.py` | 68 | Remembers the SQL a plan was written as, so a run can show it. |
 | `stages.py` | 110 | A measured profile's operators as bus events, one start and one end each. |
 | `writes.py` | 124 | One report per write: what running the plan and storing its result cost. |
 
@@ -536,6 +536,7 @@ Conductor adaptive-tuning: activate the learned decisions and close the feedback
 | module | lines | what it is |
 |---|---|---|
 | `decisions.py` | 469 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
+| `report.py` | 422 | What Batcher has learned from the queries it ran, for the dashboard's Learning page. |
 
 ### `batcher/ml/` — 6 · front-end
 
@@ -2455,9 +2456,9 @@ Observability sinks — the terminal reporter, the activity store, and the web d
 | `fabric.py` | 49 | The node's wires as flat metric rows, for a dashboard that watches a fleet rather than a run. |
 | `metrics.py` | 359 | Process-wide counters and timings, as a plain dict. |
 | `node_metrics.py` | 219 | What the *hardware* is doing, as gauges a fleet alerts on. |
-| `records.py` | 169 | One run as it is folded from bus events, and the full document the run page is drawn from. |
-| `store.py` | 561 | The bounded in-memory record of recent engine activity — the UI's data model. |
-| `system.py` | 321 | The host and engine the queries are running on — the dashboard's hardware panel. |
+| `records.py` | 170 | One run as it is folded from bus events, and the full document the run page is drawn from. |
+| `store.py` | 599 | The bounded in-memory record of recent engine activity — the UI's data model. |
+| `system.py` | 323 | The host and engine the queries are running on — the dashboard's hardware panel. |
 | `theme.py` | 211 | Terminal capability detection, the color ramp, and the glyph set — the console's look. |
 
 ### `batcher/observe/accelerators/` — 2 · neutral sinks
@@ -2580,9 +2581,9 @@ The Batcher UI — a local web dashboard for queries, plans, metrics, and logs.
 | module | lines | what it is |
 |---|---|---|
 | `core.py` | 91 | The dashboard's lifecycle: bind a port, serve in a daemon thread, detach cleanly. |
-| `handler.py` | 375 | The HTTP layer: dispatch, compression, caching, and the headers a browser needs. |
+| `handler.py` | 376 | The HTTP layer: dispatch, compression, caching, and the headers a browser needs. |
 | `params.py` | 50 | Reading the query string of an API request, forgiving anything that does not parse. |
-| `routes.py` | 211 | The read-only JSON API — one table mapping a path to the store call behind it. |
+| `routes.py` | 219 | The read-only JSON API — one table mapping a path to the store call behind it. |
 
 ### `batcher/plan/` — 1 · contract
 
@@ -2945,10 +2946,10 @@ Per-expression output-type inference — a column's Arrow type before the engine
 |---|---|---|
 | `failure_evidence.py` | 141 | Failed runs, kept apart from what successful runs teach. |
 | `hardware_scope.py` | 169 | Scoping learned parameters to the machine that measured them. |
-| `hub.py` | 482 | `MetadataHub` — the façade over a `MetadataBackend`. |
+| `hub.py` | 491 | `MetadataHub` — the façade over a `MetadataBackend`. |
 | `io_stats.py` | 259 | Observed per-source I/O throughput — measured on read, captured for prediction. |
 | `outcome_context.py` | 162 | The conditions a learned outcome was measured under, as a bounded key with fallbacks. |
-| `params.py` | 403 | `LearnedParams` — the learned-parameter half of the store, and its parsed-read cache. |
+| `params.py` | 426 | `LearnedParams` — the learned-parameter half of the store, and its parsed-read cache. |
 | `smoothed.py` | 439 | Best-effort read/write of a single learned scalar, exponentially smoothed across runs. |
 | `source_stats_store.py` | 299 | Persisted source statistics — remember what Batcher wrote, for the next read. |
 | `store.py` | 122 | The pluggable persistence abstraction behind the MetadataHub. |
@@ -3022,8 +3023,8 @@ Threading primitives the whole tree may use — layer 0, no engine, no plan.
 
 | module | lines | what it is |
 |---|---|---|
-| `cancel.py` | 32 | Asks the executor to stop a query, from a layer that may not import it. |
 | `context.py` | 86 | Carrying the caller's context onto a worker thread. |
+| `providers.py` | 34 | Lets a layer answer a question asked from one that may not import it. |
 | `serial.py` | 122 | One background thread that runs submitted calls in order — off the caller's critical path. |
 | `timeout.py` | 160 | Bounding a call that can hang, without leaving the process unable to exit. |
 
@@ -3145,7 +3146,7 @@ The engine's one rendering vocabulary — units and display-width-correct text.
 
 | module | lines | what it is |
 |---|---|---|
-| `redaction.py` | 61 | Takes credentials out of text that is about to be recorded or shown. |
+| `redaction.py` | 133 | Takes credentials out of what is about to be recorded or shown. |
 | `text.py` | 254 | Display-width-correct text measurement, truncation, and padding. |
 | `units.py` | 344 | The engine's one set of unit formatters — durations, byte sizes, counts, shares. |
 

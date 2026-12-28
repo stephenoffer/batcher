@@ -9,6 +9,7 @@ import { bindTips, tidy } from './look/tip.js';
 import * as compare from './pages/compare.js';
 import * as help from './pages/help.js';
 import * as home from './pages/home.js';
+import * as learning from './pages/learning.js';
 import * as logs from './pages/logs.js';
 import * as pipeline from './pages/pipeline.js';
 import * as pipelines from './pages/pipelines.js';
@@ -18,9 +19,9 @@ import * as streams from './pages/streams.js';
 import * as system from './pages/system.js';
 import * as warnings from './pages/warnings.js';
 
-const PAGES = { home, pipelines, pipeline, runs, run, compare, warnings, logs, streams, system, help };
-const PARENT = { pipeline: 'pipelines', run: 'runs', compare: 'runs' }, JUMP = { h: 'home', p: 'pipelines', r: 'runs', w: 'warnings', l: 'logs', t: 'streams', s: 'system' };
-const TITLE = { home: 'Home', pipelines: 'Pipelines', runs: 'Runs', warnings: 'Warnings', logs: 'Logs', streams: 'Streams', system: 'System', help: 'Help', compare: 'Compare runs' };
+const PAGES = { home, pipelines, pipeline, runs, run, compare, warnings, logs, streams, learning, system, help };
+const PARENT = { pipeline: 'pipelines', run: 'runs', compare: 'runs' }, JUMP = { h: 'home', p: 'pipelines', r: 'runs', w: 'warnings', l: 'logs', t: 'streams', o: 'learning', s: 'system' };
+const TITLE = { home: 'Home', pipelines: 'Pipelines', runs: 'Runs', warnings: 'Warnings', logs: 'Logs', streams: 'Streams', learning: 'Learning', system: 'System', help: 'Help', compare: 'Compare runs' };
 const page = () => { const p = route().page; return Object.hasOwn(PAGES, p) ? p : 'home'; };
 let shown = '', jump = 0;
 

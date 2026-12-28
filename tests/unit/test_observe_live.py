@@ -18,7 +18,7 @@ from dashboard_js import Modules
 import batcher as bt
 from batcher._internal import events
 from batcher._internal.errors import QueryCancelledError
-from batcher._internal.humanize.redaction import without_secrets
+from batcher._internal.humanize.redaction import sql_without_secrets
 from batcher.api.orchestration.phases import PHASE_LABELS
 from batcher.api.terminal.reports import sql_text
 from batcher.api.terminal.reports.sql_text import note_sql, sql_of
@@ -176,6 +176,8 @@ def test_a_refused_requests_body_is_never_read_as_another_request(ui, monkeypatc
 
     head = f"Host: {host}\r\nOrigin: https://evil.example\r\nContent-Length: {len(inner)}\r\n\r\n"
     assert send(outer + head + inner).count(b"HTTP/1.1 ") == 1
+    twice = head.replace("Content-Length", "Content-Length: 0\r\nContent-Length", 1)
+    send(outer + twice + inner)
     assert asked == []
     send(inner)  # the same bytes sent as a request of their own do reach the store
     assert asked == ["victim"]
@@ -249,37 +251,79 @@ def test_the_sql_of_a_plan_that_shares_its_parts_is_found_quickly(monkeypatch):
     assert sql_of(top) == ("SELECT 1", False)
 
 
+_SECRETS = [
+    "'https://user:hunter2@host/x'",
+    "'https://user:p@hunter2@host/x'",
+    "'https://user:p/hunter2@host/x'",
+    "'https://user:p<hunter2@host/x'",
+    "'https://user:p''hunter2@host/x'",
+    "`https://user:hunter2@host/x`",
+    "'https://host/x?sig=hunter2&a=b'",
+    "'https://host/x#t=hunter2'",
+    "'postgresql:host=h password=hunter2 user=u'",
+    "SECRET 'hunter2'",
+    "PASSWORD\n          'hunter2'",
+    "PASSWORD 'it''s_hunter2'",
+    "password E'hunter2'",
+    "password := hunter2",
+    "s3_key2_password=hunter2",
+    "api_key => 'hunter2'",
+    'PASSWORD: "hunter2"',
+    "{'password': 'hunter2'}",
+    "{'Authorization': 'Bearer hunter2'}",
+    "private_key='hunter2'",
+    "passphrase='hunter2'",
+    "SECRET 'a\\'hunter2'",
+    "$$ password hunter2 $$",
+    "-- don't\n SECRET 'hunter2'",
+    "# don't\n 'y' SECRET 'hunter2' # isn't\n",
+    "/* a /* it's */ */ SECRET 'hunter2'",
+    "/* password hunter2 */",
+    "-- https://u:hunter2@h/x\n",
+]
+
+
+@pytest.mark.parametrize("text", _SECRETS)
+def test_credentials_are_left_out_of_recorded_sql(text):
+    clean = sql_without_secrets(f"SELECT a, {text}, b FROM t")
+    assert "hunter2" not in clean
+    assert clean.startswith("SELECT a, ")
+
+
 @pytest.mark.parametrize(
     "text",
     [
-        "'https://user:hunter2@host/x'",
-        "'https://user:p@hunter2@host/x'",
-        "'https://user:p/hunter2@host/x'",
-        "'https://host/x?sig=hunter2&a=b'",
-        "'https://host/x#token=hunter2'",
-        "'postgresql:host=h password=hunter2 user=u'",
-        "SECRET 'hunter2'",
-        "api_key => 'hunter2'",
-        'PASSWORD: "hunter2"',
+        "SELECT 'a@b.c' AS mail, \"x y\" FROM t WHERE k = 'https://host/path' -- why's that",
+        "SELECT 'it''s', a /* c */ FROM `p.d.t` WHERE a > 1",
     ],
 )
-def test_credentials_are_left_out_of_recorded_text(text):
-    clean = without_secrets(f"SELECT a, {text}, b FROM t")
-    assert "hunter2" not in clean
-    assert clean.startswith("SELECT a, ")
-    assert clean.endswith(", b FROM t")
+def test_ordinary_sql_is_recorded_as_it_was_written(text):
+    assert sql_without_secrets(text) == text
 
 
-def test_ordinary_sql_is_recorded_as_it_was_written():
-    text = "SELECT password, 'a@b.c' AS mail FROM t WHERE k = 'https://host/path' AND x ? 1 : 2"
-    assert without_secrets(text) == text
-
-
-@pytest.mark.parametrize("part", ["ab-", "a.a.", "://", "password ", "a_", "token='", "x@"])
-def test_removing_credentials_takes_time_in_proportion_to_the_text(part):
+@pytest.mark.parametrize(
+    "part", ["ab-", "a.a.", "://", "password ", "password", "a_", "token='", "x@", "/*", "'", "--"]
+)
+@pytest.mark.parametrize("start", ["", "token "])
+def test_removing_credentials_takes_time_in_proportion_to_the_text(start, part):
     started = time.perf_counter()
-    without_secrets(part * 60_000)
+    sql_without_secrets(start + part * 60_000)
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "INSERT INTO z SELECT a FROM t",
+        "WITH q AS (SELECT 1 AS a) INSERT INTO z SELECT a FROM t",
+        "WITH q AS (SELECT 1 AS a) DELETE FROM z WHERE a = 7",
+    ],
+)
+def test_a_table_that_was_written_to_does_not_carry_that_statement(statement, table):
+    session = bt.Session()
+    session.sql("CREATE TABLE z AS SELECT 7 AS a UNION ALL SELECT 8 AS a")
+    session.sql(statement, t=table)
+    assert sql_of(session.table("z")._plan) == ("", False)
 
 
 def test_a_run_is_recorded_without_the_credentials_in_its_sql(ui, table):
@@ -379,8 +423,10 @@ def test_resource_readings_are_plausible():
 
 def test_settings_say_what_was_changed_and_hide_secrets():
     config = Config().replace(
-        distributed=DistributedConfig(shuffle_token="s3cret"),
-        metadata=MetadataConfig(uri="postgresql://user:s3cret@db/meta"),
+        distributed=DistributedConfig(
+            shuffle_token="s3cret", runtime_env={"env_vars": {"DB": "s3cret"}, "pip": ["x"]}
+        ),
+        metadata=MetadataConfig(uri="postgresql://user:p<'a s3cret@db/meta"),
     )
     rows = {r["name"]: r for r in settings_list(config)}
     assert rows["distributed.shuffle_token"]["changed"] is True
@@ -392,9 +438,8 @@ def test_settings_say_what_was_changed_and_hide_secrets():
         "default": 4040,
         "changed": False,
     }
-    assert set(rows) <= set(bt.config.option_names()) | {
-        n for n in rows if isinstance(rows[n]["value"], (list, dict))
-    }
+    assert rows["distributed.runtime_env"]["value"]["pip"] == ["x"]
+    assert set(rows) == set(bt.config.option_names())
 
 
 def test_a_thread_shows_where_it_is_and_never_its_source_text():
@@ -473,7 +518,13 @@ def test_a_saved_run_can_be_opened():
     [
         {"n_done": "<a href=x>"},
         {"dag": {"nodes": [{"op_id": '1"><img src=x>'}], "edges": []}},
+        {"dag": {"nodes": [{"op_id": ['1"><img src=x>']}], "edges": []}},
+        {"dag": {"nodes": [], "edges": [{"from": ["<b>"], "to": 1}]}},
         {"profile": {"ops": [{"op_id": 1, "rows_out": "<b>"}]}},
+        {"profile": {"ops": [{"op_id": 1, "rows_out": ["<b>"]}]}},
+        {"profile": {"phases": [{"ms": 1}]}},
+        {"sql": 7},
+        {"output": "x"},
         {"status": "running"},
         {"decisions": [None]},
         {"columns": ["a"]},
@@ -481,6 +532,7 @@ def test_a_saved_run_can_be_opened():
         {"summary": []},
         {"total_ms": None},
         {"timeline": [None]},
+        {"timeline": [{"at": 0, "ms": 1}]},
         {"explain": [{"depth": 1}]},
     ],
 )

@@ -150,6 +150,14 @@ ROUTES: dict[str, tuple[Route, str]] = {
         lambda store, _q: {"streams": store.streams.snapshot()},
         "Continuous queries and their newest micro-batches.",
     ),
+    "/api/learning": (
+        lambda store, _q: store.learning() or {"empty": True},
+        "What the optimizer has learned: estimates, tables, joins, costs and stored entries.",
+    ),
+    "/api/learning/entries": (
+        lambda store, q: store.learned_entries(text(q, "family")),
+        "The stored entries of one family. Takes ?family=.",
+    ),
     "/api/resources": (
         lambda store, _q: store.resources.snapshot(),
         "CPU and memory of this process over the last half hour.",

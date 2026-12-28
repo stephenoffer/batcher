@@ -417,6 +417,15 @@ class MetadataHub:
         """
         self._params.save(namespace, params)
 
+    def learned_params(self) -> dict[str, dict[str, Any]]:
+        """Every learned parameter in the store, by namespace, for a person to look through.
+
+        Returns:
+            Namespace to its entries. Costs a scan of the store, so nothing on a query's path
+            calls it.
+        """
+        return self._params.everything()
+
     def load_keyed_params(self, namespace: str) -> dict[str, Any]:
         """The `{entry_key: value}` map for `namespace`, per-key entries over the legacy blob.
 

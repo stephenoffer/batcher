@@ -79,7 +79,8 @@ class QueryRecord:
     shortcut: str = ""
     #: The first rows of the result, held only when `observability.ui_result_rows` asks for them.
     preview: list[list[Any]] | None = None
-    #: The executor's id for this query while it runs, which is what `cancel` takes.
+    #: The executor's own id for this query: what `cancel` takes, and what the learned
+    #: measurements it produced are filed under.
     cancel_id: str = ""
     #: Each control-plane phase as it began: its label, and milliseconds after the start.
     phases: list[dict[str, Any]] = field(default_factory=list)

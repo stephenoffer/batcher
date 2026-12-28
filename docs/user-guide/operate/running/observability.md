@@ -208,6 +208,7 @@ It opens on **Home**, which answers whether anything needs attention: pipelines 
 | **Warnings** | What Batcher noticed, grouped by kind, with the pipelines each one affects |
 | **Logs** | The engine's log lines, searchable and filtered by level |
 | **Streams** | Continuous queries: whether each keeps up, its throughput, and the state it holds. Shown once a stream has run |
+| **Learning** | What the optimizer has learned: how good its row estimates are, what it knows about each table and column, which strategies won, and every entry it has stored |
 | **System** | The machine, the CPU and memory this process uses, every setting, the cluster's workers, and what each thread is doing |
 
 Press `Ctrl+K`, or `Cmd+K` on a Mac, on any page to search everything at once: pipeline names, tables, columns, tags, run ids, and error text. Press `?` for the other keys and for a definition of each term.
@@ -244,7 +245,7 @@ A run opens on a summary: how long it took against the runs before it, a timelin
 
 A run that failed shows its error first, with the place in your code that raised it. Any two runs can be compared step by step.
 
-**Save to file** writes a run's full record as JSON, and **Open a saved run** on the Runs page shows one that somebody sent you. A file you open stays in your browser and isn't added to the history. The record holds the plan, including the literal values in it, and the SQL. Batcher takes out URL credentials and values named like a password or a token before it records SQL, but check a file before you send it.
+**Save to file** writes a run's full record as JSON, and **Open a saved run** on the Runs page shows one that somebody sent you. A file you open stays in your browser and isn't added to the history. The record holds the plan, including the literal values in it, and the SQL. Before it records SQL, Batcher takes credentials out of URLs, and hides every quoted value of a statement that mentions a password, a token, or the like. Check a file before you send it.
 
 ### Watch and cancel a running query
 
@@ -261,6 +262,20 @@ from batcher.config import set_option
 
 set_option("observability.ui_result_rows", 20)
 ```
+
+### See what the optimizer has learned
+
+Batcher measures every step it runs and plans later queries with what it saw. The **Learning** page shows that knowledge:
+
+- **Row estimates** compares what the optimizer expected with what each step produced, and shows the correction it applies next time.
+- **Tables and columns** lists each table's size and the statistics known about its columns.
+- **Strategies** shows the time each join strategy took, and whether planning a query once or in stages was faster.
+- **Costs** shows how fast each kind of step runs on this machine, and what the optimizer charges for it.
+- **Everything stored** lists every entry behind the other tabs.
+
+Some statistics are values from your data, such as a column's smallest and most common ones. The page says that they're known but leaves them out unless `ui_result_rows` is set.
+
+By default this knowledge ends with the process. To keep it, set `metadata.backend` to `sqlite`.
 
 ### Runs from before the dashboard started
 

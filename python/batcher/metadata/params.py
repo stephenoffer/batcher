@@ -204,6 +204,29 @@ class LearnedParams:
             self._blob_cache[namespace] = (generation, json.loads(blob))
             self._bound()
 
+    def everything(self) -> dict[str, dict[str, Any]]:
+        """Every namespace and its entries, read from the backend in one scan.
+
+        For a person looking at the whole store. It bypasses the parsed views and takes no lock,
+        so a slow backend delays only the caller and never a query's plan.
+
+        Returns:
+            Namespace to entries. An entry that cannot be read is left out.
+        """
+        blobs: dict[str, dict[str, Any]] = {}
+        keyed: dict[str, dict[str, Any]] = {}
+        for key, raw in self._backend.scan(LEARNED_PARAMS, ()):
+            try:
+                value = json.loads(raw)
+            except ValueError:
+                continue
+            if len(key) >= 2:
+                keyed.setdefault(str(key[0]), {})[str(key[1])] = value
+            elif key and isinstance(value, dict):
+                blobs[str(key[0])] = value
+        # Per-key entries win over the older whole-namespace shape, as in `load_keyed`.
+        return {name: blobs.get(name, {}) | keyed.get(name, {}) for name in blobs.keys() | keyed}
+
     # --- per-key entries -----------------------------------------------------
     def load_keyed(self, namespace: str) -> dict[str, Any]:
         """The `{entry_key: value}` map for `namespace`, per-key entries over the legacy blob.
