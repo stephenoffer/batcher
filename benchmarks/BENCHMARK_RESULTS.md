@@ -1,6 +1,24 @@
 # Batcher CPU benchmark results
 
-## The object cache reads what a cold miss needs: a first run from S3 no longer pays for 4 MiB blocks (2026-12-27, latest)
+## Rows leave a distributed Python step in the source's order: `limit` after `map_batches` returns the right rows (2026-12-27, latest)
+
+A correctness fix, recorded for its cluster run rather than for a gain. On a cluster, the scan under a `map_batches` had its files dealt out to balance the workers, so a worker held files that were not next to each other and the assembled result was not in the source's order. Whatever read a position afterwards was wrong. In a small local run, `limit(25_000)` returned 25,000 rows of which none were among the source's first 25,000. Each worker now takes a run of adjacent files, as a plain scan already did.
+
+50M rows in 16 Parquet files of between 1% and 25% of the table each, on S3, on a cluster of one head node and four `m6id.4xlarge` workers (`dist4`), four runs of each case at 2 and at 4 workers: the fix (run as `184fd787`, committed as `71a9d096`, `prodjob_g5sfdjx1ddq6jy2i7ki11pun43`) and its base (`4a35a6c8`, `prodjob_sbnl1htd99qtxnw4b18hn881ix`). A row is out of place when it differs from the source's row at that position; the counts were the same at both widths.
+
+| Case | Rows out of place, base | Rows out of place, fix | Seconds on 4 workers, base | Seconds on 4 workers, fix |
+|---|---|---|---|---|
+| read, no step (control) | 0 | 0 | 0.46 to 1.36 | 0.41 to 1.36 |
+| step, then `sort` (control) | 0 | 0 | 2.23 to 3.47 | 2.66 to 4.51 |
+| step, then a sum (control) | 0 | 0 | 1.98 to 2.41 | 2.05 to 2.39 |
+| step | all | 0 | 0.40 to 0.55 | 0.44 to 0.62 |
+| step, then `limit(12.5M)` | all | 0 | 1.70 to 1.93 | 1.83 to 1.92 |
+| step, then `with_row_index` | all | 0 | 5.66 to 6.07 | 5.34 to 5.61 |
+| step, then `write.parquet` | all | 0 | 3.68 to 6.93 | 3.86 to 6.30 |
+
+The time ranges overlap in every case but `with_row_index`, where the fix's runs were the faster, so four runs show no clear cost. The write left 16 files either way. One cost is known and was not measured on its own: a run of adjacent files cannot be packed as evenly as files dealt in any order, so a table of a few very uneven files may leave workers less evenly loaded. Runs are not sized by each machine's cores, because these partitions are Ray tasks or are handed to whichever actor is free, so no run belongs to a known machine; a task's CPU request already follows the size of its own partition. The overlapped GPU inference route takes the same change and has had no GPU run.
+
+## The object cache reads what a cold miss needs: a first run from S3 no longer pays for 4 MiB blocks (2026-12-27)
 
 One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1 at its defaults (the harness sets only `threads` and `memory_limit`), TPC-H sf10 read from `s3://ray-benchmark-data/tpch/parquet/sf10`, base `4a35a6c8`. Every answer in every run below was checked against DuckDB and matched.
 
