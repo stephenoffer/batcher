@@ -221,7 +221,7 @@ The `Dataset` builder package.
 | `_options.py` | 61 | Check a forwarded bag of `map_batches` options before it is forwarded. |
 | `_window.py` | 237 | Lowering of window expressions into the relational `Window` operator. |
 | `callbacks.py` | 619 | Callback adapters and the ``@udf`` decorator for the callback transforms. |
-| `frame.py` | 7797 | `Dataset` — the lazy, immutable, fluent entry point. |
+| `frame.py` | 7801 | `Dataset` — the lazy, immutable, fluent entry point. |
 | `ml.py` | 2997 | The `Dataset.ml` namespace — batch inference / embedding / model UDFs. |
 | `scd.py` | 422 | The `Dataset.scd` namespace — dimension maintenance from snapshots and change feeds. |
 

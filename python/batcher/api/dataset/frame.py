@@ -2876,6 +2876,10 @@ class Dataset:
         is reproducible across runs for the same input order and identical on the
         single-node and parallel paths (unlike a wall-clock-seeded RNG).
 
+        A row's position is only the same on every run over a source that is read in order.
+        After a group-by or a join, rows arrive in no defined order, and a cluster gives them
+        other positions than one node does, so pass `key` there.
+
         With `key`, the value is instead a seeded hash of the named columns, so each row's
         value depends on its key alone: reordering, filtering, re-splitting the files or
         partitioning the data differently leaves it unchanged, and rows that share a key

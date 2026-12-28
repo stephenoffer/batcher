@@ -6,7 +6,9 @@ really does arrive in a different order on a cluster.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import os
 from itertools import pairwise
 
 import pyarrow as pa
@@ -66,6 +68,47 @@ def test_a_seed_gives_one_order_on_any_number_of_workers(source, shape):
     for workers in (2, 2, 3):
         got = ds.shuffle(seed=3).collect(distributed=True, num_workers=workers).to_pylist()
         assert got == expected, f"{shape} on {workers} workers"
+
+
+@needs_ray
+def test_a_worker_that_dies_reading_the_source_does_not_change_the_order(source, tmp_path):
+    marker = str(tmp_path / "died")
+
+    def dies_once(batch):
+        try:
+            os.close(os.open(marker, os.O_CREAT | os.O_EXCL))
+        except FileExistsError:
+            return batch
+        os._exit(1)
+
+    plain = bt.read.parquet(source).map_batches(lambda b: b, batch_format="pyarrow")
+    expected = plain.shuffle(seed=3).collect(**ONE).to_pylist()
+    dying = bt.read.parquet(source).map_batches(dies_once, batch_format="pyarrow")
+    got = dying.shuffle(seed=3).collect(distributed=True, num_workers=2).to_pylist()
+    assert os.path.exists(marker), "no worker died, so nothing was retried"
+    assert got == expected
+
+
+@needs_ray
+@pytest.mark.parametrize("fault", ["_fault_inject", "_fault_inject_map"])
+@pytest.mark.parametrize("stage", ["aggregate", "window"])
+def test_a_worker_lost_between_stages_does_not_change_the_order(source, monkeypatch, stage, fault):
+    """Lost in the group-by whose rows are shuffled, or in the count of equal rows."""
+    module = importlib.import_module(f"batcher.dist.flight_{stage}")
+    name = f"execute_{stage}_flight"
+    run, lost = getattr(module, name), []
+
+    def losing_worker_one(*args, **kwargs):
+        lost.append(stage)
+        return run(*args, **{**kwargs, fault: {1}})
+
+    ds = _groups(source)
+    expected = ds.shuffle(seed=3).collect(**ONE).to_pylist()
+    monkeypatch.setattr(module, name, losing_worker_one)
+    shuffled = ds.shuffle(seed=3)
+    got = shuffled.collect(distributed=True, num_workers=3, transport="flight").to_pylist()
+    assert lost, f"the shuffle never ran a distributed {stage}"
+    assert got == expected
 
 
 @needs_ray
