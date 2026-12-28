@@ -107,6 +107,7 @@
     "tests/integration/test_model_metrics_distributed.py",
     "tests/integration/test_online_serving.py",
     "tests/integration/test_openlineage.py",
+    "tests/integration/test_overwrite_of_own_input.py",
     "tests/integration/test_placement_locality.py",
     "tests/integration/test_predicate_pushdown_reader.py",
     "tests/integration/test_public_surface_remainder.py",

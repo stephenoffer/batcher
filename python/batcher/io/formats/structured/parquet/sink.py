@@ -131,14 +131,13 @@ class ParquetSink(FileSink):
 
     format_name = "parquet"
 
-    __slots__ = ("_file_token", "compression")
+    __slots__ = ("compression",)
 
     def __init__(
         self, compression: str = "zstd", file_token: str | None = None, **kwargs: Any
     ) -> None:
-        super().__init__(**kwargs)  # carries filesystem= / storage_options=
+        super().__init__(file_token=file_token, **kwargs)  # and filesystem= / storage_options=
         self.compression = compression
-        self._file_token = file_token
 
     @property
     def suffix(self) -> str:
@@ -173,6 +172,22 @@ class ParquetSink(FileSink):
             The file extension this write appends to each shard's name.
         """
         return f"-{self._file_token}.parquet" if self._file_token else ".parquet"
+
+    @property
+    def part_suffix(self) -> str:
+        """`suffix`, which already carries the token here.
+
+        Returns:
+            The end of every part file's name.
+
+        Examples:
+            .. doctest::
+
+                >>> from batcher.io import ParquetSink
+                >>> ParquetSink(file_token="a1").part_suffix
+                '-a1.parquet'
+        """
+        return self.suffix
 
     def _write_file(self, table: pa.Table, fh: IO[Any]) -> None:
         import pyarrow.parquet as pq

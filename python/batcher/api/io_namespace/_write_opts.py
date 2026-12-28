@@ -13,6 +13,9 @@ accepted here is accepted by every typed method, and there is no second list to 
 
 from __future__ import annotations
 
+import os
+import re
+from collections.abc import Sequence
 from typing import Any
 
 __all__ = [
@@ -26,6 +29,7 @@ __all__ = [
     "one_or_many",
     "partition_key_name",
     "reject_row_index",
+    "writes_over_its_input",
 ]
 
 # Save modes (Spark `SaveMode` parity). `append` is only meaningful for the sinks that
@@ -342,3 +346,42 @@ def dml_write_modes(fmt: str | None) -> tuple[str, ...]:
     sink_cls = SINKS.get(fmt) if fmt in SINKS else None
     modes = getattr(sink_cls, "dml_modes", ())
     return tuple(modes) if isinstance(modes, tuple | list) else ()
+
+
+def writes_over_its_input(sources: Sequence[Any], path: str, fmt: str) -> bool:
+    """Whether a file write to `path` could replace a file that `sources` still have to read.
+
+    Part files are named by position, so a job that overwrites the directory it reads would
+    reuse its input's names, and what was read would depend on which came first.
+
+    Args:
+        sources: The sources the written plan reads.
+        path: The destination.
+        fmt: The sink format this write resolved to.
+
+    Returns:
+        True when a source's files and the destination may share a directory.
+    """
+    from batcher.io.base.sink import FileSink
+    from batcher.io.sink import SINKS
+
+    sink = SINKS.get(fmt)
+    if not (isinstance(sink, type) and issubclass(sink, FileSink)):
+        return False
+    target = _directory_of(path)
+    for source in sources:
+        read = getattr(source, "_path", None)
+        for entry in [read] if isinstance(read, str) else read or ():
+            held = _directory_of(str(entry))
+            if held.startswith(target) or target.startswith(held):
+                return True
+    return False
+
+
+def _directory_of(path: str) -> str:
+    """`path` up to its first wildcard, absolute and ending in a slash."""
+    fixed = re.split(r"[*?\[]", path, maxsplit=1)[0]
+    if fixed != path:
+        fixed = fixed.rpartition("/")[0]
+    local = "://" not in fixed
+    return f"{os.path.abspath(fixed) if local else fixed.rstrip('/')}/"

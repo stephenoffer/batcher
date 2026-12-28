@@ -476,7 +476,7 @@ class JSONSink(FileSink):
         tasks = [
             (
                 _ipc_bytes(table.slice(start, max_rows_per_file)),
-                f"{directory}/part-{file_index:05d}-{ci:05d}{self.suffix}",
+                f"{directory}/part-{file_index:05d}-{ci:05d}{self.part_suffix}",
                 resume,
             )
             for ci, start in enumerate(range(0, n, max_rows_per_file))

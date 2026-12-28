@@ -323,9 +323,9 @@ The unified read/write namespace — `bt.read` (readers) and `ds.write` (sinks).
 | module | lines | what it is |
 |---|---|---|
 | `_discovery.py` | 244 | Discoverability machinery shared by the `bt.read` and `ds.write` namespaces. |
-| `_write_opts.py` | 344 | The save-mode and keyword vocabulary `ds.write` accepts, normalized in one place. |
+| `_write_opts.py` | 387 | The save-mode and keyword vocabulary `ds.write` accepts, normalized in one place. |
 | `reader.py` | 2484 | The `bt.read` namespace — typed, per-format dataset readers. |
-| `writer.py` | 2952 | The `ds.write` namespace — typed, per-format dataset sinks. |
+| `writer.py` | 2999 | The `ds.write` namespace — typed, per-format dataset sinks. |
 
 ### `batcher/api/merge/` — 5 · conductor
 
@@ -1977,7 +1977,7 @@ Template-Method base classes for file-backed sources and sinks.
 | `_readahead.py` | 204 | Order-preserving, **byte-bounded** read-ahead over a sequence of files. |
 | `_tolerance.py` | 140 | The per-file error policy a `FileSource` read applies to an unreadable file. |
 | `_transient.py` | 237 | Retry for the IO failures that are worth retrying, and only those. |
-| `sink.py` | 774 | `FileSink` — the Template-Method base every file-format writer subclasses. |
+| `sink.py` | 796 | `FileSink` — the Template-Method base every file-format writer subclasses. |
 | `source.py` | 1682 | `FileSource` — the Template-Method base every file-format reader subclasses. |
 
 ### `batcher/io/formats/` — 2 · neutral IO
@@ -2315,7 +2315,7 @@ Parquet — lazy projection/predicate read + write, plus the dataset reader.
 | `dataset.py` | 719 | `ParquetDatasetSource` — a Hive-partitioned Parquet directory tree, read at scale. |
 | `partitions.py` | 314 | What a Hive ``col=value`` directory segment means, and what it proves. |
 | `routing.py` | 160 | How a predicated Parquet read spends its work: skip row groups on the footers, decode the rest. |
-| `sink.py` | 223 | `ParquetSink` — the Parquet writer. |
+| `sink.py` | 238 | `ParquetSink` — the Parquet writer. |
 | `source.py` | 765 | `ParquetSource` — lazy projection/predicate read of one or more Parquet files. |
 | `units.py` | 108 | Hand a Parquet scan to the engine to read row group by row group, when that reads the same rows. |
 
