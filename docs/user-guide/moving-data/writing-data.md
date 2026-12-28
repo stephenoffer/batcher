@@ -305,6 +305,7 @@ bucket is the same shape:
 ds.write.parquet("output/by_bucket", partition_by=[(bt.col("id") % 16).alias("bucket")])
 ```
 
+(size-the-output-files)=
 ## Size the output files
 
 A write's file layout is a separate decision from its directory layout. Three options
