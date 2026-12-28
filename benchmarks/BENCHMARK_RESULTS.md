@@ -1,6 +1,43 @@
 # Batcher CPU benchmark results
 
-## Measured, not landed: a native NDJSON parse would take `op-read-ndjson` from 254 ms to about 160, behind DuckDB's 127 (2026-12-27, latest)
+## The object cache reads what a cold miss needs: a first run from S3 no longer pays for 4 MiB blocks (2026-12-27, latest)
+
+One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1 at its defaults (the harness sets only `threads` and `memory_limit`), TPC-H sf10 read from `s3://ray-benchmark-data/tpch/parquet/sf10`, base `4a35a6c8`. Every answer in every run below was checked against DuckDB and matched.
+
+**S3 and local figures are not comparable.** Without `--source`, `benchmarks/run.py --benchmark tpch --scan` reads the public S3 copy; the boards pass `--source /mnt/local_storage/tpch`, which stages it onto local NVMe first. On local NVMe, main at `f92fcfa2` runs q6 in 77 ms against DuckDB's 77 (`prodjob_c8rg6n5gk8vluqwhe5zewiyl51`); from S3, warm, it took 750 ms against 222. DuckDB keeps remote file bytes in memory between queries by default (`enable_external_file_cache` is `true` in DuckDB 1.5.4, checked locally; the 2.0.1 these runs used behaved the same way, cold q6 659 ms then 222 warm). Batcher's equivalent, `BATCHER_OBJECT_CACHE_BYTES`, is off by default and stays off in this change. DuckDB is left at its defaults.
+
+**What was wrong.** With the cache on, a query's first run moved several times the bytes the uncached reader did (network bytes from `/proc/net/dev`, fresh process per query, `prodjob_nb3hul456amdsp82slbgjziw7p`):
+
+| Query | Cache off, first run | Cache on, first run | Ratio |
+|---|---|---|---|
+| q14 | 1,568 MB | 3,721 MB | 2.37x |
+| q6 | 925 MB | 3,017 MB | 3.26x |
+| q3 | 1,267 MB | 4,643 MB | 3.66x |
+| q12 | 829 MB | 4,957 MB | 5.98x |
+| q4 | 599 MB | 4,855 MB | 8.10x |
+
+The `lineitem` files hold 49 row groups in 271 MiB, so a column chunk is about 350 KiB, and a 4 MiB block pulled in most of its row group. A first run with the cache on was 1.348x slower than with it off (geomean over the 22 queries, isolated, the two settings alternated on one machine, `prodjob_2rztamisxu8ksvzfgvxbjnz7vz`; DuckDB's first runs in the same steps 0.994). That would explain the 2026-10-07 SF1000 finding that the cache made every query slower, since there almost every read was cold; it was not re-measured.
+
+**The change** (`crates/bc-io/src/split_read/block_cache.rs`): blocks are 64 KiB instead of 4 MiB; missing runs separated by at most 1 MiB of uncached blocks are fetched as one GET, the gap `object_store` coalesces, and a gap holding a cached block is never re-fetched; lookups and inserts take the lock once per read; a cached block is a copy, not a slice that kept its whole GET's buffer alive while the budget counted only the block; and a range past the object's end is an error, as the uncached reader gives, where the smaller blocks and the bridging had made the old code's panic reachable from a corrupt footer (found in review).
+
+**Result**, new against old with the cache on, alternated on one machine (`prodjob_seeu13r6t2caru5scxnh5vpjhe`):
+
+| | Old (4 MiB) | New (64 KiB) |
+|---|---|---|
+| First-run bytes against cache off | 2.38x to 8.18x | 1.03x to 1.13x |
+| First run against cache off, geomean | 1.364 | 1.047 |
+| First run, new over old | | 0.768 |
+| Warm repeats, new over old | | 1.029 |
+
+DuckDB's first runs were 1.069x slower in the new code's steps than the old's, so the new code's 1.047 against cache off is within that drift. Warm repeats cost about 2% (DuckDB drifted 1.011): the smaller blocks mean 16x more entries and a copy for every range that spans blocks.
+
+**A budget smaller than the data is not slower** (`prodjob_c7zjmcut5vn4a1kvh294ttp1gy`, the new code). Running the whole suite in one process with a 1 GiB budget against the cache off: warm repeats 0.262, first runs 0.743 (DuckDB 1.007), no query more than 10% slower. With 512 MiB, below q6's ~960 MB working set, q6's repeats took 372 and 374 ms against 425 and 780 with the cache off. The process's resident memory after three runs was within about 0.5 GB of the cache-off run at both 512 MiB and 16 GiB, against the engine's own 4.2 to 6.0 GB; resident memory is too noisy to attribute more finely.
+
+**On a smaller machine** (m6id.4xlarge, 16 vCPU, 64 GiB, `prodjob_d46apst75v57937eif7dfg2v1j`, whole suite in one process): warm repeats took 0.420 of the cache-off time with a 1 GiB budget and 0.328 with 4 GiB, first runs 0.867 and 0.558, and no query was more than 10% slower (DuckDB 0.98 to 1.01 across the same steps). Batcher against DuckDB, warm: 0.939 with the cache off, 0.403 at 1 GiB, 0.306 at 4 GiB. With about 960 MB of q6 or q1 cached, the process held 0.7 to 1.0 GB more than with the cache off.
+
+Not changed: the cache's default (off), the distributed path (not measured here), and a separate S3 effect where a process's second run of a query is about 40% faster than its later ones with the same bytes (not learned state; under investigation).
+
+## Measured, not landed: a native NDJSON parse would take `op-read-ndjson` from 254 ms to about 160, behind DuckDB's 127 (2026-12-27)
 
 One m6id.16xlarge (64 vCPU, 45 granted to the job's cgroup), DuckDB 2.0.1. `op-read-ndjson` parses a 624 MB, 6,001,215-row NDJSON file of five `lineitem` columns and groups it by ship mode. Job `ndjson-probe` (`prodjob_49n3kk1hx7azd5xh7rn2snyd7j`) timed Batcher's read in parts:
 
