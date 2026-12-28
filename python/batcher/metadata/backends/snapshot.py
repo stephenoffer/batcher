@@ -9,8 +9,11 @@ default put a network round trip on the driver for each operator a query recorde
 stock Ray image it could not open at all, because `fsspec` has no `s3fs` there; the transfer
 here goes through `pyarrow.fs`, which pyarrow ships with.
 
-Learned statistics tolerate what this gives up: a driver that dies between pushes loses what
-it learned since the last one, and two clusters pushing the same object keep the last push.
+A push merges the snapshot in before it uploads, so what another node pushed survives it: the
+driver and its workers each keep a copy on their own node, and an upload of the copy alone let
+whichever process pushed last erase everything the others had learned. Learned statistics
+tolerate what is still given up: a driver that dies between pushes loses what it learned since
+the last one, and two pushes that overlap in time can drop what the first one added.
 """
 
 from __future__ import annotations
@@ -21,8 +24,13 @@ import os
 import sqlite3
 import tempfile
 import threading
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from batcher._internal.logging import note_suppressed
+
+if TYPE_CHECKING:
+    from pyarrow import fs as pafs
 
 __all__ = ["PUSH_EVERY_S", "SnapshotPusher", "is_remote", "local_copy_path", "pull"]
 
@@ -55,21 +63,51 @@ def pull(uri: str, path: str) -> None:
         from pyarrow import fs as pafs
 
         filesystem, remote = pafs.FileSystem.from_uri(uri)
-        if filesystem.get_file_info(remote).type == pafs.FileType.NotFound:
-            return
-        with (
-            filesystem.open_input_stream(remote) as src,
-            tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as dst,
-        ):
-            while chunk := src.read(8 << 20):
-                dst.write(chunk)
-        if _opens(dst.name):
-            os.replace(dst.name, path)
-        else:
-            os.unlink(dst.name)
-            note_suppressed("metadata", "use a learned-stats snapshot", ValueError(uri))
+        fetched = _fetch(filesystem, remote, os.path.dirname(path))
+        if fetched is not None:
+            os.replace(fetched, path)
     except Exception as exc:  # a snapshot that cannot be fetched costs learning, not a query
         note_suppressed("metadata", "pull the learned-stats snapshot", exc)
+
+
+def _fetch(filesystem: pafs.FileSystem, remote: str, directory: str) -> str | None:
+    """Download the snapshot at `remote` into `directory`: its path, or None if there is none.
+
+    A snapshot that does not open as a database is deleted and reported, never returned.
+    """
+    from pyarrow import fs as pafs
+
+    if filesystem.get_file_info(remote).type == pafs.FileType.NotFound:
+        return None
+    with (
+        filesystem.open_input_stream(remote) as src,
+        tempfile.NamedTemporaryFile(dir=directory, delete=False) as dst,
+    ):
+        while chunk := src.read(8 << 20):
+            dst.write(chunk)
+    if _opens(dst.name):
+        return dst.name
+    os.unlink(dst.name)
+    note_suppressed("metadata", "use a learned-stats snapshot", ValueError(remote))
+    return None
+
+
+def _merge(conn: sqlite3.Connection, snapshot: str, written: set[tuple[str, str]]) -> None:
+    """Take every row of `snapshot` except those this process wrote since its last push.
+
+    So another node's keys survive this push, and a value this node only read from an older
+    snapshot gives way to the newer one. A key both wrote keeps this node's: the later push.
+    """
+    src = sqlite3.connect(snapshot)
+    try:
+        rows = src.execute("SELECT tbl, key, value FROM kv").fetchall()
+    finally:
+        src.close()
+    with conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO kv (tbl, key, value) VALUES (?, ?, ?)",
+            [row for row in rows if (row[0], row[1]) not in written],
+        )
 
 
 def _opens(path: str) -> bool:
@@ -87,9 +125,11 @@ def _opens(path: str) -> bool:
 class SnapshotPusher:
     """Pushes a consistent copy of a SQLite store to its snapshot when the store has changed.
 
-    The copy comes from SQLite's backup API under the store's own lock, so it is a committed
-    state of the database however busy its writers are. Pushes run on a daemon thread every
-    `every_s` and once at interpreter exit; `close` stops both and pushes a last time.
+    The snapshot is merged into the store first (`_merge`), so the keys this process did not
+    write come from the newest push. The copy comes from SQLite's backup API under the store's
+    own lock, so it is a committed state of the database however busy its writers are. Pushes
+    run on a daemon thread every `every_s` and once at interpreter exit; `close` stops both and
+    pushes a last time.
     """
 
     def __init__(
@@ -97,6 +137,9 @@ class SnapshotPusher:
     ) -> None:
         self._conn, self._lock, self._uri = conn, lock, uri
         self._dirty = False
+        # `(table, encoded key)` written or deleted since the last push. Read and swapped
+        # under the store's lock, which is also where the store calls `mark`.
+        self._written: set[tuple[str, str]] = set()
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._loop, args=(every_s,), name="metadata-snapshot", daemon=True
@@ -104,8 +147,9 @@ class SnapshotPusher:
         self._thread.start()
         atexit.register(self.push)
 
-    def mark(self) -> None:
-        """Note that the store changed since the last push."""
+    def mark(self, rows: Iterable[tuple[str, str]]) -> None:
+        """Note that the store changed since the last push, at `(table, encoded key)` `rows`."""
+        self._written.update(rows)
         self._dirty = True
 
     def push(self) -> bool:
@@ -113,15 +157,20 @@ class SnapshotPusher:
         if not self._dirty:
             return False
         self._dirty = False
+        written: set[tuple[str, str]] = set()
         try:
             from pyarrow import fs as pafs
 
             filesystem, remote = pafs.FileSystem.from_uri(self._uri)
             with tempfile.TemporaryDirectory() as scratch:
+                theirs = _fetch(filesystem, remote, scratch)
                 copy = os.path.join(scratch, "metadata.db")
                 target = sqlite3.connect(copy)
                 try:
                     with self._lock:
+                        written, self._written = self._written, set()
+                        if theirs is not None:
+                            _merge(self._conn, theirs, written)
                         self._conn.backup(target)
                 finally:
                     target.close()
@@ -135,6 +184,8 @@ class SnapshotPusher:
                 filesystem.move(partial, remote)
             return True
         except Exception as exc:  # the next push retries what this one missed
+            with self._lock:
+                self._written |= written
             self._dirty = True
             note_suppressed("metadata", "push the learned-stats snapshot", exc)
             return False

@@ -80,6 +80,46 @@ def test_a_plain_path_keeps_no_snapshot(node, tmp_path):
     assert not store.push()
 
 
+def test_a_later_push_keeps_what_an_earlier_push_saved(node, tmp_path):
+    # Two nodes on one snapshot, each with its own copy: the driver pushes first and a worker
+    # last. A push that uploaded its copy whole would drop the driver's key.
+    shared = f"file://{tmp_path}/shared/metadata.db"
+    driver, worker = node("driver", shared), node("worker", shared)
+    driver.put("t", ("driver",), b"1")
+    assert driver.push()
+    worker.put("t", ("worker",), b"2")
+    assert worker.push()
+    fresh = node("fresh", shared)
+    assert fresh.get("t", ("driver",)) == b"1"
+    assert fresh.get("t", ("worker",)) == b"2"
+
+
+def test_a_stale_copy_does_not_undo_a_newer_push(node, tmp_path):
+    # The worker seeded its copy before the driver's update, and never wrote that key itself,
+    # so its push must not put the old value back.
+    shared = f"file://{tmp_path}/shared/metadata.db"
+    driver = node("driver", shared)
+    driver.put("t", ("k",), b"old")
+    assert driver.push()
+    worker = node("worker", shared)
+    assert worker.get("t", ("k",)) == b"old"
+    driver.put("t", ("k",), b"new")
+    assert driver.push()
+    worker.put("t", ("other",), b"x")
+    assert worker.push()
+    assert node("fresh", shared).get("t", ("k",)) == b"new"
+
+
+def test_a_key_both_nodes_wrote_keeps_the_last_push(node, tmp_path):
+    shared = f"file://{tmp_path}/shared/metadata.db"
+    driver, worker = node("driver", shared), node("worker", shared)
+    driver.put("t", ("k",), b"driver")
+    assert driver.push()
+    worker.put("t", ("k",), b"worker")
+    assert worker.push()
+    assert node("fresh", shared).get("t", ("k",)) == b"worker"
+
+
 def test_importing_batcher_alone_loads_neither_sqlite3_nor_pyarrow():
     # On a conda Python pyarrow must not be in the process before sqlite3, because pyarrow's
     # libstdc++ lacks the symbol version sqlite3's ICU needs. The pre-load that orders them

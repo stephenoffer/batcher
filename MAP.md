@@ -2969,8 +2969,8 @@ MetadataHub persistence backends.
 | `object_storage.py` | 166 | Object-storage backend — durable, cluster-shared learned statistics. |
 | `redis.py` | 125 | Redis backend — low-latency, cluster-shared learned statistics. |
 | `rocksdb.py` | 198 | RocksDB backend — an embedded durable store for a write-heavy learned-stats loop. |
-| `snapshot.py` | 150 | Keep a node-local SQLite learned-stats file in step with one snapshot object. |
-| `sqlite.py` | 255 | SQLite backend — the local durable default. |
+| `snapshot.py` | 201 | Keep a node-local SQLite learned-stats file in step with one snapshot object. |
+| `sqlite.py` | 257 | SQLite backend — the local durable default. |
 
 ### `batcher/config/` — 0 · utility
 
