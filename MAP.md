@@ -3757,7 +3757,7 @@ Native Rust format readers (Parquet over object storage; Avro OCF to Arrow).
 | `robotics/ros.rs` | 455 | A column of encoded ROS messages in, one typed column per message field out. |
 | `row_filter.rs` | 554 | Row-level predicate pushdown *into* the Parquet decode (`RowFilter`). |
 | `row_groups.rs` | 337 | Reading a Parquet relation one row group at a time, for a caller that schedules the row groups itself. |
-| `split_read/block_cache.rs` | 334 | A process-wide cache of remote object bytes, kept in fixed-size blocks: the warm path. |
+| `split_read/block_cache.rs` | 419 | A process-wide cache of remote object bytes, kept in fixed-size blocks: the warm path. |
 | `split_read/mod.rs` | 405 | Split an oversized object-store read into several concurrent range GETs. |
 | `split_read/prefetch.rs` | 172 | Read-ahead for a caller that reads a remote Parquet file one row group at a time. |
 | `store.rs` | 597 | Resolve a URI to an `object_store` backend + in-store path, for every scheme the engine reads: `s3://` (and on-prem S3 like MinIO/Ceph via an endpoint… |
