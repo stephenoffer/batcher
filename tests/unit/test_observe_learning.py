@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import sqlite3
 import threading
 import urllib.request
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from dashboard_js import Modules
 
 import batcher as bt
 from batcher._internal.concurrency.providers import ask
-from batcher._internal.humanize.redaction import relation_name
+from batcher._internal.humanize.redaction import entry_name, relation_name
 from batcher.api.tuning.report import learned_entries, learning_report
 from batcher.config import Config, MetadataConfig, config_context
 from batcher.core.runtime import default_hub, reset_default_hub
@@ -93,7 +96,7 @@ def test_the_page_names_the_runs_and_pipelines_it_is_about(ui, tables):
 
 def test_tables_and_columns_are_listed_with_what_is_known(tables):
     _joined(tables).collect()
-    report = learning_report()
+    report = learning_report(Config())
     orders = next(t for t in report["tables"] if t["name"].endswith("/orders"))
     assert (orders["format"], orders["rows"]) == ("parquet", 5000)
     known = {c["name"]: c for c in orders["columns"]}
@@ -118,7 +121,7 @@ def test_estimates_are_judged_the_same_in_both_directions():
     hub = default_hub()
     for expected, actual in ((100, 100), (100, 199), (100, 5), (100, 2000), (0, 7)):
         hub.record(_judged(expected, actual, f"s{expected}-{actual}"))
-    found = learning_report()["estimates"]
+    found = learning_report(Config())["estimates"]
     assert (found["judged"], found["close"], found["far"]) == (4, 2, 2)  # 0 means not estimated
     assert [round(s["miss"], 1) for s in found["shapes"]] == [20.0, 20.0, 2.0, 1.0]
 
@@ -127,7 +130,7 @@ def test_a_shape_shows_how_its_first_and_last_estimates_did():
     hub = default_hub()
     for expected in (10, 100, 1000):
         hub.record(_judged(expected, 1000))
-    (shape,) = learning_report()["estimates"]["shapes"]
+    (shape,) = learning_report(Config())["estimates"]["shapes"]
     assert (shape["seen"], shape["first_miss"], shape["miss"]) == (3, 100.0, 1.0)
 
 
@@ -139,20 +142,20 @@ def test_values_from_the_data_are_left_out_unless_asked_for():
     hub.put_keyed_param("dist.skew", "x", {"heavy": ["zebra"]})
     hub.put_keyed_param("a.family.nobody.described", "x", "zebra")
     hub.put_keyed_param("kyber.stats", "__column_mcv__", {"id:parquet:/o\x1fs": {"zebra": 1}})
-    report = learning_report()
+    report = learning_report(Config())
     families = [f["name"] for f in report["families"]]
     everything = [report, *(learned_entries(name) for name in families)]
     assert "zebra" not in json.dumps(everything)
     assert "aardvark" not in json.dumps(everything)
     (known,) = next(t for t in report["tables"] if t["name"] == "/orders")["columns"]
     assert (known["distinct"], known["range"], known["common"]) == (2, True, 1)
-    shown = [learning_report(True), learned_entries("tuning.topn_kth", True)]
+    shown = [learning_report(Config(), True), learned_entries("tuning.topn_kth", True)]
     assert json.dumps(shown).count("zebra") >= 2
 
 
 def test_credentials_in_a_tables_address_are_left_out():
     default_hub().save_params("io.source_stats:csv:https://me:pw@h/x.csv?sig=abc", {"row_count": 1})
-    text = json.dumps([learning_report(), learned_entries("io.source_stats", True)])
+    text = json.dumps([learning_report(Config()), learned_entries("io.source_stats", True)])
     assert "h/x.csv" in text
     assert "me:pw" not in text
     assert "sig=abc" not in text
@@ -167,7 +170,7 @@ def test_reading_the_report_never_switches_the_process_to_another_store(tmp_path
         hub = default_hub()
         hub.record(_judged(10, 10))
     found = []
-    reader = threading.Thread(target=lambda: found.append(learning_report()))
+    reader = threading.Thread(target=lambda: found.append(learning_report(Config())))
     reader.start()
     reader.join()
     assert found[0]["store"]["durable"] is True
@@ -184,11 +187,41 @@ def test_the_correction_shown_is_the_one_the_optimizer_applies():
         hub.record(_judged(100, 300 + run, "a"))
         hub.record(_judged(100, 0 if run % 2 else 40, "b"))
     hub.record(_judged(100, 900, "seldom"))
-    shown = {s["signature"]: s["correction"] for s in learning_report()["estimates"]["shapes"]}
-    applied = measured_corrections(hub)
+    shown = {
+        s["signature"]: s["correction"] for s in learning_report(Config())["estimates"]["shapes"]
+    }
+    applied = dict(measured_corrections(hub))
     assert shown["a"] == pytest.approx(applied["a"])
     assert shown["b"] == pytest.approx(applied["b"])
     assert shown["seldom"] is None
+
+
+@pytest.mark.parametrize("setting", [{"max_factor": 2.0}, {"min_samples": 0}])
+def test_the_page_uses_the_settings_the_queries_run_under(ui, tables, setting):
+    """A request is answered on a thread whose own config is the default."""
+    from batcher.kyber.learning import measured_corrections
+
+    changed = {f"cardinality_correction_{name}": value for name, value in setting.items()}
+    config = Config()
+    config = config.replace(optimizer=dataclasses.replace(config.optimizer, **changed))
+    with config_context(config):
+        tables[0].filter(col("k") == 3).collect()
+        for _ in range(12):
+            default_hub().record(_judged(100, 5000, "x"))
+        applied = measured_corrections(default_hub()).get("x")
+    report = _get(f"{ui[0]}/api/learning")
+    (shape,) = [s for s in report["estimates"]["shapes"] if s["signature"] == "x"]
+    assert shape["correction"] == (applied if applied is None else pytest.approx(applied))
+
+
+def test_a_store_that_could_not_be_opened_is_not_called_durable():
+    broken = Config().replace(
+        metadata=MetadataConfig(backend="sqlite", uri="/nonexistent/dir/x.db")
+    )
+    with config_context(broken):
+        default_hub()
+    store = learning_report(Config())["store"]
+    assert (store["durable"], store["failed"]) == (False, True)
 
 
 def test_reading_the_report_leaves_the_optimizers_own_state_alone(monkeypatch):
@@ -199,7 +232,7 @@ def test_reading_the_report_leaves_the_optimizers_own_state_alone(monkeypatch):
     touched = []
     for name in ("measured_corrections", "_q_error_samples", "_cardinality_corrections"):
         monkeypatch.setattr(learning, name, lambda *_a, name=name: touched.append(name))
-    assert learning_report()["totals"]["measured"] == 1
+    assert learning_report(Config())["totals"]["measured"] == 1
     assert touched == []
 
 
@@ -213,8 +246,8 @@ def test_a_source_read_by_a_query_is_not_named_after_the_values_in_it():
     hub.put_keyed_param("kyber.stats", "__column_ndv__", {f"id:dbapi:{query}\x1fa": 3.0})
     hub.put_keyed_param("udf_scan_tput", f"dbapi:{query}", {"rate": 1.0})
     found = [
-        learning_report(),
-        *(learned_entries(f["name"]) for f in learning_report()["families"]),
+        learning_report(Config()),
+        *(learned_entries(f["name"]) for f in learning_report(Config())["families"]),
     ]
     assert "123-45" not in json.dumps(found)
     names = [t["name"] for t in found[0]["tables"]]
@@ -231,10 +264,31 @@ def test_a_source_read_by_a_query_is_not_named_after_the_values_in_it():
         ("https://me:pw@host/x.csv", "https://<redacted>@host/x.csv"),
         ("https://me:p/w@host", "https://<redacted>@host"),
         ("s3://b/x?sig=abc", "s3://b/x?<redacted>"),
+        ("https://ghp_secret@host.com", "https://<redacted>@host.com"),
     ],
 )
 def test_an_ordinary_table_keeps_its_name(name, shown):
     assert relation_name(name) == shown
+    assert relation_name(name, "parquet") == shown
+
+
+@pytest.mark.parametrize(
+    "name", ["report (1)", "salt and pepper", "part-[0-9]", "O'Brien", "{a,b}", "from where"]
+)
+def test_a_file_keeps_its_name_whatever_characters_it_has(name, tmp_path, ui):
+    path = tmp_path / f"{name}.parquet"
+    pq.write_table(pa.table({"a": [1, 2]}), path)
+    assert relation_name(str(path), "parquet") == str(path)
+    if not set("[{") & set(name):  # those are patterns when a path is read
+        bt.read.parquet(str(path)).group_by("a").agg(n=col("a").count()).collect()
+        run = _get(f"{ui[0]}/api/runs")["rows"][0]
+        assert run["sources"] == [str(path)]
+
+
+def test_a_path_that_looks_like_a_query_does_not_excuse_a_query():
+    assert relation_name("/x' OR ssn = '123-45'", "dbapi").startswith("source ")
+    assert entry_name("id:parquet:/a (1).parquet\x1fcol") == "parquet:/a (1).parquet / col"
+    assert "123-45" not in entry_name("id:dbapi:sqlite:SELECT '123-45'\x1fcol")
 
 
 def test_a_run_over_a_query_source_does_not_record_the_query(tmp_path, ui):
@@ -286,11 +340,25 @@ def test_times_from_another_machine_are_not_mixed_in():
     key = outcome_keys("j")[-1]
     hub.put_keyed_param("tuning.join_cold_v1", "j", 1)
     hub.put_keyed_param("tuning.join_arm_v3@another", key, {"hash": {"n": 3, "mean": 1.0}})
-    assert learning_report()["joins"] == []
+    assert learning_report(Config())["joins"] == []
     here = {"hash": {"n": 3, "mean": 9.0}, "broadcast": {"n": 3, "mean": 5.0}}
     hub.put_keyed_param(scoped("tuning.join_arm_v3"), key, here)
-    (join,) = learning_report()["joins"]
+    (join,) = learning_report(Config())["joins"]
     assert [(a["name"], a["mean"]) for a in join["arms"]] == [("broadcast", 5.0), ("hash", 9.0)]
+    assert join["cluster"] is False
+
+
+def test_what_a_cluster_timed_is_shown_apart_from_this_machine():
+    from batcher.kyber.learned_tuning import first_join_run, record_join_strategy
+    from batcher.metadata.hardware_scope import planning_for
+
+    hub = default_hub()
+    first_join_run(hub, "j")
+    record_join_strategy(hub, "j", "hash", 5.0)
+    with planning_for("workers"):
+        record_join_strategy(hub, "j", "broadcast", 7.0)
+    joins = {j["cluster"]: j["arms"][0]["name"] for j in learning_report(Config())["joins"]}
+    assert joins == {False: "hash", True: "broadcast"}
 
 
 def test_every_learned_entry_is_listed_whichever_shape_it_was_written_in():

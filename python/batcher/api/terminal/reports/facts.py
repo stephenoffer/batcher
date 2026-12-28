@@ -163,7 +163,8 @@ def source_names(sources: list | None) -> list[str]:
     names = []
     for source in sources or []:
         try:
-            names.append(relation_name(table_name(source)))
+            kind = str(source.identity()).partition(":")[0] if hasattr(source, "identity") else ""
+            names.append(relation_name(table_name(source), kind))
         except Exception as exc:  # a source that cannot name itself is only unnamed
             note_suppressed("api", "name a source for the event log", exc)
             names.append("")

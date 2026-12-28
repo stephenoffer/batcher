@@ -32,6 +32,7 @@ from collections.abc import Callable
 from typing import Any
 
 from batcher._internal.logging import get_logger
+from batcher.metadata.backends.in_process import InProcessBackend
 from batcher.metadata.hardware_scope import local_or_planned_fingerprint
 from batcher.metadata.params import LearnedParams
 from batcher.metadata.store import MetadataBackend, check_backend
@@ -138,6 +139,11 @@ class MetadataHub:
         # a wrong answer, it is a plan that quietly stops improving. `record` runs once per
         # operator per query, so serializing it costs nothing on the hot path.
         self._lock = threading.Lock()
+
+    @property
+    def in_process(self) -> bool:
+        """Whether what was learned ends with this process, whatever store was asked for."""
+        return isinstance(self._backend, InProcessBackend)
 
     def __repr__(self) -> str:
         """Name the backend and how much has been learned.

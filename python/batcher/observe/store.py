@@ -477,7 +477,7 @@ class ActivityStore:
         # A page asks again on every change, and a shared store can be slow to read in full.
         with self._learned_lock:
             if self._learned is None or time.monotonic() - self._learned[0] > _LEARNED_FOR_S:
-                report = ask("learning", self.config.observability.ui_result_rows > 0)
+                report = ask("learning", self.config, self.config.observability.ui_result_rows > 0)
                 self._learned = (time.monotonic(), report and self._linked(report))
             return self._learned[1]
 
@@ -496,7 +496,7 @@ class ActivityStore:
         for join in report["joins"]:
             join["run"], pipeline = chosen.get(join["signature"], ("", ""))
             join["title"] = titles.get(pipeline, "")
-        for shape in (*report["estimates"]["shapes"], *report["shapes"]):
+        for shape in (*report["estimates"]["shapes"], *report["shapes"], *report["routes"]):
             run = catalog.get(ids.get(shape["run"], shape["run"]))
             # Every plan's own signature is its pipeline's id. Any other is a part of some plan.
             shape["pipeline"] = shape["signature"] if shape["signature"] in titles else ""

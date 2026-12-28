@@ -487,7 +487,7 @@ What a terminal operation reports about itself, beside the event log that carrie
 
 | module | lines | what it is |
 |---|---|---|
-| `facts.py` | 219 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
+| `facts.py` | 220 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
 | `scope.py` | 41 | The report an operation has open, so the queries it runs join it instead of reporting too. |
 | `sql_text.py` | 68 | Remembers the SQL a plan was written as, so a run can show it. |
 | `stages.py` | 110 | A measured profile's operators as bus events, one start and one end each. |
@@ -536,7 +536,7 @@ Conductor adaptive-tuning: activate the learned decisions and close the feedback
 | module | lines | what it is |
 |---|---|---|
 | `decisions.py` | 469 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
-| `report.py` | 437 | What Batcher has learned from the queries it ran, for the dashboard's Learning page. |
+| `report.py` | 461 | What Batcher has learned from the queries it ran, for the dashboard's Learning page. |
 
 ### `batcher/ml/` — 6 · front-end
 
@@ -2946,7 +2946,7 @@ Per-expression output-type inference — a column's Arrow type before the engine
 |---|---|---|
 | `failure_evidence.py` | 141 | Failed runs, kept apart from what successful runs teach. |
 | `hardware_scope.py` | 169 | Scoping learned parameters to the machine that measured them. |
-| `hub.py` | 491 | `MetadataHub` — the façade over a `MetadataBackend`. |
+| `hub.py` | 497 | `MetadataHub` — the façade over a `MetadataBackend`. |
 | `io_stats.py` | 259 | Observed per-source I/O throughput — measured on read, captured for prediction. |
 | `outcome_context.py` | 162 | The conditions a learned outcome was measured under, as a bounded key with fallbacks. |
 | `params.py` | 427 | `LearnedParams` — the learned-parameter half of the store, and its parsed-read cache. |
@@ -3146,7 +3146,7 @@ The engine's one rendering vocabulary — units and display-width-correct text.
 
 | module | lines | what it is |
 |---|---|---|
-| `redaction.py` | 176 | Takes credentials out of what is about to be recorded or shown. |
+| `redaction.py` | 247 | Takes credentials out of what is about to be recorded or shown. |
 | `text.py` | 254 | Display-width-correct text measurement, truncation, and padding. |
 | `units.py` | 344 | The engine's one set of unit formatters — durations, byte sizes, counts, shares. |
 

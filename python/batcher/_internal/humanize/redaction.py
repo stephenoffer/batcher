@@ -15,6 +15,7 @@ from typing import Any
 __all__ = [
     "HIDDEN",
     "QUOTED",
+    "entry_name",
     "relation_name",
     "setting_without_secrets",
     "sql_without_secrets",
@@ -40,6 +41,53 @@ QUOTED = re.compile(
 )
 #: An address outside quotes, or inside quotes this did not recognise.
 _ADDRESS = re.compile(r"[a-z][a-z0-9+.-]{0,30}://[^\s'\"`;,)]+", re.I)
+#: Formats whose sources are identified by where they are, and never by a query or a filter. A
+#: format missing from here is only named more cautiously.
+_NAMED_BY_PATH = frozenset(
+    [
+        "arrow",
+        "audio",
+        "avro",
+        "bed",
+        "binary",
+        "csv",
+        "delta",
+        "delta_cdf",
+        "delta_sharing",
+        "delta_stream",
+        "documents",
+        "embeddings",
+        "excel",
+        "fasta",
+        "fastq",
+        "files_incremental",
+        "gff",
+        "hdf5",
+        "hudi",
+        "images",
+        "ipc",
+        "json",
+        "lance",
+        "logs",
+        "mcap",
+        "mdf",
+        "msgpack",
+        "numpy",
+        "orc",
+        "parquet",
+        "parquet_dataset",
+        "protobuf",
+        "text",
+        "tfrecord",
+        "training_shards",
+        "vcf",
+        "video",
+        "warc",
+        "webdataset",
+        "xml",
+        "zarr",
+    ]
+)
 #: What a name of a table, a file or a column is made of. Text with anything else in it, such as a
 #: source defined by a query or narrowed by a filter, can hold values from the data.
 _PLAIN = re.compile(r"[\w./:@*%+~#,=&? -]+")
@@ -78,36 +126,59 @@ def uri_without_secrets(uri: str) -> str:
     return f"{scheme}://{f'{HIDDEN}@' if at and login else ''}{place[:cut]}{tail}"
 
 
-def relation_name(name: str) -> str:
-    """What a table or a file is called, or a stand-in when the name holds more than a name.
+def relation_name(name: str, kind: str = "") -> str:
+    """What a table or a file is called, or a stand-in when the name can hold more than a name.
 
     A source read by a query is identified by the query's text, and a filtered one by its filter.
-    Both can hold values from the data.
+    Both can hold values from the data. A file or a table directory is named by its path, which is
+    kept whatever characters it has.
 
     Examples:
         .. doctest::
 
             >>> from batcher._internal.humanize.redaction import relation_name
-            >>> relation_name("s3://bucket/orders@v5")
+            >>> relation_name("s3://bucket/orders@v5", "delta")
             's3://bucket/orders@v5'
-            >>> relation_name("sqlite3:9f2c:SELECT * FROM t WHERE ssn = '1'")
+            >>> relation_name("sqlite3:9f2c:SELECT * FROM t WHERE ssn = '1'", "dbapi")
             'source 5adfee'
 
     Args:
         name: The name, without the format it is read as.
+        kind: The format it is read as, or `""` when that is not known.
 
     Returns:
         The name without credentials, or ``source`` and a short id that tells two apart.
     """
-    words = _QUERY.findall(name) if " " in name.strip() else ()
-    if not _PLAIN.fullmatch(name) or words:
-        return f"source {hashlib.blake2b(name.encode(), digest_size=3).hexdigest()}"
+    if kind not in _NAMED_BY_PATH:
+        query = " " in name.strip() and _QUERY.search(name)
+        if query or not _PLAIN.fullmatch(name):
+            return f"source {hashlib.blake2b(name.encode(), digest_size=3).hexdigest()}"
     version = found[0] if (found := _VERSION.search(name)) else ""
     place = name.removesuffix(version)
-    login = place.partition("://")[2].partition("/")[0]
-    if version and "@" not in place and ":" not in login:
+    _, scheme, rest = place.partition("://")
+    # `https://token@host` has a login and no path, where `s3://bucket/table@v5` has a path.
+    located = not scheme or ("/" in rest and ":" not in rest.partition("/")[0])
+    if version and "@" not in place and located:
         return uri_without_secrets(place) + version
     return uri_without_secrets(name)
+
+
+def entry_name(key: str) -> str:
+    """The key of a stored entry, whose parts can each name a source, for showing.
+
+    Args:
+        key: The key. Its parts are separated by the unit separator, and one that names a source
+            begins with the source's format.
+
+    Returns:
+        The parts, cleaned as `relation_name` does.
+    """
+    shown = []
+    for part in filter(None, key.split("\x1f")):
+        kind, mark, name = part.removeprefix("id:").partition(":")
+        known = mark and kind in _NAMED_BY_PATH
+        shown.append(f"{kind}:{relation_name(name, kind)}" if known else relation_name(part))
+    return " / ".join(shown)
 
 
 def setting_without_secrets(name: str, value: Any) -> Any:

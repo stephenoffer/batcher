@@ -14,11 +14,11 @@ import dataclasses
 import json
 import math
 from collections import defaultdict
+from collections.abc import Iterator
 from statistics import median
 from typing import TYPE_CHECKING, Any
 
-from batcher._internal.humanize.redaction import relation_name, uri_without_secrets
-from batcher.config import active_config
+from batcher._internal.humanize.redaction import entry_name, relation_name, uri_without_secrets
 from batcher.kyber.column_tables import (
     AVG_BYTES_KEY,
     MCV_KEY,
@@ -30,6 +30,7 @@ from batcher.kyber.column_tables import (
 from batcher.kyber.correction import correction_factor
 
 if TYPE_CHECKING:
+    from batcher.config import Config, CostCoefficients, OptimizerConfig
     from batcher.metadata import MetadataHub
 
 __all__ = ["learned_entries", "learning_report"]
@@ -84,17 +85,20 @@ _MEASUREMENTS = (
 _VALUES = ("min", "max", "quantiles", "mcv", "total_sum", "mean")
 
 
-def learning_report(show_values: bool = False) -> dict[str, Any] | None:
+def learning_report(config: Config, show_values: bool = False) -> dict[str, Any] | None:
     """Everything the store queries are using has learned, summarized for the Learning page.
 
     It only reads: nothing a running query depends on is changed or recomputed.
 
     Args:
+        config: What the queries run under. The active config belongs to a thread, and this is asked
+            from another one.
         show_values: Include statistics that are values from the data.
 
     Returns:
         JSON-encodable sections: ``store``, ``totals``, ``estimates``, ``shapes``, ``joins``,
-        ``tables``, ``speeds``, ``costs`` and ``families``. None before any query has run.
+        ``routes``, ``tables``, ``speeds``, ``costs`` and ``families``.
+        None before any query has run.
     """
     from batcher.core.runtime import live_hub
 
@@ -109,8 +113,9 @@ def learning_report(show_values: bool = False) -> dict[str, Any] | None:
     return {
         "store": {
             "backend": backend,
-            # Only the in-process store, and a SQLite one in memory, end with the process.
-            "durable": backend != "in_process" and address != ":memory:",
+            "durable": not hub.in_process and address != ":memory:",
+            # The store that was asked for could not be opened.
+            "failed": hub.in_process and backend != "in_process",
             "location": uri_without_secrets(address or ""),
         },
         "totals": {
@@ -120,12 +125,13 @@ def learning_report(show_values: bool = False) -> dict[str, Any] | None:
             "columns": sum(len(t["columns"]) for t in tables),
             "entries": sum(map(len, stored.values())),
         },
-        "estimates": _estimates(measured),
+        "estimates": _estimates(measured, config.optimizer),
         "shapes": shapes[:_MAX_SHAPES],
         "joins": _joins(stored),
+        "routes": _routes(stored, latest),
         "tables": tables[:_MAX_TABLES],
         "speeds": _speeds(hub),
-        "costs": _costs(hub),
+        "costs": _costs(hub, config.optimizer.cost_coeffs),
         "families": _families(stored),
         "values_shown": show_values,
     }
@@ -147,7 +153,7 @@ def learned_entries(family: str, show_values: bool = False) -> dict[str, Any]:
     live = live_hub()
     stored = live[0].learned_params() if live else {}
     found = [
-        (_named(namespace.partition(":")[2], key), key, value)
+        (entry_name(f"{namespace.partition(':')[2]}\x1f{key}"), key, value)
         for namespace, entries in stored.items()
         if _family(namespace) == family
         for key, value in entries.items()
@@ -165,12 +171,6 @@ def learned_entries(family: str, show_values: bool = False) -> dict[str, Any]:
     }
 
 
-def _named(*parts: str) -> str:
-    """The key of an entry. A part that names a source can hold the query it is read with."""
-    pieces = [piece for part in parts for piece in part.split("\x1f") if piece]
-    return " / ".join(relation_name(piece) for piece in pieces)
-
-
 def _holds_data(family: str, key: str) -> bool:
     """Whether an entry can hold values from the data. Anything not known to be safe may."""
     if family == STATS_NAMESPACE:
@@ -180,7 +180,7 @@ def _holds_data(family: str, key: str) -> bool:
 
 def _clean(value: Any) -> Any:
     if isinstance(value, dict):
-        return {_named(str(key)): _clean(item) for key, item in value.items()}
+        return {entry_name(str(key)): _clean(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_clean(item) for item in value]
     return uri_without_secrets(value) if isinstance(value, str) else value
@@ -205,7 +205,7 @@ def _miss(row: dict[str, Any]) -> float:
     return max(actual / guess, guess / actual)
 
 
-def _estimates(measured: list[dict[str, Any]]) -> dict[str, Any]:
+def _estimates(measured: list[dict[str, Any]], settings: OptimizerConfig) -> dict[str, Any]:
     """Estimates against what was measured: overall, over time, and per operator shape."""
     judged = [r for r in measured if r.get("n_estimated", 0) > 0]
     misses = [_miss(r) for r in judged]
@@ -223,7 +223,7 @@ def _estimates(measured: list[dict[str, Any]]) -> dict[str, Any]:
             "actual": rows[-1]["n_actual"],
             "miss": _miss(rows[-1]),
             "first_miss": _miss(rows[0]),
-            "correction": _correction(rows),
+            "correction": _correction(rows, settings),
             **_where(rows[-1]),
         }
         for signature, rows in by_shape.items()
@@ -242,13 +242,12 @@ def _estimates(measured: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _correction(rows: list[dict[str, Any]]) -> float | None:
+def _correction(rows: list[dict[str, Any]], settings: OptimizerConfig) -> float | None:
     """What the optimizer multiplies the next estimate of a shape by, or None for too few runs.
 
     Worked out here from the same measurements. The optimizer keeps its own running copy, which
     only its planning may touch.
     """
-    settings = active_config().optimizer
     least, window = (
         settings.cardinality_correction_min_samples,
         settings.cardinality_correction_window,
@@ -268,7 +267,7 @@ def _where(row: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _shapes(stored: dict[str, dict], latest: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Per plan shape: the rows it returns, how far it shrinks its input, and its best route."""
+    """Per plan shape: the rows it returns, and how far it shrinks its input."""
     learned = stored.get(STATS_NAMESPACE, {})
     known = {key: entry for key, entry in learned.items() if not key.startswith("filters:")}
     # A plan that ends in a filter is filed with the others over the same columns.
@@ -276,7 +275,6 @@ def _shapes(stored: dict[str, dict], latest: dict[str, dict[str, Any]]) -> list[
         if key.startswith("filters:") and isinstance(family, dict):
             known |= family
     kept = stored.get("tuning.group_reduction", {})
-    routes = _here(stored, "tuning.adaptive_route_v1")
     out = [
         {
             "signature": key,
@@ -284,7 +282,6 @@ def _shapes(stored: dict[str, dict], latest: dict[str, dict[str, Any]]) -> list[
             "rows": entry["rows"],
             "seen": entry.get("n_obs", 0),
             "kept": (kept.get(key) or {}).get("ratio"),
-            "routes": _arms(routes.get(key)),
             **_where(latest.get(key)),
         }
         for key, entry in known.items()
@@ -294,23 +291,49 @@ def _shapes(stored: dict[str, dict], latest: dict[str, dict[str, Any]]) -> list[
 
 
 def _joins(stored: dict[str, dict]) -> list[dict[str, Any]]:
-    """Per join shape: what each strategy that has been tried cost on this machine."""
+    """Per join shape: what each strategy that has been tried cost."""
     from batcher.metadata.outcome_context import outcome_keys
 
-    timed = _here(stored, "tuning.join_arm_v3")
-    out = []
-    for signature in stored.get("tuning.join_cold_v1", {}):
-        # The shape's own key, which holds every run of it whatever its size.
-        if arms := _arms(timed.get(outcome_keys(signature)[-1])):
-            out.append({"signature": signature, "arms": arms})
-    return out[:_MAX_SHAPES]
+    # The shape's own key, which holds every run of it whatever its size.
+    shapes = {outcome_keys(s)[-1]: s for s in stored.get("tuning.join_cold_v1", {})}
+    return [
+        {"signature": shapes[key], "arms": arms, "cluster": cluster}
+        for key, arms, cluster in _timed(stored, "tuning.join_arm_v3")
+        if key in shapes
+    ][:_MAX_SHAPES]
 
 
-def _here(stored: dict[str, dict], family: str) -> dict[str, Any]:
-    """The entries of a family timed on this machine. Other machines' times do not compare."""
+def _routes(stored: dict[str, dict], latest: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per plan shape: how long it took planned at once and planned in stages."""
+    return [
+        {
+            "signature": key,
+            "kind": (latest.get(key) or {}).get("kind", ""),
+            "arms": arms,
+            "cluster": cluster,
+            **_where(latest.get(key)),
+        }
+        for key, arms, cluster in _timed(stored, "tuning.adaptive_route_v1")
+    ][:_MAX_SHAPES]
+
+
+def _timed(
+    stored: dict[str, dict], family: str
+) -> Iterator[tuple[str, list[dict[str, Any]], bool]]:
+    """Each entry's key, the strategies timed, and whether a cluster ran them.
+
+    One machine's times say nothing about another's, so what other kinds of machine measured by
+    themselves is left out. A cluster's workers can be of any kind, so its entries are kept apart.
+    """
     from batcher.metadata.hardware_scope import scoped
 
-    return stored.get(scoped(family), {})
+    here = scoped(family)
+    for namespace, entries in stored.items():
+        cluster = _family(namespace) == family and namespace.endswith("+fleet")
+        if cluster or namespace == here:
+            for key, entry in entries.items():
+                if arms := _arms(entry):
+                    yield key, arms, cluster
 
 
 def _arms(entry: Any) -> list[dict[str, Any]]:
@@ -354,7 +377,9 @@ def _tables(stored: dict[str, dict], show_values: bool) -> list[dict[str, Any]]:
                 known.setdefault(field, value)
     out = [
         {
-            "name": relation_name(identity.partition(":")[2] or identity),
+            "name": relation_name(
+                identity.partition(":")[2] or identity, identity.partition(":")[0]
+            ),
             "format": identity.partition(":")[0],
             "rows": found["rows"],
             "bytes": found["bytes"],
@@ -403,14 +428,13 @@ def _speeds(hub: MetadataHub) -> list[dict[str, Any]]:
     return sorted(out, key=lambda s: -s["seen"])
 
 
-def _costs(hub: MetadataHub) -> list[dict[str, Any]]:
+def _costs(hub: MetadataHub, shipped: CostCoefficients) -> list[dict[str, Any]]:
     """The optimizer's price for each kind of work: as shipped, and as fitted to this machine."""
     from batcher.kyber.calibration import live_coefficients
 
     fitted = live_coefficients(hub)
     if fitted is None:
         return []
-    shipped = active_config().optimizer.cost_coeffs
     return [
         {"name": f.name, "shipped": getattr(shipped, f.name), "learned": getattr(fitted, f.name)}
         for f in dataclasses.fields(shipped)
