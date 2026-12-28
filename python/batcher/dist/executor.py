@@ -2016,7 +2016,8 @@ def _dispatch(
                     return stream_distributed_pipeline(plan, sources, workers, hub)
             from batcher.dist.executors.map import _distributed_map
 
-            return _distributed_map(plan, sources, workers, hub)
+            # In the source's order, as the scan path below and one node both are.
+            return _distributed_map(plan, sources, workers, hub, preserve_order=True)
         # An aggregate over a linear map/UDF pipeline: distribute the UDF across workers,
         # partial-aggregate on each, combine on the driver (the Ray Data map_batches→agg
         # shape). The UDF runs cluster-wide instead of single-node on the driver.
@@ -2632,10 +2633,8 @@ def _stage_map_prefix(
     materialization. The breaker then sees an ordinary splittable Parquet source and takes the
     route it always had, so it needs no map-awareness of its own.
 
-    Order is preserved where it is observable, because the scratch is read back as a source
-    and the breaker above imposes its own order; a bare `limit` over a UDF is the one shape
-    that would depend on the write order, and it is handled by the ordinary `Limit` path only
-    when there is no UDF.
+    The stage keeps the source's order, because what runs above it can read it: a `limit` takes
+    the first rows, and `with_row_index` numbers them.
 
     The walk down to the map pipeline follows `plan.visitor.children` rather than a `.input`
     attribute, so it stops at the first node with more than one operand and hands that shape
@@ -2731,6 +2730,7 @@ def _land_map_stage(
         sources,
         workers,
         hub,
+        preserve_order=True,
         write_spec={
             "fmt": "parquet",
             "sink_kwargs": None,

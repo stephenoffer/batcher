@@ -523,6 +523,7 @@ def _distributed_write_plan(
             plan,
             sources,
             workers,
+            preserve_order=True,
             write_spec={
                 "fmt": fmt,
                 "sink_kwargs": sink_kwargs,

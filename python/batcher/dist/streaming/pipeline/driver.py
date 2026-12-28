@@ -78,7 +78,7 @@ def stream_distributed_pipeline(
     partitions = partition_descriptors(
         sources[sid],
         producer_fanout(stages[0], workers),
-        preserve_order=getattr(sources[sid], "ephemeral", False),
+        preserve_order=True,
     )
     if not partitions:
         return _empty(plan)
@@ -131,8 +131,8 @@ def stream_distributed_pipeline(
             with contextlib.suppress(Exception):
                 ray.kill(actor)
 
-    # Concatenate morsels in path order. That is the partitions' order, so it is the source's
-    # too when they were cut in order, which they are over an earlier stage's output.
+    # Concatenate morsels in path order. That is the partitions' order, and they were cut in
+    # the source's.
     batches: list[pa.RecordBatch] = []
     for _path, out in sorted(results.items()):
         if out:

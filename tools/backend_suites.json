@@ -72,6 +72,7 @@
     "tests/integration/test_distributed_streaming.py",
     "tests/integration/test_distributed_temporal_sort.py",
     "tests/integration/test_distributed_type_drift.py",
+    "tests/integration/test_distributed_udf_order.py",
     "tests/integration/test_distributed_unordered_limit.py",
     "tests/integration/test_distributed_write.py",
     "tests/integration/test_distributed_write_layout.py",

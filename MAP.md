@@ -1038,7 +1038,7 @@ Per-operator distributed executor implementations.
 | `sort.py` | 444 | Distributed sort over a disk Arrow-IPC shuffle. |
 | `union.py` | 154 | Distributed UNION — one shuffle when the branches allow it, else branch by branch. |
 | `window.py` | 60 | Distributed window functions over a disk Arrow-IPC shuffle. |
-| `write.py` | 795 | Distributed write — parallel data-file writers + one driver-side commit. |
+| `write.py` | 796 | Distributed write — parallel data-file writers + one driver-side commit. |
 
 ### `batcher/dist/executors/aligned/` — 4 · backend
 
