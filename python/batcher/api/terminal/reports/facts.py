@@ -17,6 +17,7 @@ import traceback
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from batcher._internal.humanize.redaction import relation_name
 from batcher._internal.logging import note_suppressed
 from batcher.api.terminal.reports.sql_text import sql_of
 
@@ -154,14 +155,15 @@ def source_names(sources: list | None) -> list[str]:
         sources: The plan's bound sources.
 
     Returns:
-        One name per source: its path or table, or `""` for data that has no durable name.
+        One name per source: its path or table, a stand-in for one read by a query, or `""` for
+        data that has no durable name.
     """
     from batcher.api.security import table_name
 
     names = []
     for source in sources or []:
         try:
-            names.append(public_name(table_name(source)))
+            names.append(relation_name(table_name(source)))
         except Exception as exc:  # a source that cannot name itself is only unnamed
             note_suppressed("api", "name a source for the event log", exc)
             names.append("")

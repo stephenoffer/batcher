@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 from collections import defaultdict
 from statistics import median
 from typing import TYPE_CHECKING, Any
 
-from batcher._internal.humanize.redaction import uri_without_secrets
+from batcher._internal.humanize.redaction import relation_name, uri_without_secrets
+from batcher.config import active_config
 from batcher.kyber.column_tables import (
     AVG_BYTES_KEY,
     MCV_KEY,
@@ -25,9 +27,9 @@ from batcher.kyber.column_tables import (
     ROW_BYTES_KEY,
     STATS_NAMESPACE,
 )
+from batcher.kyber.correction import correction_factor
 
 if TYPE_CHECKING:
-    from batcher.config import Config
     from batcher.metadata import MetadataHub
 
 __all__ = ["learned_entries", "learning_report"]
@@ -82,44 +84,57 @@ _MEASUREMENTS = (
 _VALUES = ("min", "max", "quantiles", "mcv", "total_sum", "mean")
 
 
-def learning_report(config: Config, show_values: bool = False) -> dict[str, Any]:
-    """Everything learned under `config`, summarized for the Learning page.
+def learning_report(show_values: bool = False) -> dict[str, Any] | None:
+    """Everything the store queries are using has learned, summarized for the Learning page.
+
+    It only reads: nothing a running query depends on is changed or recomputed.
 
     Args:
-        config: Whose learned store to read. The active config belongs to a thread, and reading
-            under another one could switch the process to a different store.
         show_values: Include statistics that are values from the data.
 
     Returns:
-        JSON-encodable sections: ``store``, ``estimates``, ``shapes``, ``joins``, ``tables``,
-        ``speeds``, ``costs`` and ``families``.
+        JSON-encodable sections: ``store``, ``totals``, ``estimates``, ``shapes``, ``joins``,
+        ``tables``, ``speeds``, ``costs`` and ``families``. None before any query has run.
     """
-    from batcher import core
-    from batcher.config import config_context
+    from batcher.core.runtime import live_hub
 
-    with config_context(config):
-        hub = core.default_hub()
-        measured = list(hub.op_stats_with_signature())
-        stored = hub.learned_params()
-        latest = {row["signature"]: row for row in measured}
-        return {
-            "store": _store(config, len(measured), stored),
-            "estimates": _estimates(hub, measured),
-            "shapes": _shapes(hub, stored, latest),
-            "joins": _joins(hub, stored),
-            "tables": _tables(stored, show_values),
-            "speeds": _speeds(hub),
-            "costs": _costs(hub, config),
-            "families": _families(stored),
-            "values_shown": show_values,
-        }
+    live = live_hub()
+    if live is None:
+        return None
+    hub, backend, address = live
+    measured = list(hub.op_stats_with_signature())
+    stored = hub.learned_params()
+    latest = {row["signature"]: row for row in measured}
+    shapes, tables = _shapes(stored, latest), _tables(stored, show_values)
+    return {
+        "store": {
+            "backend": backend,
+            # Only the in-process store, and a SQLite one in memory, end with the process.
+            "durable": backend != "in_process" and address != ":memory:",
+            "location": uri_without_secrets(address or ""),
+        },
+        "totals": {
+            "measured": len(measured),
+            "shapes": len(shapes),
+            "tables": len(tables),
+            "columns": sum(len(t["columns"]) for t in tables),
+            "entries": sum(map(len, stored.values())),
+        },
+        "estimates": _estimates(measured),
+        "shapes": shapes[:_MAX_SHAPES],
+        "joins": _joins(stored),
+        "tables": tables[:_MAX_TABLES],
+        "speeds": _speeds(hub),
+        "costs": _costs(hub),
+        "families": _families(stored),
+        "values_shown": show_values,
+    }
 
 
-def learned_entries(config: Config, family: str, show_values: bool = False) -> dict[str, Any]:
+def learned_entries(family: str, show_values: bool = False) -> dict[str, Any]:
     """The raw stored entries of one family, for somebody who wants to see exactly what is kept.
 
     Args:
-        config: Whose learned store to read.
         family: A name from the report's ``families``.
         show_values: Include values that can hold data.
 
@@ -127,13 +142,12 @@ def learned_entries(config: Config, family: str, show_values: bool = False) -> d
         ``{"family", "total", "entries"}``, each entry a key and its value as text. A value that
         can hold data is None unless `show_values`.
     """
-    from batcher import core
-    from batcher.config import config_context
+    from batcher.core.runtime import live_hub
 
-    with config_context(config):
-        stored = core.default_hub().learned_params()
+    live = live_hub()
+    stored = live[0].learned_params() if live else {}
     found = [
-        (f"{namespace.partition(':')[2]} {key}".strip(), value)
+        (_named(namespace.partition(":")[2], key), key, value)
         for namespace, entries in stored.items()
         if _family(namespace) == family
         for key, value in entries.items()
@@ -143,12 +157,18 @@ def learned_entries(config: Config, family: str, show_values: bool = False) -> d
         "total": len(found),
         "entries": [
             {
-                "key": uri_without_secrets(key.replace("\x1f", " / ")),
+                "key": name,
                 "value": _text(value) if show_values or not _holds_data(family, key) else None,
             }
-            for key, value in sorted(found, key=lambda e: e[0])[:_MAX_ENTRIES]
+            for name, key, value in sorted(found, key=lambda e: e[:2])[:_MAX_ENTRIES]
         ],
     }
+
+
+def _named(*parts: str) -> str:
+    """The key of an entry. A part that names a source can hold the query it is read with."""
+    pieces = [piece for part in parts for piece in part.split("\x1f") if piece]
+    return " / ".join(relation_name(piece) for piece in pieces)
 
 
 def _holds_data(family: str, key: str) -> bool:
@@ -160,11 +180,9 @@ def _holds_data(family: str, key: str) -> bool:
 
 def _clean(value: Any) -> Any:
     if isinstance(value, dict):
-        return {
-            uri_without_secrets(str(k)).replace("\x1f", " / "): _clean(v) for k, v in value.items()
-        }
+        return {_named(str(key)): _clean(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [_clean(v) for v in value]
+        return [_clean(item) for item in value]
     return uri_without_secrets(value) if isinstance(value, str) else value
 
 
@@ -178,18 +196,6 @@ def _family(namespace: str) -> str:
     return namespace.partition("@")[0].partition(":")[0]
 
 
-def _store(config: Config, measured: int, stored: dict[str, dict]) -> dict[str, Any]:
-    meta = config.metadata
-    return {
-        "backend": meta.backend,
-        # Only the in-process store, and a SQLite one in memory, end with the process.
-        "durable": meta.backend != "in_process" and meta.uri != ":memory:",
-        "location": uri_without_secrets(meta.uri or ""),
-        "measured": measured,
-        "entries": sum(map(len, stored.values())),
-    }
-
-
 # --- how good the row estimates are --------------------------------------------------------------
 
 
@@ -199,15 +205,12 @@ def _miss(row: dict[str, Any]) -> float:
     return max(actual / guess, guess / actual)
 
 
-def _estimates(hub: MetadataHub, measured: list[dict[str, Any]]) -> dict[str, Any]:
+def _estimates(measured: list[dict[str, Any]]) -> dict[str, Any]:
     """Estimates against what was measured: overall, over time, and per operator shape."""
-    from batcher.kyber.learning import measured_corrections
-
     judged = [r for r in measured if r.get("n_estimated", 0) > 0]
     misses = [_miss(r) for r in judged]
     size = max(_TREND_LEAST, -(-len(misses) // _TREND_POINTS))
     parts = [misses[i : i + size] for i in range(0, len(misses), size)]
-    corrections = measured_corrections(hub)
     by_shape: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in judged:
         by_shape[row["signature"]].append(row)
@@ -220,7 +223,7 @@ def _estimates(hub: MetadataHub, measured: list[dict[str, Any]]) -> dict[str, An
             "actual": rows[-1]["n_actual"],
             "miss": _miss(rows[-1]),
             "first_miss": _miss(rows[0]),
-            "correction": corrections.get(signature),
+            "correction": _correction(rows),
             **_where(rows[-1]),
         }
         for signature, rows in by_shape.items()
@@ -239,6 +242,23 @@ def _estimates(hub: MetadataHub, measured: list[dict[str, Any]]) -> dict[str, An
     }
 
 
+def _correction(rows: list[dict[str, Any]]) -> float | None:
+    """What the optimizer multiplies the next estimate of a shape by, or None for too few runs.
+
+    Worked out here from the same measurements. The optimizer keeps its own running copy, which
+    only its planning may touch.
+    """
+    settings = active_config().optimizer
+    least, window = (
+        settings.cardinality_correction_min_samples,
+        settings.cardinality_correction_window,
+    )
+    logs = [math.log(r["n_actual"] / r["n_estimated"]) for r in rows if r["n_actual"] > 0]
+    if least <= 0 or window <= 0 or len(logs) < least:
+        return None
+    return correction_factor(logs[-window:], least, settings.cardinality_correction_max_factor)
+
+
 def _where(row: dict[str, Any] | None) -> dict[str, Any]:
     """The run and step a measurement came from, so the page can link to it."""
     return {"run": row["query_id"], "op": row["op_id"]} if row else {"run": "", "op": None}
@@ -247,14 +267,16 @@ def _where(row: dict[str, Any] | None) -> dict[str, Any]:
 # --- what is known about query shapes, joins and tables ------------------------------------------
 
 
-def _shapes(
-    hub: MetadataHub, stored: dict[str, dict], latest: dict[str, dict[str, Any]]
-) -> list[dict[str, Any]]:
+def _shapes(stored: dict[str, dict], latest: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """Per plan shape: the rows it returns, how far it shrinks its input, and its best route."""
-    from batcher.kyber.learned_tuning import learned_adaptive_route
-
+    learned = stored.get(STATS_NAMESPACE, {})
+    known = {key: entry for key, entry in learned.items() if not key.startswith("filters:")}
+    # A plan that ends in a filter is filed with the others over the same columns.
+    for key, family in learned.items():
+        if key.startswith("filters:") and isinstance(family, dict):
+            known |= family
     kept = stored.get("tuning.group_reduction", {})
-    routes = _by_family(stored, "tuning.adaptive_route_v1")
+    routes = _here(stored, "tuning.adaptive_route_v1")
     out = [
         {
             "signature": key,
@@ -262,41 +284,33 @@ def _shapes(
             "rows": entry["rows"],
             "seen": entry.get("n_obs", 0),
             "kept": (kept.get(key) or {}).get("ratio"),
-            "routes": (arms := _arms(routes.get(key))),
-            # With one route tried, the optimizer's pick is only the one it would try next.
-            "best": learned_adaptive_route(hub, key) if len(arms) > 1 else None,
+            "routes": _arms(routes.get(key)),
             **_where(latest.get(key)),
         }
-        for key, entry in stored.get(STATS_NAMESPACE, {}).items()
+        for key, entry in known.items()
         if isinstance(entry, dict) and "rows" in entry
     ]
-    out.sort(key=lambda s: -s["seen"])
-    return out[:_MAX_SHAPES]
+    return sorted(out, key=lambda s: -s["seen"])
 
 
-def _joins(hub: MetadataHub, stored: dict[str, dict]) -> list[dict[str, Any]]:
-    """Per join shape: what each strategy cost, and the one that is chosen now."""
-    from batcher.kyber.learned_tuning import learned_join_strategy
+def _joins(stored: dict[str, dict]) -> list[dict[str, Any]]:
+    """Per join shape: what each strategy that has been tried cost on this machine."""
     from batcher.metadata.outcome_context import outcome_keys
 
-    timed = _by_family(stored, "tuning.join_arm_v3")
+    timed = _here(stored, "tuning.join_arm_v3")
     out = []
-    for signature in _by_family(stored, "tuning.join_cold_v1"):
+    for signature in stored.get("tuning.join_cold_v1", {}):
         # The shape's own key, which holds every run of it whatever its size.
-        arms = _arms(timed.get(outcome_keys(signature)[-1]))
-        if arms:
-            best = learned_join_strategy(hub, signature) if len(arms) > 1 else None
-            out.append({"signature": signature, "arms": arms, "best": best})
+        if arms := _arms(timed.get(outcome_keys(signature)[-1])):
+            out.append({"signature": signature, "arms": arms})
     return out[:_MAX_SHAPES]
 
 
-def _by_family(stored: dict[str, dict], family: str) -> dict[str, Any]:
-    """The entries of a family, measured on whichever machine."""
-    out: dict[str, Any] = {}
-    for namespace, entries in stored.items():
-        if _family(namespace) == family:
-            out |= entries
-    return out
+def _here(stored: dict[str, dict], family: str) -> dict[str, Any]:
+    """The entries of a family timed on this machine. Other machines' times do not compare."""
+    from batcher.metadata.hardware_scope import scoped
+
+    return stored.get(scoped(family), {})
 
 
 def _arms(entry: Any) -> list[dict[str, Any]]:
@@ -340,7 +354,7 @@ def _tables(stored: dict[str, dict], show_values: bool) -> list[dict[str, Any]]:
                 known.setdefault(field, value)
     out = [
         {
-            "name": uri_without_secrets(identity.partition(":")[2] or identity),
+            "name": relation_name(identity.partition(":")[2] or identity),
             "format": identity.partition(":")[0],
             "rows": found["rows"],
             "bytes": found["bytes"],
@@ -348,7 +362,7 @@ def _tables(stored: dict[str, dict], show_values: bool) -> list[dict[str, Any]]:
         }
         for identity, found in tables.items()
     ]
-    return sorted(out, key=lambda t: -(t["rows"] or 0))[:_MAX_TABLES]
+    return sorted(out, key=lambda t: -(t["rows"] or 0))
 
 
 def _column(name: str, known: dict[str, Any], show_values: bool) -> dict[str, Any]:
@@ -377,10 +391,11 @@ def _pairs(table: Any) -> Any:
 def _speeds(hub: MetadataHub) -> list[dict[str, Any]]:
     """How fast each kind of step has run here, as rows per second of CPU time."""
     out = []
-    for kind, rows in hub.op_stats_by_kind().items():
+    # Copied first: a query may add to these while they are read.
+    for kind, rows in list(hub.op_stats_by_kind().items()):
         rates = [
             r["n_input"] / r["cpu_ms"] * 1000.0
-            for r in rows
+            for r in list(rows)
             if r.get("n_input", 0) > 0 and r.get("cpu_ms", 0) > 0
         ]
         if rates:
@@ -388,14 +403,14 @@ def _speeds(hub: MetadataHub) -> list[dict[str, Any]]:
     return sorted(out, key=lambda s: -s["seen"])
 
 
-def _costs(hub: MetadataHub, config: Config) -> list[dict[str, Any]]:
+def _costs(hub: MetadataHub) -> list[dict[str, Any]]:
     """The optimizer's price for each kind of work: as shipped, and as fitted to this machine."""
     from batcher.kyber.calibration import live_coefficients
 
     fitted = live_coefficients(hub)
     if fitted is None:
         return []
-    shipped = config.optimizer.cost_coeffs
+    shipped = active_config().optimizer.cost_coeffs
     return [
         {"name": f.name, "shipped": getattr(shipped, f.name), "learned": getattr(fitted, f.name)}
         for f in dataclasses.fields(shipped)

@@ -40,6 +40,7 @@ __all__ = [
     "current_query_id",
     "default_hub",
     "expire_query",
+    "live_hub",
     "note_stage",
     "query_scope",
     "query_time_remaining",
@@ -501,6 +502,16 @@ def reset_default_hub() -> None:
     with _hub_lock:
         _hub = None
         _hub_backend_key = None
+
+
+def live_hub() -> tuple[MetadataHub, str, str | None] | None:
+    """The hub queries are using, with its backend's name and address, or None before the first.
+
+    For a reader on another thread. `default_hub` answers for the calling thread's config, and
+    rebuilds the process's hub when that names a different backend.
+    """
+    hub, key = _hub, _hub_backend_key
+    return None if hub is None or key is None else (hub, key[0], key[1])
 
 
 def default_hub() -> MetadataHub:

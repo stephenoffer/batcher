@@ -207,15 +207,16 @@ class LearnedParams:
     def everything(self) -> dict[str, dict[str, Any]]:
         """Every namespace and its entries, read from the backend in one scan.
 
-        For a person looking at the whole store. It bypasses the parsed views and takes no lock,
-        so a slow backend delays only the caller and never a query's plan.
+        For a person looking at the whole store. It bypasses the parsed views, changes nothing, and
+        does not hold this object's lock. A backend may still hold its own while it reads.
 
         Returns:
             Namespace to entries. An entry that cannot be read is left out.
         """
         blobs: dict[str, dict[str, Any]] = {}
         keyed: dict[str, dict[str, Any]] = {}
-        for key, raw in self._backend.scan(LEARNED_PARAMS, ()):
+        scan = getattr(self._backend, "read_only_scan", self._backend.scan)
+        for key, raw in scan(LEARNED_PARAMS, ()):
             try:
                 value = json.loads(raw)
             except ValueError:

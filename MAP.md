@@ -487,7 +487,7 @@ What a terminal operation reports about itself, beside the event log that carrie
 
 | module | lines | what it is |
 |---|---|---|
-| `facts.py` | 217 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
+| `facts.py` | 219 | What makes a finished run findable: its pipeline, what it read, and what it produced. |
 | `scope.py` | 41 | The report an operation has open, so the queries it runs join it instead of reporting too. |
 | `sql_text.py` | 68 | Remembers the SQL a plan was written as, so a run can show it. |
 | `stages.py` | 110 | A measured profile's operators as bus events, one start and one end each. |
@@ -536,7 +536,7 @@ Conductor adaptive-tuning: activate the learned decisions and close the feedback
 | module | lines | what it is |
 |---|---|---|
 | `decisions.py` | 469 | Conductor-level adaptive-tuning decisions — activate the learned choices, close the loops. |
-| `report.py` | 422 | What Batcher has learned from the queries it ran, for the dashboard's Learning page. |
+| `report.py` | 437 | What Batcher has learned from the queries it ran, for the dashboard's Learning page. |
 
 ### `batcher/ml/` — 6 · front-end
 
@@ -1832,7 +1832,7 @@ Core — the adaptive executor. **Execution and adaptation only.**
 | `executor.py` | 553 | The Core local executor. |
 | `gpu_transform.py` | 312 | GPU-accelerated relational transform kernels (the compute core of a GPU backend). |
 | `mergeable.py` | 190 | The one running fold over the mergeable aggregate algebra. |
-| `runtime.py` | 557 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
+| `runtime.py` | 568 | Process-wide runtime services for Core: the default MetadataHub, and query cancellation. |
 | `scan_only.py` | 163 | A bare scan needs no engine — the reader has already produced the plan's output. |
 | `stats.py` | 256 | Column-statistics measurement — Core's lane. |
 | `streaming_runner.py` | 470 | How one micro-batch gets run — the seam between the loop and where the work happens. |
@@ -2457,7 +2457,7 @@ Observability sinks — the terminal reporter, the activity store, and the web d
 | `metrics.py` | 359 | Process-wide counters and timings, as a plain dict. |
 | `node_metrics.py` | 219 | What the *hardware* is doing, as gauges a fleet alerts on. |
 | `records.py` | 170 | One run as it is folded from bus events, and the full document the run page is drawn from. |
-| `store.py` | 599 | The bounded in-memory record of recent engine activity — the UI's data model. |
+| `store.py` | 610 | The bounded in-memory record of recent engine activity — the UI's data model. |
 | `system.py` | 323 | The host and engine the queries are running on — the dashboard's hardware panel. |
 | `theme.py` | 211 | Terminal capability detection, the color ramp, and the glyph set — the console's look. |
 
@@ -2949,7 +2949,7 @@ Per-expression output-type inference — a column's Arrow type before the engine
 | `hub.py` | 491 | `MetadataHub` — the façade over a `MetadataBackend`. |
 | `io_stats.py` | 259 | Observed per-source I/O throughput — measured on read, captured for prediction. |
 | `outcome_context.py` | 162 | The conditions a learned outcome was measured under, as a bounded key with fallbacks. |
-| `params.py` | 426 | `LearnedParams` — the learned-parameter half of the store, and its parsed-read cache. |
+| `params.py` | 427 | `LearnedParams` — the learned-parameter half of the store, and its parsed-read cache. |
 | `smoothed.py` | 439 | Best-effort read/write of a single learned scalar, exponentially smoothed across runs. |
 | `source_stats_store.py` | 299 | Persisted source statistics — remember what Batcher wrote, for the next read. |
 | `store.py` | 122 | The pluggable persistence abstraction behind the MetadataHub. |
@@ -2964,7 +2964,7 @@ MetadataHub persistence backends.
 |---|---|---|
 | `factory.py` | 119 | Construction of a `MetadataBackend` from its config name. |
 | `in_process.py` | 127 | In-process dict backend — for tests and single-process runs. |
-| `layered.py` | 131 | Layered backend — a fast in-process cache over a durable shared store. |
+| `layered.py` | 138 | Layered backend — a fast in-process cache over a durable shared store. |
 | `object_storage.py` | 166 | Object-storage backend — durable, cluster-shared learned statistics. |
 | `redis.py` | 125 | Redis backend — low-latency, cluster-shared learned statistics. |
 | `rocksdb.py` | 198 | RocksDB backend — an embedded durable store for a write-heavy learned-stats loop. |
@@ -3146,7 +3146,7 @@ The engine's one rendering vocabulary — units and display-width-correct text.
 
 | module | lines | what it is |
 |---|---|---|
-| `redaction.py` | 133 | Takes credentials out of what is about to be recorded or shown. |
+| `redaction.py` | 176 | Takes credentials out of what is about to be recorded or shown. |
 | `text.py` | 254 | Display-width-correct text measurement, truncation, and padding. |
 | `units.py` | 344 | The engine's one set of unit formatters — durations, byte sizes, counts, shares. |
 

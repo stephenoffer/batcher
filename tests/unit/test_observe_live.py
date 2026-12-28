@@ -280,6 +280,10 @@ _SECRETS = [
     "/* a /* it's */ */ SECRET 'hunter2'",
     "/* password hunter2 */",
     "-- https://u:hunter2@h/x\n",
+    "$$https://u:hunter2@h/x$$",
+    "# https://u:hunter2@h/x\n",
+    "E'it\\'s', 'https://u:hunter2@h'",
+    "'host=h pass=hunter2'",
 ]
 
 

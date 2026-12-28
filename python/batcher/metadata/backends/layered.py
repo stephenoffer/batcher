@@ -91,6 +91,13 @@ class LayeredBackend:
             self._cache.put(table, key, value)
             yield key, value
 
+    def read_only_scan(self, table: str, prefix: Key = ()) -> Iterator[tuple[Key, bytes]]:
+        """`scan` without warming the cache, for a reader that queries must not notice.
+
+        A slow scan that wrote back what it read could undo an update made while it ran.
+        """
+        return self._shared.scan(table, prefix)
+
     def batch_put(self, table: str, items: list[tuple[Key, bytes]]) -> None:
         self._shared.batch_put(table, items)
         self._cache.batch_put(table, items)

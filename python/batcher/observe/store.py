@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -55,6 +56,8 @@ _MAX_SIBLINGS = 100
 _MAX_ANALYZED = 40
 #: Phase changes kept per run. A staged query repeats its phases once per stage.
 _MAX_PHASES = 200
+#: How long one reading of the learned store is served for.
+_LEARNED_FOR_S = 3.0
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 
 #: Event kinds that describe *how the work is being executed* rather than what the query
@@ -108,6 +111,8 @@ class ActivityStore:
         # partitions finished. This store routes those kinds to it and reads its snapshot.
         self._live = InferenceProgress()
         self.streams = StreamHistory()
+        self._learned: tuple[float, dict[str, Any] | None] | None = None
+        self._learned_lock = threading.Lock()
         self.resources = ResourceHistory()
         # Total lines ever appended (not `len(self._logs)`, which stops growing once the
         # ring is full). This is the cursor space `logs` reports against, so a poller can
@@ -469,9 +474,15 @@ class ActivityStore:
         Returns:
             The report, or None before this process has run a query.
         """
-        report = ask("learning", self.config, self.config.observability.ui_result_rows > 0)
-        if report is None:
-            return None
+        # A page asks again on every change, and a shared store can be slow to read in full.
+        with self._learned_lock:
+            if self._learned is None or time.monotonic() - self._learned[0] > _LEARNED_FOR_S:
+                report = ask("learning", self.config.observability.ui_result_rows > 0)
+                self._learned = (time.monotonic(), report and self._linked(report))
+            return self._learned[1]
+
+    def _linked(self, report: dict[str, Any]) -> dict[str, Any]:
+        """The report with the runs and pipelines its entries are about."""
         catalog = self.catalog
         titles = {p.id: p.name or p.title for p in catalog.pipelines()}
         with self._lock:
@@ -497,7 +508,7 @@ class ActivityStore:
     def learned_entries(self, family: str) -> dict[str, Any]:
         """The raw stored entries of one family of learned values."""
         shown = self.config.observability.ui_result_rows > 0
-        return ask("learned_entries", self.config, family, shown, default={"entries": []})
+        return ask("learned_entries", family, shown, default={"entries": []})
 
     def details(self) -> list[dict[str, Any]]:
         """Full documents for every retained run, for the cross-run analyses.
