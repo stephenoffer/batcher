@@ -1430,6 +1430,7 @@ batcher.io.CSVSource.schema
 batcher.io.CursorPagination
 batcher.io.FileSink
 batcher.io.FileSink.commit
+batcher.io.FileSink.part_suffix
 batcher.io.FileSink.write
 batcher.io.FileSink.write_partitioned
 batcher.io.FileSink.write_stream
@@ -1492,6 +1493,7 @@ batcher.io.OAuth2ClientCredentials.invalidate
 batcher.io.OffsetPagination
 batcher.io.PagePagination
 batcher.io.ParquetSink
+batcher.io.ParquetSink.part_suffix
 batcher.io.ParquetSink.suffix
 batcher.io.ParquetSource
 batcher.io.ParquetSource.column_byte_sizes
